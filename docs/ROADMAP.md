@@ -212,6 +212,66 @@ it needs no code and no data; the live-replay calibration stayed where the propo
 | 6b | which two or three seats hold a portfolio | 6a for NES, 1 for the state gate, and the correlation of the seats' bad days (already measured once: r = 0.039) |
 | 7 | dynamic size and the intraday circuit breaker | a seat with a stable positive median at one contract, and a tail baseline that is an *event* rather than a number: the C bucket's -250.5 bps is one day (2026-11-22), so a size ladder must be calibrated on the count of such days, not on the single worst print |
 
+### The rulers, the states, and the decisions of 2026-11-28 UTC
+
+**Decision 1: a risk-aversion coefficient, fixed exogenously.** `gamma = 0.02` per bps, with
+`CE = mean(closed_bps) - (gamma / 2) * variance(closed_bps)` taken over the windows of a sample. The reason is the
+account this stage runs on: a 60 USD exposure ceiling and a 6 USD kill switch make the goal *positive expectation and
+capital efficiency*, so moderate daily variance is tolerated rather than paid for out of the spread. Under that number the
+two seats read **UP +9.22 against NES +8.06**, so **UP is the live seat and NES moves to the watch pool** -- and the
+preference the old rule carried in prose ("the median first, the tail beside it") is now a number every row can be
+re-derived under. The crossover is `gamma = 0.0285`: below it UP wins, above it NES does, which is exactly why the value
+is a decision and not a measurement, and why it is registered here rather than left in a tool's default.
+
+**Decision 2: two rulers, assigned by the role of the lever.** It applies to every *new* arm; a recorded row is never
+re-judged, it is *re-read* under the ruler its role names, and both readings stay on the row.
+
+| the lever's role | primary ruler | secondary |
+|---|---|---|
+| pricing and capture -- quote distance, refresh, debounce, seat admission | closed median + the fill floor | `CE(0.02)` |
+| risk and de-inventory -- the A-S skew, the volatility halt | tail cost ratio (bps of median paid per bps of worst day compressed, red line **0.150**) + `CE(0.02)` | closed median |
+
+**Decision 3: the A-S skew is Active as a risk mechanism, not as a revenue one.** The 25 bps arm pays **0.99 bps of
+median for 38.89 bps of worst day -- a cost ratio of 0.025 against the 0.150 red line**, so the risk ruler admits it and
+the revenue ruler does not, and both sentences stay recorded as they were. **Its admission to `live.yaml` waits on the A/B
+rebuild at 10 and 100 ms**, which has to show the same ratio holding there.
+
+**Decision 4: the halt threshold is 6 on the risk ruler and 9 in the frozen file.** Over the seven days, 6 reads a closed
+median of **+19.65 against 9's +16.82**, **7 of 7 positive against 6 of 7** and a worst day of **+5.92 against -42.79**,
+with fills flat (53 against 52) and more pauses (97 against 45) -- the extra halts filter flow that did not pay, which is
+the "toxic flow" the lever was for. Under the risk ruler 6 wins; the frozen 9 does **not** move until both are re-run on
+the sixty-day sample at the real latency (queued), and the switch then needs the same 0.150 check.
+
+**Decision 5: the private WS order channel is Dormant, with two unlock conditions.** (a) `live_orders.csv` shows the REST
+path paying a re-handshake on an idle disconnect -- the strategy recomputes a quote every ~23.7 s, so a gateway that drops
+an idle socket near 30 s would turn part of the window into 200+ ms; (b) the host moves to a 10-20 ms colocation, or the
+strategy becomes a multi-level re-quoter, where 2-5 ms of protocol is a proportion rather than a rounding error.
+
+**The three states.** Active means usable under the current 100 ms constraint. **Dormant** means the mechanism is sound and
+what blocks it is hardware, a fee tier or a credential: it is kept *with its unlock condition* instead of being written
+off as refuted, which is the loss this vocabulary exists to prevent. Killed means a mechanism that reversed out of sample
+or cannot cover the fee.
+
+| state | the lines in it |
+|---|---|
+| Active | the UP seat; the frozen control; the A-S skew (as a risk mechanism, pending its A/B rebuild) |
+| Dormant | the private WS channel (two conditions above); every parameter set that wins at 10 ms and loses at 100 ms -- kept for a low-latency host; the fine-tick cells at a size they cannot carry |
+| Killed | the fee and tick arithmetic of the 555-to-12 screen; the toxicity gate (the second month reversed the sign); `trend_l2` (a gross of 1-6 bps against a 10 bps toll) |
+
+**And the twelve candidates: the second screen was contaminated, the first was not.** The 555-to-12 screen read a spread
+off one REST call a symbol, so it is clean. The 12-to-2 cut ran the cell at `LATENCY=10000`, which was ten *seconds*, so
+what survived were the quiet instruments -- a ten-second-late quote on a busy book arrives crossed or is swept, which is
+the mechanism UP's own recovery demonstrates. Re-screening is two phases, not one sweep:
+
+| phase | what it needs | what it costs |
+|---|---|---|
+| 1. screen all twelve on the seven days on disk, both latencies, frozen control, red lines unchanged (median fills 25 or more, thin days at most 15 percent), ranked by closed median and `CE(0.02)` | seven depth days and seven tapes each (2026-11-16..22), which the tree has | 24 runs, about half an hour with the cuts built |
+| 2. admit -- the two or three that clear at 100 ms go to twenty-eight days | **252 more depth archives (12 x 21) and the venue publishes no order-book API**, so the 400-level files are a portal download | days, not minutes |
+
+**No seat enters the live file on phase 1.** Seven days is the sample whose power the same review calls too thin for a
+hard bar.
+
+
 **The admission rule, registered before any seat is ranked, decided by the owner on 2026-11-28, and its reading fixed the
 same day.** A seat enters a comparison only above a **fill floor**: **the median of its windows' fill counts is at least 25**,
 read as the median and **not** as a per-window veto. The veto was refused because a thin window is a property of the
