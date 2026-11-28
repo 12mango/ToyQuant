@@ -25,6 +25,7 @@ import argparse
 import gzip
 import io
 import json
+import shutil
 import sys
 import tarfile
 import time
@@ -105,6 +106,12 @@ def main():
     parser.add_argument("--output-dir", type=Path, help="defaults to data/v2/crypto/<SYMBOL>")
     parser.add_argument("--skip-existing", action="store_true", help="leave a day that is already on disk alone")
     parser.add_argument("--pause", type=float, default=1.0, help="seconds between days")
+    # The disk is the one resource a window of archives can exhaust: a day is 10-30 MB on a small instrument and 434-523
+    # MB on BTC, and the fetch that asked for this floor was a 252-day window across twelve instruments. The check runs
+    # before the first byte and again before every day, so a window stops with a named day rather than filling a mount
+    # and dying at exit 120 with an empty log (the failure `/.clinerules` records for a full /tmp).
+    parser.add_argument("--min-free-gb", type=float, default=5.0,
+                        help="stop before a day that would leave the output filesystem below this much free")
     args = parser.parse_args()
     if args.date and (args.first or args.last):
         parser.error("--date and --from/--to are two shapes of one run; pick one")
@@ -116,13 +123,25 @@ def main():
         parser.error(str(error))
     folder = args.output_dir or Path("data/v2/crypto") / args.symbol
     folder.mkdir(parents=True, exist_ok=True)
+    # The floor is asked only when a day is actually to be fetched: a window that is already on disk needs no room, and a
+    # re-run of one is meant to be free (`--skip-existing`).
+    to_fetch = [day for day in days
+                if not (args.skip_existing and
+                        (folder / f"{args.symbol}-L2orderbook-400lv-{day}.tar.gz").exists())]
+    free_gb = shutil.disk_usage(folder).free / 2**30
+    if to_fetch and free_gb < args.min_free_gb:
+        raise SystemExit(f"{folder}: {free_gb:.1f} GB free, below --min-free-gb {args.min_free_gb} -- nothing fetched")
 
-    fetched, skipped, failed = [], [], []
+    fetched, skipped, failed, stopped = [], [], [], None
     for index, day in enumerate(days):
         target = folder / f"{args.symbol}-L2orderbook-400lv-{day}.tar.gz"
         if args.skip_existing and target.exists() and target.stat().st_size > 0:
             print(f"{day}: {target.name} already here, skipped")
             skipped.append(day)
+        elif shutil.disk_usage(folder).free / 2**30 < args.min_free_gb:
+            stopped = day
+            print(f"{day}: stopping -- the {args.min_free_gb} GB floor on {folder} would be crossed", file=sys.stderr)
+            break
         else:
             url = url_for(args.symbol, day)
             try:
@@ -145,7 +164,8 @@ def main():
     if len(days) > 1:
         kept = sum(size for _, size in fetched)
         print(f"window={days[0]}..{days[-1]} days={len(days)} fetched={len(fetched)} skipped={len(skipped)} "
-              f"failed={len(failed)} kept_bytes={kept}")
+              f"failed={len(failed)} kept_bytes={kept}"
+              + (f" stopped_at={stopped}" if stopped else ""))
         if failed:
             print(f"failed days: {', '.join(failed)}", file=sys.stderr)
     return 1 if failed else 0

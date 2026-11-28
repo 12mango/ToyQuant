@@ -368,6 +368,9 @@ rapid loop answered HTTP 429. The depth archive is a different route with a fetc
 key (measured 2026-11-27: four days, 4.3-28.7 MB, after eight paths guessed from the trade URL had answered 404). It
 fetched 20 days of **2026-10-30..2026-11-26** (210 MB, 0 failed, each file checked for its single `.data` member, an
 opening snapshot and a first stamp inside the named UTC day), so UP now holds the same 28 days as book and tape.
+`--min-free-gb` (default 5) is the disk's own guard: asked before the first byte of a window that has a day left to
+fetch, and again before each day, so a 252-archive fetch stops on a named day instead of filling the mount -- and a
+window that is already on disk is free, because `--skip-existing` means it needs no room.
 
 Two properties of the trades file matter before it is joined to anything else. The day is cut on midnight UTC+8, so
 the file named `2023-03-01` begins at `2023-02-28 16:00` UTC, and `size` is in contracts, so a linear swap whose

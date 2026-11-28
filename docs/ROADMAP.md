@@ -266,7 +266,7 @@ the mechanism UP's own recovery demonstrates. Re-screening is two phases, not on
 | phase | what it needs | what it costs |
 |---|---|---|
 | 1. screen all twelve on the seven days on disk, both latencies, frozen control, red lines unchanged (median fills 25 or more, thin days at most 15 percent), ranked by closed median and `CE(0.02)` | seven depth days and seven tapes each (2026-11-16..22), which the tree has | 24 runs, about half an hour with the cuts built |
-| 2. admit -- the two or three that clear at 100 ms go to twenty-eight days | **252 more depth archives (12 x 21) and the venue publishes no order-book API**, so the 400-level files are a portal download | days, not minutes |
+| 2. admit -- the two or three that clear at 100 ms go to twenty-eight days | **252 more depth archives (12 x 21)**, fetched by `tools/fetch/fetch_okx_depth.py` at the portal's own URL shape -- one call a day, verified for its `.data` member and an opening snapshot, `--skip-existing` so a resume is free, and a `--min-free-gb` floor that refuses rather than fills the mount | **under an hour**: a mid-cap day measured 50 MB and a small one 2.6 MB, so the window is 2-7 GB into a filesystem with 891 GB free -- and it runs in the queue |
 
 **No seat enters the live file on phase 1.** Seven days is the sample whose power the same review calls too thin for a
 hard bar.
