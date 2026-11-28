@@ -28,7 +28,7 @@ def number(row, field):
         return None
 
 
-def summarise(rows, worst_multiple=3.0):
+def summarise(rows, worst_multiple=3.0, gamma=0.0):
     """One summary per (strategy, model), which is what a cell is: the same run under one queue model."""
     groups = {}
     for row in rows:
@@ -56,6 +56,11 @@ def summarise(rows, worst_multiple=3.0):
             "net_median": statistics.median(net) if net else None,
             "usd_median": statistics.median(usd) if usd else None,
             "fills_median": statistics.median(fills) if fills else None,
+            # The owner's registered risk ruler (docs/ROADMAP.md, "the rulers"): CE = mean - gamma/2 * variance over the
+            # windows, with gamma fixed exogenously at 0.02 per bps. Printed only when a gamma is named, so every
+            # self-test and every existing caller reads exactly what it read before.
+            "ce": (statistics.mean(closed) - 0.5 * gamma * statistics.variance(closed))
+                  if (gamma > 0.0 and len(closed) > 1) else None,
             "fee_min": min(fees) if fees else None,
             "fee_max": max(fees) if fees else None,
             "position_median": statistics.median(pos) if pos else None,
@@ -104,7 +109,8 @@ def format_summary(summary):
             f"loo={fmt(summary.get('leave_one_out_median'))} "
             f"best_share={fmt(summary.get('best_share'), 3)} "
             f"best_over_second={fmt(summary.get('best_over_second'))} "
-            f"worst_x={fmt(summary.get('worst_multiple_ratio'))}")
+            f"worst_x={fmt(summary.get('worst_multiple_ratio'))}"
+            + (f" ce={fmt(summary.get('ce'))}" if summary.get("ce") is not None else ""))
 
 
 def gate_verdict(summary):
@@ -180,6 +186,9 @@ def main():
                              "positive, and the worst day may not exceed --worst-multiple times the median")
     parser.add_argument("--worst-multiple", type=float, default=3.0,
                         help="how many times the median the worst day may be before the gate refuses the cell (default 3)")
+    parser.add_argument("--gamma", type=float, default=0.02,
+                        help="the risk-aversion coefficient of CE = mean - gamma/2 * variance, in 1/bps; 0.02 is the "
+                             "value the owner registered in docs/ROADMAP.md, and 0 leaves the column off")
     arguments = parser.parse_args()
     if arguments.self_test:
         return self_test()
@@ -200,7 +209,7 @@ def main():
             status = 1
             continue
         print(path)
-        for summary in summarise(rows, worst_multiple=arguments.worst_multiple):
+        for summary in summarise(rows, worst_multiple=arguments.worst_multiple, gamma=arguments.gamma):
             print("  " + format_summary(summary))
             if arguments.gate:
                 print(f"    dispersion gate: {gate_verdict(summary)}")

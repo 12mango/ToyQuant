@@ -391,6 +391,10 @@ def main():
                         # `/tmp` a job may need, and running the runner in the foreground for its self-test). Named in
                         # `docs/TOOLS.md` with the tool.
                         "--artifact", "--consumer", "--bar", "--needs-gb", "--foreground",
+                        # `tools/study/sweep_summary.py` owns this one: the risk-aversion coefficient its CE column uses,
+                        # registered by the owner in `docs/ROADMAP.md` (0.02 per bps) and named with the tool in
+                        # `docs/TOOLS.md`. A caller can pass 0 to leave the column off.
+                        "--gamma",
                         # `tools/fetch/fetch_okx_depth.py` owns this one: the disk floor a window of 400-level archives
                         # may not cross (10-30 MB a day on a small instrument, 434-523 MB on BTC). Named in
                         # `docs/DATA.md` with the fetcher and `docs/ROADMAP.md` with the 252-archive window it guards.
