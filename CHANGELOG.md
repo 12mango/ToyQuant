@@ -6,7 +6,29 @@ and when — is in [Roadmap](docs/ROADMAP.md#change-log), and the two are delibe
 The repository is named `ToyQuant`. The `-v1` suffix that older links and a local clone may still carry is a leftover
 from the first frozen tag, `v1.0-demo`, which is a *version* and stays: every reference in `docs/` and on the published
 site now points at `ToyQuant`.
-## The audit's first two answers: the halt is a lever, and the cell was measured on a worse link than the account has (2026-11-28 UTC)
+## The halt moves from 9 to 6, and it was the queue that decided it (2026-11-28 UTC)
+
+The owner conditioned the switch on one measurement: both thresholds re-run on the sixty-day sample at the real 100 ms
+latency, read on the risk ruler. The queue ran the two arms while the owner was away, and `tools/study/knob_summary.py`
+printed each as one line:
+
+| arm | fills med | closed med | positive | worst | pauses | CE(0.02) |
+|---|---:|---:|---:|---:|---:|---:|
+| `--pause-ticks-per-second=6` | 31 | +10.56 | 40 of 60 | **-57.40** | 178 | **+5.57** |
+| `--pause-ticks-per-second=9` | 30 | +14.32 | 39 of 60 | -89.29 | 75 | +1.56 |
+
+So **31.89 bps of worst day for 3.76 bps of median -- a cost ratio of 0.118 against the 0.150 red line**, fills flat and
+one more positive day. The switch is `--ops set-key engine.pause_ticks_per_second=6`, dispatched the same night; it lands
+at the next 13:30 UTC start through the unit's `ExecStartPre`, which is a file read and not a restart, and the rollback is
+the same dispatch with `9`.
+
+Two things this run also settled, both worth having before the next decision: at the real latency the sixty-day control
+reads **+13.03 closed on 42 of 59 with 32 fills** (`CE +5.81`) against the contaminated row's +17.22 on 44 of 59 -- so the
+ten-second table *flattered* the control on this sample, while the seven-day comparison went the other way. That is the
+sample-width argument arriving as a number: one week says one thing and two months says another, which is why the owner's
+discipline is a bar before the run rather than a reading after it.
+
+
 
 Two measurements off one seven-day run of the frozen cell (2026-11-16..22, 13:30-15:30 UTC), both registered in
 `docs/RETROSPECTIVE.md`'s frontier map before the numbers existed.

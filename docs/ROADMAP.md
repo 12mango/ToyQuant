@@ -236,11 +236,15 @@ median for 38.89 bps of worst day -- a cost ratio of 0.025 against the 0.150 red
 the revenue ruler does not, and both sentences stay recorded as they were. **Its admission to `live.yaml` waits on the A/B
 rebuild at 10 and 100 ms**, which has to show the same ratio holding there.
 
-**Decision 4: the halt threshold is 6 on the risk ruler and 9 in the frozen file.** Over the seven days, 6 reads a closed
-median of **+19.65 against 9's +16.82**, **7 of 7 positive against 6 of 7** and a worst day of **+5.92 against -42.79**,
-with fills flat (53 against 52) and more pauses (97 against 45) -- the extra halts filter flow that did not pay, which is
-the "toxic flow" the lever was for. Under the risk ruler 6 wins; the frozen 9 does **not** move until both are re-run on
-the sixty-day sample at the real latency (queued), and the switch then needs the same 0.150 check.
+**Decision 4: the halt threshold is 6, switched on 2026-11-28 UTC after the check it was conditioned on.** Over the seven
+days, 6 read a closed median of **+19.65 against 9's +16.82**, **7 of 7 positive against 6 of 7** and a worst day of
+**+5.92 against -42.79**, with fills flat (53 against 52) and more pauses (97 against 45) -- the extra halts filter flow
+that did not pay, which is the "toxic flow" the lever was for. The owner's condition was a re-check of both on the
+sixty-day sample at the real latency, and that check passes: **6 reads 31 fills / +10.56 closed / 40 of 60 positive /
+-57.40 worst / CE +5.57 against 9's 30 / +14.32 / 39 of 60 / -89.29 / CE +1.56**, so 31.89 bps of worst day is bought for
+3.76 bps of median -- a cost ratio of **0.118 against the 0.150 red line** -- with the fill count flat at 31 against 30.
+`--ops set-key engine.pause_ticks_per_second=6` was dispatched the same night and lands at the next 13:30 UTC start, which
+is the `ExecStartPre` path and not a restart. The rollback is the same dispatch with `9`.
 
 **Decision 5: the private WS order channel is Dormant, with two unlock conditions.** (a) `live_orders.csv` shows the REST
 path paying a re-handshake on an idle disconnect -- the strategy recomputes a quote every ~23.7 s, so a gateway that drops
