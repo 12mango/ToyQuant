@@ -413,6 +413,9 @@ def main():
                         # independent candidates the multiple-testing hurdle is taken over. Both are the owner's
                         # declared inputs rather than defaults, and the methodology page names them as such.
                         "--alpha", "--trials",
+                        # The same tool's left-tail report: which days carry the skew, and what the skew is when one is
+                        # removed. Named in the methodology page as the way the ranking disagreement is read.
+                        "--tails",
                         # `tools/ops/predeploy.sh` is called by that same dispatcher, so its off switch is the
                         # dispatcher's flag too: a deploy that skips the local preflight says so on the command line.
                         "--no-predeploy",

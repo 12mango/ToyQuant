@@ -17,9 +17,10 @@ Three things this file deliberately does NOT do, each for a measured reason in t
 
 * It does not divide the returns by a capital base. `SR`, the skewness and the kurtosis are invariant to a constant
   divisor, so a `Cap` cancels in stage one; it matters in stages two and three, where seats are summed.
-* It does not estimate the null variance of the trials. `SR0` uses the cross-sectional variance of the Sharpes it is
-  given, which mixes true differences into the null and raises the hurdle; `--trials` and the set of series are the
-  caller's statement, not a property of the data.
+* It takes the null's variance as the estimator's own, `1/(T-1)`, rather than the cross-section of the trials' Sharpes:
+  that cross-section converges to the differences between candidates, which turns the hurdle into a property of the
+  candidate list and leaves a strategy below it unpassable at any sample size. `--trials` still counts only independent
+  hypotheses, and a duplicate series is named on the output so the count can be audited.
 * It does not decide a seat on a marginal test alone. The derivative is taken at weight zero, where a candidate with a
   negative Sharpe passes whenever its correlation is negative; the verdict needs `SR > max(0, rho * SR_P)` as well, and
   the venue's minimum size is what makes the position finite.
@@ -98,18 +99,45 @@ def sharpe_se(ratio, skew, kurtosis, count):
     return math.sqrt(max(inner, 1e-12) / (count - 1))
 
 
-def expected_max_sharpe(sharpes, trials):
-    """The Sharpe the best of `trials` zero-skill candidates would show: the expected maximum under the null."""
+def expected_max_sharpe(trials, count):
+    """The Sharpe the best of `trials` zero-skill candidates would show, on a sample of `count` days.
+
+    The variance under the null is the estimator's own, `1/(T-1)` (Lo 2002: the same expression as Mertens with
+    `SR = 0`), and not the cross-section of the trials' Sharpes: that cross-section converges to the *differences
+    between the candidates* as the sample grows, so using it makes the hurdle a property of the candidate list rather
+    than of the sample, and a strategy below the hurdle can never pass at any `T`. Measured 2026-11-29 on this tree's
+    49 series: the two estimators read 0.464 and 0.436 at `T = 28` (close only because the trial spread happened to be
+    near the null's), and only the second one shrinks as `sqrt(1/T)`.
+    """
     if trials < 2:
         return 0.0
-    if len(sharpes) < 2:
-        raise SystemExit("significance: the expected maximum needs the cross-section of trial Sharpes")
-    mean = sum(sharpes) / len(sharpes)
-    variance = sum((value - mean) ** 2 for value in sharpes) / (len(sharpes) - 1)
-    if variance <= 0.0:
-        return 0.0
-    return math.sqrt(variance) * ((1.0 - EULER) * phi_inverse(1.0 - 1.0 / trials) +
-                                  EULER * phi_inverse(1.0 - 1.0 / (trials * math.e)))
+    if count < 2:
+        raise SystemExit("significance: the expected maximum needs at least two observations a series")
+    null_deviation = math.sqrt(1.0 / (count - 1))
+    return null_deviation * ((1.0 - EULER) * phi_inverse(1.0 - 1.0 / trials) +
+                             EULER * phi_inverse(1.0 - 1.0 / (trials * math.e)))
+
+
+def left_tail(rows, limit):
+    """The days that carry the third moment, each with the skew the sample has when that day is removed.
+
+    The share of an `m3` is unreadable -- a day's contribution can exceed the whole and is signed by the skew's own
+    direction -- so the question a reader asks is answered directly: *without this day, what is the skew?* A sample whose
+    skew collapses when one row is dropped is a sample whose skew is one day.
+    """
+    returns = [net for _, net, _ in rows]
+    count = len(returns)
+    if count < 3:
+        return []
+    mean = sum(returns) / count
+    centred = [value - mean for value in returns]
+    ranked = sorted(range(count), key=lambda index: centred[index] ** 3)
+    out = []
+    for index in ranked[:limit]:
+        rest = [value for other, value in enumerate(returns) if other != index]
+        *_, skew_without, _, _ = moments(rest)
+        out.append((rows[index][0], returns[index], skew_without))
+    return out
 
 
 def correlation(left, right):
@@ -134,13 +162,13 @@ def describe(name, rows, alpha, threshold):
     verdict = "PASS" if ratio > 0.0 and deflated >= 1.0 - alpha else "fail"
     return {"name": name, "count": count, "mean": mean, "deviation": deviation, "skew": skew,
             "kurtosis": kurtosis, "ratio": ratio, "error": error, "deflated": deflated,
-            "zero_days": zero_days, "verdict": verdict}
+            "zero_days": zero_days, "verdict": verdict, "threshold": threshold}
 
 
-def line(stats, threshold, extra=""):
+def line(stats, extra=""):
     return (f"{stats['name']:<28} T={stats['count']:>3} SR={stats['ratio']:>7.3f} "
             f"skew={stats['skew']:>6.2f} kurt={stats['kurtosis']:>6.2f} SE={stats['error']:>6.3f} "
-            f"SR0={threshold:>6.3f} DSR={stats['deflated']:>6.3f} zero_days={stats['zero_days']:>3} "
+            f"SR0={stats['threshold']:>6.3f} DSR={stats['deflated']:>6.3f} zero_days={stats['zero_days']:>3} "
             f"{stats['verdict']}{extra}")
 
 
@@ -157,10 +185,15 @@ def self_test():
     # A symmetric series has no Sharpe and no skewness.
     _, _, _, skew_flat, _, ratio_flat = moments([1.0, -1.0, 1.0, -1.0])
     assert abs(ratio_flat) < 1e-12 and abs(skew_flat) < 1e-12, (ratio_flat, skew_flat)
-    # The null's expected maximum rises with the number of trials and is zero for one.
-    cross = [0.1, -0.2, 0.3, 0.05]
-    assert expected_max_sharpe(cross, 1) == 0.0
-    assert expected_max_sharpe(cross, 50) > expected_max_sharpe(cross, 5) > 0.0
+    # The null's expected maximum rises with the number of trials, is zero for one, and shrinks with the sample.
+    assert expected_max_sharpe(1, 28) == 0.0
+    assert expected_max_sharpe(50, 28) > expected_max_sharpe(5, 28) > 0.0
+    assert expected_max_sharpe(50, 56) < expected_max_sharpe(50, 28)
+    # The left tail names the day that carries a negative skew by dropping it, and a sample too short to drop a row has
+    # no tail to name.
+    tail = left_tail([("a", 1.0, 1), ("b", 1.0, 1), ("c", -4.0, 1)], 1)
+    assert tail and tail[0][0] == "c" and abs(tail[0][2]) < 1e-9, tail
+    assert left_tail([("a", 1.0, 1), ("b", -1.0, 1)], 1) == []
     for probability in (0.05, 0.5, 0.9, 0.99):
         assert abs(phi(phi_inverse(probability)) - probability) < 1e-9, probability
     assert abs(correlation([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]) - 1.0) < 1e-12
@@ -188,8 +221,10 @@ def main():
     parser.add_argument("--folder", metavar="DIR", help="every */f1_control.csv under DIR")
     parser.add_argument("--baseline", metavar="NAME", help="the portfolio series the marginal test is taken against")
     parser.add_argument("--alpha", type=float, default=0.10, help="the owner's significance level (default 0.10)")
-    parser.add_argument("--trials", type=int, default=1,
-                        help="independent candidates tested, for the multiple-testing hurdle (default 1)")
+    parser.add_argument("--trials", type=int, default=0,
+                        help="independent candidates tested; 0 (the default) counts the distinct series loaded")
+    parser.add_argument("--tails", type=int, default=0,
+                        help="print this many left-tail days a series, with each day's share of the skewness")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
@@ -199,13 +234,29 @@ def main():
         paths += sorted(glob.glob(str(Path(args.folder) / "*" / "f1_control.csv")))
     if not paths:
         parser.error("--series or --folder is needed (or --self-test)")
-    if args.trials < 1:
-        parser.error("--trials is a count of independent candidates and cannot be below one")
+    if args.trials < 0:
+        parser.error("--trials is a count of independent candidates and cannot be negative")
 
     data = {Path(path).parent.name: load(path) for path in paths}
-    described = [describe(name, rows, args.alpha, 0.0) for name, rows in data.items()]
-    threshold = expected_max_sharpe([stats["ratio"] for stats in described], args.trials)
-    described = [describe(name, rows, args.alpha, threshold) for name, rows in data.items()]
+    # A duplicate is the same series twice (a re-run, a copy); nesting is a window inside another and cannot be read off
+    # the series, so it stays the caller's to count. Printing the duplicates is the point: N is a claim about hypotheses.
+    seen, kept = {}, {}
+    for name, rows in data.items():
+        signature = tuple((day, net) for day, net, _ in rows)
+        if signature in seen:
+            print(f"dedupe: {name} is the same series as {seen[signature]}; one trial, not two")
+            continue
+        seen[signature] = name
+        kept[name] = rows
+    data = kept
+    count = min(len(rows) for rows in data.values())
+    trials = args.trials or len(data)
+    print(f"trials: {len(data)} distinct series, trials={trials}, shortest T={count}")
+
+    described = [describe(name, rows, args.alpha, expected_max_sharpe(trials, len(rows)))
+                 for name, rows in data.items()]
+    # The hurdle is a property of a series' own sample: `SR0` carries `1/sqrt(T-1)`, so a seven-day row is held to a
+    # higher Sharpe than a twenty-eight-day one, which is the honest reading and not a scale to normalise away.
 
     base_name = args.baseline or next(iter(data), None)
     base_rows = {day: net for day, net, _ in data.get(base_name, [])}
@@ -218,10 +269,14 @@ def main():
                 rho = correlation([a for a, _ in pairs], [b for _, b in pairs])
                 need = max(0.0, rho * base_ratio)
                 extra = f" rho={rho:>6.2f} needs>{need:>7.3f} {'PASS' if stats['ratio'] > need else 'fail'}"
-        print(line(stats, threshold, extra))
+        print(line(stats, extra))
+        for day, net, skew_without in left_tail(data[stats["name"]], args.tails):
+            same_day = f" | baseline {base_rows[day]:+.4f}" if day in base_rows and stats["name"] != base_name else ""
+            print(f"    tail {day} net={net:+.4f} skew_without={skew_without:+.2f}{same_day}")
     passed = sum(1 for stats in described if stats["verdict"] == "PASS")
-    print(f"significance: {passed} of {len(described)} pass at alpha={args.alpha}, trials={args.trials}, "
-          f"baseline={base_name}, hurdle SR0={threshold:.3f}")
+    base_threshold = next((stats["threshold"] for stats in described if stats["name"] == base_name), 0.0)
+    print(f"significance: {passed} of {len(described)} pass at alpha={args.alpha}, trials={trials}, "
+          f"baseline={base_name} (SR0 {base_threshold:.3f})")
     return 0
 
 

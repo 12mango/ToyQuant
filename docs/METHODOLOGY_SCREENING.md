@@ -42,36 +42,68 @@ Mertens (2002):
 with `skew` the third standardised moment and `kurt` the **raw** fourth moment (3 for a normal). The best of `N`
 zero-skill candidates shows, in expectation, the maximum of `N` draws (Bailey and Lopez de Prado, 2014):
 
-    SR0 = sd(SR_n) * [ (1 - g) * Phi^-1(1 - 1/N) + g * Phi^-1(1 - 1/(N e)) ],  g = 0.5772
+    SR0 = sqrt(V0) * [ (1 - g) * Phi^-1(1 - 1/N) + g * Phi^-1(1 - 1/(N e)) ],  g = 0.5772,  V0 = 1/(T-1)
 
 and the deflated ratio is `DSR = Phi((SR - SR0) / sigma(SR))`, which must exceed `1 - alpha` to admit the candidate.
 
-**This stage does not replace the clauses it demotes, and the measurement says why.** Run on the 49 series in
-`out/windows` at `alpha = 0.10`, `N = 49`:
+**`V0` is the estimator's variance under the null, not the cross-section of the trials' Sharpes.** The cross-section
+converges to the differences *between* candidates as `T` grows, which turns the hurdle into a property of the candidate
+list and leaves a strategy below it unpassable at any sample size; `1/(T-1)` is the same expression as Mertens with
+`SR = 0` and it shrinks as `sqrt(1/T)`, so a longer sample does buy significance. On this tree's 49 series the two
+estimators read 0.464 and 0.430 at `T = 28` -- close only because the trial spread happened to sit near the null's, and
+that coincidence is why the defect went unnoticed for a day.
 
-| series | T | SR/day | skew | kurt | SE | DSR |
-|---|---:|---:|---:|---:|---:|---:|
-| `b2-1330-1530` (**the live window**) | 28 | 0.255 | -1.30 | 6.12 | 0.229 | **0.181** |
-| `b2-1230-1430` | 28 | 0.589 | 0.57 | 2.92 | 0.175 | 0.763 |
-| `b8-up-1230-1530` (3 h) | 28 | 0.611 | 0.58 | 2.90 | 0.175 | 0.801 |
-| `b2-1130-1430` (3 h) | 28 | 0.348 | 1.06 | 5.59 | 0.169 | 0.247 |
-| `b5-blur-28d-100ms` | 7 | 0.488 | 1.36 | 3.90 | 0.291 | 0.533 |
-| `b9-pros-28d-100ms` | 28 | -0.134 | -4.34 | 21.97 | 0.138 | 0.000 |
+**The verdict depends on `N`, and the live window's refusal does not.** Run over the 45 distinct series in `out/windows`
+(the folder mode names the four duplicates it drops: `b6-up-size10` is `b2-1330-1530`, `b8-win0630` is `b2-0630-0830`,
+`b8-win1230` is `b2-1230-1430`, `b9-pros` is `b3-pros-1330-1530`):
 
-`significance: 0 of 49 pass at alpha=0.1, trials=49, hurdle SR0=0.464`. Three things follow, and they are the conditions
-on this stage rather than footnotes:
+| series | T | SR/day | skew | kurt | SE | DSR at N=2 | DSR at N=45 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `b2-1330-1530` (**the live window**) | 28 | 0.255 | -1.30 | 6.12 | 0.229 | 0.751 | **0.222** |
+| `b2-1230-1430` | 28 | 0.589 | 0.57 | 2.92 | 0.175 | 0.997 | 0.818 |
+| `b8-up-1230-1530` (3 h) | 28 | 0.611 | 0.58 | 2.90 | 0.175 | - | 0.850 |
+| `b9-pros-28d-100ms` | 28 | -0.134 | -4.34 | 21.97 | 0.138 | - | 0.000 |
+
+At `N = 2` the `12:30-14:30` window clears `alpha = 0.10` and the live window does not; at `N = 45` neither does. The
+live window fails at every `N`, so its refusal is a property of its own distribution; the 12:30 window's admission is a
+property of how many hypotheses have been tested. **That is why `N` is registered before a run rather than counted
+after it**, and why the page names it as the owner's input.
+
+Three conditions follow, and they are this stage's rather than footnotes:
 
 1. **A constant `Cap` cancels.** `SR`, the skewness and the kurtosis are invariant to a constant divisor, so "divide by
    the capital base" changes nothing in Stage 1; `Cap` matters in Stages 2 and 3, where seats are summed.
-2. **`SR0`'s variance is the trials' own dispersion, and it mixes skill into the null.** With 49 series of which many are
-   negative, `sd(SR_n)` is set by the bad trials and the hurdle is 0.46 a day -- about 1.8 times the live window's own
-   SR. **A strategy below that hurdle cannot pass at any sample size**, because the standard error shrinks with `T` and the
-   hurdle does not. `N` must count **independent** trials: `b1`'s atoms are contained in `b2`'s windows and `b8` repeats
-   three of them, so the count here is far below 49.
-3. **The sample is small enough that the test has little power, and the ranking it produces contradicts the record.**
-   The funnel puts `12:30-14:30` (0.763) and the three-hour `12:30-15:30` (0.801) above the live window (0.181), while the
-   recorded clauses refused both (thin days 21.4 percent, `CE(0.02)` 13.29 against 14.75). A cutover that did not say
-   this would be replacing one unexamined rule with another.
+2. **`N` counts independent hypotheses, and nesting is not visible in the data.** `b1`'s atoms are contained in `b2`'s
+   windows and `b8` repeats three of them; a duplicate is detected and printed, a nested window is the caller's to
+   count, and the number is a claim about hypotheses rather than about files.
+3. **The ranking disagreement is one day, and the tool names it.** `--tails` recomputes the skew with each of the worst
+   days removed: the live window's -1.30 falls to **-0.56** without 2026-11-26, while `12:30-14:30`'s +0.57 *rises* to
+   +0.69 without its own worst day. A skew that one row carries is a sample whose shape is one event, and the next
+   section says what the event was.
+
+## What one day did: 2026-11-26, the day that carries the live window's skew
+
+The same day, five ways, from the CSVs (`net_usd` is the day's dollars, `max_inv` the peak position in contracts):
+
+| window, 2026-11-26 | fills | closed bps | net bps | net USD | max inventory |
+|---|---:|---:|---:|---:|---:|
+| 13:00-14:00 (one atom) | 30 | +9.06 | +6.13 | +0.25 | 24 |
+| 14:00-15:00 (one atom) | 18 | +8.78 | +11.50 | +0.31 | 30 |
+| 15:00-16:00 (one atom) | 81 | +3.72 | +4.90 | +0.42 | 102 |
+| **13:30-15:30 (the live window)** | 70 | **-8.91** | **-69.08** | **-5.20** | **104** |
+| 12:30-14:30 | 53 | - | +47.28 | +3.24 | - |
+
+**Every hour the live window contains made money that day; the window that contains them lost 5.20 USD.** The
+decomposition says where: `closed_bps` is -8.91 and `net_bps` is -69.08, so about 60 of the 69 bps is the position still
+open at the close, marked against it, and the settle convention adds 3 more (`settled_bps` -72.13). The peak position is
+**104 contracts** -- ten clips, against a 100-contract cap and a clip of ten -- while the three isolated hours peak at 24,
+30 and 102.
+
+So the negative skew of the live window is an **inventory event in a trending hour**, not a tail-end quoting problem: the
+continuous window holds through the move (2026-11-26 is the +848 bps day the Retrospective already lists) and the
+isolated hours do not. That is a different row from "the window is worse", and it points at the inventory cap and the
+skew in a trend rather than at the schedule. `12:30-14:30` avoided it by ending before the hour that carried the move.
+
 
 ## Stage 2: the incremental condition
 
