@@ -40,11 +40,12 @@ NOW_UTC=${NOW_UTC:-}
 clock_hhmm() { echo "${NOW_UTC:-$(date -u '+%H:%M')}"; }
 
 # The account, with the environment the unit gives it. `runuser -u` alone keeps root's HOME; `runuser -l` cannot be
-# combined with `-u`; so the three variables the engine reads are passed explicitly.
+# combined with `-u`; and the engine builds `$HOME/logs` at startup, which is why HOME is the state directory the unit
+# declares (`StateDirectory=toyquant`, `/var/lib/toyquant`, owned by the account) rather than the passwd home -- the
+# first two probe runs died at exactly that line.
+PROBE_HOME=${PROBE_HOME:-/var/lib/toyquant}
 as_user() {
-    local home
-    home=$(getent passwd "$SERVICE_USER" 2>/dev/null | cut -d: -f6)
-    printf '%s\n' "$RUNUSER -u $SERVICE_USER -- env HOME=${home:-/home/$SERVICE_USER} USER=$SERVICE_USER LOGNAME=$SERVICE_USER"
+    printf '%s\n' "$RUNUSER -u $SERVICE_USER -- env HOME=$PROBE_HOME USER=$SERVICE_USER LOGNAME=$SERVICE_USER"
 }
 
 # The window's margin, in whole minutes: 13:25 -> 805, 15:35 -> 935.
@@ -86,6 +87,12 @@ guard_flags() {
     fi
 }
 
+probe_seat=""
+stop_probe_relay() {
+    [ -n "$probe_seat" ] || return 0
+    "$SYSTEMCTL" stop "$RELAY_PREFIX@$probe_seat" >/dev/null 2>&1 || true
+}
+
 probe() {
     local seat=$1 seconds=$2 yaml envfile flags log status market_port order_port last_step
     case "$seat" in ''|*[!a-z0-9]*) echo "seat_probe: '$seat' is not a seat name" >&2; return 2 ;; esac
@@ -118,7 +125,9 @@ probe() {
     flags=$(rewrite_flags "$flags" "$seconds")
     echo "seat_probe: seat=$seat seconds=$seconds (off-window, one contract, record=$PROBE_RECORD)"
     "$SYSTEMCTL" start "$RELAY_PREFIX@$seat" || { echo "seat_probe: the relay did not start" >&2; return 1; }
-    trap '"$SYSTEMCTL" stop "$RELAY_PREFIX@$seat" >/dev/null 2>&1 || true' EXIT
+    # The trap must not read a `local`: it runs after `probe` has returned, when `seat` no longer exists.
+    probe_seat=$seat
+    trap 'stop_probe_relay' EXIT
     market_port=$(sed -n 's/^RELAY_MARKET_LISTEN=.*:\([0-9][0-9]*\)$/\1/p' "$envfile" | tail -1)
     order_port=$(sed -n 's/^RELAY_ORDER_LISTEN=.*:\([0-9][0-9]*\)$/\1/p' "$envfile" | tail -1)
     for port in "$market_port" "$order_port"; do
@@ -187,6 +196,10 @@ self_test() {
     esac
     case "$out" in
         *" -l "*) echo "self-test: the plan still carries -l beside -u" >&2; rm -rf "$scratch"; return 1 ;;
+    esac
+    case "$out" in
+        *"HOME=/var/lib/toyquant"*) ;;
+        *) echo "self-test: the plan's HOME is not the unit's state directory: $out" >&2; rm -rf "$scratch"; return 1 ;;
     esac
     rm -rf "$scratch"
     echo "seat_probe self-test OK (rewrite owns two tokens, guards refuse 60 USD and a two-contract clip, 14:00 UTC refused by name)"
