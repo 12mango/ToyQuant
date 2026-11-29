@@ -6,7 +6,30 @@ and when — is in [Roadmap](docs/ROADMAP.md#change-log), and the two are delibe
 The repository is named `ToyQuant`. The `-v1` suffix that older links and a local clone may still carry is a leftover
 from the first frozen tag, `v1.0-demo`, which is a *version* and stays: every reference in `docs/` and on the published
 site now points at `ToyQuant`.
-## The halt moves from 9 to 6, and it was the queue that decided it (2026-11-28 UTC)
+## The re-record lands: the orderings flip, and one candidate survives only at the real latency (2026-11-29 UTC)
+
+Twenty-six cell arms over the sixty days at both latencies, the twelve candidates screened on the seven days on disk, and
+twelve depth windows fetched -- 68 queue jobs, 68 exit 0, three hours and ten minutes, unattended.
+
+- **Tier 1 #7's bar fails on its own terms: the orderings flip.** The control reads **+13.03 closed on 42 of 59 with 32
+  fills at 10 ms** and **+16.32 on 39 of 60 with 30 at 100 ms**; the three toxicity arms read **+15.44 at 10 ms** and
+  +15.25 to +15.94 at 100 ms. So the gate beats the control at 10 ms and loses at 100 ms, and the A-S 25 bps arm moves the
+  same way (+13.31 to +14.53). **Latency helps the maker on this sample**, which makes 10 ms, 100 ms and the recorded ten
+  seconds three regimes rather than a ladder.
+- **The re-record is not a pure latency comparison, and the table says so**: the fixed volatility halt changes the pause
+  behaviour, so fills read 32 / 30 against the recorded 38 at every arm tested.
+- **The three toxicity arms are byte-identical at 10 ms** (+15.44, 42 of 59, 32 fills, 0.7375 USD). Three settings that
+  produce one run are either a lever with a dead region or a flag that never reached the engine, and
+  `docs/RETROSPECTIVE.md` registers the one-day two-value check that separates them.
+- **PROS survives where the others do not**: seven days at 100 ms give **+12.74 closed on 6 of 7 with 104 fills and 2.94
+  USD a window** (DGAI +6.09, ALLO +4.49, BLUR +14.35 on 38 fills, ONE zero), while at 10 ms it reads **-9.59** -- Active at
+  the latency the account has and Dormant at the one it does not. CT, GRVT and PIEVERSE are dead at both (622 fills and
+  -7.3 bps is turnover, not a market), BABY/DNA/OL sit below the fill floor, and SSV is not measurable.
+- **And the depth is scriptable, which the plan had wrong**: `fetch_okx_depth.py` has carried the portal's URL since
+  2026-11-27 and now has a `--min-free-gb` floor; the twelve candidates each went from seven days to **twenty-eight** in
+  under an hour, 2-7 GB into a filesystem with 891 GB free.
+
+
 
 The owner conditioned the switch on one measurement: both thresholds re-run on the sixty-day sample at the real 100 ms
 latency, read on the risk ruler. The queue ran the two arms while the owner was away, and `tools/study/knob_summary.py`
