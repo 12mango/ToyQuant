@@ -245,6 +245,11 @@ def main():
                         "--calendar", "--window-minutes", "--window-start", "--window-end", "--date",
                         "--list", "--days", "--row", "--csv", "--json",
                         "--sweep", "--cache", "--fetch", "--out", "--allow-missing",
+                        # The sweep's cut cache and its disk guard, and the cell's halt passthrough: three flags of the
+                        # measurement tools rather than of the engine. `--cuts`/`--min-free-gb` are
+                        # `okx_maker_baseline.py`'s (where the cuts go, and how much free space refuses a run), and
+                        # `--pause` is `up_ten_contract_cell.sh`'s name for the engine's own halt setting.
+                        "--cuts", "--min-free-gb", "--pause",
                         # `tools/ops/window_ledger.py`'s second table: the three context columns beside the window.
                         # It is the reader's own switch, and the engine has no such option.
                         "--context",

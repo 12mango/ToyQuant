@@ -20,6 +20,7 @@ on:
           - preflight   # would tonight's session start? the config, the binary and the sockets, without starting it
           - set-key     # change one instrument-owned setting in live.yaml, with a backup and the flags re-read
           - seat        # write or replace a second seat's two files (live-<seat>.yaml and live-<seat>.env), with a backup
+          - seats       # the host inventory: every seat, its ceiling and ports, its unit and last [RECON], the sum against the account
           - ledger      # the window series: one row per closed window, as daily_report.py appended it
           - report      # run the report now for the window `at` names: writes the ledger row, mails nothing
           - probe-venue # the host's path to the venue: DNS, TCP, TLS and one GET per name, read-only
@@ -137,6 +138,13 @@ jobs:
               echo '-- last five lines each'
               sudo journalctl -u toyquant-live -n 5 --no-pager -q
               sudo journalctl -u toyquant-relay -n 5 --no-pager -q
+              ;;
+            seats)
+              # The host inventory (L2) in one answer: every seat, its ceiling and its two ports, the unit's state and its
+              # last end-of-window reconciliation, then the ceiling sum against the account's own equity. The arithmetic
+              # is the point -- one account carries every seat, and a ceiling that only exists per process is a limit
+              # nobody holds. All of it is one tracked script so this branch is a line and `bash -n` can check it.
+              sudo bash /opt/toyquant/deploy/seat_inventory.sh
               ;;
             probe-venue)
               # Read-only by construction, so it may run beside a live window: DNS, the TCP connect, the TLS handshake and

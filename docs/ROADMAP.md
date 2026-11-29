@@ -225,7 +225,7 @@ tree as it stands; each names the fact that closes it.
 | # | cut | what it changes | closes when |
 |---|---|---|---|
 | L1 | **one ledger row per seat** (`daily_report.py --unit`, one CSV per seat, `--ops ledger` naming the seat) | today the report reads `toyquant-live` only, so a second seat's window leaves a journal and no row -- N seats would be N unmeasured journals | two seats' rows appear from one window, each with its own fills and `[RECON]` |
-| L2 | **the seat inventory** (`--ops seats`: the `seats` file, each seat's ceiling and ports, the **sum** against the account's, and each seat's last `[RECON]`) | the sum and the port uniqueness are checked at write time now; nothing answers "what does this host carry" in one line | one dispatch answers the whole host, and a hand-edited file is caught by it |
+| L2 | **the seat inventory** (`--ops seats`: the `seats` file, each seat's ceiling and ports, the **sum** against the account's, and each seat's last `[RECON]`) | the sum and the port uniqueness are checked at write time now; nothing answers "what does this host carry" in one line | one dispatch answers the whole host, and a hand-edited file is caught by it. **Landed 2026-11-29**: `deploy/seat_inventory.sh` prints one line a seat (instrument, ceiling, both ports, unit state and restarts, last `[RECON] at=end`) and then the ceiling sum against the account's own equity from the probe; a seat with missing files is named and the rest still print, and the exit is non-zero. `ops.yml` offers the action and `check_deploy`'s ops-action rule holds the choice, the case and the package together |
 | L3 | **a slot is a schedule entry, not a unit** (N `OnCalendar=` lines on one seat timer; the engine ends itself at `ws_seconds`) | a window today is a timer pair per seat, so four windows × three seats is twelve units to keep in step; the engine already stops itself, and `wind_down_end` is the only fixed clock in the way | two consecutive 2-hour slots run from one unit, the second with its own wind-down, and no position crosses the gap. **Not built, and closed on the evidence (2026-11-29)**: the midday candidate that passed at 10 ms fails at 100 ms, and `win0630-28d-100ms` -- the best non-overlapping slot -- reads 37 fills and a leave-one-out of 18.93 against the control's 21.14, two clauses short of its bar. A schedule with no passing slot is a second way to run the same two hours; reopening needs a candidate registered on a mechanism (a different clip, a state gate, a continuous seat), not another seven-day screen |
 | L4 | **the liquidity gate** (a gate tool beside the other live tools, reading a seat's last three days of venue volume -- `volCcy24h` from the public ticker, or the tape's own hourly ticks -- against a per-seat floor; the window timer's `ExecStartPre` refuses a dormant seat) | a cyclical instrument quoted through its dead season pays the fee and earns nothing; the gate is the difference between "the instrument is in a good phase" and "the fee was paid in a bad one" | a seat's gate closes on a measured dead day (the 9-10 月 NES week is the fixture) and opens on a live one, and the engine never starts behind a closed gate. **And since 2026-11-29 the numbers the gate would read are on the record**: `daily_report.py` writes `turnover_24h_usd`, `oi_change_24h_pct` and `funding_rate` for the 24 hours **before** each window, and `tools/study/env_columns.py` joins those three to a sweep's per-day rows -- so "the instrument is in a good phase" is measured before the gate exists, and a cross-month reversal (the NES case) is read as market-versus-engine instead of by memory |
 | L5 | **the calendar** (`deploy/calendar.yaml`, both layers; `tools/live/calendar_gate.py` is both live units' `ExecStartPre`) | a cliff release and a macro print are both scheduled unilateral events. **Landed 2026-11-29**: the calendar is tracked and shipped rather than kept under `private/` -- the bundle is `git ls-files`, so an ignored file cannot reach the host, and a gate reading a file the host never received would allow every window in silence -- and it carries the token layer beside a macro one: the NES cliff (2026-12-24, 20.78M, 8.1 percent) and the BLS CPI/NFP and Fed FOMC dates, each with its source and a `verified` flag. A token band or a verified macro instant touching the window refuses it (exit 3); a macro row that is not verified is downgraded to a warning, so a guessed date is visible rather than acted on. The DST arithmetic is the reader's, because 08:30 ET is 13:30 UTC in winter and 12:30 UTC in summer | **met locally 2026-11-29**: `--instrument NES-USDT-SWAP --at 2026-12-24T13:30Z` refuses in one line naming the date, `--instrument UP-USDT-SWAP --at 2026-12-10T13:30Z` refuses on the CPI instant, and `check_deploy`'s calendar rule holds both units against the seeded file. The host's own refusal is the first window inside a band after the next deploy (the Dec 4 NFP, or Dec 24) |
@@ -244,7 +244,7 @@ what the numbers now say, not a preference among cuts:
 | order | what | why it is here |
 |---|---|---|
 | **1 (now)** | **the calendar onto the host**: one deploy carrying `deploy/calendar.yaml`, `calendar_gate.py`, `venue_context.py`, both units' `ExecStartPre`, `preflight` 7/7 and the three ledger columns; then `--ops preflight` and the timers read back | the only item with a date outside the tree's control: **Dec 4 NFP 13:30Z, Dec 10 CPI 13:30Z, Dec 24 NES cliff** (closed Dec 22-27). A gate in the tree protects nothing until it runs as a unit's first line, and the ledger's three context columns start accumulating only from the first deployed window |
-| **2 (next)** | **L2** the host inventory (`--ops seats`) | L1 landed and the calendar now closes windows *per seat*, so "what does this host carry" -- the seats, the sum of their ceilings, each seat's last `[RECON]` -- is the reading an operator needs before a second window is argued. It is the "keep the pair solid" half of the owner's order, and it is one dispatch |
+| **2 (landed)** | **L2** the host inventory (`--ops seats`) -- **landed 2026-11-29**: `deploy/seat_inventory.sh`, one line a seat plus the sum against the equity, `check_deploy`'s ops-action rule holding the wiring | L1 landed and the calendar now closes windows *per seat*, so "what does this host carry" -- the seats, the sum of their ceilings, each seat's last `[RECON]` -- is the reading an operator needs before a second window is argued. It is the "keep the pair solid" half of the owner's order, and it is one dispatch |
 | **3 (then)** | **L4** the liquidity gate, on the columns that now exist | NES's sixty-day row is **11 fills and 0.00 closed**; the dead-day fixture is measured (the 9-10 月 week), and `turnover_24h_usd` / `oi_change_24h_pct` are the two series the gate would read. It decides whether NES is a seat at all, which no other row answers |
 | **4 (closed on the evidence)** | **L3** a slot as a schedule entry -- **not built** | the midday candidate passed at 10 ms and failed at 100 ms, and `win0630-28d-100ms` -- the best non-overlapping slot -- reads 37 fills (floor 40) and a leave-one-out of 18.93 against the control's 21.14, so **no slot carries a schedule today**. The shape is kept in the table rather than deleted: reopening it needs a candidate registered on a mechanism, not a clock shift |
 | **5 (long term)** | the continuous seat (**E1** windowed/continuous, **E2** per-UTC-hour scaling, **E3** funding in the reservation price), the per-day order record, cross-seat margin; PROS reopens on newer tapes | unchanged, and each needs its own bar; nothing in the pool is a 24/7 candidate yet |
@@ -270,6 +270,43 @@ in, and whether any hour is good enough that a seat could run through it continu
 rather than a week of sessions. Its artifact ranks the slots; a 28-day run on the top two is the confirmation, and only then
 does L3 get built.
 
+
+### The 24-hour atom scan and the variable-length windows (registered 2026-11-29, running)
+
+The fixed two-hour window was an engineering convenience -- it made one cut comparable with another -- and the 100 ms
+pair above shows what it costs: a slot that looked 12.3 bps better at 10 ms is 2.3 bps better at the wire, so the
+schedule has no candidate and the line is locked to 13:30-15:30. The owner's instruction of 2026-11-29 is to stop
+guessing windows with overlapping two-hour runs and measure the day as it is: **24 non-overlapping one-hour atoms**, then
+**merged windows that end where a market event happens** rather than where a clock does.
+
+**One ruler for all three batches, registered before the first run**: `--latency-us 100000` (the host's route),
+`--pause-ticks-per-second=6` (the live halt threshold since 2026-11-29), the same twenty-eight days
+(2026-10-30..2026-11-26), `--cuts out/cuts/<batch>` (a generated tree on the 886 GB filesystem, because ~700 cuts do not
+fit `/tmp`'s 5.1 GB) and `--min-free-gb 5`. Every earlier row was measured at 10 ms and at the engine's own halt
+default, so a row from these batches is comparable with the live seat and **not** with them -- which is why Batch 2
+re-runs the baseline instead of borrowing one.
+
+| batch | what | why it is here |
+|---|---|---|
+| **B2 -- six windows** | `13:30-15:30` (baseline), `12:30-14:30`, `11:30-14:30`, `10:30-14:30`, `06:30-08:30`, `06:30-09:30` | the live line's own question: does one longer run ending at the US cash open (14:30 UTC) beat two hours after one settlement instead of two? Six arms, and three of the cut sets already exist |
+| **B1 -- 24 atoms** | `00:00-01:00` .. `22:00-23:00`, and `23:00-23:59` (the tool's end is HH:MM of the same UTC day, so the last atom is a minute short) | the attribution map: which hours earn, which are toxic, and which adjacent hours could be merged at all. ~700 cuts, so it queues behind B2 |
+| **B3 -- PROS** | `13:30-15:30`, `12:30-14:30`, `06:30-08:30` on the same days, `--symbol PROS-USDT-SWAP --tick 0.0001` | the second candidate's twenty-eight-day admission, and whether its good hours line up with UP's -- the multi-seat scheduling question. Its 28 trade tapes are already on disk |
+
+**The admission red lines, registered before any of the rows existed** (the owner's, restated): a 2 h+ window needs a
+median fill count of **25 or more** (a 1 h atom **12 or more**) and at most **15 percent** thin days; the leave-one-out
+median must still be positive and the best day's share **below 0.35**; and a window replaces or joins the live schedule
+only if it beats the `13:30-15:30` baseline on **`CE(0.02)` and the positive-day share together**. A boundary that is
+not on the hour or the half hour is not tested at all.
+
+**Order, and why it is not the batch numbers.** B2 runs first because it is the decision the live line is waiting on
+and costs tens of minutes (the panorama's own rate was 84 cuts in 34 minutes); B1 is the map and costs hours; B3 waits
+on nothing but its own tapes. The queue is serial, each row is `out/jobs/<name>.job`, and the CSVs are
+`out/windows/<name>/f1_control.csv` -- in the tree, so a reboot loses the log and not the measurement. Tonight's
+13:30-15:30 live pair is untouched by any of this: the queue is local and runs at `nice 10`.
+
+**What closes each batch.** B2 is read as a table of six rows (median, positive days, worst day, CE, leave-one-out) and
+either one window clears the red lines or none does; B1 is the same table over 24 rows, and its finding is which *runs*
+of adjacent hours are candidates; B3 is an admission decision for PROS, and a comparison of its good hours with UP's.
 
 ### The rulers, the states, and the decisions of 2026-11-28 UTC
 

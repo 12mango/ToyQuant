@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# What this host carries, in one answer: every seat, its ceiling, its two ports, its unit, and its last reconciliation.
+#
+# L2 of the live line's next shape. The sum and the port uniqueness are refused at write time by `--ops seat`, and
+# `--ops diagnose` lists what is on disk -- but nothing answered "what does this host carry, and does the account cover
+# it" in one line, which is the reading an operator needs before a second window is argued. Two files a seat and one line
+# a seat is the whole script; the arithmetic is the sum against the account's own equity, because one account carries
+# every seat and a ceiling that only exists per process is a limit nobody holds.
+#
+#   sudo bash /opt/toyquant/deploy/seat_inventory.sh
+#   bash deploy/seat_inventory.sh --self-test      # a temp ETC_DIR, stub systemctl/journalctl, no host
+#
+# Seat 1 is the plain unit and the plain files (`toyquant-live`, `live.yaml`, `live.env`); every other seat is a line of
+# `/etc/toyquant/seats` and the `-<seat>` pair the templates read. A seat whose files are missing is named and the rest
+# still print, and the exit status is non-zero: an inventory that skips a broken seat is a table that says the host is
+# smaller than it is.
+set -u
+
+ETC_DIR=${ETC_DIR:-/etc/toyquant}
+UNIT_PREFIX=${UNIT_PREFIX:-toyquant-live}
+PROBE=${PROBE:-/opt/toyquant/tools/live/okx_probe.py}
+SYSTEMCTL=${SYSTEMCTL:-systemctl}
+JOURNALCTL=${JOURNALCTL:-journalctl}
+RUNUSER=${RUNUSER:-runuser}
+SERVICE_USER=${SERVICE_USER:-toyquant}
+
+problems=0
+fail() { echo "seat_inventory: FAIL $*" >&2; problems=$((problems + 1)); }
+
+yaml_number() {  # yaml_number <file> <key>: the number a `key: value` line carries, or empty
+  awk -v key="$2" '
+    { line = $0; sub(/#.*/, "", line) }
+    $0 ~ "^[[:space:]]*" key "[[:space:]]*:" {
+      sub(/^[^:]*:[[:space:]]*/, "", line); gsub(/[[:space:]"]/, "", line); print line; exit
+    }
+  ' "$1" 2>/dev/null
+}
+
+env_value() {  # env_value <file> <name>
+  awk -v name="$2" '
+    $0 ~ "^[[:space:]]*(export[[:space:]]+)?" name "=" {
+      value = $0; sub(/^[^=]*=/, "", value); sub(/[[:space:]]*#.*$/, "", value); gsub(/\r/, "", value); print value; exit
+    }
+  ' "$1" 2>/dev/null
+}
+
+unit_state() {  # unit_state <unit>: `active (restarts=N)`, or a sentence saying why it is not
+  local active restarts
+  active=$("$SYSTEMCTL" show -p ActiveState --value "$1" 2>/dev/null) || active=""
+  restarts=$("$SYSTEMCTL" show -p NRestarts --value "$1" 2>/dev/null) || restarts=""
+  echo "${active:-unknown} (restarts=${restarts:-?})"
+}
+
+last_recon() {  # last_recon <unit>: the window's own end-of-session reconciliation, or a sentence
+  local line
+  line=$("$JOURNALCTL" -u "$1" --since "-3 days" --utc --no-pager -q 2>/dev/null \
+         | grep -F '[RECON]' | grep -F 'at=end' | tail -1) || line=""
+  if [ -z "$line" ]; then
+    echo "no [RECON] at=end in three days"
+  else
+    echo "$line" | sed -e 's/^.*\[RECON\]/[RECON]/' -e 's/[[:space:]]\+/ /g'
+  fi
+}
+
+print_seat() {  # print_seat <label> <yaml> <env> <unit>
+  local label=$1 yaml=$2 env=$3 unit=$4 instrument ceiling market order state recon
+  instrument=$(yaml_number "$yaml" symbol)
+  ceiling=$(yaml_number "$yaml" max_exposure_usd)
+  market=$(env_value "$env" RELAY_MARKET_LISTEN)
+  order=$(env_value "$env" RELAY_ORDER_LISTEN)
+  if [ -z "$instrument" ] || [ -z "$ceiling" ]; then
+    fail "$label: $yaml has no engine.symbol or no engine.max_exposure_usd"
+    instrument=${instrument:-?}
+    ceiling=""
+  fi
+  if [ -z "$market" ] || [ -z "$order" ]; then
+    fail "$label: $env does not name RELAY_MARKET_LISTEN and RELAY_ORDER_LISTEN"
+  fi
+  state=$(unit_state "$unit")
+  recon=$(last_recon "$unit")
+  printf '%-6s %-14s %8s %-15s %-15s %-22s %-24s %s\n' \
+    "$label" "${instrument:-?}" "${ceiling:-?}" "${market:-?}" "${order:-?}" "$unit" "$state" "$recon"
+  if [ -n "$ceiling" ]; then echo "$ceiling" >> "$CEILING_FILE"; fi
+}
+
+summary() {  # summary: the sum, the account's equity, and the headroom
+  local sum equity
+  sum=$(awk '{ s += $1 } END { printf "%.0f", s + 0 }' "$CEILING_FILE")
+  equity=""
+  if [ -r "$PROBE" ] && [ -r "$ETC_DIR/live.env" ]; then
+    equity=$("$RUNUSER" -u "$SERVICE_USER" -- python3 "$PROBE" balance 2>/dev/null | head -1) || equity=""
+  fi
+  echo
+  echo "sum: exposure ${sum:-0} USD across $(wc -l < "$CEILING_FILE" | tr -d ' ') seat(s)"
+  if [ -z "$equity" ]; then
+    echo "account: equity unavailable (the probe could not read $ETC_DIR/live.env as $SERVICE_USER)"
+    return 0
+  fi
+  echo "account: equity $equity"
+  if awk -v sum="$sum" -v equity="$equity" 'BEGIN { exit !(equity + 0 > 0 && sum > equity + 0) }'; then
+    fail "the seats' ceiling sum $sum exceeds the account's equity $equity: one account carries every seat"
+  fi
+}
+
+self_test() {
+  local scratch status status2
+  scratch=$(mktemp -d)
+  printf 'engine:\n  symbol: UP-USDT-SWAP\n  max_exposure_usd: 120\n' > "$scratch/live.yaml"
+  printf 'RELAY_MARKET_LISTEN=127.0.0.1:8765\nRELAY_ORDER_LISTEN=127.0.0.1:8766\n' > "$scratch/live.env"
+  printf 'engine:\n  symbol: NES-USDT-SWAP\n  max_exposure_usd: 100\n' > "$scratch/live-nes.yaml"
+  printf 'RELAY_MARKET_LISTEN=127.0.0.1:8767\nRELAY_ORDER_LISTEN=127.0.0.1:8768\n' > "$scratch/live-nes.env"
+  printf 'nes\n' > "$scratch/seats"
+  ETC_DIR=$scratch SYSTEMCTL=/bin/echo JOURNALCTL=/bin/echo RUNUSER=env PROBE=/bin/false \
+    bash "$0" > "$scratch/out.txt" 2> "$scratch/err.txt"
+  status=$?
+  for needle in "UP-USDT-SWAP" "NES-USDT-SWAP" "sum: exposure 220 USD across 2 seat(s)" "8767" "8768"; do
+    if ! grep -qF "$needle" "$scratch/out.txt"; then
+      echo "self-test: missing '$needle'" >&2; cat "$scratch/out.txt" >&2; rm -rf "$scratch"; return 1
+    fi
+  done
+  # A missing seat file is named and fails the run rather than shrinking the host silently.
+  rm -f "$scratch/live-nes.env"
+  ETC_DIR=$scratch SYSTEMCTL=/bin/echo JOURNALCTL=/bin/echo RUNUSER=env PROBE=/bin/false \
+    bash "$0" > "$scratch/out2.txt" 2> "$scratch/err2.txt"
+  status2=$?
+  if ! grep -qF "live-nes.env" "$scratch/err2.txt"; then
+    echo "self-test: the missing env file was not named" >&2; rm -rf "$scratch"; return 1
+  fi
+  if [ "$status2" -eq 0 ]; then
+    echo "self-test: a missing seat file exited 0" >&2; rm -rf "$scratch"; return 1
+  fi
+  rm -rf "$scratch"
+  echo "seat_inventory self-test OK (clean pair status $status, missing file status $status2)"
+  return 0
+}
+
+if [ "${1:-}" = "--self-test" ]; then self_test; exit $?; fi
+
+CEILING_FILE=$(mktemp)
+trap 'rm -f "$CEILING_FILE"' EXIT
+printf '%-6s %-14s %8s %-15s %-15s %-22s %-24s %s\n' \
+  seat instrument ceiling market order unit state 'last [RECON] at=end'
+
+print_seat 1 "$ETC_DIR/live.yaml" "$ETC_DIR/live.env" "$UNIT_PREFIX"
+if [ -f "$ETC_DIR/seats" ]; then
+  for seat in $(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$ETC_DIR/seats" | grep -v '^$'); do
+    print_seat "$seat" "$ETC_DIR/live-$seat.yaml" "$ETC_DIR/live-$seat.env" "$UNIT_PREFIX@$seat"
+  done
+else
+  echo "seats: no $ETC_DIR/seats -- seat 1 only"
+fi
+summary
+
+if [ "$problems" -ne 0 ]; then
+  echo "seat_inventory: $problems problem(s)" >&2
+  exit 1
+fi
+echo "seat_inventory: OK"
