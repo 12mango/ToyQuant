@@ -1,0 +1,22 @@
+[Unit]
+# The calendar's one dynamic layer: the venue's own scheduled maintenance windows, fetched into
+# `/etc/toyquant/calendar.d/venue.yaml`, which the live units' `ExecStartPre` merges with the operator's dated calendar.
+#
+# It is a separate unit from the engine on purpose: a fetch is not allowed to be the thing that blocks a window (the gate
+# reads the last known layer and the operator's dates), and a fetch is not allowed to be silently absent either -- the
+# gate's `--audit` prints how old this file is and preflight warns past ten days.
+Description=ToyQuant calendar: the venue's scheduled maintenance into /etc/toyquant/calendar.d
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Root, because it writes under `/etc`; the file is written 0640 root:toyquant so the gate (which runs as `toyquant`)
+# reads it, and the sandbox opens exactly that one directory. `--cross-check` compares FairEconomy's week with the
+# operator's macro rows and writes a status-only file: an aggregator may warn, never close a window.
+ExecStart=/usr/bin/python3 /opt/toyquant/tools/live/sync_venue_calendar.py --out-dir /etc/toyquant/calendar.d --cross-check
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/etc/toyquant/calendar.d
+NoNewPrivileges=true

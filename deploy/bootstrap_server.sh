@@ -300,6 +300,22 @@ else
   echo "bootstrap: the window timers are not installed; arm them by hand or the session keeps whatever it was doing" >&2
 fi
 
+# The calendar's dynamic layer, on a daily timer: the venue's own scheduled maintenance is the one event that changes at
+# short notice, so it is fetched rather than written down. The directory is the gate's second input -- 0750 root:toyquant
+# like `/etc/toyquant` itself, so the unit (root) writes into it and the engine (toyquant) reads it -- and the timer is
+# named by hand for the same reason the window timers are: a loop that appends `.service` cannot install a `.timer`.
+run "create $ETC_DIR/calendar.d" install -d -m 0750 -g "$SERVICE_USER" "$ETC_DIR/calendar.d"
+if [ -f "$REPO_DIR/deploy/toyquant-calendar.service" ] && [ -f "$REPO_DIR/deploy/toyquant-calendar.timer" ]; then
+  run "install toyquant-calendar.service" install -m 0644 "$REPO_DIR/deploy/toyquant-calendar.service" \
+    /etc/systemd/system/toyquant-calendar.service
+  run "install toyquant-calendar.timer" install -m 0644 "$REPO_DIR/deploy/toyquant-calendar.timer" \
+    /etc/systemd/system/toyquant-calendar.timer
+  units="$units toyquant-calendar"
+  run "arm the calendar timer" systemctl enable --now toyquant-calendar.timer
+else
+  echo "bootstrap: the calendar unit or timer is missing from the bundle; the gate reads only the operator's dates" >&2
+fi
+
 # The two operator files. This script creates them *from the templates* when they are absent, so that the first deploy
 # has something to read, and refuses to touch them afterwards: a rewrite of a live configuration is an action a person
 # takes, not one a bootstrap repeats.

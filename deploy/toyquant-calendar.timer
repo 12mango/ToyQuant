@@ -1,0 +1,14 @@
+[Unit]
+# The calendar's daily refresh, twelve hours before the window opens. The hour is UTC, named in the line: the host is
+# located in Tokyo and its clock is `Etc/UTC`, and a timer without a zone fires at whatever the host's clock says -- the
+# defect `check_deploy`'s twelfth rule refuses.
+Description=ToyQuant calendar: refresh the venue's maintenance layer daily at 01:00 UTC
+
+[Timer]
+OnCalendar=*-*-* 01:00:00 UTC
+# A host that was down at 01:00 runs the fetch at its next boot rather than a day later: the maintenance layer is the
+# input a window is judged against, so it is refreshed before the engine asks.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

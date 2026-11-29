@@ -216,12 +216,23 @@ elif id "$SERVICE_USER" > /dev/null 2>&1 && command -v runuser > /dev/null 2>&1 
   fail "$SERVICE_USER cannot read $CALENDAR ($(stat -c '%a %U:%G' "$CALENDAR")): the unit runs as $SERVICE_USER"
 else
   ok "$SERVICE_USER can read $CALENDAR"
+  # The audit is the two questions a static file cannot answer about itself: how far it reaches, and how fresh the
+  # fetched layers are. Its warnings are printed and counted but do not fail the preflight -- a calendar that is running
+  # out is a reason to extend it today, not a reason to refuse to start tonight's window.
+  audit=$(python3 "$REPO_DIR/tools/live/calendar_gate.py" --calendar "$CALENDAR" --audit 2>&1) || true
+  if printf '%s\n' "$audit" | grep -q '^calendar: '; then
+    printf '%s\n' "$audit" | sed 's/^/preflight:   /'
+    count=$(printf '%s\n' "$audit" | grep -c 'WARN' || true)
+    if [ "${count:-0}" -gt 0 ]; then
+      echo "preflight: $count calendar warning(s); see the lines above" >&2
+    fi
+  else
+    fail "calendar_gate.py could not read $CALENDAR:"
+    printf '%s\n' "$audit" | head -3 | sed 's/^/preflight:   /' >&2
+  fi
   upcoming=$(python3 "$REPO_DIR/tools/live/calendar_gate.py" --calendar "$CALENDAR" --list --days 14 2>&1) || true
   if printf '%s\n' "$upcoming" | grep -q '^calendar: '; then
     printf '%s\n' "$upcoming" | head -6 | sed 's/^/preflight:   /'
-  else
-    fail "calendar_gate.py could not read $CALENDAR:"
-    printf '%s\n' "$upcoming" | head -3 | sed 's/^/preflight:   /' >&2
   fi
 fi
 

@@ -259,6 +259,10 @@ def main():
                         # `deploy/order_summary.py`'s three: which record, which instrument's rows, and how many rows to
                         # print last. The record is a file the tool reads, not a run the engine makes.
                         "--file", "--symbol", "--tail",
+                        # The calendar's fetch and audit: where the auto layers go, whether to compare the public feed,
+                        # which directory to merge, and the audit mode. All four are `tools/live/` flags, not the
+                        # engine's -- the engine reads a calendar through the gate, never directly.
+                        "--out-dir", "--cross-check", "--calendar-dir", "--audit",
                         # `tools/ops/window_ledger.py`'s second table: the three context columns beside the window.
                         # It is the reader's own switch, and the engine has no such option.
                         "--context",

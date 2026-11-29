@@ -580,6 +580,9 @@ tier1() {
   # The calendar gate is the live units' `ExecStartPre`: its DST arithmetic, its band edges, its two policies and the
   # typos it refuses decide whether a window opens, so they run here rather than on the host at 13:30 UTC.
   python3 tools/live/calendar_gate.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The calendar's one fetched layer: payload shapes (milliseconds and seconds), the carry-forward when a fetch fails,
+  # the atomic write, and the cross-check that may warn and may never close a window.
+  python3 tools/live/sync_venue_calendar.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The three public context columns: the 24-hour arithmetic, the floor on a short series, and the rule that a venue
   # refusal is an empty cell with a reason rather than a zero. The report and the backtest join both read this module.
   python3 tools/live/venue_context.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1

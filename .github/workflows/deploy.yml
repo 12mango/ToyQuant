@@ -233,6 +233,7 @@ jobs:
           # bundle without it is a unit whose first line fails; `venue_context.py` is imported by `daily_report.py`,
           # which is a report that would raise on import rather than mail a row.
           install -m 0644 tools/live/calendar_gate.py tools/live/venue_context.py "$staging/tools/live/"
+          install -m 0644 tools/live/sync_venue_calendar.py "$staging/tools/live/"
           install -m 0644 deploy/toyquant-live.service deploy/toyquant-relay.service deploy/toyquant-notify@.service \
             deploy/toyquant-report.service deploy/toyquant-report.timer \
             deploy/toyquant-window-start.timer deploy/toyquant-window-stop.service \
@@ -251,6 +252,7 @@ jobs:
           install -m 0755 deploy/report_seats.sh "$staging/deploy/"
           install -m 0644 deploy/notify.env.example "$staging/deploy/"
           install -m 0644 deploy/calendar.yaml "$staging/deploy/"
+          install -m 0644 deploy/toyquant-calendar.service deploy/toyquant-calendar.timer "$staging/deploy/"
           install -m 0644 deploy/journald/toyquant.conf "$staging/deploy/journald/"
           install -m 0644 deploy/logrotate/toyquant "$staging/deploy/logrotate/"
           install -m 0644 config/live.example.yaml "$staging/config/"

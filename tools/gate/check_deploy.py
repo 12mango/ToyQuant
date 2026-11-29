@@ -168,7 +168,8 @@ def rule_bundled(texts):
                    "toyquant-relay@.service", "toyquant-live@.service", "toyquant-window-start@.timer",
                    "toyquant-window-stop@.service", "toyquant-window-stop@.timer", "wait_for_seat_ports.sh",
                    "live-seat.env.example", "seat_files.py", "report_seats.sh", "calendar.yaml",
-                   "seat_inventory.sh", "start_seat.sh", "calendar_gate.py", "venue_context.py"):
+                   "seat_inventory.sh", "start_seat.sh", "calendar_gate.py", "venue_context.py",
+                   "sync_venue_calendar.py", "toyquant-calendar.service", "toyquant-calendar.timer"):
         name = script.rsplit("/", 1)[-1]
         if script not in workflow and name not in workflow:
             problems.append(f"{script} is not in the deploy's package step")
@@ -424,7 +425,8 @@ def rule_report_clock(texts):
     """
     problems = []
     timers = (("report_timer", "deploy/toyquant-report.timer"), ("window_start", "deploy/toyquant-window-start.timer"),
-              ("window_stop", "deploy/toyquant-window-stop.timer"))
+              ("window_stop", "deploy/toyquant-window-stop.timer"),
+              ("calendar_timer", "deploy/toyquant-calendar.timer"))
     for name, where in timers:
         calendar = [line for line in texts[name].splitlines() if line.startswith("OnCalendar=")]
         if not calendar:
@@ -450,7 +452,8 @@ def rule_timer_install(texts):
     """
     installs = "\n".join(line for line in texts["bootstrap"].splitlines() if "install " in line)
     problems = []
-    for name in ("toyquant-report.timer", "toyquant-window-start.timer", "toyquant-window-stop.timer"):
+    for name in ("toyquant-report.timer", "toyquant-window-start.timer", "toyquant-window-stop.timer",
+                 "toyquant-calendar.timer"):
         if name not in installs:
             problems.append(f"deploy/bootstrap_server.sh has no `install` line for {name}: a packaged timer the bootstrap "
                             f"does not install is a moment the host does not have")
@@ -637,6 +640,7 @@ FILES = {"env": ".env.example",
          "report_timer": "deploy/toyquant-report.timer",
          "window_start": "deploy/toyquant-window-start.timer",
          "window_stop": "deploy/toyquant-window-stop.timer",
+         "calendar_timer": "deploy/toyquant-calendar.timer",
          "daily_report": "deploy/daily_report.py",
          "calendar": "deploy/calendar.yaml",
          "report_unit": "deploy/toyquant-report.service",
@@ -701,6 +705,7 @@ CLEAN = {
     "workflow": "install -m 0755 toy_quant; install tools/live/live_config.py tools/live/venue_relay.py;"
                 " install tools/live/calendar_gate.py tools/live/venue_context.py; install deploy/calendar.yaml;"
                 " install deploy/seat_inventory.sh; install deploy/seat_files.py; install deploy/start_seat.sh;"
+                " install tools/live/sync_venue_calendar.py deploy/toyquant-calendar.service deploy/toyquant-calendar.timer;"
                 " reverted_release; deploy-light:\n  run: rsync config\n"
                 "install deploy/toyquant-notify@.service deploy/toyquant-report.service deploy/toyquant-report.timer "
                 "deploy/toyquant-window-start.timer deploy/toyquant-window-stop.service deploy/toyquant-window-stop.timer; "
@@ -733,6 +738,7 @@ CLEAN = {
                  "install -m 0644 deploy/toyquant-report.timer /etc/systemd/system/\n"
                  "install -m 0644 deploy/toyquant-window-start.timer /etc/systemd/system/\n"
                  "install -m 0644 deploy/toyquant-window-stop.timer /etc/systemd/system/\n"
+                 "install -m 0644 deploy/toyquant-calendar.timer /etc/systemd/system/\n"
                  "state=$(systemctl show -p LoadState --value toyquant-relay)\n"
                  "case \"$unit\" in *@) continue ;; esac\n"
                  "echo \"bootstrap: systemd did not load toyquant-relay\"\n",
@@ -754,6 +760,7 @@ CLEAN = {
                     "PROGRAM = re.compile(r\"toy_quant\")\n",
     "window_start": "[Timer]\nOnCalendar=*-*-* 13:30:00 UTC\nUnit=toyquant-live.service\n",
     "window_stop": "[Timer]\nOnCalendar=*-*-* 15:32:00 UTC\nUnit=toyquant-window-stop.service\n",
+    "calendar_timer": "[Timer]\nOnCalendar=*-*-* 01:00:00 UTC\nPersistent=true\n",
     "daily_report": "run([\"journalctl\", \"-u\", UNIT, \"--since\", start, \"--until\", end, \"--utc\"])\n"
                     "LEDGER = \"/opt/toyquant/data/runtime/window_ledger.csv\"\n",
     "calendar": "tokens:\n  - instrument: BTC-USDT-SWAP\n    date: 2026-12-24\n"
@@ -840,6 +847,9 @@ def self_test():
           "deploy/toyquant-window-start.timer fires on the host's own clock")
     check("report_clock", lambda t: t.update(window_stop=t["window_stop"].replace("15:32:00 UTC", "15:32:00")),
           "deploy/toyquant-window-stop.timer fires on the host's own clock")
+    # The calendar's daily fetch is a clock too: a timer without a zone fires at whatever the host's clock says.
+    check("report_clock", lambda t: t.update(calendar_timer=t["calendar_timer"].replace(" UTC", "")),
+          "deploy/toyquant-calendar.timer fires on the host's own clock")
     # A timer that is packaged and named but never installed: the bootstrap's unit loop looked for `.timer.service`.
     check("timer_install", lambda t: t.update(bootstrap=t["bootstrap"].replace(
         "install -m 0644 deploy/toyquant-window-start.timer /etc/systemd/system/\n", "")),

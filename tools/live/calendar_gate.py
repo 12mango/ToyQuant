@@ -40,8 +40,15 @@ REPO_CALENDAR = Path(__file__).resolve().parents[2] / "deploy" / "calendar.yaml"
 
 SECTIONS = {"tokens": ("instrument", "kind", "date", "band_hours", "size", "pct_circulating", "policy",
                        "source", "note"),
-            "macro": ("name", "date", "time", "zone", "lead_minutes", "policy", "verified", "source", "note")}
-REQUIRED = {"tokens": ("instrument", "date"), "macro": ("name", "date", "time")}
+            "macro": ("name", "date", "time", "zone", "lead_minutes", "policy", "verified", "source", "note"),
+            # The venue's own maintenance windows, written by `tools/live/sync_venue_calendar.py`. An interval, not an
+            # instant: a window that overlaps an upgrade is refused even when neither of its ends is inside the window.
+            "maintenance": ("title", "begin", "end", "policy", "source", "note"),
+            # Everything an auto file says about *itself*: when it was fetched, from where, and whether that worked. The
+            # gate reads it only for `--audit`; no meta row can close or open a window.
+            "meta": ("fetched_at", "source", "result", "rows", "note", "cross_check")}
+REQUIRED = {"tokens": ("instrument", "date"), "macro": ("name", "date", "time"),
+            "maintenance": ("title", "begin", "end"), "meta": ("fetched_at", "source", "result")}
 POLICIES = ("skip", "warn")
 ZONES = ("us-eastern", "utc")
 DEFAULT_BAND_HOURS = 48
@@ -126,6 +133,14 @@ def parse_calendar(text, source="<calendar>"):
             zone = event.get("zone", "us-eastern")
             if layer == "macro" and zone not in ZONES:
                 raise Refused(f"{source}: macro {event['name']} has zone '{zone}' ({' or '.join(ZONES)})")
+    for event in events["maintenance"]:
+        policy = event.get("policy", "skip")
+        if policy not in POLICIES:
+            raise Refused(f"{source}: maintenance {event['title']} has policy '{policy}' ({' or '.join(POLICIES)})")
+        begin = _instant(event["begin"], source)
+        end = _instant(event["end"], source)
+        if end <= begin:
+            raise Refused(f"{source}: maintenance {event['title']} ends at {event['end']}, not after {event['begin']}")
     return events
 
 
@@ -134,6 +149,17 @@ def _day(text, source):
         return datetime.strptime(text, "%Y-%m-%d").date()
     except ValueError:
         raise Refused(f"{source}: '{text}' is not a YYYY-MM-DD date")
+
+
+def _instant(text, source):
+    """An ISO UTC instant (`2026-12-01T06:00:00Z`), or `Refused` naming it."""
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        raise Refused(f"{source}: '{text}' is not an ISO-8601 instant")
+    if parsed.tzinfo is None:
+        raise Refused(f"{source}: '{text}' carries no zone; the calendar's instants are UTC")
+    return parsed.astimezone(timezone.utc)
 
 
 def _number(event, key, default, source):
@@ -220,6 +246,12 @@ def hits(events, instrument, window_start, window_end, source="<calendar>"):
             found.append({"layer": "token", "name": f"{event['instrument']} {event.get('kind', 'event')}",
                           "when": f"{event['date']} (+/-{band:g} h)", "policy": event.get("policy", "skip"),
                           "verified": True, "detail": event.get("source", "")})
+    for event in events.get("maintenance", []):
+        begin, end = _instant(event["begin"], source), _instant(event["end"], source)
+        if window_start < end and window_end > begin:
+            found.append({"layer": "maintenance", "name": event["title"],
+                          "when": f"{begin:%Y-%m-%dT%H:%MZ}..{end:%H:%MZ}", "policy": event.get("policy", "skip"),
+                          "verified": True, "detail": event.get("source", "")})
     for event in events["macro"]:
         at = macro_instant(event, source)
         lead = timedelta(minutes=_number(event, "lead_minutes", DEFAULT_LEAD_MINUTES, source))
@@ -263,6 +295,10 @@ def horizon(events, start, days, source="<calendar>"):
             rows.append((max(band_start, start),
                          f"token {event['instrument']} {event.get('kind', 'event')} {event['date']} "
                          f"(closed {band_start:%Y-%m-%dT%H:%MZ} .. {band_end:%Y-%m-%dT%H:%MZ})"))
+    for event in events.get("maintenance", []):
+        begin, end = _instant(event["begin"], source), _instant(event["end"], source)
+        if begin < end_horizon and end > start:
+            rows.append((max(begin, start), f"maintenance {event['title']} {begin:%Y-%m-%dT%H:%MZ}..{end:%H:%MZ}"))
     for event in events["macro"]:
         at = macro_instant(event, source)
         if start <= at < end:
@@ -278,6 +314,64 @@ def load(path):
     except OSError as error:
         raise Refused(f"{path} is not readable ({error}); the deploy seeds it from deploy/calendar.yaml")
     return parse_calendar(text, str(path))
+
+
+def merged(paths):
+    """Every file's layers as one set, and the per-file pairs `--audit` reads the `meta` rows from.
+
+    The operator's calendar and the auto layers are separate files on purpose: a fetch must never edit the dates a person
+    wrote down. Merging here -- rather than in each writer -- is what keeps one definition of the set a window is judged
+    against.
+    """
+    combined = {name: [] for name in SECTIONS}
+    per_file = []
+    for path in paths:
+        events = load(path)
+        for name in SECTIONS:
+            combined[name].extend(events[name])
+        per_file.append((path, events))
+    return combined, per_file
+
+
+def audit(events, per_file, now, horizon_days=90):
+    """The lines `preflight` prints: how far the calendar reaches, what is unverified, and how old the auto layers are."""
+    lines = [f"calendar: {len(per_file)} file(s), {len(events['tokens'])} token row(s), "
+             f"{len(events['macro'])} macro row(s), {len(events['maintenance'])} maintenance window(s)"]
+    instants = []
+    for event in events["macro"]:
+        instants.append(_instant(event["date"] + "T00:00:00Z", "macro"))
+    for event in events["tokens"]:
+        instants.append(_instant(event["date"] + "T00:00:00Z", "token"))
+    for event in events["maintenance"]:
+        instants.append(_instant(event["end"], "maintenance"))
+    if instants:
+        last = max(instants)
+        days = (last - now).days
+        lines.append(f"calendar: last event {last:%Y-%m-%d} ({days} day(s) away)")
+        if days < horizon_days:
+            lines.append(f"calendar: WARN the calendar reaches {days} day(s) ahead; extend it (under {horizon_days} days)")
+    else:
+        lines.append("calendar: WARN no dated event at all -- the file is present and says nothing")
+    unverified = sum(1 for event in events["macro"] if not _truthy(event, "verified"))
+    if unverified:
+        lines.append(f"calendar: WARN {unverified} macro row(s) are unverified -- they warn instead of closing a window")
+    for path, events in per_file:
+        for row in events["meta"]:
+            age = None
+            try:
+                age = (now - _instant(row["fetched_at"], "meta")).total_seconds() / 86400
+            except Refused:
+                lines.append(f"calendar: WARN {path}: fetched_at '{row.get('fetched_at')}' is not an instant")
+            result = row.get("result", "")
+            shown = f"{path}: fetched {age:.1f} day(s) ago, result {result}" if age is not None else f"{path}: result {result}"
+            lines.append(f"calendar: {shown}")
+            if age is not None and age > 10:
+                lines.append(f"calendar: WARN {path} was last fetched {age:.0f} day(s) ago -- the daily timer may be stuck")
+            # A status file's `result` is a sentence ("3 matched, 0 unmatched"), so the failure test is the word, not a
+            # prefix: an aggregator's count is not an error.
+            if "error" in str(result).lower():
+                lines.append(f"calendar: WARN {path} reports a failed fetch; the operator dates still stand")
+    return lines
 
 
 def calendar_path():
@@ -394,14 +488,45 @@ macro:
         assert "deploy/calendar.yaml" in str(refused), refused
     else:
         raise AssertionError("a missing calendar was accepted as an empty one")
+    # The auto layer: a maintenance interval closes a window it overlaps even when neither end is inside it, a
+    # status-only file (no events) changes nothing, and the audit names a stale fetch.
+    import tempfile
+    with tempfile.TemporaryDirectory() as scratch:
+        auto = Path(scratch) / "venue.yaml"
+        auto.write_text(
+            "meta:\n"
+            '  - fetched_at: "2026-11-10T01:00:00Z"\n'
+            '    source: "okx-system-status"\n'
+            '    result: "ok"\n'
+            '    rows: "1"\n'
+            "maintenance:\n"
+            '  - title: "Upgrade"\n'
+            "    begin: 2026-12-01T14:00:00Z\n"
+            "    end: 2026-12-01T16:00:00Z\n"
+            "    policy: skip\n", encoding="utf-8")
+        status_only = Path(scratch) / "macro-crosscheck.yaml"
+        status_only.write_text('meta:\n  - fetched_at: "2026-11-29T01:00:00Z"\n    source: "faireconomy-week"\n'
+                               '    result: "3 matched, 0 unmatched"\n', encoding="utf-8")
+        auto_events, per_file = merged([auto, status_only])
+        assert len(auto_events["maintenance"]) == 1 and not auto_events["macro"], auto_events
+        overlapping = datetime(2026, 12, 1, 13, 30, tzinfo=timezone.utc)
+        status, lines = check(auto_events, "UP-USDT-SWAP", overlapping, overlapping + timedelta(hours=2), "auto")
+        assert status == 3 and any("Upgrade" in line for line in lines), (status, lines)
+        earlier = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
+        assert check(auto_events, "UP-USDT-SWAP", earlier, earlier + timedelta(hours=2), "auto")[0] == 0
+        audited = audit(auto_events, per_file, datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc))
+        assert any("1 maintenance window(s)" in line for line in audited), audited
+        assert any("WARN" in line and "venue.yaml" in line for line in audited), audited
     print("calendar_gate self-test OK")
     return 0
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--calendar", default=None,
-                        help=f"the calendar file (default: {PRECEDENCE[0]}, then deploy/calendar.yaml)")
+    parser.add_argument("--calendar", action="append", default=None, metavar="PATH",
+                        help=f"a calendar file (repeatable; default: {PRECEDENCE[0]}, then deploy/calendar.yaml)")
+    parser.add_argument("--calendar-dir", default="/etc/toyquant/calendar.d",
+                        help="auto layers merged beside the operator's calendar (default: /etc/toyquant/calendar.d)")
     parser.add_argument("--config", default="", help="a seat's live yaml; its engine.symbol is the instrument")
     parser.add_argument("--instrument", default="", help="the instrument, when no config is named")
     parser.add_argument("--at", default="", help="the window's start, ISO UTC (default: now)")
@@ -411,21 +536,30 @@ def main():
     parser.add_argument("--date", default="", metavar="YYYY-MM-DD", help="the day a --window-start names")
     parser.add_argument("--list", action="store_true", help="print the next --days of events and exit 0")
     parser.add_argument("--days", type=int, default=60, help="the horizon for --list (default: 60)")
+    parser.add_argument("--audit", action="store_true",
+                        help="how far the calendar reaches, what is unverified, and how old the auto layers are")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if getattr(args, "self_test"):
         return self_test()
-    path = args.calendar or calendar_path()
+    paths = list(args.calendar or [calendar_path()])
+    auto_dir = Path(args.calendar_dir)
+    if auto_dir.is_dir():
+        paths += [str(path) for path in sorted(auto_dir.glob("*.yaml"))]
     try:
-        events = load(path)
+        events, per_file = merged(paths)
     except Refused as error:
         print(f"calendar_gate: {error}", file=sys.stderr)
         return 1
+    if args.audit:
+        for line in audit(events, per_file, datetime.now(timezone.utc)):
+            print(line)
+        return 0
     try:
         instrument = args.instrument or (instrument_of(args.config) if args.config else "")
         now = datetime.fromisoformat(args.at).replace(tzinfo=timezone.utc) if args.at else datetime.now(timezone.utc)
         if args.list:
-            for line in horizon(events, now, args.days, path):
+            for line in horizon(events, now, args.days, ", ".join(paths)):
                 print(f"calendar: {line}")
             return 0
         if not instrument:
@@ -444,7 +578,7 @@ def main():
     except (Refused, ValueError) as error:
         print(f"calendar_gate: {error}", file=sys.stderr)
         return 2
-    status, lines = check(events, instrument, start, end, path)
+    status, lines = check(events, instrument, start, end, ", ".join(paths))
     for line in lines:
         print(line)
     return status
