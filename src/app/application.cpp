@@ -973,8 +973,8 @@ void Application::run_l2_session_mode() const
                                                            : cfg_.ws_ring_capacity,
                 .live_seconds = cfg_.ws_seconds,
                 .idle_wait_us = cfg_.idle_wait_us});
-        live_feed->start();
         logger.log("[START] step=market-feed endpoint=", cfg_.ws_host, ":", cfg_.ws_port, " target=", cfg_.ws_target);
+        live_feed->start();
         live_events = live_feed->event_reader();
         logger.log("[START] step=session (the first event is the next line that matters)");
         // A signalled session ends by stopping the feed it is reading: the consumer's `done` has already cancelled and
