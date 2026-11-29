@@ -245,7 +245,20 @@ if [ -f "$SEATS_FILE" ]; then
         *) echo "bootstrap: $unit did not load (LoadState='$state')" >&2; exit 1 ;;
       esac
       active=$(systemctl is-active "$unit" 2>/dev/null || true)
-      [ "$active" = "active" ] || { echo "bootstrap: $unit is '$active' after enable --now; it would not fire" >&2; exit 1; }
+      # A timer reports `active (waiting)`, and asking immediately after `enable --now` can read `inactive` for a moment --
+      # measured 2026-11-29: the start timer was accepted and the stop timer read `inactive` in the same loop, and the
+      # deploy went red on it. So it is waited for, bounded, and the unit's own status is printed when it never arrives.
+      waited=0
+      while [ "$active" != "active" ] && [ "$waited" -lt 10 ]; do
+        sleep 1
+        waited=$((waited + 1))
+        active=$(systemctl is-active "$unit" 2>/dev/null || true)
+      done
+      if [ "$active" != "active" ]; then
+        echo "bootstrap: $unit is '$active' ${waited}s after enable --now; it would not fire:" >&2
+        systemctl status "$unit" --no-pager -l 2>&1 | head -12 >&2 || true
+        exit 1
+      fi
     done
     echo "bootstrap: seat '$seat' enabled -- $relay_instrument, session on the 13:30-15:32 UTC clock"
   done
