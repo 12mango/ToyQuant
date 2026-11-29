@@ -70,6 +70,14 @@ DEBOUNCE=${DEBOUNCE:-40000}
 # cut; its bar is registered in `docs/ROADMAP.md`.
 START=${START:-13:30}
 END=${END:-15:30}
+# The cut cache. Every window cut is a decompressed slice of a day's 1.5 GB archive, so a 24-hour scan of 28 days is
+# three orders of magnitude more cut than `/tmp` holds: the default is the tool's own `/tmp/tq/upwin`, and a batch points
+# it at `out/cuts/<batch>` (generated output, git-ignored, on the same 886 GB filesystem as `data/`).
+CUTS=${CUTS:-}
+# The live halt threshold, as the same flag the seat runs with: `--pause-ticks-per-second`. Empty means the engine's own
+# default, which is what every recorded row before 2026-11-29 was measured at -- so a batch that names it is comparable
+# with the live seat and not with those rows, and the job row is where the difference is written down.
+PAUSE=${PAUSE:-}
 # The round trip a run is given, in **microseconds** because that is the engine's unit: 10000 is ten milliseconds and is the
 # value every recorded row was measured at, while the host's own probe reads 73 to 89 ms to the venue's edge and answer. Tier 1
 # #7 asks whether an arm's ranking survives the wire this project actually has, and that question is one flag:
@@ -91,6 +99,8 @@ while [ $# -gt 0 ]; do
     --start) START=$2; shift 2 ;;
     --end) END=$2; shift 2 ;;
     --latency-us) LATENCY=$2; shift 2 ;;
+    --cuts) CUTS=$2; shift 2 ;;
+    --pause) PAUSE=$2; shift 2 ;;
     --out) OUT=$2; shift 2 ;;
     -h|--help) sed -n '2,52p' "$0"; exit 0 ;;
     *) echo "up_ten_contract_cell: unknown argument $1" >&2; exit 2 ;;
@@ -100,12 +110,14 @@ done
 # `--advance-debounce-ms` here baked in 40000 and the debounce ladder ran one arm four times and agreed with itself to the
 # digit -- measured 2026-11-28, and the four identical CSVs are what gave the mistake away.
 BASE="--post-only --extra-layers=1 --advance-debounce-ms=$DEBOUNCE $SETTLE"
+if [ -n "$PAUSE" ]; then BASE="$BASE --pause-ticks-per-second=$PAUSE"; fi
 # Ten contracts a clip into a hundred-contract cap, two layers, post-only, the frozen forty-second suppression. Built after
 # the arguments so the symbol and the tick the caller named reach the engine; the defaults reproduce every recorded UP row
 # to the digit.
 CELL="--symbol $SYMBOL --days $DAYS --strategy active_l2 --models prorata
       --base-spread-grid 3 --refresh-grid 1 --latency-us $LATENCY --tick $TICK
       --start $START --end $END --order-size 100000000 --inv-limit 1000000000"
+if [ -n "$CUTS" ]; then CELL="$CELL --cuts $CUTS"; fi
 mkdir -p "$OUT"
 
 run() {  # run <name> <switch>

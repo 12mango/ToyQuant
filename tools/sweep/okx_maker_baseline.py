@@ -232,6 +232,11 @@ def main():
     parser.add_argument("--symbol", default="UP-USDT-SWAP")
     parser.add_argument("--archives", default="data/v2/crypto", help="where the day archives live")
     parser.add_argument("--cuts", default="/tmp/tq/upwin", help="where the window cuts and trade slices go")
+    # The guard's threshold. It is a flag because the batch that needs it is the one that fills a tmpfs: a 24-hour scan
+    # of 28 days is ~700 cuts, which is why this batch points `--cuts` at `out/cuts` (886 GB free) and asks for 5 GB of
+    # headroom instead of the 2 GB a one-symbol sweep had before.
+    parser.add_argument("--min-free-gb", type=float, default=2.0, metavar="N",
+                        help="refuse to start when the cut directory's filesystem has less free than this (default 2)")
     parser.add_argument("--models", default="conservative,prorata")
     # The line under the table. `active_l2` is the maker; `trend_l2` and `execution_l2` read the same cut, the same
     # queue models and the same bps columns, so one tool answers for all three and a row's strategy is part of its
@@ -269,7 +274,7 @@ def main():
 
     # One sweep per cuts directory, and room to write it, before the first day is cut.
     take_lock(Path(args.cuts))
-    require_free_space(Path(args.cuts))
+    require_free_space(Path(args.cuts), threshold_gb=args.min_free_gb)
     # The resolved shape, in the log, because a unit slip here is invisible in the table: `--inv-limit` written a
     # factor of ten too small once turned a ten-contract cap into one, and nothing in the row said so. Both flags are
     # argparse strings (no `type=`), which is what made the first version of this line raise on `max(1, str)`.
