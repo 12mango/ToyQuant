@@ -124,6 +124,46 @@ def render_env(seat, spec):
     return "\n".join(lines) + "\n"
 
 
+def existing_seats(etc):
+    """What the host already carries: each seat's ceiling and its two ports, seat 1 included.
+
+    Read from the files rather than from a registry, because the files are what the units start from -- a seat enabled in
+    `/etc/toyquant/seats` whose config was edited by hand is still a seat, and a sum that trusted a list would miss it.
+    """
+    ceilings, ports = {}, {}
+    for path in sorted(Path(etc).glob("live*.yaml")):
+        match = re.search(r"(?m)^\s*max_exposure_usd:\s*([0-9.]+)", path.read_text(errors="replace"))
+        if match:
+            ceilings[path.name] = float(match.group(1))
+    for path in sorted(Path(etc).glob("live*.env")):
+        for name, value in re.findall(r"(?m)^(RELAY_(?:MARKET|ORDER)_LISTEN)=127\.0\.0\.1:(\d+)", path.read_text(errors="replace")):
+            ports.setdefault(path.name, {})[name] = value
+    return ceilings, ports
+
+
+def check_against_host(etc, seat, spec, template_ceiling):
+    """The two facts only the whole host can answer: what the seats' ceilings sum to, and which ports are taken."""
+    ceilings, ports = existing_seats(etc)
+    yaml_name, env_name = f"live-{seat}.yaml", f"live-{seat}.env"
+    mine = float(spec.get("max_exposure_usd") or 0)
+    total = sum(value for name, value in ceilings.items() if name != yaml_name) + mine
+    if total > template_ceiling:
+        detail = ", ".join(f"{name}={value:g}" for name, value in sorted(ceilings.items()) if name != yaml_name)
+        raise SystemExit(f"seat_files: the seats' ceilings would sum to {total:g} against the account's {template_ceiling:g} "
+                         f"({detail + ', ' if detail else ''}{yaml_name}={mine:g}); one account carries every seat, so the sum "
+                         f"is the ceiling and each seat takes a share of it")
+    for name in ("market_port", "order_port"):
+        port = spec.get(name)
+        if not port:
+            continue
+        for other, entries in ports.items():
+            if other == env_name:
+                continue
+            for variable, value in entries.items():
+                if value == port:
+                    raise SystemExit(f"seat_files: {name} {port} is already {other}'s {variable}; two seats cannot bind it")
+
+
 def install(etc, repo, seat, spec, dry_run=False):
     template_path = Path(repo) / "config" / "live.example.yaml"
     template = template_path.read_text()
@@ -131,6 +171,7 @@ def install(etc, repo, seat, spec, dry_run=False):
     if not ceiling_match:
         raise SystemExit(f"seat_files: {template_path} has no max_exposure_usd, so a seat's ceiling cannot be bounded")
     check_spec(seat, spec, float(ceiling_match.group(1)))
+    check_against_host(etc, seat, spec, float(ceiling_match.group(1)))
     yaml_text = render_yaml(template, seat, spec)
     env_text = render_env(seat, spec)
     yaml_path = Path(etc) / f"live-{seat}.yaml"
@@ -184,6 +225,23 @@ def self_test():
         # Idempotent: a second run does not duplicate the seat name.
         install(etc, str(repo), "nes", good)
         assert (Path(etc) / "seats").read_text().count("nes") == 1
+        # The whole-host facts: a second seat's ceiling and a seat 1 file that already exists.
+        (Path(etc) / "live.yaml").write_text("engine:\n  symbol: UP-USDT-SWAP\n  max_exposure_usd: 120\n")
+        (Path(etc) / "live.env").write_text("RELAY_MARKET_LISTEN=127.0.0.1:8765\nRELAY_ORDER_LISTEN=127.0.0.1:8766\n")
+        (Path(etc) / "live-other.env").write_text("RELAY_MARKET_LISTEN=127.0.0.1:8769\n")
+        for extra, needle in ((dict(good, max_exposure_usd="100"), "sum to 220"),      # 120 + 100 > 200
+                              (dict(good, max_exposure_usd="80", market_port="8769"), "already live-other.env's")):
+            try:
+                install(etc, str(repo), "nes", extra)
+            except SystemExit as error:
+                assert needle in str(error), (needle, str(error))
+            else:
+                raise AssertionError(f"seat_files accepted {extra} against the host's files")
+        # 120 + 80 is inside the account's 200, so this one is written.
+        install(etc, str(repo), "nes", dict(good, max_exposure_usd="80"))
+        assert "nes" in (Path(etc) / "seats").read_text()
+        (Path(etc) / "live.yaml").unlink()
+        (Path(etc) / "live.env").unlink()
         for spec, needle in ((dict(good, market_port="8765"), "seat 1's"),
                              (dict(good, max_exposure_usd="500"), "may not raise the ceiling"),
                              (dict(good, instrument="nes"), "not a venue perpetual"),
