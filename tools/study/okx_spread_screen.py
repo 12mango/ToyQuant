@@ -15,6 +15,15 @@ a book that is one tick wide at all. The tool therefore joins the venue's instru
 median spread in ticks beside the half-spread, and a candidate has to pass both: at least `--min-half-spread-bps` and at
 least `--min-spread-ticks`. The second threshold is the one that decides whether a symbol is the same kind of animal.
 
+**The reference instrument itself does not clear that default, and that is the lesson to keep.** Measured 2026-11-29 in
+the window, UP-USDT-SWAP's median book is **1.5 ticks wide** (half-spread 3.495 bps on a 0.19 price with a 0.0001
+tick), and its quotes rest **three ticks behind the touch** -- so `--min-spread-ticks 2.0` drops UP from the list of
+"passers" while admitting books twice as wide. What makes a symbol isomorphic to UP is therefore not "at least two ticks
+wide" but the **ratio of the quote distance to the book width**: UP is `3 / 1.5 = 2`, and a candidate that quotes three
+ticks into a two-tick book is `1.5` -- a different animal. Read the two columns together before any filter is trusted; a
+screen that cannot rank its own reference instrument is measuring a different question.
+
+
 The sample set is archived rather than kept in a temporary file. Reading it into `data/v2/crypto/` by default is
 deliberate: this repository has lost scratch scripts and readings under `/tmp` twice, and a screen whose raw reads are
 gone cannot be re-derived -- `--read` replays an archived set to the same table, which is what makes the screen a

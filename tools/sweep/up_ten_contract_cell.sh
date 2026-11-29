@@ -74,6 +74,9 @@ END=${END:-15:30}
 # three orders of magnitude more cut than `/tmp` holds: the default is the tool's own `/tmp/tq/upwin`, and a batch points
 # it at `out/cuts/<batch>` (generated output, git-ignored, on the same 886 GB filesystem as `data/`).
 CUTS=${CUTS:-}
+# The cut directory's free-space floor, in GB, passed to the sweep's own guard. Empty leaves the tool's default (2); the
+# batches name 5, because the guard runs before a cut and an interrupted cut is a day lost rather than a number wrong.
+MIN_FREE=${MIN_FREE:-}
 # The live halt threshold, as the same flag the seat runs with: `--pause-ticks-per-second`. Empty means the engine's own
 # default, which is what every recorded row before 2026-11-29 was measured at -- so a batch that names it is comparable
 # with the live seat and not with those rows, and the job row is where the difference is written down.
@@ -100,6 +103,7 @@ while [ $# -gt 0 ]; do
     --end) END=$2; shift 2 ;;
     --latency-us) LATENCY=$2; shift 2 ;;
     --cuts) CUTS=$2; shift 2 ;;
+    --min-free-gb) MIN_FREE=$2; shift 2 ;;
     --pause) PAUSE=$2; shift 2 ;;
     --out) OUT=$2; shift 2 ;;
     -h|--help) sed -n '2,52p' "$0"; exit 0 ;;
@@ -118,6 +122,7 @@ CELL="--symbol $SYMBOL --days $DAYS --strategy active_l2 --models prorata
       --base-spread-grid 3 --refresh-grid 1 --latency-us $LATENCY --tick $TICK
       --start $START --end $END --order-size 100000000 --inv-limit 1000000000"
 if [ -n "$CUTS" ]; then CELL="$CELL --cuts $CUTS"; fi
+if [ -n "$MIN_FREE" ]; then CELL="$CELL --min-free-gb $MIN_FREE"; fi
 mkdir -p "$OUT"
 
 run() {  # run <name> <switch>
