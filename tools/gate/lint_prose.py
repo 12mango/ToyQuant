@@ -320,6 +320,10 @@ def main():
                         # `tools/sweep/compare_runs.sh` owns this one: it is what turns a comparison into a table and
                         # the marked block beside it, and the tools page is where it is described.
                         "--markdown",
+                        # `tools/live/record_stats.py` owns this one: the upper bound of the one window a record is read
+                        # over, beside `--since`, because an appended record's question is always about one window and
+                        # a rate quoted over every session it ever wrote is a rate of a different question.
+                        "--until",
                         # `tools/study/cascade_probe.py` owns the next six: what the burst is (a band of the day's own
                         # volume distribution), which side of the move the trade takes, whether the condition is the
                         # trade tape or the book thinning, the two numbers that condition is stated with, and the day

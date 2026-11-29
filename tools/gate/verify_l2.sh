@@ -596,6 +596,10 @@ tier1() {
   # The report itself: its window's clock, its empty cells, the bar's five clauses and the ledger row one window a
   # file. It needs no network and no journal, so a change to the mail's arithmetic fails here instead of on the host.
   python3 deploy/daily_report.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The record's three measured distributions: the round trip from a submission to its first report, the post-only and
+  # reject rates, and the two window bounds that select one window from an appended file. This is the input a
+  # sim-to-real calibration quotes, so a percentile that drifts has to fail here rather than in a nightly reading.
+  python3 tools/live/record_stats.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # A figure that no longer matches the script that draws it is a picture of a system that changed, and neither the
   # site build nor the prose lint reads a `.svg`. Both figures are checked here for that reason: the same contract,
   # and the path figures are the ones a reader meets before any number.
