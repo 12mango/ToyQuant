@@ -9,6 +9,7 @@ submissions; and the funnel's counts, so one window is one screen.
 
     python3 tools/live/record_stats.py --file /var/lib/toyquant/live_orders.csv
     python3 tools/live/record_stats.py --file /var/lib/toyquant/live_nes_orders.csv --since 1795965300000 --until 1795971600000
+    python3 tools/live/record_stats.py --file /var/lib/toyquant/live_orders.csv --day 2026-11-29 --close-window 15:29:00-15:31:00
     python3 tools/live/record_stats.py --self-test
 
 The numbers are quoted as *measured on this record*, not as the replay's defaults: replacing a default is a separate,
@@ -45,7 +46,33 @@ def pct(values, fraction):
     return ordered[index]
 
 
-def stats(rows, since=None, until=None):
+def _fills(group_rows, close=None):
+    """One group of fills: count, contracts, VWAP and the fees the rows carry, in the record's own units."""
+    def inside(row, window):
+        ts = int(row["ts"] or 0)
+        return window is None or (window[0] <= ts < window[1])
+
+    reports = [row for row in group_rows if row["kind"] == "report"]
+    chosen = []
+    for row in reports:
+        if not (row["exec_type"] == "trade" or row["liquidity_role"]):
+            continue
+        ts = int(row["ts"] or 0)
+        if close is None or inside(row, close):
+            chosen.append(row)
+    units = sum(int(row["qty"] or 0) for row in chosen)
+    notional = sum(int(row["qty"] or 0) * float(row["price"] or 0) for row in chosen)
+    fee = 0.0
+    for row in chosen:
+        try:
+            fee += float(row["fee"] or 0)
+        except ValueError:
+            pass
+    return {"n": len(chosen), "contracts": units / 1e7,
+            "vwap": (notional / units) if units else None, "fee": fee}
+
+
+def stats(rows, since=None, until=None, close=None):
     def inside(row):
         ts = int(row["ts"] or 0)
         if since is not None and ts < since:
@@ -73,11 +100,13 @@ def stats(rows, since=None, until=None):
         if got is not None and sent > 0 and got >= sent:
             rtts.append(got - sent)
     count = len(submits) or 1
+    outside = [row for row in rows if close is None or not (close[0] <= int(row["ts"] or 0) < close[1])]
     return {
         "rows": len(rows), "submits": len(submits), "reports": len(reports), "fills": len(fills),
         "rtt_p50": pct(rtts, 0.50), "rtt_p90": pct(rtts, 0.90), "rtt_p99": pct(rtts, 0.99), "rtt_n": len(rtts),
         "post_only_rate": len(post_only) / count, "reject_rate": len(rejects) / count,
         "fill_rate": len(fills) / count,
+        "session_fills": _fills(outside), "close_fills": _fills(rows, close) if close else None,
     }
 
 
@@ -85,12 +114,25 @@ def report(path, result):
     def ms(value):
         return "-" if value is None else f"{value} ms"
 
-    return [f"file: {path}",
-            f"rows={result['rows']} submits={result['submits']} reports={result['reports']} fills={result['fills']}",
-            f"rtt: p50={ms(result['rtt_p50'])} p90={ms(result['rtt_p90'])} p99={ms(result['rtt_p99'])} "
-            f"(n={result['rtt_n']})",
-            f"rates of submissions: fill={result['fill_rate']:.4f} post_only={result['post_only_rate']:.4f} "
-            f"reject={result['reject_rate']:.4f}"]
+    def group(name, fills):
+        if fills is None:
+            return None
+        vwap = "-" if fills["vwap"] is None else f"{fills['vwap']:.6f}"
+        return (f"{name}: n={fills['n']} contracts={fills['contracts']:.0f} vwap={vwap} "
+                f"fee={fills['fee']:.6f}")
+
+    lines = [f"file: {path}",
+             f"rows={result['rows']} submits={result['submits']} reports={result['reports']} "
+             f"fills={result['fills']}",
+             f"rtt: p50={ms(result['rtt_p50'])} p90={ms(result['rtt_p90'])} p99={ms(result['rtt_p99'])} "
+             f"(n={result['rtt_n']})",
+             f"rates of submissions: fill={result['fill_rate']:.4f} "
+             f"post_only={result['post_only_rate']:.4f} reject={result['reject_rate']:.4f}"]
+    for line in (group("fills outside the close window", result["session_fills"]),
+                 group("fills inside the close window", result["close_fills"])):
+        if line:
+            lines.append(line)
+    return lines
 
 
 def self_test():
@@ -107,11 +149,13 @@ def self_test():
         writer.writerow([6, "report", "c", "UP-USDT-SWAP", "B", "0", "0", 3050, "", "", "OrderRejected", "", "", "", ""])
         writer.writerow([7, "report", "d", "UP-USDT-SWAP", "B", "0.24", "10000000", 4000, "trade", "", "", "maker",
                          "0.0001", "1", "GTC"])
+        writer.writerow([8, "report", "e", "UP-USDT-SWAP", "S", "0.2177", "70000000", 9500, "trade", "", "", "taker",
+                         "0.007619", "1", "IOC"])
         path = handle.name
     result = stats(load(path), since=0, until=10000)
     assert result["submits"] == 3, result
-    assert result["reports"] == 4, result
-    assert result["fills"] == 1, result
+    assert result["reports"] == 5, result
+    assert result["fills"] == 2, result
     assert result["rtt_n"] == 3, result
     # rtts are 120 (a), 300 (b) and 50 (c): the middle row is 120, the last two are 300.
     assert result["rtt_p50"] == 120 and result["rtt_p90"] == 300, result
@@ -120,7 +164,31 @@ def self_test():
     # A window that excludes the slow reports keeps the one inside it.
     narrow = stats(load(path), since=0, until=1150)
     assert narrow["rtt_p50"] == 120 and narrow["rtt_n"] == 1, narrow
+    # The close window separates the seven-contract taker fill from the session's own: its VWAP is the price the
+    # statement names, and its fee is the row's fee, not an estimate (the 2026-11-29 close lost 0.0889 on this shape).
+    split = stats(load(path), since=0, until=10000, close=(9000, 10000))
+    assert split["session_fills"]["n"] == 1 and split["session_fills"]["contracts"] == 1.0, split
+    close = split["close_fills"]
+    assert close["n"] == 1 and close["contracts"] == 7.0, close
+    assert abs(close["vwap"] - 0.2177) < 1e-12 and abs(close["fee"] - 0.007619) < 1e-12, close
     print("record_stats self-test OK")
+
+
+def parse_close(day, window):
+    """`--day 2026-11-29 --close-window 15:29:00-15:31:00` as epoch-millisecond bounds, or a refusal naming the shape."""
+    from datetime import datetime, timezone
+    if not day or not window:
+        raise SystemExit("record_stats: --close-window needs --day, so '15:29:00-15:31:00' has a date")
+    try:
+        start_text, end_text = window.split("-", 1)
+        base = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        start = base.replace(**{key: int(value) for key, value in zip(("hour", "minute", "second"),
+                                                                     start_text.split(":"))})
+        end = base.replace(**{key: int(value) for key, value in zip(("hour", "minute", "second"),
+                                                                    end_text.split(":"))})
+    except ValueError as error:
+        raise SystemExit(f"record_stats: --close-window takes HH:MM:SS-HH:MM:SS after --day YYYY-MM-DD ({error})")
+    return int(start.timestamp() * 1000), int(end.timestamp() * 1000)
 
 
 def main(argv):
@@ -128,6 +196,8 @@ def main(argv):
     parser.add_argument("--file", help="the recorder's CSV")
     parser.add_argument("--since", type=int, help="epoch milliseconds, inclusive")
     parser.add_argument("--until", type=int, help="epoch milliseconds, exclusive")
+    parser.add_argument("--day", help="the UTC day the close window is read on")
+    parser.add_argument("--close-window", help="HH:MM:SS-HH:MM:SS, the wind-down's fills split out")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
     if args.self_test:
@@ -135,7 +205,8 @@ def main(argv):
         return 0
     if not args.file or not Path(args.file).exists():
         raise SystemExit(f"record_stats: no such record: {args.file}")
-    print("\n".join(report(args.file, stats(load(args.file), args.since, args.until))))
+    close = parse_close(args.day, args.close_window) if args.close_window else None
+    print("\n".join(report(args.file, stats(load(args.file), args.since, args.until, close))))
     return 0
 
 

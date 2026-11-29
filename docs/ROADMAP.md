@@ -91,6 +91,19 @@ rather than the 144,000 the failed clause had been read as: it wanted **1.59 ord
 fill where the replay's 100 s arm paid 26.6. So the card closes as **the budget was never the constraint**, and the clause
 is re-read after the fix rather than after a strategy change.
 
+**Read on 2026-11-29, the second window after the fix, and the one clause that fires.** The five clauses were met at once:
+refusals 0.0%, `rate_limited` **0** (against 2,000), **56 fills** (against 20), capture +2.766 ticks, residual 0 with
+`[RECON] at=end` ok. The card's own overturning clause fires on the other half: 56 fills is more than 20, and the markout
+is **+0.209** against the replay's 28-day +0.416 -- so the extra orders were, by the registered rule, more adversely
+selected than the replay's, and the seven days of fills it bought cost more than 34 did. The window's money was negative
+(`net_pnl_usd` -0.226); the wind-down is the part of it that now has a measured price: the venue's own statement for
+2026-11-29 reads one taker sell of **7 contracts at 0.2177**, realized **-0.0813** and fee **-0.00761950**, a balance
+change of **-0.0889** on a 15.24 USD notional -- **-58.3 bps**, against the replay's static `[SETTLE]` assumption of
+2.30 bps. The next two items are therefore registered here: calibrate that settle price as a depth walk over the cut's
+own book at 15:30, and measure a 30-second chased-IOC close against the single order on the same window
+(`tools/live/record_stats.py --day ... --close-window ...` splits the close's fills out of the session's, which is what
+made the 56 a number of two questions).
+
 **How it is applied and undone.** One `--ops set-key` dispatch carries all four values -- `key` and `value` take
 comma-separated lists zipped in order -- and `live_config.py` writes them **atomically**: one backup, and no write at all if
 any of them is refused. The three the owner delegated on 2026-11-28 (`engine.max_orders_per_second`, `engine.order_burst`,
