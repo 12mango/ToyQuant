@@ -328,6 +328,24 @@ jobs:
               timedatectl 2>&1 | head -4
               echo '-- the window timers'
               sudo systemctl list-timers --all toyquant-window-start.timer toyquant-window-stop.timer --no-pager 2>&1 | head -5
+              # The seats: the list the bootstrap reads, and every instance it enabled for it. A seat named here with no
+              # loaded unit is the question this action exists to answer, one line each.
+              echo '-- the seats named in /etc/toyquant/seats'
+              sudo cat /etc/toyquant/seats 2>&1 || echo '(no /etc/toyquant/seats: seat 1 only)'
+              echo '-- every seat unit systemd knows, and its file state'
+              for unit in $(systemctl list-unit-files --no-legend 'toyquant-*@*' 2>/dev/null | awk '{ print $1 }'); do
+                printf '%-40s %-12s %s\n' "$unit" \
+                  "$(systemctl show -p UnitFileState --value "$unit" 2>&1)" \
+                  "$(systemctl show -p LoadState --value "$unit" 2>&1)"
+              done
+              echo '-- the seat timers and when they next fire'
+              sudo systemctl list-timers --all 'toyquant-window-*@*' --no-pager 2>&1 | head -6
+              echo '-- a seat config, if one exists'
+              for cfg in /etc/toyquant/live-*.yaml; do
+                [ -f "$cfg" ] || continue
+                echo "   $cfg"
+                sudo python3 /opt/toyquant/tools/live/live_config.py --flags "$cfg" 2>&1 | head -12
+              done
               echo '-- what the session will run with'
               sudo python3 /opt/toyquant/tools/live/live_config.py --flags /etc/toyquant/live.yaml 2>&1 | head -30
               echo '-- the daily mail it would send now (a dry run, nothing is mailed)'
