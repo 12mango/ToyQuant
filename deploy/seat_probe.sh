@@ -15,10 +15,11 @@
 #   * the config is read as the service user, because the 13:30 failure was an identity failure and a probe run as root
 #     would not reproduce it.
 #
-# And the account's *environment* is part of that identity: measured 2026-11-29, the first probe run left `HOME` at
-# root's, the engine died before its `[Mode]` line with `failed to create log directory '/home/.../logs': Permission
-# denied`, and it read like a defect in the seat when it was a defect in the harness. `runuser -l` is what the unit
-# has and the probe therefore runs with.
+# And the account's *environment* is part of that identity. Measured twice on 2026-11-29: the first probe run left
+# `HOME` at root's and the engine died before its `[Mode]` line with `failed to create log directory '/home/.../logs':
+# Permission denied`; the second tried `runuser -l` and this util-linux answered `options ... --login and --user are
+# mutually exclusive`. So the environment is spelled out (`env HOME= USER= LOGNAME=`), and `--plan` prints the exact
+# command without running it, which is what the self-test reads.
 #
 #   sudo bash /opt/toyquant/deploy/seat_probe.sh nes 2
 #   bash deploy/seat_probe.sh --self-test
@@ -37,6 +38,14 @@ PORT_WAIT_S=${PORT_WAIT_S:-20}
 NOW_UTC=${NOW_UTC:-}
 
 clock_hhmm() { echo "${NOW_UTC:-$(date -u '+%H:%M')}"; }
+
+# The account, with the environment the unit gives it. `runuser -u` alone keeps root's HOME; `runuser -l` cannot be
+# combined with `-u`; so the three variables the engine reads are passed explicitly.
+as_user() {
+    local home
+    home=$(getent passwd "$SERVICE_USER" 2>/dev/null | cut -d: -f6)
+    printf '%s\n' "$RUNUSER -u $SERVICE_USER -- env HOME=${home:-/home/$SERVICE_USER} USER=$SERVICE_USER LOGNAME=$SERVICE_USER"
+}
 
 # The window's margin, in whole minutes: 13:25 -> 805, 15:35 -> 935.
 in_window() {
@@ -100,7 +109,7 @@ probe() {
     fi
     # The identity under test: the flags are rendered as the account the unit runs as, so a file it cannot read is this
     # script's first failure rather than a start loop on the host.
-    if ! flags=$("$RUNUSER" -u "$SERVICE_USER" -l -- python3 "$FLAGS_TOOL" --flags "$yaml" 2>&1); then
+    if ! flags=$($(as_user) python3 "$FLAGS_TOOL" --flags "$yaml" 2>&1); then
         echo "seat_probe: the service user cannot render $yaml:" >&2
         echo "$flags" >&2
         return 1
@@ -120,7 +129,7 @@ probe() {
         fi
     done
     log=$(mktemp)
-    timeout $((seconds + 25)) "$RUNUSER" -u "$SERVICE_USER" -l -- "$BINARY" ws $flags > "$log" 2>&1
+    timeout $((seconds + 25)) $(as_user) "$BINARY" ws $flags > "$log" 2>&1
     status=$?
     echo "seat_probe: the engine exited $status"
     grep -E '^\[(START|Mode|RECON|ORDER-LOG|WS)' "$log" | sed 's/^/  /' || true
@@ -169,11 +178,29 @@ self_test() {
     [ "$status" -eq 3 ] || { echo "self-test: the window guard exited $status, not 3" >&2; cat "$scratch/out.txt" >&2; rm -rf "$scratch"; return 1; }
     grep -q 'never runs inside 13:25-15:35' "$scratch/out.txt" \
         || { echo "self-test: the window refusal did not name its rule" >&2; rm -rf "$scratch"; return 1; }
+    # The plan is the command the probe would run: the unit's environment is in it, and `-l` (which this util-linux
+    # refuses beside `-u`) is not. The two harness defects of 2026-11-29 are what this assertion is for.
+    out=$(bash "$0" --plan 2>&1)
+    case "$out" in
+        *"env HOME="*) ;;
+        *) echo "self-test: the plan does not pass the unit's HOME: $out" >&2; rm -rf "$scratch"; return 1 ;;
+    esac
+    case "$out" in
+        *" -l "*) echo "self-test: the plan still carries -l beside -u" >&2; rm -rf "$scratch"; return 1 ;;
+    esac
     rm -rf "$scratch"
     echo "seat_probe self-test OK (rewrite owns two tokens, guards refuse 60 USD and a two-contract clip, 14:00 UTC refused by name)"
     return 0
 }
 
+if [ "${1:-}" = "--plan" ]; then
+    # What the probe would run, without running it: the account, the environment, and the two tokens the probe owns.
+    echo "# the flags render, as the service user:"
+    echo "$(as_user) python3 $FLAGS_TOOL --flags $ETC_DIR/live-<seat>.yaml"
+    echo "# the engine, as the service user, for a few seconds, with its own record:"
+    echo "$(as_user) $BINARY ws <the seat's flags> --ws-seconds=<n> --record-orders=$PROBE_RECORD"
+    exit 0
+fi
 if [ "${1:-}" = "--self-test" ]; then self_test; exit $?; fi
 [ $# -ge 1 ] || { echo "seat_probe: name a seat (or --self-test)" >&2; exit 2; }
 probe "$1" "${2:-2}"
