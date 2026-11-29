@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# Probe one seat's startup off-window: bounded, repeatable, and it says which step the start stopped on.
+#
+# The failure this exists for: measured 2026-11-29, the NES seat's engine printed `[Mode]` at 13:49:42 and nothing else
+# until the unit was stopped at 15:32:26 and SIGKILLed (`ExecMainStatus=9`) -- no `[RECON]`, no end-of-run lines, an
+# empty order record. A start that hangs cannot be diagnosed from a journal that is silent, so the engine now prints
+# `[START] step=...` before each potentially blocking step, and this script runs that start for a few seconds and reads
+# the lines back: the last step printed is the step that held it.
+#
+# Four guards, because a probe is a live session for a few seconds:
+#   * never between 13:25 and 15:35 UTC -- the window's own safety margin;
+#   * never beside a running instance of the seat (a second engine on one relay is not a probe);
+#   * only a seat whose clip is one contract and whose ceiling is at most 50 USD -- a probe cannot be aimed at the
+#     main seat by mistake (its ceiling is 60);
+#     main seat by mistake;
+#   * the config is read as the service user, because the 13:30 failure was an identity failure and a probe run as root
+#     would not reproduce it.
+#
+#   sudo bash /opt/toyquant/deploy/seat_probe.sh nes 2
+#   bash deploy/seat_probe.sh --self-test
+set -u
+
+ETC_DIR=${ETC_DIR:-/etc/toyquant}
+UNIT_PREFIX=${UNIT_PREFIX:-toyquant-live}
+RELAY_PREFIX=${RELAY_PREFIX:-toyquant-relay}
+SERVICE_USER=${SERVICE_USER:-toyquant}
+SYSTEMCTL=${SYSTEMCTL:-systemctl}
+RUNUSER=${RUNUSER-runuser}
+BINARY=${BINARY:-/opt/toyquant/toy_quant}
+FLAGS_TOOL=${FLAGS_TOOL:-/opt/toyquant/tools/live/live_config.py}
+PROBE_RECORD=${PROBE_RECORD:-/tmp/toyquant-probe}
+PORT_WAIT_S=${PORT_WAIT_S:-20}
+NOW_UTC=${NOW_UTC:-}
+
+clock_hhmm() { echo "${NOW_UTC:-$(date -u '+%H:%M')}"; }
+
+# The window's margin, in whole minutes: 13:25 -> 805, 15:35 -> 935.
+in_window() {
+    local hhmm minutes h m
+    hhmm=$(clock_hhmm)
+    h=${hhmm%%:*}; m=${hhmm##*:}
+    case "$h$m" in *[!0-9]*) echo "seat_probe: cannot read a UTC clock from '$hhmm'" >&2; return 2 ;; esac
+    minutes=$((10#$h * 60 + 10#$m))
+    [ "$minutes" -ge 805 ] && [ "$minutes" -le 935 ]
+}
+
+# The engine's flags, with the two this probe owns: a session of N seconds, and a record prefix that is not the
+# day's. Everything else is the seat's own, including `--live-orders` and `--starting-cash venue`, which are the
+# path under test.
+rewrite_flags() {
+    local flags=$1 seconds=$2 out="" token
+    for token in $flags; do
+        case "$token" in
+            --ws-seconds=*|--ws-seconds|--record-orders=*) continue ;;
+            *) out="$out $token" ;;
+        esac
+    done
+    echo "$out --ws-seconds=$seconds --record-orders=$PROBE_RECORD"
+}
+
+# The two flags a probe refuses to run without: one contract a clip, and a ceiling a probe can carry.
+guard_flags() {
+    local flags=$1 size ceiling
+    size=$(echo "$flags" | tr ' ' '\n' | sed -n 's/^--order-size=//p' | tail -1)
+    ceiling=$(echo "$flags" | tr ' ' '\n' | sed -n 's/^--max-exposure-usd=//p' | tail -1)
+    if [ "$size" != "10000000" ]; then
+        echo "seat_probe: this seat's clip is '${size:-unset}' units; a probe runs one contract (10000000)" >&2
+        return 1
+    fi
+    if [ -z "$ceiling" ] || [ "$ceiling" -gt 50 ] 2>/dev/null; then
+        echo "seat_probe: this seat's ceiling is '${ceiling:-unset}' USD; a probe runs at most 50" >&2
+        return 1
+    fi
+}
+
+probe() {
+    local seat=$1 seconds=$2 yaml envfile flags log status market_port order_port last_step
+    case "$seat" in ''|*[!a-z0-9]*) echo "seat_probe: '$seat' is not a seat name" >&2; return 2 ;; esac
+    case "$seconds" in ''|*[!0-9]*) echo "seat_probe: '$seconds' is not a number of seconds" >&2; return 2 ;; esac
+    if [ "$seconds" -lt 1 ] || [ "$seconds" -gt 30 ]; then
+        echo "seat_probe: the probe runs 1 to 30 seconds; '$seconds' is outside that" >&2
+        return 2
+    fi
+    if in_window; then
+        echo "seat_probe: refusing at $(clock_hhmm) UTC -- a probe never runs inside 13:25-15:35" >&2
+        return 3
+    fi
+    yaml="$ETC_DIR/live-$seat.yaml"
+    envfile="$ETC_DIR/live-$seat.env"
+    for file in "$yaml" "$envfile"; do
+        [ -f "$file" ] || { echo "seat_probe: $file is missing" >&2; return 1; }
+    done
+    if "$SYSTEMCTL" is-active --quiet "$UNIT_PREFIX@$seat" 2>/dev/null; then
+        echo "seat_probe: $UNIT_PREFIX@$seat is running; a probe starts nothing beside a session" >&2
+        return 1
+    fi
+    # The identity under test: the flags are rendered as the account the unit runs as, so a file it cannot read is this
+    # script's first failure rather than a start loop on the host.
+    if ! flags=$("$RUNUSER" -u "$SERVICE_USER" -- python3 "$FLAGS_TOOL" --flags "$yaml" 2>&1); then
+        echo "seat_probe: the service user cannot render $yaml:" >&2
+        echo "$flags" >&2
+        return 1
+    fi
+    guard_flags "$flags" || return 1
+    flags=$(rewrite_flags "$flags" "$seconds")
+    echo "seat_probe: seat=$seat seconds=$seconds (off-window, one contract, record=$PROBE_RECORD)"
+    "$SYSTEMCTL" start "$RELAY_PREFIX@$seat" || { echo "seat_probe: the relay did not start" >&2; return 1; }
+    trap '"$SYSTEMCTL" stop "$RELAY_PREFIX@$seat" >/dev/null 2>&1 || true' EXIT
+    market_port=$(sed -n 's/^RELAY_MARKET_LISTEN=.*:\([0-9][0-9]*\)$/\1/p' "$envfile" | tail -1)
+    order_port=$(sed -n 's/^RELAY_ORDER_LISTEN=.*:\([0-9][0-9]*\)$/\1/p' "$envfile" | tail -1)
+    for port in "$market_port" "$order_port"; do
+        [ -n "$port" ] || { echo "seat_probe: $envfile does not name both listen ports" >&2; return 1; }
+        if ! timeout "$PORT_WAIT_S" bash -c "until (echo >/dev/tcp/127.0.0.1/$port) 2>/dev/null; do sleep 0.2; done"; then
+            echo "seat_probe: nothing listens on 127.0.0.1:$port after ${PORT_WAIT_S}s" >&2
+            return 1
+        fi
+    done
+    log=$(mktemp)
+    timeout $((seconds + 25)) "$RUNUSER" -u "$SERVICE_USER" -- "$BINARY" ws $flags > "$log" 2>&1
+    status=$?
+    echo "seat_probe: the engine exited $status"
+    grep -E '^\[(START|Mode|RECON|ORDER-LOG|WS)' "$log" | sed 's/^/  /' || true
+    last_step=$(grep -oE 'step=[a-z-]+' "$log" | tail -1 || true)
+    if ! grep -q '\[RECON\] baseline' "$log"; then
+        echo "seat_probe: FAILED -- the start did not reach [RECON] baseline (last step: ${last_step:-none})" >&2
+        tail -5 "$log" >&2
+        return 1
+    fi
+    if ! grep -q 'step=session' "$log"; then
+        echo "seat_probe: FAILED -- the start reached the ledger but not the session (last step: ${last_step:-none})" >&2
+        return 1
+    fi
+    echo "seat_probe: OK -- [START] steps through session, [RECON] baseline printed, engine exited $status"
+}
+
+self_test() {
+    local scratch out status
+    scratch=$(mktemp -d)
+    # The flag rewrite owns two tokens and passes every other one through, including the ones under test.
+    out=$(PROBE_RECORD=/tmp/x rewrite_flags "--live-orders --starting-cash=venue --ws-seconds=7200 --order-size=10000000" 2)
+    case "$out" in
+        *"--ws-seconds=2"*) ;;
+        *) echo "self-test: the rewrite did not add --ws-seconds=2: $out" >&2; rm -rf "$scratch"; return 1 ;;
+    esac
+    case "$out" in
+        *"--ws-seconds=7200"*) echo "self-test: the rewrite kept the old --ws-seconds" >&2; rm -rf "$scratch"; return 1 ;;
+    esac
+    case "$out" in
+        *"--starting-cash=venue"*) ;;
+        *) echo "self-test: the rewrite dropped --starting-cash=venue" >&2; rm -rf "$scratch"; return 1 ;;
+    esac
+    # The ceiling guard is what keeps a probe off the main seat (60 USD) and on a small one (NES at 40, or 10).
+    guard_flags "--order-size=10000000 --max-exposure-usd=60" > /dev/null 2>&1 \
+        && { echo "self-test: a 60 USD ceiling passed the guard" >&2; rm -rf "$scratch"; return 1; }
+    guard_flags "--order-size=20000000 --max-exposure-usd=10" > /dev/null 2>&1 \
+        && { echo "self-test: a two-contract clip passed the guard" >&2; rm -rf "$scratch"; return 1; }
+    guard_flags "--order-size=10000000 --max-exposure-usd=40" > /dev/null 2>&1 \
+        || { echo "self-test: a one-contract, 40 USD seat was refused" >&2; rm -rf "$scratch"; return 1; }
+    # The window guard refuses inside 13:25-15:35 and allows outside it, with the clock held still.
+    ( NOW_UTC=14:00 in_window ) || { echo "self-test: 14:00 UTC was not refused" >&2; rm -rf "$scratch"; return 1; }
+    ( NOW_UTC=16:30 in_window ) && { echo "self-test: 16:30 UTC was refused" >&2; rm -rf "$scratch"; return 1; }
+    # A probe during the window names the reason before it touches anything.
+    NOW_UTC=14:00 SYSTEMCTL=/bin/false bash "$0" testseat 2 > "$scratch/out.txt" 2>&1
+    status=$?
+    [ "$status" -eq 3 ] || { echo "self-test: the window guard exited $status, not 3" >&2; cat "$scratch/out.txt" >&2; rm -rf "$scratch"; return 1; }
+    grep -q 'never runs inside 13:25-15:35' "$scratch/out.txt" \
+        || { echo "self-test: the window refusal did not name its rule" >&2; rm -rf "$scratch"; return 1; }
+    rm -rf "$scratch"
+    echo "seat_probe self-test OK (rewrite owns two tokens, guards refuse 60 USD and a two-contract clip, 14:00 UTC refused by name)"
+    return 0
+}
+
+if [ "${1:-}" = "--self-test" ]; then self_test; exit $?; fi
+[ $# -ge 1 ] || { echo "seat_probe: name a seat (or --self-test)" >&2; exit 2; }
+probe "$1" "${2:-2}"
+

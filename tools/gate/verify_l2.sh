@@ -600,6 +600,11 @@ tier1() {
   # reject rates, and the two window bounds that select one window from an appended file. This is the input a
   # sim-to-real calibration quotes, so a percentile that drifts has to fail here rather than in a nightly reading.
   python3 tools/live/record_stats.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The two seat scripts: the start repairs a file's identity and refuses a missing seat by name, and the probe refuses
+  # the window, a running instance, a two-contract clip and the main seat's ceiling. Both were written in answer to the
+  # 2026-11-29 NES start, and neither had a self-test in this list until it was asked for.
+  bash deploy/start_seat.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  bash deploy/seat_probe.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # A figure that no longer matches the script that draws it is a picture of a system that changed, and neither the
   # site build nor the prose lint reads a `.svg`. Both figures are checked here for that reason: the same contract,
   # and the path figures are the ones a reader meets before any number.

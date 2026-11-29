@@ -94,12 +94,13 @@ in_progress() {  # in_progress <workflow-file> -> prints the run id when one is 
 }
 
 cmd_run() {
-  local workflow=deploy.yml body action="" at="" lines="" key="" value="" add=0 base_sha="" seat=""
+  local workflow=deploy.yml body action="" at="" lines="" seconds="" key="" value="" add=0 base_sha="" seat=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --ops) workflow=ops.yml; action=${2:-}; shift 2 ;;
       --at) at=${2:-}; shift 2 ;;
       --lines) lines=${2:-}; shift 2 ;;
+      --seconds) seconds=${2:-}; shift 2 ;;
       --key) key=${2:-}; shift 2 ;;
       --value) value=${2:-}; shift 2 ;;
       # `--ops seat`'s name. The spec travels in `--key`/`--value` like `set-key`'s, so one input pair serves both actions
@@ -140,7 +141,7 @@ cmd_run() {
     # are read from, and an action that cannot be aimed at a seat answers only for seat 1 (measured 2026-11-29:
     # `--ops tail-logs --seat nes` was refused here, and the diagnosis of a seat with an empty record waited a round trip).
     case "$workflow:${action:-}" in
-      ops.yml:seat|ops.yml:seat-start|ops.yml:orders|ops.yml:tail-logs|ops.yml:journal|ops.yml:ledger|ops.yml:status|ops.yml:seats-check) ;;
+      ops.yml:seat|ops.yml:seat-start|ops.yml:orders|ops.yml:tail-logs|ops.yml:journal|ops.yml:ledger|ops.yml:status|ops.yml:seats-check|ops.yml:seat-probe) ;;
       *) echo "dispatch_deploy: --seat is '--ops seat'/'--ops seat-start'/'--ops orders' and the seat journal's input, not $workflow's (action '${action:-none}')" >&2
          return 2 ;;
     esac
@@ -190,8 +191,16 @@ cmd_run() {
     if [ -n "$lines" ]; then
       case "$lines" in *[!0-9]*) echo "dispatch_deploy: --lines takes a number, not '$lines'" >&2; return 2 ;; esac
     fi
+    if [ -n "$seconds" ]; then
+      case "$seconds" in *[!0-9]*) echo "dispatch_deploy: --seconds takes a number, not '$seconds'" >&2; return 2 ;; esac
+      if [ "$seconds" -lt 1 ] || [ "$seconds" -gt 30 ]; then
+        echo "dispatch_deploy: --seconds is the probe's length, 1 to 30; '$seconds' is outside that" >&2
+        return 2
+      fi
+    fi
     body="{\"ref\":\"main\",\"inputs\":{\"action\":\"${action:-status}\""
     if [ -n "$lines" ]; then body="$body,\"lines\":\"$lines\""; fi
+    if [ -n "$seconds" ]; then body="$body,\"seconds\":\"$seconds\""; fi
     if [ -n "$at" ]; then body="$body,\"at\":\"$at\""; fi
     if [ -n "$key" ]; then body="$body,\"key\":\"$key\",\"value\":\"$value\""; fi
     if [ -n "$seat" ]; then

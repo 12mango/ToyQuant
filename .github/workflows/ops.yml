@@ -26,10 +26,14 @@ on:
           - ledger      # the window series: one row per closed window, as daily_report.py appended it
           - report      # run the report now for the window `at` names: writes the ledger row, mails nothing
           - probe-venue # the host's path to the venue: DNS, TCP, TLS and one GET per name, read-only
+          - seat-probe  # start one seat's pair off-window for a few seconds and say which startup step it stopped on
         default: status
       lines:
         description: journal lines for tail-logs
         default: "100"
+      seconds:
+        description: seat-probe only -- how long the engine runs, 1 to 30 (the variable is PROBE_SECONDS on the host, because bash owns SECONDS)
+        default: "2"
       at:
         description: report only -- the UTC instant whose window to report (empty = now)
         default: ""
@@ -106,6 +110,9 @@ jobs:
           scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             deploy/order_summary.py \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-order-summary.py"
+          scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
+            deploy/seat_probe.sh \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-seat-probe.sh"
 
       # One step, one SSH session, and the script is the heredoc's: an action that needs `sudo` gets it from the same
       # account the deploy uses, and every branch prints what it did rather than exiting silently.
@@ -118,11 +125,12 @@ jobs:
           ADD: ${{ inputs.add }}
           AT: ${{ inputs.at }}
           SEAT: ${{ inputs.seat }}
+          PROBE_SECONDS: ${{ inputs.seconds }}
         run: |
           set -euo pipefail
           ssh -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
-            "ACTION=$ACTION LINES=$LINES KEY=$KEY VALUE=$VALUE ADD=$ADD AT=$AT SEAT=$SEAT bash -s" <<'REMOTE'
+            "ACTION=$ACTION LINES=$LINES KEY=$KEY VALUE=$VALUE ADD=$ADD AT=$AT SEAT=$SEAT PROBE_SECONDS=$PROBE_SECONDS bash -s" <<'REMOTE'
           set -uo pipefail
           echo "action=$ACTION host=$(hostname) $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
           # The tool is the workflow's own copy (the step above), not the host's: an action must be able to run the fix it
@@ -181,6 +189,13 @@ jobs:
               # touches no other seat.
               if [ -z "${SEAT:-}" ]; then echo "seat-start needs a seat" >&2; exit 2; fi
               sudo bash /tmp/toyquant-start-seat.sh "$SEAT"
+              ;;
+            seat-probe)
+              # The start, without the window: a few seconds of one seat's pair, off the clock, with its own order
+              # record, and the output read back as `[START] step=...` lines. The refusal inside 13:25-15:35 is in the
+              # script rather than here, so the rule and the action are one file.
+              if [ -z "${SEAT:-}" ]; then echo "seat-probe needs a seat" >&2; exit 2; fi
+              sudo bash /tmp/toyquant-seat-probe.sh "$SEAT" "${PROBE_SECONDS:-2}"
               ;;
             orders)
               # The order record, summarised where it lives: seat 1 writes `/var/lib/toyquant/live_orders.csv` and a seat
