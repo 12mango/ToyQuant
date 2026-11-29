@@ -205,24 +205,32 @@ jobs:
               # bootstrap adds it (`usermod -aG`), which is what makes this one-off run see what the timer sees. Measured
               # 2026-11-27: without the membership the scan came back empty and the row said `sessions=0` about a session
               # that traded twelve times.
+              # A seat's report reads that seat's journal and writes that seat's file: `--seat` is the one flag that carries
+              # both, so a dispatch cannot mail one seat's numbers under another's name.
+              SEAT_ARGS=""
+              if [ -n "${SEAT:-}" ]; then SEAT_ARGS="--seat $SEAT"; fi
               if [ -n "${AT:-}" ]; then
-                sudo -u toyquant /usr/bin/python3 /opt/toyquant/deploy/daily_report.py --no-mail --at "$AT"
+                sudo -u toyquant /usr/bin/python3 /opt/toyquant/deploy/daily_report.py --no-mail --at "$AT" $SEAT_ARGS
               else
-                sudo -u toyquant /usr/bin/python3 /opt/toyquant/deploy/daily_report.py --no-mail
+                sudo -u toyquant /usr/bin/python3 /opt/toyquant/deploy/daily_report.py --no-mail $SEAT_ARGS
               fi
               ;;
             ledger)
               # The window series, read from the host rather than remembered. `daily_report.py` appends one row per closed
               # window after it mails, so this is the only place the series exists between deploys; an empty cell is a
               # line the journal did not carry, never a zero, which is why the header travels with the rows.
-              if ! sudo test -f /opt/toyquant/data/runtime/window_ledger.csv; then
-                echo "ledger: no file yet -- the report appends the first row after a closed window"
+              LEDGER=/opt/toyquant/data/runtime/window_ledger.csv
+              if [ -n "${SEAT:-}" ]; then LEDGER="/opt/toyquant/data/runtime/window_ledger-$SEAT.csv"; fi
+              if ! sudo test -f "$LEDGER"; then
+                echo "ledger: no $LEDGER yet -- the report appends the first row after a closed window"
+                echo '-- the ledgers this host carries'
+                sudo ls -l /opt/toyquant/data/runtime/window_ledger*.csv 2>/dev/null || echo '   (none)'
                 exit 0
               fi
-              sudo head -1 /opt/toyquant/data/runtime/window_ledger.csv
+              sudo head -1 "$LEDGER"
               echo '-- the last twenty windows'
-              sudo tail -n 20 /opt/toyquant/data/runtime/window_ledger.csv
-              echo "ledger: $(sudo wc -l < /opt/toyquant/data/runtime/window_ledger.csv) line(s) with the header"
+              sudo tail -n 20 "$LEDGER"
+              echo "ledger: $(sudo wc -l < "$LEDGER") line(s) with the header"
               ;;
             set-key)
               # The instrument's own parameters, changed from here rather than by hand in an editor. Three authorities do

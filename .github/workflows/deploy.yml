@@ -242,6 +242,7 @@ jobs:
             deploy/wait_for_ports.sh deploy/wait_for_seat_ports.sh deploy/activate.sh "$staging/deploy/"
           install -m 0755 deploy/seat_files.py "$staging/deploy/"
           install -m 0755 deploy/notify.py deploy/daily_report.py "$staging/deploy/"
+          install -m 0755 deploy/report_seats.sh "$staging/deploy/"
           install -m 0644 deploy/notify.env.example "$staging/deploy/"
           install -m 0644 deploy/journald/toyquant.conf "$staging/deploy/journald/"
           install -m 0644 deploy/logrotate/toyquant "$staging/deploy/logrotate/"

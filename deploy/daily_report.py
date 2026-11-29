@@ -154,8 +154,27 @@ def host_facts():
     return facts
 
 
-def journal_text(start_utc, end_utc):
+def seat_targets(seat=""):
+    """Which unit a seat's row is read from, and which file it is written to.
+
+    A function rather than two inline lines in `main`, for the reason `seconds_of` and `clock_units_of_us` are functions: a
+    mapping is exactly where a wrong row comes from, so it has a name and a case in the self-test. Seat 1 is the plain unit
+    and the plain file -- the path every existing row was written to, unchanged -- and any other seat is the templated
+    instance plus a file named after it, so two seats' windows cannot overwrite each other's history.
+    """
+    if not seat:
+        return UNIT, "/opt/toyquant/data/runtime/window_ledger.csv"
+    if not seat.isalnum() or not seat.islower():
+        raise SystemExit(f"daily_report: seat '{seat}' must be lower-case letters and digits: it names a unit")
+    return f"toyquant-live@{seat}", f"/opt/toyquant/data/runtime/window_ledger-{seat}.csv"
+
+
+def journal_text(start_utc, end_utc, unit=None):
     """The window's journal, once, as the text both the mail and the ledger read.
+
+    `unit` is resolved here rather than at definition time, because `--seat` sets it after the module is imported: a default
+    bound at `def` time would keep reading seat 1's journal however the flag was set (the defect this signature exists to
+    avoid -- a seat's row built from another unit's lines reads exactly like a quiet window).
 
     Epoch bounds (`@<seconds>`) and `--utc`, so neither the host's zone nor its locale can move the interval or the
     stamps: the host's clock is `Etc/UTC`, the operator is in Hong Kong, and the window is named in UTC.
@@ -167,7 +186,7 @@ def journal_text(start_utc, end_utc):
     journal two seconds outside it -- so the mail said nothing traded and the ledger row for the day was empty. The
     stamps are what the mail prints, so the window is still named by its own two ends; only the *read* is wider.
     """
-    return run(["journalctl", "-u", UNIT, "--since", f"@{int(start_utc.timestamp())}",
+    return run(["journalctl", "-u", (unit or UNIT), "--since", f"@{int(start_utc.timestamp())}",
                 "--until", f"@{int(end_utc.timestamp()) + SCAN_GRACE_S}", "--utc", "--no-pager", "-q"])
 
 
@@ -504,6 +523,10 @@ def compose(groups, host=None):
     """The body: four labelled groups, no column alignment to break in a phone's mail client."""
     host = host or socket.gethostname()
     subject = f"ToyQuant daily: {groups['account'].get('equity', 'unavailable')} on {host}"
+    # Two seats, two mails: the unit is in the subject whenever it is not seat 1's plain one, so a reader can tell which
+    # instrument the numbers belong to without opening the body.
+    if UNIT != "toyquant-live":
+        subject = f"{subject} [{UNIT}]"
     body = []
     for title, facts in groups.items():
         body.append(f"-- {title}")
@@ -523,12 +546,33 @@ def main():
     parser.add_argument("--window-start", default=WINDOW_START, metavar="HH:MM", help="window open, UTC")
     parser.add_argument("--window-end", default=WINDOW_END, metavar="HH:MM", help="window close, UTC")
     parser.add_argument("--at", metavar="ISO8601", help="pretend it is this UTC instant (for a dry run)")
-    parser.add_argument("--ledger", default=os.environ.get("TOYQUANT_LEDGER",
-                                                           "/opt/toyquant/data/runtime/window_ledger.csv"),
-                        metavar="PATH", help="one row per window, appended after the mail")
+    # **One row per seat.** Seat 1 is the plain unit and its ledger is `window_ledger.csv`; every other seat is an instance
+    # of the templated unit with its own journal and its own file, so a two-seat window leaves two rows rather than one row
+    # and one unread journal. `--unit` is the general form (any unit name), `--seat` the shorthand a dispatch uses: it maps
+    # `nes` to `toyquant-live@nes` and to `window_ledger-nes.csv` beside the default.
+    parser.add_argument("--unit", default=None, metavar="UNIT",
+                        help="the unit whose journal is the window (default: $SERVICE_NAME or toyquant-live)")
+    parser.add_argument("--seat", default="", metavar="NAME",
+                        help="shorthand for a templated seat: unit toyquant-live@NAME, ledger window_ledger-NAME.csv")
+    parser.add_argument("--ledger", default=os.environ.get("TOYQUANT_LEDGER", ""),
+                        metavar="PATH", help="one row per window, appended after the mail (default: window_ledger[-seat].csv)")
     args = parser.parse_args()
     if args.self_test:
         return self_test()
+    # `--seat` and `--unit` together are a contradiction: one names a seat's unit and the other names a unit that may not be
+    # a seat at all, so the file the row lands in and the journal it is read from could disagree.
+    if args.seat and args.unit:
+        raise SystemExit("daily_report: --seat names the unit itself; --seat and --unit together would leave the row's file "
+                         "and its journal pointing at different sessions")
+    global UNIT
+    if args.seat:
+        UNIT, seat_ledger = seat_targets(args.seat)
+    else:
+        seat_ledger = seat_targets("")[1]
+        if args.unit:
+            UNIT = args.unit
+    if not args.ledger:
+        args.ledger = os.environ.get("TOYQUANT_LEDGER", "") or seat_ledger
 
     now = datetime.fromisoformat(args.at).replace(tzinfo=timezone.utc) if args.at else datetime.now(timezone.utc)
     start_utc, end_utc = window_at(now, args.window_start, args.window_end)
@@ -727,6 +771,19 @@ def self_test():
     # `window_at` names the most recently **completed** window: inside today's window it still answers yesterday's, which is
     # why the guard above compares against the real clock rather than against `--at`.
     inside = datetime(2026, 11, 28, 14, 0, tzinfo=timezone.utc)
+    # The seat mapping (`--seat`): seat 1 keeps the plain unit and the plain file -- every existing row's path -- a named
+    # seat gets the templated instance and its own file, and a name that cannot be a unit name is refused rather than written.
+    plain_unit, plain_ledger = seat_targets("")
+    assert plain_unit == UNIT and plain_ledger.endswith("/window_ledger.csv"), (plain_unit, plain_ledger)
+    assert seat_targets("nes") == ("toyquant-live@nes", "/opt/toyquant/data/runtime/window_ledger-nes.csv")
+    for bad in ("NES", "nes x", "nes-1"):
+        try:
+            seat_targets(bad)
+        except SystemExit as error:
+            assert "lower-case letters and digits" in str(error), str(error)
+        else:
+            raise AssertionError(f"seat_targets accepted {bad!r}")
+
     assert window_at(inside, "13:30", "15:30")[1] <= inside
     after_close = datetime(2026, 11, 28, 15, 36, tzinfo=timezone.utc)
     assert window_at(after_close, "13:30", "15:30")[1] <= after_close

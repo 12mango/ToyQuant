@@ -242,7 +242,7 @@ multi-window second.** The order below is that decision, not a preference among 
 
 | order | what | why it is here |
 |---|---|---|
-| **1 (now)** | **L1** one ledger row per seat, then **L2** the host inventory | the arrangement that is live tonight is *one window, two seats*; without a row per seat it is two journals nobody reads, and "keep it solid" is a measurement before it is a feature |
+| **1 (now)** | **L1** one ledger row per seat, then **L2** the host inventory | the arrangement that is live tonight is *one window, two seats*; without a row per seat it is two journals nobody reads, and "keep it solid" is a measurement before it is a feature. **L1 landed 2026-11-29**: `daily_report.py --seat <name>` reads that seat's journal (`toyquant-live@<name>`) and appends to `window_ledger-<name>.csv`, seat 1's path unchanged, the unit named in the subject; `deploy/report_seats.sh` is the report unit's `ExecStart`, so the 15:35 timer writes every seat's row on one clock |
 | **1b (now, cheap)** | **L5**'s static calendar -- the dates written down, the gate reading them later | 2026-12-24 is a **date**, not a backlog item: 20.78M tokens, 8.1 percent of circulating. Writing the list costs an hour; discovering it on the 24th costs the window |
 | **2 (next)** | **L3** a slot as a schedule entry, used for **UP** | the owner wants UP on two or three windows; the engine already ends itself at `ws_seconds`, so this is the schedule's shape, not new engine work |
 | **3 (after the panorama)** | **L4** the liquidity gate | the 24-hour panorama (running 2026-11-29) ranks the hours and supplies the dead-day fixture the gate is tested against |

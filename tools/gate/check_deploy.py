@@ -166,7 +166,7 @@ def rule_bundled(texts):
                    "toyquant-window-start.timer", "toyquant-window-stop.service", "toyquant-window-stop.timer",
                    "toyquant-relay@.service", "toyquant-live@.service", "toyquant-window-start@.timer",
                    "toyquant-window-stop@.service", "toyquant-window-stop@.timer", "wait_for_seat_ports.sh",
-                   "live-seat.env.example", "seat_files.py"):
+                   "live-seat.env.example", "seat_files.py", "report_seats.sh"):
         name = script.rsplit("/", 1)[-1]
         if script not in workflow and name not in workflow:
             problems.append(f"{script} is not in the deploy's package step")
@@ -641,7 +641,7 @@ CLEAN = {
                 "install deploy/toyquant-relay@.service deploy/toyquant-live@.service "
                 "deploy/toyquant-window-start@.timer deploy/toyquant-window-stop@.service "
                 "deploy/toyquant-window-stop@.timer deploy/live-seat.env.example; install deploy/wait_for_seat_ports.sh; "
-                "install deploy/seat_files.py; "
+                "install deploy/seat_files.py; install deploy/report_seats.sh; "
                 "install deploy/notify.py deploy/daily_report.py deploy/preflight.sh deploy/check_health.sh "
                 "deploy/wait_for_ports.sh deploy/bootstrap_server.sh deploy/rollback.sh deploy/journald/toyquant.conf "
                 "deploy/logrotate/toyquant\n"

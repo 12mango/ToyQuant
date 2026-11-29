@@ -6,6 +6,31 @@ and when — is in [Roadmap](docs/ROADMAP.md#change-log), and the two are delibe
 The repository is named `ToyQuant`. The `-v1` suffix that older links and a local clone may still carry is a leftover
 from the first frozen tag, `v1.0-demo`, which is a *version* and stays: every reference in `docs/` and on the published
 site now points at `ToyQuant`.
+## One ledger row per seat, so a second seat is measured and not just run (2026-11-29 UTC)
+
+The live line can now run N seats and could only *read* one: `daily_report.py` had a single `UNIT` (seat 1's plain unit) and
+a single ledger file, so a second seat's window left a journal and no row. L1 closes that, on the path the arrangement
+already uses:
+
+- **`daily_report.py --seat <name>`** reads `toyquant-live@<name>`'s journal and appends to
+  `/opt/toyquant/data/runtime/window_ledger-<name>.csv`; `--unit` is the general form for any unit name. Seat 1 keeps
+  `toyquant-live` and `window_ledger.csv` **byte-for-byte** -- every existing row's path and content is untouched.
+- **The mapping is a function, not two inline lines** (`seat_targets`), because a mapping is where a wrong row comes from:
+  the self-test asserts both branches and refuses a name that could not be a unit (`NES`, `nes x`, `nes-1`).
+- **The unit travels in the subject** (`ToyQuant daily: ... [toyquant-live@nes]`), so two seats' mails cannot be mistaken
+  for each other, and `--seat` with `--unit` together is refused: the row's file and its journal would point at different
+  sessions.
+- **`deploy/report_seats.sh` is the report unit's `ExecStart`**: the 15:35 timer runs seat 1's report, then one per line of
+  `/etc/toyquant/seats`. A wrapper rather than a timer per seat -- the report is a property of the account's day, and N seats
+  should cost N rows, not N timers to keep in step with the window pair. A seat that fails is named and the rest run.
+- **`--ops report --seat <name>`** backfills one seat's window, and **`--ops ledger --seat <name>`** prints that seat's file
+  (naming the ledgers on the host when the file is not there yet).
+
+Proved by: `daily_report.py --self-test` (the new mapping cases plus every existing one), `check_deploy` 21 rules with its
+self-test, `bash -n` on the wrapper, both workflows parsing, and a dry run whose subject read
+`ToyQuant daily: ... on localhost [toyquant-live@nes]`. What is **not** proved here: two rows from one real window -- that is
+tonight's 15:35, and the row is the test.
+
 ## A second seat is a template, and the host's guards learn to count it (2026-11-29 UTC)
 
 The live line has been one instrument by construction: `toyquant-relay.service` and `toyquant-live.service` name

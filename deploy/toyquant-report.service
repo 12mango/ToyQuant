@@ -15,7 +15,9 @@ EnvironmentFile=-/etc/toyquant/live.env
 EnvironmentFile=-/etc/toyquant/notify.env
 Environment=PYTHONUNBUFFERED=1
 WorkingDirectory=/opt/toyquant
-ExecStart=/usr/bin/python3 /opt/toyquant/deploy/daily_report.py
+# Every seat, one clock: the wrapper runs seat 1's report, then one per line of `/etc/toyquant/seats` (each with its own
+# journal and its own ledger file). A per-seat timer would be N units to keep in step with the window pair; this is one.
+ExecStart=/bin/bash /opt/toyquant/deploy/report_seats.sh
 TimeoutStartSec=120
 ProtectSystem=strict
 ProtectHome=true
