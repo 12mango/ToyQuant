@@ -15,11 +15,13 @@
 #   * the config is read as the service user, because the 13:30 failure was an identity failure and a probe run as root
 #     would not reproduce it.
 #
-# And the account's *environment* is part of that identity. Measured twice on 2026-11-29: the first probe run left
-# `HOME` at root's and the engine died before its `[Mode]` line with `failed to create log directory '/home/.../logs':
-# Permission denied`; the second tried `runuser -l` and this util-linux answered `options ... --login and --user are
-# mutually exclusive`. So the environment is spelled out (`env HOME= USER= LOGNAME=`), and `--plan` prints the exact
-# command without running it, which is what the self-test reads.
+# The account's *environment* is part of that identity, and it is not three variables. Measured on 2026-11-29, three
+# probe runs died in the engine's first second: HOME left at root's (the engine builds `$HOME/logs`), `runuser -l`
+# refused beside `-u` by this util-linux, and finally `logs` is resolved against the process's *cwd* (or
+# `TOYQUANT_ROOT`), so a run started from the SSH account's home died on `failed to create log directory
+# '/home/.../logs': Permission denied` while the unit, with `WorkingDirectory=/opt/toyquant`, never does. The engine is
+# therefore started by `systemd-run` with the unit's own `--uid`, `--working-directory` and `StateDirectory`, because
+# the environment a unit gives its process is systemd's business and a hand-built copy is a fourth defect waiting.
 #
 #   sudo bash /opt/toyquant/deploy/seat_probe.sh nes 2
 #   bash deploy/seat_probe.sh --self-test
@@ -43,9 +45,16 @@ clock_hhmm() { echo "${NOW_UTC:-$(date -u '+%H:%M')}"; }
 # combined with `-u`; and the engine builds `$HOME/logs` at startup, which is why HOME is the state directory the unit
 # declares (`StateDirectory=toyquant`, `/var/lib/toyquant`, owned by the account) rather than the passwd home -- the
 # first two probe runs died at exactly that line.
-PROBE_HOME=${PROBE_HOME:-/var/lib/toyquant}
+WORK_DIR=${WORK_DIR:-/opt/toyquant}
+SYSTEMD_RUN=${SYSTEMD_RUN:-systemd-run}
 as_user() {
-    printf '%s\n' "$RUNUSER -u $SERVICE_USER -- env HOME=$PROBE_HOME USER=$SERVICE_USER LOGNAME=$SERVICE_USER"
+    printf '%s\n' "$RUNUSER -u $SERVICE_USER --"
+}
+engine_cmd() {
+    # The unit's own context, from systemd: the uid, the working directory `logs` resolves against, and the state
+    # directory the record prefix lives in. A hand-built `env` copy was tried and was wrong three times in one session.
+    printf '%s\n' "$SYSTEMD_RUN --quiet --pipe --wait --collect --uid=$SERVICE_USER --gid=$SERVICE_USER" \
+        "--working-directory=$WORK_DIR --property=StateDirectory=toyquant --unit=toyquant-probe-$1"
 }
 
 # The window's margin, in whole minutes: 13:25 -> 805, 15:35 -> 935.
@@ -138,7 +147,7 @@ probe() {
         fi
     done
     log=$(mktemp)
-    timeout $((seconds + 25)) $(as_user) "$BINARY" ws $flags > "$log" 2>&1
+    timeout $((seconds + 40)) $(engine_cmd "$$") "$BINARY" ws $flags > "$log" 2>&1
     status=$?
     echo "seat_probe: the engine exited $status"
     grep -E '^\[(START|Mode|RECON|ORDER-LOG|WS)' "$log" | sed 's/^/  /' || true
@@ -187,19 +196,20 @@ self_test() {
     [ "$status" -eq 3 ] || { echo "self-test: the window guard exited $status, not 3" >&2; cat "$scratch/out.txt" >&2; rm -rf "$scratch"; return 1; }
     grep -q 'never runs inside 13:25-15:35' "$scratch/out.txt" \
         || { echo "self-test: the window refusal did not name its rule" >&2; rm -rf "$scratch"; return 1; }
-    # The plan is the command the probe would run: the unit's environment is in it, and `-l` (which this util-linux
-    # refuses beside `-u`) is not. The two harness defects of 2026-11-29 are what this assertion is for.
+    # The plan is the command the probe would run: systemd's own uid and working directory are in it (the environment
+    # a unit gives its process), and `-l` (which this util-linux refuses beside `-u`) is not. The three harness defects
+    # of 2026-11-29 are what these assertions are for.
     out=$(bash "$0" --plan 2>&1)
-    case "$out" in
-        *"env HOME="*) ;;
-        *) echo "self-test: the plan does not pass the unit's HOME: $out" >&2; rm -rf "$scratch"; return 1 ;;
-    esac
     case "$out" in
         *" -l "*) echo "self-test: the plan still carries -l beside -u" >&2; rm -rf "$scratch"; return 1 ;;
     esac
     case "$out" in
-        *"HOME=/var/lib/toyquant"*) ;;
-        *) echo "self-test: the plan's HOME is not the unit's state directory: $out" >&2; rm -rf "$scratch"; return 1 ;;
+        *"--working-directory=/opt/toyquant"*) ;;
+        *) echo "self-test: the plan does not run in the unit's working directory: $out" >&2; rm -rf "$scratch"; return 1 ;;
+    esac
+    case "$out" in
+        *"--uid=toyquant"*) ;;
+        *) echo "self-test: the plan does not run as the service user: $out" >&2; rm -rf "$scratch"; return 1 ;;
     esac
     rm -rf "$scratch"
     echo "seat_probe self-test OK (rewrite owns two tokens, guards refuse 60 USD and a two-contract clip, 14:00 UTC refused by name)"
@@ -211,7 +221,7 @@ if [ "${1:-}" = "--plan" ]; then
     echo "# the flags render, as the service user:"
     echo "$(as_user) python3 $FLAGS_TOOL --flags $ETC_DIR/live-<seat>.yaml"
     echo "# the engine, as the service user, for a few seconds, with its own record:"
-    echo "$(as_user) $BINARY ws <the seat's flags> --ws-seconds=<n> --record-orders=$PROBE_RECORD"
+    echo "$(engine_cmd plan) $BINARY ws <the seat's flags> --ws-seconds=<n> --record-orders=$PROBE_RECORD"
     exit 0
 fi
 if [ "${1:-}" = "--self-test" ]; then self_test; exit $?; fi
