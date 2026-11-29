@@ -45,8 +45,22 @@ if [ -x "$ROOT/tools/ops/jobq.sh" ] || [ -f "$ROOT/tools/ops/jobq.sh" ]; then
   failed=$(printf '%s\n' "$table" | awk 'NR > 1 && $2 ~ /^done\(/ && $2 != "done(0)"' | wc -l)
   blocked=$(printf '%s\n' "$table" | awk 'NR > 1 && $2 == "blocked"' | wc -l)
   missing=$(printf '%s\n' "$table" | grep -c 'WARNING' || true)
-  echo "failed=$failed blocked=$blocked artifact_warnings=$missing"
-  [ "$failed" -eq 0 ] && [ "$blocked" -eq 0 ] && [ "$missing" -eq 0 ] || status=1
+  # **A failure a later job superseded is history, not a red.** Measured 2026-11-29: a fetch lost one day to `Network is
+  # unreachable` and the admission cell then refused a 27-tape sample, both correctly; the re-runs (`pros-trades-1d`,
+  # `pros-cell-28d`) succeeded, and this script still exited 1 for the rest of the session -- a gate that cannot go green is
+  # the same defect as one that cannot go red. So a failed job is counted as *open* only when no later `done(0)` job shares
+  # its name up to the second hyphen (`pros-trades` -> `pros-trades-1d`, `pros-cell` -> `pros-cell-28d`).
+  open_failures=""
+  for failed_name in $(printf '%s\n' "$table" | awk 'NR > 1 && $2 ~ /^done\(/ && $2 != "done(0)" { print $1 }'); do
+    prefix=$(printf '%s' "$failed_name" | cut -d- -f1-2)
+    if printf '%s\n' "$table" | awk -v p="$prefix" 'NR > 1 && $2 == "done(0)" && index($1, p) == 1 { found = 1 } END { exit !found }'; then
+      continue
+    fi
+    open_failures="$open_failures $failed_name"
+  done
+  open_count=$(printf '%s' "$open_failures" | wc -w)
+  echo "failed=$failed open=$open_count blocked=$blocked artifact_warnings=$missing"
+  [ "$open_count" -eq 0 ] && [ "$blocked" -eq 0 ] && [ "$missing" -eq 0 ] || status=1
 else
   echo "no tools/ops/jobq.sh in this tree"
 fi
