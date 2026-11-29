@@ -605,6 +605,9 @@ tier1() {
   # 2026-11-29 NES start, and neither had a self-test in this list until it was asked for.
   bash deploy/start_seat.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   bash deploy/seat_probe.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The wind-down's real price: the mid from the day's own book archive, the book's price for the quantity, and the
+  # record's fill -- the measurement a static `--settle-taker-bps`/`--settle-slippage-ticks` assumption is replaced by.
+  python3 tools/live/close_cost.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # A figure that no longer matches the script that draws it is a picture of a system that changed, and neither the
   # site build nor the prose lint reads a `.svg`. Both figures are checked here for that reason: the same contract,
   # and the path figures are the ones a reader meets before any number.

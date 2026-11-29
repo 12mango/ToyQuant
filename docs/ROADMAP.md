@@ -104,6 +104,15 @@ own book at 15:30, and measure a 30-second chased-IOC close against the single o
 (`tools/live/record_stats.py --day ... --close-window ...` splits the close's fills out of the session's, which is what
 made the 56 a number of two questions).
 
+**The multi-symbol screen's two tiers, registered before the b9 rows are read (2026-11-29).** The six admission clauses
+are not relaxed for any row: a fills median of 25 or more, a positive closed median, 85% or more positive days, the tail
+inside the red line, `CE(0.02)` above the line, and a sparse-day share below the limit. A symbol that passes all six
+joins the **reserve pool** even when its dollars per window sit below UP's (10 clips, 13:30-15:30: 0.719 USD median):
+a 99 USD account cannot fund a second seat today, and the reserve is where a symbol waits for the execution fixes and
+the margin that would let it run beside UP as a low-correlation seat. **Replacement** -- the main seat's instrument --
+requires the six clauses *and* dollars per window above UP's. Neither tier drops `CE` or the sparse-day clause: a row
+that fails either is not admitted at any tier, and a row quoted without those two numbers is a row not yet read.
+
 **How it is applied and undone.** One `--ops set-key` dispatch carries all four values -- `key` and `value` take
 comma-separated lists zipped in order -- and `live_config.py` writes them **atomically**: one backup, and no write at all if
 any of them is refused. The three the owner delegated on 2026-11-28 (`engine.max_orders_per_second`, `engine.order_burst`,
