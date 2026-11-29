@@ -215,6 +215,34 @@ it needs no code and no data; the live-replay calibration stayed where the propo
 | 6b | which two or three seats hold a portfolio | 6a for NES, 1 for the state gate, and the correlation of the seats' bad days (already measured once: r = 0.039) |
 | 7 | dynamic size and the intraday circuit breaker | a seat with a stable positive median at one contract, and a tail baseline that is an *event* rather than a number: the C bucket's -250.5 bps is one day (2026-11-22), so a size ladder must be calibrated on the count of such days, not on the single worst print |
 
+### The live line's next shape: N seats, more windows, one gate (registered 2026-11-29)
+
+The owner's three instructions of 2026-11-29, in the order they are worth taking: **the second seat must be the second of
+N rather than a pair**, **more windows a day because the data and the bugs are what is scarce**, and **NES is a cyclical
+instrument that needs a gate rather than a permanent seat**. The cuts below are ordered by what can be answered with the
+tree as it stands; each names the fact that closes it.
+
+| # | cut | what it changes | closes when |
+|---|---|---|---|
+| L1 | **one ledger row per seat** (`daily_report.py --unit`, one CSV per seat, `--ops ledger` naming the seat) | today the report reads `toyquant-live` only, so a second seat's window leaves a journal and no row -- N seats would be N unmeasured journals | two seats' rows appear from one window, each with its own fills and `[RECON]` |
+| L2 | **the seat inventory** (`--ops seats`: the `seats` file, each seat's ceiling and ports, the **sum** against the account's, and each seat's last `[RECON]`) | the sum and the port uniqueness are checked at write time now; nothing answers "what does this host carry" in one line | one dispatch answers the whole host, and a hand-edited file is caught by it |
+| L3 | **a slot is a schedule entry, not a unit** (N `OnCalendar=` lines on one seat timer; the engine ends itself at `ws_seconds`) | a window today is a timer pair per seat, so four windows × three seats is twelve units to keep in step; the engine already stops itself, and `wind_down_end` is the only fixed clock in the way | two consecutive 2-hour slots run from one unit, the second with its own wind-down, and no position crosses the gap |
+| L4 | **the liquidity gate** (a gate tool beside the other live tools, reading a seat's last three days of venue volume -- `volCcy24h` from the public ticker, or the tape's own hourly ticks -- against a per-seat floor; the window timer's `ExecStartPre` refuses a dormant seat) | a cyclical instrument quoted through its dead season pays the fee and earns nothing; the gate is the difference between "the instrument is in a good phase" and "the fee was paid in a bad one" | a seat's gate closes on a measured dead day (the 9-10 月 NES week is the fixture) and opens on a live one, and the engine never starts behind a closed gate |
+| L5 | **the unlock calendar** (`private/calendar/unlocks.yaml`; the same gate reads it) | a cliff release is a scheduled unilateral event: **2026-12-24, 20.78M tokens, 8.1 percent of circulating**, and the token's own history has a -48.3 percent week after the last large release -- a passive quoter is the counterparty to that | the gate closes a named seat for the ±48 h around a release, and a window inside that band is refused in one line that names the date |
+
+**What N means, mechanically, and what is already true.** Seat 1 is the plain unit and every other seat is an instance of
+the templates, so the *unit* side of N is done: `seats` is a list, `bootstrap_server.sh` enables one instance per line and
+refuses a seat whose files disagree with each other, `check_health.sh` counts `1 + active instances`, `--ops seat` writes a
+seat's two files with the refusals that keep two seats from sharing an address or a ceiling, and `--ops diagnose` lists
+what the host carries. What is missing is the *measurement* side (L1, L2) and the *schedule* side (L3) -- an instrument is
+cheap to add and expensive to read, and a window is currently a unit.
+
+**Why more windows before more seats.** The owner's instruction is explicit about which resource is scarce: the account's
+capital is not, and the data and the bugs are. Four windows a day on two seats is eight two-hour sessions of the *same*
+instrument, which exercises the start/stop path eight times, catches a stale-quote or a resume bug in a place one window a
+day would take a week to reach, and costs the fee of eight short sessions. That is L3 first, then L1 (which is what makes
+eight sessions readable), then more seats.
+
 ### The rulers, the states, and the decisions of 2026-11-28 UTC
 
 **Decision 1: a risk-aversion coefficient, fixed exogenously.** `gamma = 0.02` per bps, with
