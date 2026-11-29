@@ -53,8 +53,10 @@ unit_state() {  # unit_state <unit>: `active (restarts=N)`, or a sentence saying
 
 last_recon() {  # last_recon <unit>: the window's own end-of-session reconciliation, or a sentence
   local line
+  # `[RECON] at=end`, not just `at=end`: the `at=start` line's prose says "at=end is the accounting check", so a loose
+  # match reports the start line as the end one (measured on the first run of this script, 2026-11-29).
   line=$("$JOURNALCTL" -u "$1" --since "-3 days" --utc --no-pager -q 2>/dev/null \
-         | grep -F '[RECON]' | grep -F 'at=end' | tail -1) || line=""
+         | grep -F '[RECON] at=end' | tail -1) || line=""
   if [ -z "$line" ]; then
     echo "no [RECON] at=end in three days"
   else
@@ -88,7 +90,10 @@ summary() {  # summary: the sum, the account's equity, and the headroom
   sum=$(awk '{ s += $1 } END { printf "%.0f", s + 0 }' "$CEILING_FILE")
   equity=""
   if [ -r "$PROBE" ] && [ -r "$ETC_DIR/live.env" ]; then
-    equity=$("$RUNUSER" -u "$SERVICE_USER" -- python3 "$PROBE" balance 2>/dev/null | head -1) || equity=""
+    # The interpreter is named by its path: a `runuser -u` command gets a minimal PATH, and a bare `python3` there is a
+    # probe that never starts -- measured 2026-11-29, the first run of this inventory said "equity unavailable" while
+    # the account was readable the whole time.
+    equity=$("$RUNUSER" -u "$SERVICE_USER" -- /usr/bin/python3 "$PROBE" balance 2>/dev/null | head -1) || equity=""
   fi
   echo
   echo "sum: exposure ${sum:-0} USD across $(wc -l < "$CEILING_FILE" | tr -d ' ') seat(s)"
