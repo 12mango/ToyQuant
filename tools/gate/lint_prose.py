@@ -391,6 +391,13 @@ def main():
                         # `/tmp` a job may need, and running the runner in the foreground for its self-test). Named in
                         # `docs/TOOLS.md` with the tool.
                         "--artifact", "--consumer", "--bar", "--needs-gb", "--foreground",
+                        # The same queue's consumer hook: the command that reads a finished job's artifact and leaves one
+                        # line as `<name>.verdict`. Named in `docs/TOOLS.md`; it is how a job whose product is a table
+                        # costs one line to read.
+                        "--verdict",
+                        # `tools/ops/resume.sh` owns this one: print the whole handoff and the whole queue instead of the
+                        # state block and the unfinished rows. Named with the tool in `docs/TOOLS.md`.
+                        "--full",
                         # `tools/study/sweep_summary.py` owns this one: the risk-aversion coefficient its CE column uses,
                         # registered by the owner in `docs/ROADMAP.md` (0.02 per bps) and named with the tool in
                         # `docs/TOOLS.md`. A caller can pass 0 to leave the column off.

@@ -52,13 +52,14 @@ header_of() { sed -n 's/^# jobq //p' "$1"; }
 field_of() { header_of "$1" | sed -n "s/^$2=//p" | head -1; }
 
 cmd_add() {
-  local name="" artifact="" consumer="" bar="" needs="1.5"
+  local name="" artifact="" consumer="" bar="" needs="1.5" verdict=""
   [ $# -ge 1 ] || { echo "jobq: add needs a name" >&2; return 2; }
   name=$(sanitize "$1"); shift
   while [ $# -gt 0 ]; do
     case "$1" in
       --artifact) artifact=${2:-}; shift 2 ;;
       --consumer) consumer=${2:-}; shift 2 ;;
+      --verdict) verdict=${2:-}; shift 2 ;;
       --bar) bar=${2:-}; shift 2 ;;
       --needs-gb) needs=${2:-}; shift 2 ;;
       --) shift; break ;;
@@ -96,7 +97,13 @@ cmd_add() {
     printf '# jobq consumer=%s\n' "$consumer"
     printf '# jobq bar=%s\n' "$bar"
     printf '# jobq needs_gb=%s\n' "$needs"
+    printf '# jobq verdict=%s\n' "$verdict"
     printf '# jobq added=%s\n' "$(date -u +%Y-%m-%dT%H:%MZ)"
+    # **Which binary and which commit produced the artifact.** Two jobs that ran on different builds write CSVs that look
+    # alike; without this cell the difference is a memory. `status` compares the recorded digest with the current build and
+    # says `binary=changed` when they part, which is the cheap half of the snapshot copy the two-phase workflow wants.
+    printf '# jobq binary=%s\n' "$(sha256sum "$ROOT/out/build/linux-debug/toy_quant" 2>/dev/null | cut -d' ' -f1)"
+    printf '# jobq commit=%s\n' "$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null)"
     printf 'cd %q || exit 1\n' "$ROOT"
     printf 'exec'
     for part in "$@"; do printf ' %q' "$part"; done
@@ -150,9 +157,12 @@ cmd_run() {
     # The guard is the one thing that must happen before the work: a job that fills /tmp dies with exit 120 and an empty
     # log, which reads as a traceback nobody can find.
     if ! awk -v free="$(free_gb)" -v need="$needs" 'BEGIN { exit !(free + 0 >= need + 0) }'; then
+      # Marked and skipped, not a stop: a `--needs-gb` set too high for one job must not starve the nine behind it, and a
+      # genuinely full mount is refused once per job at the cost of one `df` each. The `.blocked` suffix keeps the job out
+      # of the `pending/*.job` glob, so the loop cannot spin on it.
       echo "jobq: blocked -- $name needs ${needs} GB and $(free_gb) GB is free on $DISK_PATH"
       mv "$job" "$STATE/pending/$(basename "$job" .job).blocked" 2>/dev/null || true
-      break
+      continue
     fi
     mv "$job" "$STATE/running/$(basename "$job")"
     job="$STATE/running/$(basename "$job")"
@@ -162,6 +172,24 @@ cmd_run() {
     exit_code=$?
     echo "$exit_code" > "$STATE/$name.exit"
     date -u +%Y-%m-%dT%H:%MZ > "$STATE/$name.finished"
+    # **The consumer runs here, once, and its answer is one line** -- a job whose artifact nothing reads is a wait, not an
+    # experiment, and reading twenty-one day blocks by eye is the cost this removes. The whole output is kept beside the
+    # line so a verdict that is a table can still be read; a job that failed gets a verdict that says so instead of a
+    # consumer reading a file that is not there.
+    local verdict_cmd verdict_exit
+    verdict_cmd=$(field_of "$job" verdict)
+    if [ -n "$verdict_cmd" ] && [ "$exit_code" = "0" ]; then
+      verdict_exit=0
+      nice -n "$NICE_LEVEL" timeout 300 bash -c "$verdict_cmd" > "$STATE/$name.verdict.out" 2>&1 || verdict_exit=$?
+      if [ "$verdict_exit" = "0" ]; then
+        tail -n 1 "$STATE/$name.verdict.out" > "$STATE/$name.verdict"
+      else
+        echo "verdict FAILED (exit $verdict_exit, see $name.verdict.out)" > "$STATE/$name.verdict"
+      fi
+      echo "jobq: $name verdict: $(cat "$STATE/$name.verdict")"
+    elif [ -n "$verdict_cmd" ]; then
+      echo "verdict skipped (the job exited $exit_code)" > "$STATE/$name.verdict"
+    fi
     mv "$job" "$STATE/done/$(basename "$job")" 2>/dev/null || true
     echo "jobq: $name done exit=$exit_code $(date -u +%H:%M:%SZ)"
     # A failed job does not stop the queue -- one bad day in a sweep must not hide the nine behind it -- but it is loud in
@@ -203,6 +231,31 @@ cmd_status() {
     fi
     printf '%-10s %-9s %-11s %-6s %-9s %s\n' "$name" "$state" "${started#*T}" "$exit_text" "$artifact" "$bar"
   done
+  # **What the table cannot say, and each line of it is a failure this session paid for.** A job that exits 0 without its
+  # artifact is the "present but empty" shape -- on 2026-11-29 twenty-two of twenty-six re-records had their artifact path
+  # guessed (`f1_control.csv`) while the cell writes `<arm>.csv`, so every row read `absent` and the runs were fine. A job
+  # whose recorded binary differs from the one built now produced a number from another tree. And the verdict is the
+  # consumer's own answer: one line a job, printed last so a reader stops here.
+  local job name artifact exit_text recorded current
+  current=$(sha256sum "$ROOT/out/build/linux-debug/toy_quant" 2>/dev/null | cut -d' ' -f1)
+  for job in "$STATE"/done/*.job; do
+    [ -e "$job" ] || continue
+    name=$(field_of "$job" name)
+    artifact=$(field_of "$job" artifact)
+    exit_text=$(cat "$STATE/$name.exit" 2>/dev/null || echo -)
+    if [ "$exit_text" = "0" ] && [ -n "$artifact" ] && [ ! -e "$artifact" ]; then
+      echo "jobq: WARNING $name exited 0 and its artifact is absent: $artifact" >&2
+    fi
+    recorded=$(field_of "$job" binary)
+    if [ -n "$recorded" ] && [ -n "$current" ] && [ "$recorded" != "$current" ]; then
+      echo "jobq: $name ran on another binary (${recorded%$'\n'} vs ${current}), so its row is from an older tree"
+    fi
+  done
+  for job in "$STATE"/done/*.job; do
+    [ -e "$job" ] || continue
+    name=$(field_of "$job" name)
+    [ -f "$STATE/$name.verdict" ] && echo "verdict $name: $(cat "$STATE/$name.verdict")"
+  done
 }
 
 cmd_tail() {
@@ -222,18 +275,20 @@ cmd_stop() {
 cmd_self_test() {
   local scratch status needle
   scratch=$(mktemp -d)
-  JOBQ_ROOT=$scratch JOBQ_NICE=0 bash "$0" add one --artifact "$scratch/a.txt" \
+  JOBQ_ROOT=$scratch JOBQ_NICE=0 bash "$0" add one --artifact "$scratch/a.txt" --verdict 'echo the-consumer-answered' \
     --bar "a trivial artefact" -- sh -c "echo hi > $scratch/a.txt" > /dev/null
   JOBQ_ROOT=$scratch JOBQ_NICE=0 bash "$0" add two --bar "fails loudly" -- sh -c 'exit 7' > /dev/null
   JOBQ_ROOT=$scratch JOBQ_NICE=0 bash "$0" add three --needs-gb 99999 --bar "blocked by the disk guard" -- true > /dev/null
+  JOBQ_ROOT=$scratch JOBQ_NICE=0 bash "$0" add four --artifact "$scratch/never-written.txt" \
+    --bar "exits 0 without its artefact" -- true > /dev/null
   if JOBQ_ROOT=$scratch JOBQ_NICE=0 bash "$0" add one -- true > /dev/null 2>&1; then
     echo "jobq self-test: a duplicate name was accepted" >&2
     rm -rf "$scratch"
     return 1
   fi
   JOBQ_ROOT=$scratch JOBQ_NICE=0 bash "$0" run --foreground > "$scratch/selftest.log" 2>&1
-  status=$(JOBQ_ROOT=$scratch bash "$0" status)
-  for needle in "done(0)" "done(7)" "blocked" "ok "; do
+  status=$(JOBQ_ROOT=$scratch bash "$0" status 2>&1)
+  for needle in "done(0)" "done(7)" "blocked" "ok " "verdict one: the-consumer-answered" "WARNING four"; do
     printf '%s' "$status" | grep -q -- "$needle" || {
       echo "jobq self-test: '$needle' is not in the table:" >&2
       printf '%s\n' "$status" >&2

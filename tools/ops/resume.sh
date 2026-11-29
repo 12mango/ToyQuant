@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+#
+# Where the work stands, in one screen: what a fresh session reads before it asks anything.
+#
+# The order is the one this repository's handoff rule names -- `/.clinerules`, "A context that is nearly full is closed on
+# disk": the handoff's state block, then the queue, then the tree. The point is that none of it is a question to a
+# conversation: a session that was compacted mid-task, or one that starts cold a day later, sees the same four facts.
+#
+#   bash tools/ops/resume.sh          # the headline: commit, queue counts, any failure, the open verdicts
+#   bash tools/ops/resume.sh --full   # and the handoff's whole state block plus the queue table
+#
+# Exit is 0 when the tree is clean, the queue has no failed job and no job is waiting on a missing artifact.
+set -u
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+FULL=0
+[ "${1:-}" = "--full" ] && FULL=1
+status=0
+
+echo "== tree"
+head_commit=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo "no git")
+remote_commit=$(git -C "$ROOT" rev-parse --short origin/main 2>/dev/null || echo "no remote")
+dirty=$(git -C "$ROOT" status --porcelain 2>/dev/null | wc -l)
+echo "HEAD $head_commit   origin/main $remote_commit   uncommitted=$dirty"
+[ "$dirty" -eq 0 ] || status=1
+if [ "$head_commit" != "$remote_commit" ]; then
+  echo "NOTE: HEAD and origin/main differ -- a commit is not pushed, or the remote is ahead"
+fi
+
+echo
+echo "== handoff"
+if [ -f "$ROOT/.handoff.md" ]; then
+  if [ "$FULL" = 1 ]; then cat "$ROOT/.handoff.md"; else sed -n '1,14p' "$ROOT/.handoff.md"; fi
+else
+  echo "no .handoff.md -- the state of the work is nowhere on disk"
+  status=1
+fi
+
+echo
+echo "== queue"
+if [ -x "$ROOT/tools/ops/jobq.sh" ] || [ -f "$ROOT/tools/ops/jobq.sh" ]; then
+  table=$(bash "$ROOT/tools/ops/jobq.sh" status 2>&1)
+  printf '%s\n' "$table" | awk -v full="$FULL" 'NR == 1 || full == 1 || $2 != "done(0)"' |
+    head -n $([ "$FULL" = 1 ] && echo 200 || echo 24)
+  failed=$(printf '%s\n' "$table" | awk 'NR > 1 && $2 ~ /^done\(/ && $2 != "done(0)"' | wc -l)
+  blocked=$(printf '%s\n' "$table" | awk 'NR > 1 && $2 == "blocked"' | wc -l)
+  missing=$(printf '%s\n' "$table" | grep -c 'WARNING' || true)
+  echo "failed=$failed blocked=$blocked artifact_warnings=$missing"
+  [ "$failed" -eq 0 ] && [ "$blocked" -eq 0 ] && [ "$missing" -eq 0 ] || status=1
+else
+  echo "no tools/ops/jobq.sh in this tree"
+fi
+
+echo
+echo "== where the numbers are"
+echo "sweep rows:  python3 tools/study/sweep_summary.py --read <csv>...   (CE(0.02) on every line)"
+echo "knob logs:   python3 tools/study/knob_summary.py out/jobs/<name>.log"
+echo "the window:  bash tools/ops/dispatch_deploy.sh window              (row into out/runtime/)"
+exit "$status"

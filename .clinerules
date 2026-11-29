@@ -256,6 +256,14 @@ compatibility path. Everything below assumes that page.
   duration on the Deribit sources came out a thousand times short. So a new duration goes through `seconds_of` or
   `clock_units_of_us`, the unit helper carries a case for all three clocks it can see (a fixture from zero, a millisecond
   epoch, a microsecond epoch), and a test that only feeds microseconds has not covered the code.
+- **A job's artifact path comes from the tool's naming rule, never from a guess.** Measured 2026-11-29: twenty-two of
+  twenty-six re-records were registered with `--artifact .../f1_control.csv` while `up_ten_contract_cell.sh` writes
+  `<arm>.csv`, so every row read `absent` beside an exit of 0 -- the runs were fine and the registry was wrong, which is
+  the worse way round because it reads as "the queue produced nothing". Two cells now catch it: `status` warns when a
+  `done(0)` job's artifact is absent, and a job names a `--verdict "<command>"` whose last line is stored as
+  `<name>.verdict` and printed with the table. The tell to watch for is an artifact column of all `absent` against
+  all-zero exits, and its pair is a job that carries the `sha256` and commit of the binary it ran on -- a row built from
+  another tree is a row to re-run, not to compare.
 - **A queue carries the four cells, and one heavy job runs at a time.** `tools/ops/jobq.sh add <name> --artifact … --consumer "…"
   --bar "…" -- <command>` registers a heavy run as a file in `out/jobs/`; `run` starts the serial detached runner, `status`
   prints the table, `tail` reads a log, `stop` finishes the current job and stops. Measured 2026-11-28 UTC on this host -- 8
