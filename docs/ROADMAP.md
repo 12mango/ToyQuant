@@ -237,11 +237,38 @@ seat's two files with the refusals that keep two seats from sharing an address o
 what the host carries. What is missing is the *measurement* side (L1, L2) and the *schedule* side (L3) -- an instrument is
 cheap to add and expensive to read, and a window is currently a unit.
 
-**Why more windows before more seats.** The owner's instruction is explicit about which resource is scarce: the account's
-capital is not, and the data and the bugs are. Four windows a day on two seats is eight two-hour sessions of the *same*
-instrument, which exercises the start/stop path eight times, catches a stale-quote or a resume bug in a place one window a
-day would take a week to reach, and costs the fee of eight short sessions. That is L3 first, then L1 (which is what makes
-eight sessions readable), then more seats.
+**Priority, set by the owner on 2026-11-29: keep the single-window multi-seat arrangement solid first, explore UP's
+multi-window second.** The order below is that decision, not a preference among cuts:
+
+| order | what | why it is here |
+|---|---|---|
+| **1 (now)** | **L1** one ledger row per seat, then **L2** the host inventory | the arrangement that is live tonight is *one window, two seats*; without a row per seat it is two journals nobody reads, and "keep it solid" is a measurement before it is a feature |
+| **1b (now, cheap)** | **L5**'s static calendar -- the dates written down, the gate reading them later | 2026-12-24 is a **date**, not a backlog item: 20.78M tokens, 8.1 percent of circulating. Writing the list costs an hour; discovering it on the 24th costs the window |
+| **2 (next)** | **L3** a slot as a schedule entry, used for **UP** | the owner wants UP on two or three windows; the engine already ends itself at `ws_seconds`, so this is the schedule's shape, not new engine work |
+| **3 (after the panorama)** | **L4** the liquidity gate | the 24-hour panorama (running 2026-11-29) ranks the hours and supplies the dead-day fixture the gate is tested against |
+| **4 (long term)** | the continuous seat: **E1** a windowed/continuous mode switch, **E2** per-UTC-hour parameter scaling, **E3** funding in the reservation price | these are *product* changes and each needs its own bar; nothing in the pool is a 24/7 candidate yet |
+
+**What "solid" means for the live pair, concretely.** (i) Both seats start at 13:30 UTC and stop at 15:32, verified by
+`systemctl list-timers` on the host. (ii) Each seat's window leaves one ledger row with its own fills and `[RECON]`. (iii) A
+red seat names itself: unit, file, port or variable (`--ops diagnose` and the bootstrap's refusals already do this). (iv) A
+second red deploy for the same reason stops and says what would have to differ -- the rollback latch. Nothing else is
+"solid" and nothing less is.
+
+**Long-term, recorded so it is not re-invented (not scheduled, no bar yet).**
+
+| item | what it is | the trigger that would schedule it |
+|---|---|---|
+| **E1** mode switch | a seat declares `windowed` or `continuous`; continuous turns off `settle_residual` and the wind-down, and leans on inventory skew instead | a seat passes a 24-hour panorama with most slots positive and the settled cost of its forced closes is the larger half of its net |
+| **E2** session-aware scaling | a per-UTC-hour multiplier on quote distance and halt threshold -- wider and more defensive in thin hours, flat and tight in the good ones | E1 exists and one seat's hours differ by more than the day-to-day spread of a single hour |
+| **E3** funding anchor | the funding rate enters the reservation price, so a carried position is priced against what holding it costs | a continuous seat carries inventory across a funding stamp for more than a handful of days |
+| **per-day order record** | `live*_orders.csv` rotated by day (logrotate covers the journal today, not this file) | a continuous seat's record passes a few hundred MB, or a window's rows need to be attributed to a day without a grep |
+| **cross-seat margin** | the ceilings are per process today; a continuous seat needs the *sum* held against the account, priced at each instrument's margin | a second continuous seat, or one seat whose carried inventory reaches the account's margin |
+
+**Why the panorama is running before any of L3/E1.** It is the same grid that answers both questions -- which hours UP earns
+in, and whether any hour is good enough that a seat could run through it continuously -- and it costs one background job
+rather than a week of sessions. Its artifact ranks the slots; a 28-day run on the top two is the confirmation, and only then
+does L3 get built.
+
 
 ### The rulers, the states, and the decisions of 2026-11-28 UTC
 
