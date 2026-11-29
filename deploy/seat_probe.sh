@@ -19,9 +19,9 @@
 # probe runs died in the engine's first second: HOME left at root's (the engine builds `$HOME/logs`), `runuser -l`
 # refused beside `-u` by this util-linux, and finally `logs` is resolved against the process's *cwd* (or
 # `TOYQUANT_ROOT`), so a run started from the SSH account's home died on `failed to create log directory
-# '/home/.../logs': Permission denied` while the unit, with `WorkingDirectory=/opt/toyquant`, never does. The engine is
-# therefore started by `systemd-run` with the unit's own `--uid`, `--working-directory` and `StateDirectory`, because
-# the environment a unit gives its process is systemd's business and a hand-built copy is a fourth defect waiting.
+# <the account's home>/logs: Permission denied` while the unit, with `WorkingDirectory=/opt/toyquant`, never does. The
+# engine is therefore started by `systemd-run` with the unit's own `--uid`, `--working-directory` and `StateDirectory`,
+# because the environment a unit gives its process is systemd's business and a hand-built copy is a fourth defect waiting.
 #
 #   sudo bash /opt/toyquant/deploy/seat_probe.sh nes 2
 #   bash deploy/seat_probe.sh --self-test
