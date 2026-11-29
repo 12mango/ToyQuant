@@ -96,6 +96,27 @@ guard_flags() {
     fi
 }
 
+# Wait for a listener *without connecting to it*. Measured 2026-11-29: the first version tested readiness with
+# `/dev/tcp`, and both sockets in this relay are served by a **single accept** -- so the readiness test itself was the
+# engine's connection: the order channel accepted the test socket, read nothing, and printed `done ... replies=0`, while
+# the market accept raised `the engine closed before the opening handshake`. The engine and the relay were both correct;
+# the probe consumed their clients. `ss` reads the kernel's listen table and consumes nothing.
+wait_port() {
+    local port=$1 tries=$((PORT_WAIT_S * 5)) i
+    for i in $(seq 1 "$tries"); do
+        if command -v ss >/dev/null 2>&1; then
+            if ss -ltn "sport = :$port" 2>/dev/null | grep -q LISTEN; then return 0; fi
+        else
+            # Without `ss` there is no way to look without connecting; the engine's own connect is then the only test,
+            # and the relay's single accept makes that test destructive -- so the wait degrades to a fixed pause.
+            sleep 2
+            return 0
+        fi
+        sleep 0.2
+    done
+    return 1
+}
+
 probe_seat=""
 stop_probe_relay() {
     [ -n "$probe_seat" ] || return 0
@@ -141,7 +162,7 @@ probe() {
     order_port=$(sed -n 's/^RELAY_ORDER_LISTEN=.*:\([0-9][0-9]*\)$/\1/p' "$envfile" | tail -1)
     for port in "$market_port" "$order_port"; do
         [ -n "$port" ] || { echo "seat_probe: $envfile does not name both listen ports" >&2; return 1; }
-        if ! timeout "$PORT_WAIT_S" bash -c "until (echo >/dev/tcp/127.0.0.1/$port) 2>/dev/null; do sleep 0.2; done"; then
+        if ! wait_port "$port"; then
             echo "seat_probe: nothing listens on 127.0.0.1:$port after ${PORT_WAIT_S}s" >&2
             return 1
         fi
@@ -211,6 +232,20 @@ self_test() {
         *"--uid=toyquant"*) ;;
         *) echo "self-test: the plan does not run as the service user: $out" >&2; rm -rf "$scratch"; return 1 ;;
     esac
+    # The readiness wait reads the listen table: a `/dev/tcp` test here is the engine's own connection and the relay
+    # serves one accept, so the test would eat the client it was waiting for (measured 2026-11-29, four probe runs).
+    if grep -vE '^[[:space:]]*#' "$0" | grep -q -- '/dev/tc[p]'; then
+        echo "self-test: the script still connects to test a listener" >&2; rm -rf "$scratch"; return 1
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import socket,time
+s=socket.socket(); s.bind(("127.0.0.1",8899)); s.listen(1); time.sleep(3)' &
+    listener_pid=$!
+        sleep 0.3
+        PORT_WAIT_S=2 wait_port 8899 || { echo "self-test: a listening port was not seen" >&2; kill "$listener_pid" 2>/dev/null; rm -rf "$scratch"; return 1; }
+        kill "$listener_pid" 2>/dev/null; wait "$listener_pid" 2>/dev/null
+        PORT_WAIT_S=1 wait_port 8899 && { echo "self-test: a silent port was reported ready" >&2; rm -rf "$scratch"; return 1; }
+    fi
     rm -rf "$scratch"
     echo "seat_probe self-test OK (rewrite owns two tokens, guards refuse 60 USD and a two-contract clip, 14:00 UTC refused by name)"
     return 0
