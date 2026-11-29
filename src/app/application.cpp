@@ -652,6 +652,11 @@ void Application::run_l2_session_mode() const
                                         "' is not");
         live_transport = std::make_unique<TcpVenueTransport>(cfg_.venue_endpoint.substr(0, colon),
                                                              static_cast<uint16_t>(port));
+        // A start that never finishes has to name the step it stopped on: measured 2026-11-29, the NES seat's engine
+        // printed `[Mode]` and nothing else for a hundred minutes, and the journal could not say whether it was the
+        // transport, the equity query or the market feed that held it -- the unit was stopped with SIGKILL and the
+        // end-of-run lines went with it. One line per step costs a line and makes the next hang a named step.
+        logger.log("[START] step=venue-transport endpoint=", cfg_.venue_endpoint);
         if (!live_transport->connect())
             throw std::runtime_error("the venue endpoint " + cfg_.venue_endpoint +
                                      " refused the connection: start the relay's order channel first");
@@ -769,6 +774,7 @@ void Application::run_l2_session_mode() const
             throw std::invalid_argument(
                 "--starting-cash=venue needs a live venue: a replay has no account to ask (pass the figure, or run "
                 "with --live-orders and the relay's order channel)");
+        logger.log("[START] step=equity-query (the venue's USDT equity, which the ledger opens on)");
         if (!live_venue->refresh_equity() || !live_venue->venue_equity_usd().has_value())
             throw std::runtime_error(
                 "--starting-cash=venue: the venue did not answer the equity query; refusing to open the ledger on a "
@@ -968,7 +974,9 @@ void Application::run_l2_session_mode() const
                 .live_seconds = cfg_.ws_seconds,
                 .idle_wait_us = cfg_.idle_wait_us});
         live_feed->start();
+        logger.log("[START] step=market-feed endpoint=", cfg_.ws_host, ":", cfg_.ws_port, " target=", cfg_.ws_target);
         live_events = live_feed->event_reader();
+        logger.log("[START] step=session (the first event is the next line that matters)");
         // A signalled session ends by stopping the feed it is reading: the consumer's `done` has already cancelled and
         // confirmed, so the only thing left is to let `feed->run()` return.
         stop_session = [&live_feed]
