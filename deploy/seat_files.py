@@ -42,6 +42,10 @@ YAML_KEYS = {
     "inventory_limit": ("inventory_limit", r"(?m)^(\s*)inventory_limit:.*$"),
 }
 ENV_KEYS = ("contract_size", "tick", "lot")
+# The group the unit runs as, and therefore the group its two files must carry: `install -m 0640 -g` is what the
+# bootstrap does for seat 1, and this reader has to do the same or the seat is unreadable to the only account that
+# reads it.
+GROUP = os.environ.get("TOYQUANT_GROUP", "toyquant")
 SEAT_1_PORTS = ("8765", "8766")
 
 
@@ -199,6 +203,17 @@ def install(etc, repo, seat, spec, dry_run=False):
                 print(f"seat_files: backed up {target} -> {backup}")
             os.chmod(source, 0o640)
             shutil.move(str(source), str(target))
+            # **The group is what makes the file readable to the account the unit runs as.** `chmod 0640` alone writes
+            # `root:root`, and the unit's `ExecStartPre` then dies with `Permission denied` -- measured 2026-11-29, the
+            # NES seat's five failed starts in thirty seconds. A non-root run (the self-test) cannot chown, so the
+            # failure is only fatal when this process could have done it.
+            try:
+                shutil.chown(target, group=GROUP)
+            except (LookupError, PermissionError, OSError) as error:
+                if os.geteuid() == 0:
+                    raise SystemExit(f"seat_files: could not give {target} to group {GROUP} ({error}); the unit runs "
+                                     f"as that group and would not be able to read its own config")
+                print(f"seat_files: left {target}'s group alone ({error}); a root install sets it")
             print(f"seat_files: wrote {target}")
     seats = Path(etc) / "seats"
     named = [line.strip() for line in seats.read_text().splitlines()] if seats.exists() else []

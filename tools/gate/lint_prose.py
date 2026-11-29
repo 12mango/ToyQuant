@@ -253,6 +253,9 @@ def main():
                         # The admission ruler's four: which file is the baseline, which are candidates, which fill
                         # floor, and the risk ruler's gamma. All four are `tools/study/window_admission.py`'s.
                         "--baseline", "--candidate", "--kind", "--gamma",
+                        # `deploy/start_seat.sh`'s repair-only switch: it fixes the two files' identity and reports,
+                        # and starts nothing -- the action's dry half, named in the tool's own inventory line.
+                        "--no-start",
                         # `tools/ops/window_ledger.py`'s second table: the three context columns beside the window.
                         # It is the reader's own switch, and the engine has no such option.
                         "--context",

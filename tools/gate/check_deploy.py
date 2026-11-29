@@ -168,7 +168,7 @@ def rule_bundled(texts):
                    "toyquant-relay@.service", "toyquant-live@.service", "toyquant-window-start@.timer",
                    "toyquant-window-stop@.service", "toyquant-window-stop@.timer", "wait_for_seat_ports.sh",
                    "live-seat.env.example", "seat_files.py", "report_seats.sh", "calendar.yaml",
-                   "seat_inventory.sh", "calendar_gate.py", "venue_context.py"):
+                   "seat_inventory.sh", "start_seat.sh", "calendar_gate.py", "venue_context.py"):
         name = script.rsplit("/", 1)[-1]
         if script not in workflow and name not in workflow:
             problems.append(f"{script} is not in the deploy's package step")
@@ -254,10 +254,13 @@ def rule_ops_actions(texts):
     """
     problems = []
     ops = texts["ops_workflow"]
-    for action, script in (("seats", "seat_inventory.sh"),):
+    # The host-side name is the same file with the runner's prefix and hyphens (`/tmp/toyquant-start-seat.sh`), so the
+    # rule accepts either spelling: the point is that the branch runs the script the tree carries, not where it lands.
+    for action, script in (("seats", "seat_inventory.sh"), ("seat-start", "start_seat.sh")):
+        names = (script, "toyquant-" + script.replace("_", "-"))
         if f"- {action}" not in ops:
             problems.append(f"ops.yml does not offer the '{action}' action in its choices")
-        if f"{action})" not in ops or script not in ops:
+        if f"{action})" not in ops or not any(name in ops for name in names):
             problems.append(f"ops.yml's '{action}' action does not run {script}: the dispatcher can name an action that "
                             f"does nothing")
     return problems
@@ -696,7 +699,7 @@ CLEAN = {
     "notify_unit": "[Service]\nExecStart=/usr/bin/python3 /opt/toyquant/deploy/notify.py --unit %i\n",
     "workflow": "install -m 0755 toy_quant; install tools/live/live_config.py tools/live/venue_relay.py;"
                 " install tools/live/calendar_gate.py tools/live/venue_context.py; install deploy/calendar.yaml;"
-                " install deploy/seat_inventory.sh; install deploy/seat_files.py;"
+                " install deploy/seat_inventory.sh; install deploy/seat_files.py; install deploy/start_seat.sh;"
                 " reverted_release; deploy-light:\n  run: rsync config\n"
                 "install deploy/toyquant-notify@.service deploy/toyquant-report.service deploy/toyquant-report.timer "
                 "deploy/toyquant-window-start.timer deploy/toyquant-window-stop.service deploy/toyquant-window-stop.timer; "
@@ -714,13 +717,14 @@ CLEAN = {
                 "sudo bash /opt/toyquant/deploy/preflight.sh\n"
                 "if systemctl is-active --quiet toyquant-live; then sudo bash /opt/toyquant/deploy/check_health.sh; fi\n"
                 "ssh host '\nset -euo pipefail\necho hello\n'\n",
-    "ops_workflow": "- seats\n            restart)\n"
+    "ops_workflow": "- seats\n- seat-start\n            restart)\n"
                     "sudo systemctl restart toyquant-relay\n"
                     "sudo bash /opt/toyquant/deploy/wait_for_ports.sh 127.0.0.1:8765 127.0.0.1:8766\n"
                     "sudo bash /opt/toyquant/deploy/preflight.sh\n"
                     "sudo systemctl restart toyquant-live\n"
                     "            ;;\n"
-                    "            seats)\n              sudo bash /opt/toyquant/deploy/seat_inventory.sh\n              ;;\n",
+                    "            seats)\n              sudo bash /tmp/toyquant-seat-inventory.sh\n              ;;\n"
+                    "            seat-start)\n              sudo bash /tmp/toyquant-start-seat.sh \"$SEAT\"\n              ;;\n",
     "bootstrap": "systemctl daemon-reload\n"
                  "usermod -aG systemd-journal toyquant\n"
                  "install -m 0640 deploy/calendar.yaml /etc/toyquant/calendar.yaml\n"
@@ -881,7 +885,7 @@ def self_test():
     # The ops action: an action offered in the choices and a case that runs another script is a dispatch that prints
     # nothing and exits 0 -- the shape a round trip reads as "the host is fine".
     check("ops_actions", lambda t: t.update(ops_workflow=t["ops_workflow"].replace(
-        "seat_inventory.sh", "nothing.sh")), "does not run seat_inventory.sh")
+        "toyquant-seat-inventory.sh", "nothing.sh")), "does not run seat_inventory.sh")
     del defects
     print(f"check_deploy self-test OK ({len(RULES)} rule(s), each on a defect and on the clean copy)")
     return 0

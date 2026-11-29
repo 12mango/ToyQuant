@@ -151,9 +151,19 @@ echo "preflight: .. check 5/7"
 #    a file systemd cannot read as `toyquant`: the relay's `EnvironmentFile=` then fails the unit outright, and the
 #    engine's `-` prefix turns it into silence.
 if id "$SERVICE_USER" > /dev/null 2>&1 && command -v runuser > /dev/null 2>&1; then
-  for file in "$CONFIG" "$ETC_DIR/live.env"; do
+  # Every seat's pair as well as seat 1's, because a seat's files are the same identity question one layer down:
+  # measured 2026-11-29, `/etc/toyquant/live-nes.yaml` was `root:root 0640`, the service account could not read it, and
+  # the seat's `ExecStartPre` died with `Permission denied` five times at 13:30 -- a failure this check would have named
+  # at the deploy that wrote it.
+  seat_files=()
+  if [ -f "$ETC_DIR/seats" ]; then
+    for seat in $(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$ETC_DIR/seats" | grep -v '^$'); do
+      seat_files+=("$ETC_DIR/live-$seat.yaml" "$ETC_DIR/live-$seat.env")
+    done
+  fi
+  for file in "$CONFIG" "$ETC_DIR/live.env" "${seat_files[@]}"; do
     if [ ! -f "$file" ]; then
-      fail "$file is missing: the operator's file was never seeded (deploy/bootstrap_server.sh does it from the template)"
+      fail "$file is missing: the operator's file (the bootstrap seeds the plain pair, and --ops seat writes a seat's)"
     elif runuser -u "$SERVICE_USER" -- test -r "$file" 2>/dev/null; then
       ok "$SERVICE_USER can read $file"
     else

@@ -20,6 +20,7 @@ on:
           - preflight   # would tonight's session start? the config, the binary and the sockets, without starting it
           - set-key     # change one instrument-owned setting in live.yaml, with a backup and the flags re-read
           - seat        # write or replace a second seat's two files (live-<seat>.yaml and live-<seat>.env), with a backup
+          - seat-start  # repair one seat's file identity and start its pair (the unit's ExecStartPre does the config check)
           - seats       # the host inventory: every seat, its ceiling and ports, its unit and last [RECON], the sum against the account
           - ledger      # the window series: one row per closed window, as daily_report.py appended it
           - report      # run the report now for the window `at` names: writes the ledger row, mails nothing
@@ -92,6 +93,15 @@ jobs:
           scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             deploy/seat_files.py \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-seat-files.py"
+          # And the seat starter, because the action that repairs a seat's identity and starts its pair has to be the
+          # version this commit carries: measured 2026-11-29, the fix for a seat that could not read its own config was
+          # written after the last deploy, and a deploy was the one thing that could not run mid-window.
+          scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
+            deploy/start_seat.sh \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-start-seat.sh"
+          scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
+            deploy/seat_inventory.sh \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-seat-inventory.sh"
 
       # One step, one SSH session, and the script is the heredoc's: an action that needs `sudo` gets it from the same
       # account the deploy uses, and every branch prints what it did rather than exiting silently.
@@ -158,7 +168,15 @@ jobs:
               # last end-of-window reconciliation, then the ceiling sum against the account's own equity. The arithmetic
               # is the point -- one account carries every seat, and a ceiling that only exists per process is a limit
               # nobody holds. All of it is one tracked script so this branch is a line and `bash -n` can check it.
-              sudo bash /opt/toyquant/deploy/seat_inventory.sh
+              sudo bash /tmp/toyquant-seat-inventory.sh
+              ;;
+            seat-start)
+              # One seat's pair, after the identity of its two files is repaired: `root:root 0640` is a window that
+              # never opens, and the unit's own `ExecStartPre` is what discovers it at 13:30. The script is the tree's,
+              # sent with the workflow, so this action can run the fix it was written with. It starts nothing else and
+              # touches no other seat.
+              if [ -z "${SEAT:-}" ]; then echo "seat-start needs a seat" >&2; exit 2; fi
+              sudo bash /tmp/toyquant-start-seat.sh "$SEAT"
               ;;
             probe-venue)
               # Read-only by construction, so it may run beside a live window: DNS, the TCP connect, the TLS handshake and
