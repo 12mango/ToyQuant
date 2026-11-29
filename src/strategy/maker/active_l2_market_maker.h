@@ -24,6 +24,13 @@ struct ActiveL2MarketMakerConfig
     // quiet half loses less, so a floor would remove the cheaper minutes and none is built
     // (`tools/study/slice_pnl.py`; the studies page has the run).
     double pause_after_ticks_per_second{9.0};
+    // The same halt written on the price's own ruler: a speed in basis points a second, converted at the current mid.
+    // 0 leaves the tick form above in charge, and the flag parser refuses a run that names both -- a run has to say which
+    // ruler it was measured on. Why the second ruler exists: measured 2026-11-29, the live seat's 6 ticks a second is
+    // 31.6 bps/s on UP (one tick at 0.19 is 5.26 bps), 9 bps/s on a contract whose tick is 1.5 bps (it halts on ordinary
+    // noise) and 72 bps/s on a 12 bps tick (too late to help), so a threshold in ticks buys nothing that travels between
+    // instruments. Registered as Tier 1 #10 in `docs/ROADMAP.md` with the bar that closes it.
+    double pause_after_bps_per_second{0.0};
     // The floor that makes the speed above rate-dependent. See the note on the threshold.
     double min_elapsed_seconds{0.05};
     // The forced-flow cooldown, which is a different measurement from the speed above: a mid-price move of at least
@@ -100,9 +107,22 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     }
 
    private:
+    // Which ruler the halt reads. A tick speed is a price speed once the instrument is known, and which ruler is right is
+    // a property of the instrument rather than of the rule (see the field's note). Exactly one of the two branches is live:
+    // the parser accepts one flag and the other threshold stays at its default of 0.
+    bool halted_by_speed() const
+    {
+        if (config_.pause_after_bps_per_second > 0.0 && last_mid_ > 0.0 && config_.base.tick_size > 0.0)
+        {
+            const double speed_bps = volatility_ticks_ * config_.base.tick_size / last_mid_ * 1.0e4;
+            return speed_bps >= config_.pause_after_bps_per_second;
+        }
+        return volatility_ticks_ >= config_.pause_after_ticks_per_second;
+    }
+
     bool should_pause(uint64_t ts) const
     {
-        if (volatility_ticks_ >= config_.pause_after_ticks_per_second) return true;
+        if (halted_by_speed()) return true;
         // The cooldown is a property of the clock: a quote that goes out during the sweep is the fill this rule
         // exists to refuse, so the pause holds until the window it was armed for has passed.
         return ts > 0 && ts < jump_cooldown_until_;

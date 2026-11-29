@@ -64,6 +64,10 @@ engine:
   # close_out_cross_bps: 20
   # markout_cover: true           # the adverse-selection gate, when the run has fills to learn from
   # pause_ticks_per_second: 9.0
+  # The same halt in bps a second -- the form one threshold can carry between instruments. Name one form or the other;
+  # the engine refuses a command line that carries both. 6 ticks a second is 31.6 bps/s on UP at 0.19 and 9 bps/s on a
+  # 1.5-bps-tick contract, which is what the live halt's 6 was doing before this key existed.
+  # pause_bps_per_second: 30.0
   # amend_on_toxicity: true
   # amend_deadband_ticks: 2
   # max_depth_ratio: 0.15         # no rung larger than this share of the displayed touch; one rung, no ladder

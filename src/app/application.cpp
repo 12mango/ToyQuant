@@ -191,6 +191,7 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .trend_burst_obi = cfg_.trend_burst_obi,
         .trend_burst_hold_views = cfg_.trend_burst_hold_views,
         .pause_ticks_per_second = cfg_.pause_ticks_per_second,
+        .pause_bps_per_second = cfg_.pause_bps_per_second,
         .inventory_shift_ticks_override = cfg_.inventory_shift_ticks,
         .refresh_price_ticks_override = cfg_.refresh_price_ticks_override,
         .edge_cover_ticks_override = cfg_.edge_cover_ticks,
@@ -457,6 +458,7 @@ void Application::run_replay_mode() const
                                       .trend_burst_obi = cfg_.trend_burst_obi,
                                       .trend_burst_hold_views = cfg_.trend_burst_hold_views,
                                       .pause_ticks_per_second = cfg_.pause_ticks_per_second,
+                                      .pause_bps_per_second = cfg_.pause_bps_per_second,
                                       .inventory_shift_ticks_override = cfg_.inventory_shift_ticks,
                                       .refresh_price_ticks_override =
                                           cfg_.refresh_price_ticks_override,

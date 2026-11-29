@@ -117,6 +117,7 @@ constexpr std::string_view kDepthLadderMaxPrefix = "--depth-ladder-max=";
 constexpr std::string_view kTrendSignalPrefix = "--trend-signal=";
 constexpr std::string_view kTrendBurstPrefix = "--trend-burst=";
 constexpr std::string_view kPauseTicksPerSecondPrefix = "--pause-ticks-per-second=";
+constexpr std::string_view kPauseBpsPerSecondPrefix = "--pause-bps-per-second=";
 constexpr std::string_view kJumpWindowPrefix = "--jump-window-ms=";
 constexpr std::string_view kJumpTicksPrefix = "--jump-ticks=";
 constexpr std::string_view kJumpCooldownPrefix = "--jump-cooldown-ms=";
@@ -313,7 +314,9 @@ void print_usage(const char* executable)
                      "F of the same side's displayed touch size and --depth-ladder-max=N splits a larger quote into N rungs "
                      "one tick behind each other; --pause-ticks-per-second=D sets "
                      "the active halt's threshold, which is 9.0 ticks a second and always on, so a large value is what "
-                     "turns it off\n";
+                     "turns it off, and --pause-bps-per-second=B is the same halt in basis points a second converted at "
+                     "the current mid, which is the form one threshold can carry between instruments; the two forms are "
+                     "mutually exclusive -- a run names one ruler\n";
         std::cerr << "   limits: --max-exposure-usd=N is the exposure ceiling the summary measures the run "
                      "against, enforced rather than reported once it is named, and --kill-switch-loss-usd=N "
                      "latches when the loss reaches N dollars, closes the position it was holding at the "
@@ -1577,6 +1580,15 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 else
                     cfg.pause_ticks_per_second = value;
             }
+            else if (flag.compare(0, kPauseBpsPerSecondPrefix.size(), kPauseBpsPerSecondPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kPauseBpsPerSecondPrefix.size()));
+                double value = 0.0;
+                if (!(stream >> value) || value < 0.0)
+                    error = "--pause-bps-per-second must be a speed in basis points a second, and 0 leaves the tick form";
+                else
+                    cfg.pause_bps_per_second = value;
+            }
             else if (flag.compare(0, kJumpWindowPrefix.size(), kJumpWindowPrefix) == 0)
             {
                 if (!parse_unsigned(flag.substr(kJumpWindowPrefix.size()), cfg.jump_window_ms))
@@ -1766,6 +1778,16 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                         "--paper-broker with one of its faults";
                 return false;
             }
+        }
+        // The halt has two forms and exactly one may be named. They are the same rule written on different rulers, and
+        // naming both would leave the run reading one of them silently -- a row whose threshold cannot be restated from
+        // its own command line. Measured 2026-11-29: one tick is 5.26 bps on UP at 0.19 and 0.08 bps on a 6421-mid
+        // instrument with a 0.5 tick, so the same number halts on ordinary noise on one and never on the other.
+        if (cfg.pause_ticks_per_second > 0.0 && cfg.pause_bps_per_second > 0.0)
+        {
+            error = "--pause-ticks-per-second and --pause-bps-per-second are one halt in two units: name one, because a "
+                    "run has to say which ruler its number was measured on";
+            return false;
         }
         // The second book. Three flags that only mean anything together: a symbol with no files to replay, or
         // files with no symbol, is half a book, and reporting it as a run that traded one instrument would hide

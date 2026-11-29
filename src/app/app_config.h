@@ -179,6 +179,9 @@ struct AppConfig
     // From --pause-ticks-per-second: the active_l2 volatility halt's threshold. 0 leaves the strategy's own 9.0,
     // because a floor here would change every recorded run that did not ask for one.
     double pause_ticks_per_second = 0.0;
+    // From --pause-bps-per-second: the same halt in price terms, converted at the current mid. The parser refuses a run
+    // that names both forms, so exactly one of the two is ever above zero.
+    double pause_bps_per_second = 0.0;
     // How far the inventory-aware strategy moves its quote centre at a full inventory, in ticks: the
     // Avellaneda and Stoikov reservation price in the form this engine can use, where the shift is
     // proportional to the position rather than solved from a risk aversion. 0 uses the strategy's own 2.0.

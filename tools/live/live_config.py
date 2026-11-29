@@ -51,6 +51,10 @@ FLAGS = {
     ("engine", "post_only"): "--post-only",
     ("engine", "advance_debounce_ms"): "--advance-debounce-ms",
     ("engine", "pause_ticks_per_second"): "--pause-ticks-per-second",
+    # The same halt on the price's own ruler, in bps a second: one threshold that travels between instruments, because a
+    # tick speed does not (6 ticks a second is 31.6 bps/s on UP and 9 bps/s on a 1.5-bps-tick contract). The engine refuses
+    # a command line that names both forms, which is why a seat file carries one or the other and never both.
+    ("engine", "pause_bps_per_second"): "--pause-bps-per-second",
     ("engine", "amend_on_toxicity"): "--amend-on-toxicity",
     ("engine", "amend_deadband_ticks"): "--amend-deadband-ticks",
     ("engine", "markout_cover"): "--markout-cover",
@@ -107,6 +111,7 @@ AGENT_KEYS = {
     "engine.max_depth_ratio",
     "engine.min_spread_ticks",
     "engine.pause_ticks_per_second",
+    "engine.pause_bps_per_second",
     "engine.quote_distance_bps",
     "engine.refresh_price_ticks",
     "engine.record_orders",

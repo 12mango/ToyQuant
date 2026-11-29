@@ -196,6 +196,10 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         // A zero leaves the strategy's own threshold, so a run that does not ask for the halt to move is unchanged.
         if (config.pause_ticks_per_second > 0.0)
             active_config.pause_after_ticks_per_second = config.pause_ticks_per_second;
+        // The other ruler, when the run named it: the parser refuses a command line that names both, so this is the only
+        // one above zero and the strategy's `halted_by_speed` reads it instead of the tick form.
+        if (config.pause_bps_per_second > 0.0)
+            active_config.pause_after_bps_per_second = config.pause_bps_per_second;
         active_config.jump_window_ms = config.jump_window_ms;
         active_config.jump_ticks = config.jump_ticks;
         active_config.jump_cooldown_ms = config.jump_cooldown_ms;

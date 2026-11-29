@@ -6,6 +6,27 @@ and when — is in [Roadmap](docs/ROADMAP.md#change-log), and the two are delibe
 The repository is named `ToyQuant`. The `-v1` suffix that older links and a local clone may still carry is a leftover
 from the first frozen tag, `v1.0-demo`, which is a *version* and stays: every reference in `docs/` and on the published
 site now points at `ToyQuant`.
+## The volatility halt learns the price's own ruler (2026-11-29 UTC)
+
+`--pause-ticks-per-second` is an absolute tick speed, and a tick is not the same distance on two instruments: the live
+seat's 6 is 31.6 bps/s on UP at 0.19 (one tick is 5.26 bps), 9 bps/s on a 1.5-bps-tick contract -- it halts on ordinary
+noise -- and 72 bps/s on a 12-bps tick, too late to help. That is Tier 1 #10's question, and its flag is now built:
+
+- **`--pause-bps-per-second=B`** is the same threshold converted at the current mid (`ActiveL2MarketMaker::halted_by_speed`
+  is the one place the two rulers are chosen), and the parser **refuses a command line that names both forms**: a row has
+  to say which ruler its number was measured on.
+- **The seat file reaches it.** `engine.pause_bps_per_second` is in `live_config.py`'s flag map and in its agent-owned
+  list, so `--ops set-key` can move the halt at the next start without a binary and an agent can do it without an owner.
+- **A default changes nothing.** 0 leaves the tick form in charge, so every recorded run reproduces; `l2_strategy_test`
+  pins the mechanism on one arithmetic case -- a mid moving one tick every 200 ms (5 ticks a second) is **3.9 bps/s** with
+  a 0.5 tick and **0.008 bps/s** with a 0.0001 tick on the same 6421.5 mid, so the tick ruler reads the same 5.0 on both
+  while a 4.5 bps/s threshold never fires on the second and is 0.6 bps away from firing on the first.
+
+Proved by: `tier0`/`tier1` green, the reference replay hash unchanged (`full`), and the parser refusing
+`--pause-ticks-per-second=6 --pause-bps-per-second=30` together. What is **not** proved here is the number: Tier 1 #10's
+bar is the registered 6-against-9 ordering re-derived in bps/s on UP's sixty days, then one bps/s threshold carried
+across BLUR/DNA/BABY without the pause count exploding on one instrument and vanishing on another -- those rows queue
+behind b9, and the flag is unmeasured until then.
 ## One ledger row per seat, so a second seat is measured and not just run (2026-11-29 UTC)
 
 The live line can now run N seats and could only *read* one: `daily_report.py` had a single `UNIT` (seat 1's plain unit) and

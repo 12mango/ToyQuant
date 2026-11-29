@@ -77,6 +77,9 @@ struct StrategyFactoryConfig
     uint64_t trend_burst_hold_views = 0;
     // From --pause-ticks-per-second: the active halt's threshold; 0 leaves the strategy's own 9.0.
     double pause_ticks_per_second = 0.0;
+    // From --pause-bps-per-second: the same halt in price terms. The parser accepts one of the two forms, so this is only
+    // ever above zero when the tick form is not.
+    double pause_bps_per_second = 0.0;
     // The inventory-aware strategy's quote shift at a full inventory, in ticks. 0 leaves its own default.
     double inventory_shift_ticks_override = 0.0;
     uint64_t refresh_price_ticks_override = 0;

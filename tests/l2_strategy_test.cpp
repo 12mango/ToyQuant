@@ -237,6 +237,46 @@ int main()
     assert(millisecond_clock.volatility_ticks() < 8.0);
     assert(millisecond_clock.metrics().risk_pause_count == 0);
 
+    // The halt on the price's own ruler (Tier 1 #10). The same five-ticks-a-second market is 3.9 bps/s with a 0.5 tick and
+    // 0.008 bps/s with a 0.0001 tick, so one bps threshold decides differently on the two while the tick ruler reads 5.0
+    // on both -- which is the whole reason the second form exists, and why a threshold in ticks buys nothing that travels
+    // between instruments. The numbers are arithmetic on each tick and the view's mid (6421.5), not a measurement, and the
+    // tick form is pushed out of reach so only the bps branch can be responsible.
+    struct HaltOutcome
+    {
+        bool paused;
+        double ticks;
+    };
+    auto bps_halt = [&](double tick, double threshold)
+    {
+        ActiveL2MarketMaker strategy(ActiveL2MarketMakerConfig{
+            .base = L2MarketMakerBaseConfig{.order_size = 2,
+                                            .base_spread = 1.0,
+                                            .inventory_limit = 100,
+                                            .tick_size = tick},
+            .volatility_alpha = 1.0,
+            .pause_after_ticks_per_second = 1.0e9,
+            .pause_after_bps_per_second = threshold});
+        L2MarketView moved = view;
+        moved.ts = 1'795'564'800'000ULL;
+        assert(strategy.on_l2_market_view(moved).size() == 2);
+        bool paused = false;
+        for (int step = 0; step < 12; ++step)
+        {
+            moved.ts += 200;              // 200 ms of book time
+            moved.top.bid_price += tick;  // one tick -- five a second
+            moved.top.ask_price += tick;
+            if (strategy.on_l2_market_view(moved).empty()) paused = true;
+        }
+        return HaltOutcome{paused, strategy.volatility_ticks()};
+    };
+    const auto fine_tick = bps_halt(0.0001, 4.5);
+    const auto coarse_tick = bps_halt(0.5, 4.5);
+    assert(fine_tick.ticks > 4.9 && coarse_tick.ticks > 4.9);  // the same 5.0 ticks a second on both
+    assert(!fine_tick.paused);                                 // 0.008 bps/s: a 4.5 bps/s halt is far above it
+    assert(!coarse_tick.paused);                               // 3.9 bps/s: still under it
+    assert(bps_halt(0.5, 3.0).paused);                         // the same market, a lower bps threshold, fires
+
     ActiveL2MarketMaker warming(ActiveL2MarketMakerConfig{
         .base = L2MarketMakerBaseConfig{.order_size = 1,
                                      .base_spread = 1.0,
