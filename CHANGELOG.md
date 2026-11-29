@@ -48,6 +48,20 @@ family beside the plain units, and a set of guards that count instead of asserti
   per process, so `max_exposure_usd` is halved in its file by hand -- one account, two ledgers, and the total is the sum the
   operator writes down.
 
+- **Three defects the first seat-carrying deploys found, all in the switch-on path.** (1) The bootstrap installed
+  `wait_for_seat_ports.sh` from `$REPO_DIR/deploy/` to `/opt/toyquant/deploy/` -- the same file onto itself, which `install`
+  refuses; the check stayed and the copy went. (2) The seat's **timers** were only `enable`d, so `list-timers` read
+  `NEXT = -` and a seat switched on at 06:00 would first have fired after a reboot; they are `enable --now`, with the two
+  *services* still `enable` only, because starting a session is what must wait for 13:30. (3) `toyquant-window-stop@`
+  installed its `.timer` and not its `.service`, so systemd answered "Refusing to start, unit
+  toyquant-window-stop@<seat>.service to trigger not loaded" -- the template loop derived the file suffix from the unit
+  family, and that one family carries both files. Each was named by the host in one deploy, and the diagnostic that names
+  the third is the status block the bootstrap prints when a timer never reaches `active`.
+- **Switched on, on the host, and verified there (2026-11-29 06:18 UTC).** `--ops seat` wrote the two files and the `seats`
+  line; the next deploy enabled the four units; `systemctl list-timers` reads
+  `Sun 2026-11-29 13:30:00 UTC toyquant-window-start@nes.timer -> toyquant-live@nes.service` and `15:32:00 UTC
+  toyquant-window-stop@nes.timer -> toyquant-window-stop@nes.service`. Two seats, one account, one window.
+
 Proved by: `check_deploy.py` (21 rules, self-test with five new defect cases), `bash -n` on the three shell files, and the
 templates read against the plain units line by line. Not proved here: a host with a second seat in it -- that is tonight's
 test.
