@@ -136,10 +136,12 @@ cmd_run() {
     return 2
   fi
   if [ -n "$seat" ]; then
-    # The seat is an input of three actions: writing one, starting one, and reading its order record.
+    # The seat is an input of the seat actions and of the journal actions: a seat's engine log is where a window's orders
+    # are read from, and an action that cannot be aimed at a seat answers only for seat 1 (measured 2026-11-29:
+    # `--ops tail-logs --seat nes` was refused here, and the diagnosis of a seat with an empty record waited a round trip).
     case "$workflow:${action:-}" in
-      ops.yml:seat|ops.yml:seat-start|ops.yml:orders) ;;
-      *) echo "dispatch_deploy: --seat is '--ops seat'/'--ops seat-start'/'--ops orders''s input, not $workflow's (action '${action:-none}')" >&2
+      ops.yml:seat|ops.yml:seat-start|ops.yml:orders|ops.yml:tail-logs|ops.yml:journal|ops.yml:ledger|ops.yml:status|ops.yml:seats-check) ;;
+      *) echo "dispatch_deploy: --seat is '--ops seat'/'--ops seat-start'/'--ops orders' and the seat journal's input, not $workflow's (action '${action:-none}')" >&2
          return 2 ;;
     esac
   fi
