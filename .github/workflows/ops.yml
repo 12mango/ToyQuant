@@ -128,9 +128,12 @@ jobs:
           probe() { sudo env INST_ID="${INST:-BTC-USDT-SWAP}" python3 "$TOOL" "$1" 2>&1 | tail -10 || true; }
           # The seat instances too: the list the bootstrap reads is the only place their names are written down, and a
           # seat whose unit failed has to be nameable from here -- otherwise the only way to see it is to already know
-          # what to look for. Built before the case so both `status` and `tail-logs` read the same list.
+          # what to look for. Built before the case so both `status` and `tail-logs` read the same list. The existence
+          # test is `sudo test -f`, not `[ -f ]`: `/etc/toyquant` is 0750 root:toyquant and the SSH account cannot
+          # traverse it unprivileged -- measured 2026-11-29, when the plain `-f` read the list as empty and a failed
+          # seat stayed invisible through the very action written to show it.
           SEAT_UNITS=""
-          if [ -f /etc/toyquant/seats ]; then
+          if sudo test -f /etc/toyquant/seats; then
             for seat in $(sudo sed -e 's/#.*//' -e 's/[[:space:]]//g' /etc/toyquant/seats 2>/dev/null | grep -v '^$'); do
               SEAT_UNITS="$SEAT_UNITS toyquant-relay@$seat toyquant-live@$seat"
             done
