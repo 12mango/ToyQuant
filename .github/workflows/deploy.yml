@@ -233,8 +233,13 @@ jobs:
             deploy/toyquant-report.service deploy/toyquant-report.timer \
             deploy/toyquant-window-start.timer deploy/toyquant-window-stop.service \
             deploy/toyquant-window-stop.timer "$staging/deploy/"
+          # The second seat's template family, shipped whether or not a seat is named in /etc/toyquant/seats: a file that
+          # only arrives with the seat is a file whose first run is the seat's first run.
+          install -m 0644 deploy/toyquant-relay@.service deploy/toyquant-live@.service \
+            deploy/toyquant-window-start@.timer deploy/toyquant-window-stop@.service \
+            deploy/toyquant-window-stop@.timer deploy/live-seat.env.example "$staging/deploy/"
           install -m 0755 deploy/bootstrap_server.sh deploy/check_health.sh deploy/rollback.sh deploy/preflight.sh \
-            deploy/wait_for_ports.sh deploy/activate.sh "$staging/deploy/"
+            deploy/wait_for_ports.sh deploy/wait_for_seat_ports.sh deploy/activate.sh "$staging/deploy/"
           install -m 0755 deploy/notify.py deploy/daily_report.py "$staging/deploy/"
           install -m 0644 deploy/notify.env.example "$staging/deploy/"
           install -m 0644 deploy/journald/toyquant.conf "$staging/deploy/journald/"

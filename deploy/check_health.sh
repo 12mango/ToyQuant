@@ -25,6 +25,18 @@ SERVICE_NAME=${SERVICE_NAME:-toyquant-live}
 RELAY_SERVICE_NAME=${RELAY_SERVICE_NAME:-toyquant-relay}
 PROGRAM=${PROGRAM:-/opt/toyquant/toy_quant}
 RELAY_PROGRAM=${RELAY_PROGRAM:-/opt/toyquant/tools/live/venue_relay.py}
+# **The seats.** Seat 1 is the plain unit above; any other instrument is an instance of the templated units
+# (`toyquant-live@<seat>.service`, `deploy/bootstrap_server.sh` enables one per line of `/etc/toyquant/seats`). The list is
+# asked of systemd's *active* units rather than read from the file, because the question this script answers is "is what
+# should be running running", and a seat that is enabled but outside its window is correctly not in it. On a one-seat host
+# the list is empty and every check below reads exactly as it did before the templates existed.
+seat_units() {
+  systemctl list-units --type=service --state=active --no-legend 'toyquant-live@*.service' 2>/dev/null |
+    awk '{ print $1 }' | sort
+}
+SEATS=$(seat_units)
+SEAT_COUNT=$(printf '%s' "$SEATS" | grep -c . || true)
+SEAT_COUNT=${SEAT_COUNT:-0}
 SNAPSHOT=${SNAPSHOT:-/opt/toyquant/data/runtime/live-snapshot.json}
 MAX_SNAPSHOT_AGE_S=${MAX_SNAPSHOT_AGE_S:-600}
 # How long the check waits for a unit that has just been restarted. A fixed `sleep 3` in front of this script was the
@@ -129,10 +141,16 @@ if [ "${mainpid:-0}" -gt 0 ] && ps -o args= -p "$mainpid" 2>/dev/null | grep -q 
 else
   fail "the unit reports MainPID ${mainpid:-0}, which is not a running $PROGRAM"
 fi
-# Two of them on one account is a position neither sees, so the scan stays as the duplicate guard it is good at.
+# Two of them on one account is a position neither sees, so the scan stays as the duplicate guard it is good at -- but "one
+# host may run one" is only true of one instrument. What the count is compared against is the number of engines that should
+# be running: seat 1 if its unit is active, plus one per active seat instance. A *third* `toy_quant` is the defect; a second
+# seat's `toy_quant` is the feature.
+engines_expected=0
+systemctl is-active --quiet "$SERVICE_NAME" && engines_expected=1
+engines_expected=$((engines_expected + SEAT_COUNT))
 duplicates=$(pgrep -c -f "$PROGRAM" 2>/dev/null || true)
-if [ "${duplicates:-0}" -gt 1 ]; then
-  fail "$duplicates processes run $PROGRAM; one host may run one"
+if [ "${duplicates:-0}" -gt "$engines_expected" ]; then
+  fail "$duplicates processes run $PROGRAM; $engines_expected $PROGRAM unit(s) are active ($SERVICE_NAME plus $SEAT_COUNT seat instance(s))"
 fi
 
 # The relay is the other half: without it the engine reads a closed port and its summary says so, but the failure reads
@@ -148,10 +166,11 @@ if [ "${relay_restarts:-0}" -gt 0 ]; then
 fi
 relays=$(pgrep -c -f "$RELAY_PROGRAM" 2>/dev/null || true)
 relays=${relays:-0}
-if [ "$relays" -ne 1 ]; then
-  fail "$relays relay process(es) run $RELAY_PROGRAM; one host may run one"
+relays_expected=$((1 + SEAT_COUNT))
+if [ "$relays" -gt "$relays_expected" ]; then
+  fail "$relays relay process(es) run $RELAY_PROGRAM; $relays_expected relay unit(s) are active"
 else
-  ok "one relay process"
+  ok "$relays relay process(es) for $relays_expected relay unit(s)"
 fi
 for endpoint in "$MARKET_ENDPOINT" "$ORDER_ENDPOINT"; do
   port=${endpoint##*:}
@@ -223,6 +242,40 @@ for file in "$ETC_DIR/live.yaml" "$ETC_DIR/live.env"; do
     else
       fail "$SERVICE_USER cannot read $file ($mode, $owner): the unit runs as $SERVICE_USER, so its EnvironmentFile is unreadable -- install -m 0640 -g $SERVICE_USER is what bootstrap does"
     fi
+  fi
+done
+
+# **Each seat's own three questions**, the ones this script asks of seat 1: is it up, has it restarted, and is its process
+# the program. Its relay is asked the same way, because a seat whose relay is down quotes nothing while its engine looks
+# healthy. The sockets are not re-asked here -- `wait_for_seat_ports.sh` in the unit's own `ExecStartPre` already refused to
+# start an engine whose ports were closed, and a second copy of that wait in the health check would only re-time it.
+for seat_unit in $SEATS; do
+  seat=${seat_unit#toyquant-live@}
+  seat=${seat%.service}
+  if ! systemctl is-active --quiet "$seat_unit"; then
+    fail "$seat_unit is $(systemctl is-active "$seat_unit" 2>&1 || true)"
+    continue
+  fi
+  seat_restarts=$(systemctl show -p NRestarts --value "$seat_unit" 2>/dev/null || echo 0)
+  if [ "${seat_restarts:-0}" -gt 0 ]; then
+    fail "$seat_unit has restarted $seat_restarts time(s) since it was last started by hand"
+  fi
+  seat_pid=$(systemctl show -p MainPID --value "$seat_unit" 2>/dev/null || echo 0)
+  if [ "${seat_pid:-0}" -gt 0 ] && ps -o args= -p "$seat_pid" 2>/dev/null | grep -q 'toy_quant'; then
+    ok "seat $seat: active, one session process (pid $seat_pid), no restart"
+  else
+    fail "$seat_unit reports MainPID ${seat_pid:-0}, which is not a running $PROGRAM"
+  fi
+  seat_relay="toyquant-relay@$seat.service"
+  if systemctl is-active --quiet "$seat_relay"; then
+    relay_seat_restarts=$(systemctl show -p NRestarts --value "$seat_relay" 2>/dev/null || echo 0)
+    if [ "${relay_seat_restarts:-0}" -gt 0 ]; then
+      fail "$seat_relay has restarted $relay_seat_restarts time(s): check its journal for the reason"
+    else
+      ok "seat $seat: $seat_relay active, no restart"
+    fi
+  else
+    fail "$seat_relay is $(systemctl is-active "$seat_relay" 2>&1 || true) while its engine is up"
   fi
 done
 

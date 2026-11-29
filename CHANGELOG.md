@@ -6,6 +6,52 @@ and when — is in [Roadmap](docs/ROADMAP.md#change-log), and the two are delibe
 The repository is named `ToyQuant`. The `-v1` suffix that older links and a local clone may still carry is a leftover
 from the first frozen tag, `v1.0-demo`, which is a *version* and stays: every reference in `docs/` and on the published
 site now points at `ToyQuant`.
+## A second seat is a template, and the host's guards learn to count it (2026-11-29 UTC)
+
+The live line has been one instrument by construction: `toyquant-relay.service` and `toyquant-live.service` name
+`/etc/toyquant/live.env` and `/etc/toyquant/live.yaml` in every path, and two places asserted that as a property --
+`check_health.sh` failed on "one host may run one", and the unit file's own comment said two processes on one account is a
+position neither sees. The second half of that is true of **one instrument** and false of two, so the change is a template
+family beside the plain units, and a set of guards that count instead of asserting:
+
+| file | what it is |
+|---|---|
+| `deploy/toyquant-relay@.service`, `deploy/toyquant-live@.service` | seat `%i`: `live-%i.env` and `live-%i.yaml`, ports from its own environment |
+| `deploy/toyquant-window-start@.timer`, `deploy/toyquant-window-stop@.{service,timer}` | the same 13:30 / 15:32 UTC clock, per seat |
+| `deploy/live-seat.env.example` | the seat's facts: instrument, `ctVal`, tick, lot, the two ports -- and no credential |
+| `deploy/wait_for_seat_ports.sh` | the wait the engine needs before it dials, reading the seat's own two addresses |
+| `deploy/bootstrap_server.sh` | installs the templates always, then enables one instance per line of `/etc/toyquant/seats` |
+
+- **Seat 1 is untouched.** Its two units, two files and two timers still name what they named, so tonight's session cannot
+  move because a second one is being prepared. The template duplicates ~40 lines of that unit on purpose, and
+  `check_deploy.py`'s twenty-first rule fails when the two disagree on `KillSignal`, `TimeoutStopSec` or `Restart` -- a
+  template whose stop deadline is shorter is a SIGKILL between the cancels and the close.
+- **The key stays in one file.** The relay template loads `/etc/toyquant/live.env` first (the credentials, 0640
+  root:toyquant) and `live-%i.env` second (the seat's facts); the rule refuses a seat template that carries a credential.
+  The engine's instance does the same, so `RELAY_MARKET_LISTEN`/`RELAY_ORDER_LISTEN` reach `wait_for_seat_ports.sh` without
+  another copy of anything.
+- **The guards count what should be running.** `check_health.sh` asks systemd for the *active* `toyquant-live@*` instances
+  and compares the first `toy_quant` count against `1 + seats`, instead of against 1; each seat is then asked the same three
+  questions seat 1 gets (active, no restart, its own MainPID) plus its relay's. A third engine is still the defect a second
+  seat's engine is the feature, and the count is now the thing that tells them apart.
+- **The bootstrap refuses before systemd starts.** A seat named in `/etc/toyquant/seats` whose two files are missing, whose
+  name is not lower-case-and-digits, that is listed twice, or whose engine symbol disagrees with `RELAY_INSTRUMENT` fails the
+  deploy by name; a seat that passes is `enable`d (never started) and asked for `LoadState`, so a deploy in the middle of
+  the day cannot open a position outside the window.
+- **What a demo second seat can be, measured 2026-11-29.** `GET /api/v5/public/instruments?instType=SWAP&instId=<x>` with
+  `x-simulated-trading: 1` answers `code=0` for **NES** and **CT** and `51001` for UP, PROS, BLUR, DGAI, ALLO, ONE, BABY,
+  DNA, OL, SSV, GRVT and PIEVERSE -- so the research seats are live-venue instruments and a *simulated* second seat is NES or
+  CT. NES is the one with a completed 28-day cell (+15.70 closed at 10 ms, +3.49 at 100 ms, median 26 fills), which is why
+  the seat example names it.
+- **Open, and named rather than implied**: `preflight.sh` still asks seat 1's questions only (a seat's config is proven by
+  `live_config.py --flags` in the bootstrap and its sockets by its own `ExecStartPre`); the second seat's exposure ceiling is
+  per process, so `max_exposure_usd` is halved in its file by hand -- one account, two ledgers, and the total is the sum the
+  operator writes down.
+
+Proved by: `check_deploy.py` (21 rules, self-test with five new defect cases), `bash -n` on the three shell files, and the
+templates read against the plain units line by line. Not proved here: a host with a second seat in it -- that is tonight's
+test.
+
 ## The live sessions' figures leave the public page (2026-11-29 UTC)
 
 Stage 2 of the publication boundary reached the largest page in the guide. `docs/using/04-live-and-carry.md` keeps what a

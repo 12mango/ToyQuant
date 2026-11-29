@@ -629,6 +629,16 @@ which reads it, and does the second one have access? (2) *Ordering*: what must a
 this line, and what names it when it is not? (3) *Failure echo*: when this line is the one that fails, does the report name
 the file, the variable or the port? A change that cannot answer all three is not ready to ship.
 
+- **A guard that asserts today's topology fails the day it changes; a guard counts what should be running.** Measured
+  2026-11-29, preparing the second live seat: `check_health.sh` failed on "one host may run one" and the live unit's own
+  comment argued the same thing -- both were true of *one instrument* and false of two, so the first deploy carrying a second
+  seat would have gone red at 13:30 with "two processes run toy_quant". The pattern is the constant: `-ne 1`, "one host may
+  run one", a socket list written with the first seat's two ports. What replaced them counts: the number of engines that
+  should be running is `1 + active seat instances`, the relay count the same, and the addresses come from the unit's own
+  environment through a tracked script rather than from a line that names seat 1. So when a change adds an instance of
+  something -- a seat, a worker, a report -- the guards it lands next to are re-read for the constants they assert, and each
+  becomes a count with the reason beside it.
+
 - **A shell line in a unit file is parsed twice, and only one of the parsers is yours.** systemd reads the Exec line for
   escapes before bash ever sees it: measured 2026-11-27, a regex's `\.` reached bash as a bare dot and every start logged
   `Ignoring unknown escape sequences`, while the `$1` and `$)` of a function in the same line depend on two parsers

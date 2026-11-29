@@ -1,0 +1,50 @@
+[Unit]
+# A second seat's live session: the same engine and the same unit shape as `toyquant-live.service`, with every path spelled
+# for an instance. Seat 1 is untouched by this file existing -- it runs the plain unit -- and the two are kept in step by
+# `check_deploy.py`'s rule that compares their stop deadline, their signal and their restart policy, because a template that
+# drifts from the unit a deploy has proven is a second behaviour nobody measured.
+#
+# The config is `live-%i.yaml`, checked by the same `live_config.py` and turned into flags the same way; `seats` in
+# `/etc/toyquant/` is the list the bootstrap reads, and a seat named there without its two files fails the bootstrap by
+# name rather than starting a unit that exits 1 into a restart loop.
+Description=ToyQuant live session, seat %i (relay and engine)
+StartLimitIntervalSec=300
+StartLimitBurst=5
+OnFailure=toyquant-notify@%n.service
+After=network-online.target
+Wants=network-online.target
+After=toyquant-relay@%i.service
+Requires=toyquant-relay@%i.service
+
+[Service]
+Type=simple
+User=toyquant
+Group=toyquant
+# The shared file carries the credentials; the seat's carries the instrument and its two ports. Same order as the relay's.
+EnvironmentFile=-/etc/toyquant/live.env
+EnvironmentFile=-/etc/toyquant/live-%i.env
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=/opt/toyquant
+StateDirectory=toyquant
+ExecStartPre=/bin/bash -c 'python3 /opt/toyquant/tools/live/live_config.py --check /etc/toyquant/live-%i.yaml'
+# The two addresses are the *seat's*, read from its environment rather than written into this line: a unit that named
+# 8765/8766 would wait for seat 1's relay and start against the wrong book. The script is tracked and testable for the same
+# reason `wait_for_ports.sh` is -- systemd parses an Exec line for escapes before bash ever sees it.
+ExecStartPre=/bin/bash /opt/toyquant/deploy/wait_for_seat_ports.sh
+ExecStart=/bin/bash -c 'cfg=/etc/toyquant/live-%i.yaml; flags=$(python3 /opt/toyquant/tools/live/live_config.py --flags "$cfg") || { echo "live_config.py refused $cfg (its own message is above)" >&2; exit 1; }; set -- $flags; if [ $# -lt 3 ]; then echo "live_config.py emitted $# argument(s): ws needs at least the endpoint, the symbol and the strategy" >&2; exit 1; fi; exec /opt/toyquant/toy_quant ws "$@"'
+ExecStartPost=/bin/bash -c 'python3 /opt/toyquant/deploy/notify.py --unit toyquant-live@%i --event started --lines 5 || true'
+KillSignal=SIGTERM
+TimeoutStopSec=25
+Restart=on-failure
+RestartSec=5
+# Two seats are two *different* instruments against one account, which is not the case the plain unit's comment warns
+# about: that one is two processes quoting the same book. What the second seat does share is the account's equity, so its
+# config carries the ceiling that keeps both seats inside it -- `max_exposure_usd` halved per seat, written in the file.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/toyquant/data/runtime /opt/toyquant/logs
+
+[Install]
+WantedBy=multi-user.target

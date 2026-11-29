@@ -1,0 +1,9 @@
+[Unit]
+# The window's close, per seat: the same 15:32 UTC clock the plain stop unit runs on, stopping the instance rather than the
+# plain unit. A seat that is not named in `/etc/toyquant/seats` has no instance, and `systemctl stop` on a name with no unit
+# is refused by systemd before this line runs -- the bootstrap enables this only for a seat it also installed.
+Description=ToyQuant window: close seat %i's session at the window's end (15:32 UTC)
+
+[Service]
+Type=oneshot
+ExecStart=/bin/systemctl stop toyquant-live@%i.service

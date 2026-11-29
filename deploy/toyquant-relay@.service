@@ -1,0 +1,41 @@
+[Unit]
+# A second seat's relay. Seat 1 keeps the plain `toyquant-relay.service` and its two files unchanged, so adding an
+# instrument cannot move the session that is already running; this template is the same unit with every path spelled for an
+# instance (`%i`), and `deploy/bootstrap_server.sh` installs and enables one per seat listed in `/etc/toyquant/seats`.
+#
+# Two files per seat, and the split is deliberate: **the credentials stay in `/etc/toyquant/live.env`** (the operator's
+# file, one copy, mode 0640 root:toyquant) and only the seat's own facts live in `live-%i.env` -- the instrument, its tick
+# and contract size, and the two ports. A second copy of the key is a second thing to rotate and a second way to leak, so
+# `EnvironmentFile=` lists the shared file first and the seat's second, and a later file wins on a name both set.
+#
+# `Requires=` and `After=` the *same instance* of the relay, not the plain one: seat 2's engine must never start against
+# seat 1's relay, which would put one instrument's book behind another's orders.
+Description=ToyQuant venue relay, seat %i (the only process that holds a key)
+StartLimitIntervalSec=300
+StartLimitBurst=5
+OnFailure=toyquant-notify@%n.service
+After=network-online.target
+Wants=network-online.target
+Before=toyquant-live@%i.service
+
+[Service]
+Type=simple
+User=toyquant
+Group=toyquant
+EnvironmentFile=/etc/toyquant/live.env
+EnvironmentFile=/etc/toyquant/live-%i.env
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=/opt/toyquant
+ExecStart=/usr/bin/python3 /opt/toyquant/tools/live/venue_relay.py
+KillSignal=SIGTERM
+TimeoutStopSec=12
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/toyquant/logs /opt/toyquant/data/runtime
+
+[Install]
+WantedBy=multi-user.target

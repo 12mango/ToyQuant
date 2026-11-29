@@ -920,6 +920,27 @@ and the second run is a no-op with a report:
 | `/etc/toyquant/live.env` | the three credentials, the seat's venue facts and the route | the operator, once |
 | `/etc/systemd/system/toyquant-{relay,live}.service` | the two units, installed from `deploy/` | the bootstrap |
 
+**A second instrument is a second instance**, and it is prepared without touching the first: `/etc/toyquant/seats` is one
+seat name per line, and `deploy/bootstrap_server.sh` enables `toyquant-relay@<seat>`, `toyquant-live@<seat>` and the seat's
+two window timers for each name there. The files a seat needs are two, and the credentials are not among them:
+
+| path | what lives there | who writes it |
+|---|---|---|
+| `/etc/toyquant/live-<seat>.yaml` | the seat's instrument and quoting shape, checked by the same `live_config.py` | the operator (copy `config/live.example.yaml`) |
+| `/etc/toyquant/live-<seat>.env` | the instrument's `ctVal`, tick, lot and its two ports -- no key | the operator (copy `deploy/live-seat.env.example`) |
+| `/etc/toyquant/seats` | the seat names the bootstrap enables | the operator |
+
+The bootstrap refuses a seat whose files are missing, whose name is not lower-case-and-digits, that is listed twice, or
+whose `engine.symbol` disagrees with the relay's `RELAY_INSTRUMENT` -- each by name, before systemd starts anything -- and it
+only ever `enable`s the timers, so a deploy in the middle of the day cannot open a position outside the window. The ports
+must differ from seat 1's `8765`/`8766`, and that collision is the one thing no static check can see: systemd reports it at
+the first start as `Address already in use`.
+
+**Which instrument can be a second seat on the demo venue** is a measurement, not a choice: the public instruments endpoint
+with `x-simulated-trading: 1` answers `code=0` for `NES-USDT-SWAP` and `CT-USDT-SWAP` and `51001` for the research seats
+(UP, PROS, BLUR, DGAI, ALLO, ONE and the rest) -- they are live-venue instruments only. NES is the seat with a completed
+twenty-eight-day cell, so it is the one the example names.
+
 **`live.env` is read by both units**, and every line in it is a value a command line must not carry. It has three groups:
 
 | group | keys | what a wrong value does |

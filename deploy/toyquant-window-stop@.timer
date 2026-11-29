@@ -1,0 +1,11 @@
+[Unit]
+# Seat %i's close timer, on the plain timer's own clock so a second instrument cannot close at a different minute.
+Description=ToyQuant window: seat %i's close, 15:32 UTC (21:30-23:30 HKT, 22:30-00:30 JST is 13:30-15:30 UTC)
+
+[Timer]
+OnCalendar=*-*-* 15:32:00 UTC
+Unit=toyquant-window-stop@%i.service
+Persistent=false
+
+[Install]
+WantedBy=timers.target

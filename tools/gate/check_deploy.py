@@ -163,10 +163,51 @@ def rule_bundled(texts):
     for script in ("preflight.sh", "check_health.sh", "bootstrap_server.sh", "rollback.sh", "notify.py",
                    "wait_for_ports.sh", "daily_report.py", "toyquant-report.service", "toyquant-report.timer",
                    "toyquant-notify@.service", "journald/toyquant.conf", "logrotate/toyquant",
-                   "toyquant-window-start.timer", "toyquant-window-stop.service", "toyquant-window-stop.timer"):
+                   "toyquant-window-start.timer", "toyquant-window-stop.service", "toyquant-window-stop.timer",
+                   "toyquant-relay@.service", "toyquant-live@.service", "toyquant-window-start@.timer",
+                   "toyquant-window-stop@.service", "toyquant-window-stop@.timer", "wait_for_seat_ports.sh",
+                   "live-seat.env.example"):
         name = script.rsplit("/", 1)[-1]
         if script not in workflow and name not in workflow:
             problems.append(f"{script} is not in the deploy's package step")
+    return problems
+
+
+def rule_seat_template(texts):
+    """A second seat is a template unit, and a template that drifts from the unit a deploy proved is a second behaviour."""
+    problems = []
+    unit = texts["live_unit_at"]
+    # Every path that names the seat must interpolate `%i`; a hard-coded one makes two instances share a config, which is
+    # two seats quoting one instrument's book behind each other's orders.
+    for path in ("/etc/toyquant/live-%i.yaml", "/etc/toyquant/live-%i.env"):
+        if path not in unit:
+            problems.append(f"the templated live unit does not name {path}")
+    if "wait_for_seat_ports.sh" not in unit:
+        problems.append("the templated live unit does not wait for its own sockets (wait_for_seat_ports.sh)")
+    for leaked in ("/etc/toyquant/live.yaml", "127.0.0.1:8765", "127.0.0.1:8766"):
+        if leaked in unit:
+            problems.append(f"the templated live unit names seat 1's {leaked}; a second seat must not dial it")
+    # The three settings that decide how a session ends. A template whose stop deadline is shorter than the plain unit's
+    # is a SIGKILL between the cancels and the close -- the defect `.clinerules` records in its fifth rule.
+    for key in ("KillSignal", "TimeoutStopSec", "Restart"):
+        plain = re.search(rf"^{key}=(\S+)", texts["live_unit"], re.MULTILINE)
+        seated = re.search(rf"^{key}=(\S+)", unit, re.MULTILINE)
+        if plain and not seated:
+            problems.append(f"the templated live unit has no {key}= and the plain one sets {key}={plain.group(1)}")
+        elif plain and seated.group(1) != plain.group(1):
+            problems.append(f"{key}={seated.group(1)} in the template against {plain.group(1)} in the unit a deploy proved")
+    # The relay loads the shared credentials first and the seat's facts second: that order is what keeps one copy of the key.
+    relay = texts["relay_unit_at"]
+    order = [line.split("=", 1)[1].strip() for line in relay.splitlines() if line.startswith("EnvironmentFile=")]
+    if order != ["/etc/toyquant/live.env", "/etc/toyquant/live-%i.env"]:
+        problems.append(f"the templated relay unit loads {order} instead of the shared credentials then the seat's own facts")
+    # The seat's env template: the instrument facts and the two ports, and no credential.
+    seat = texts["seat_env_example"]
+    for name in ("RELAY_INSTRUMENT", "RELAY_CONTRACT_SIZE", "RELAY_TICK_SIZE", "RELAY_MARKET_LISTEN", "RELAY_ORDER_LISTEN"):
+        if not re.search(rf"^{name}=", seat, re.MULTILINE):
+            problems.append(f"deploy/live-seat.env.example does not set {name}")
+    if re.search(r"^(TOYQUANT_API_KEY|TOYQUANT_API_SECRET|TOYQUANT_PASSPHRASE)=", seat, re.MULTILINE):
+        problems.append("deploy/live-seat.env.example carries a credential; the key belongs to /etc/toyquant/live.env alone")
     return problems
 
 
@@ -518,6 +559,7 @@ RULES = (("env_names", rule_env_names), ("template_keys", rule_template_keys), (
          ("preflight_isolation", rule_preflight_isolation), ("report_clock", rule_report_clock),
          ("timer_install", rule_timer_install), ("report_sandbox", rule_report_sandbox),
          ("report_identity", rule_report_identity), ("deploy_start", rule_deploy_start),
+         ("seat_template", rule_seat_template),
          ("rollback_latch", rule_rollback_latch), ("light_path", rule_light_path),
          ("state_dir", rule_state_dir))
 
@@ -526,6 +568,9 @@ FILES = {"env": ".env.example",
          "relay_py": "tools/live/venue_relay.py",
          "live_unit": "deploy/toyquant-live.service",
          "relay_unit": "deploy/toyquant-relay.service",
+         "live_unit_at": "deploy/toyquant-live@.service",
+         "relay_unit_at": "deploy/toyquant-relay@.service",
+         "seat_env_example": "deploy/live-seat.env.example",
          "notify_unit": "deploy/toyquant-notify@.service",
          "workflow": ".github/workflows/deploy.yml",
          "ops_workflow": ".github/workflows/ops.yml",
@@ -576,10 +621,26 @@ CLEAN = {
                  "ExecStart=/bin/bash -c 'exec /opt/toyquant/toy_quant ws'\n",
     "relay_unit": "[Unit]\nBefore=toyquant-live.service\nOnFailure=toyquant-notify@%n.service\n[Service]\n"
                   "ExecStart=/usr/bin/python3 /opt/toyquant/tools/live/venue_relay.py\n",
+    "live_unit_at": "[Unit]\nAfter=toyquant-relay@%i.service\nRequires=toyquant-relay@%i.service\n"
+                    "OnFailure=toyquant-notify@%n.service\n[Service]\n"
+                    "EnvironmentFile=-/etc/toyquant/live.env\nEnvironmentFile=-/etc/toyquant/live-%i.env\n"
+                    "TimeoutStopSec=25\nKillSignal=SIGTERM\nRestart=on-failure\n"
+                    "ExecStartPre=/bin/bash -c 'python3 /opt/toyquant/tools/live/live_config.py --check"
+                    " /etc/toyquant/live-%i.yaml'\n"
+                    "ExecStartPre=/bin/bash /opt/toyquant/deploy/wait_for_seat_ports.sh\n"
+                    "ExecStart=/bin/bash -c 'exec /opt/toyquant/toy_quant ws'\n",
+    "relay_unit_at": "[Unit]\nBefore=toyquant-live@%i.service\nOnFailure=toyquant-notify@%n.service\n[Service]\n"
+                     "EnvironmentFile=/etc/toyquant/live.env\nEnvironmentFile=/etc/toyquant/live-%i.env\n"
+                     "ExecStart=/usr/bin/python3 /opt/toyquant/tools/live/venue_relay.py\n",
+    "seat_env_example": "RELAY_INSTRUMENT=NES-USDT-SWAP\nRELAY_CONTRACT_SIZE=10\nRELAY_TICK_SIZE=0.0001\n"
+                        "RELAY_MARKET_LISTEN=127.0.0.1:8767\nRELAY_ORDER_LISTEN=127.0.0.1:8768\n",
     "notify_unit": "[Service]\nExecStart=/usr/bin/python3 /opt/toyquant/deploy/notify.py --unit %i\n",
     "workflow": "install -m 0755 toy_quant; install tools/live/live_config.py tools/live/venue_relay.py; reverted_release; deploy-light:\n  run: rsync config\n"
                 "install deploy/toyquant-notify@.service deploy/toyquant-report.service deploy/toyquant-report.timer "
                 "deploy/toyquant-window-start.timer deploy/toyquant-window-stop.service deploy/toyquant-window-stop.timer; "
+                "install deploy/toyquant-relay@.service deploy/toyquant-live@.service "
+                "deploy/toyquant-window-start@.timer deploy/toyquant-window-stop@.service "
+                "deploy/toyquant-window-stop@.timer deploy/live-seat.env.example; install deploy/wait_for_seat_ports.sh; "
                 "install deploy/notify.py deploy/daily_report.py deploy/preflight.sh deploy/check_health.sh "
                 "deploy/wait_for_ports.sh deploy/bootstrap_server.sh deploy/rollback.sh deploy/journald/toyquant.conf "
                 "deploy/logrotate/toyquant\n"
@@ -730,6 +791,18 @@ def self_test():
         "wait_for_ports.sh", "nothing.sh")), "without waiting for the sockets")
     check("deploy_start", lambda t: t.update(activate=t["activate"].replace(
         "systemctl reset-failed toyquant-relay toyquant-live || true\n", "")), "without clearing its state first")
+    check("seat_template", lambda t: t.update(live_unit_at=t["live_unit_at"].replace(
+        "TimeoutStopSec=25", "TimeoutStopSec=10")), "in the template against")
+    check("seat_template", lambda t: t.update(live_unit_at=t["live_unit_at"].replace(
+        "/etc/toyquant/live-%i.yaml", "/etc/toyquant/live.yaml")),
+          "does not name /etc/toyquant/live-%i.yaml")
+    check("seat_template", lambda t: t.update(seat_env_example=t["seat_env_example"].replace(
+        "RELAY_ORDER_LISTEN", "RELAY_ORDER_PORT")), "does not set RELAY_ORDER_LISTEN")
+    check("seat_template", lambda t: t.update(seat_env_example=t["seat_env_example"] +
+                                              "TOYQUANT_API_KEY=k\n"), "carries a credential")
+    check("seat_template", lambda t: t.update(relay_unit_at=t["relay_unit_at"].replace(
+        "EnvironmentFile=/etc/toyquant/live.env\nEnvironmentFile=/etc/toyquant/live-%i.env\n",
+        "EnvironmentFile=/etc/toyquant/live-%i.env\n")), "instead of the shared credentials")
     del defects
     print(f"check_deploy self-test OK ({len(RULES)} rule(s), each on a defect and on the clean copy)")
     return 0

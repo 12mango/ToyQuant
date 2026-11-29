@@ -107,6 +107,26 @@ for unit in "$RELAY_SERVICE_NAME" "$SERVICE_NAME" toyquant-notify@ toyquant-repo
     echo "bootstrap: $REPO_DIR/deploy/$unit.service is missing from the bundle" >&2
   fi
 done
+# The **seat templates**: a second instrument's relay, session, and window pair, installed whether or not a second seat
+# exists, because a file that only arrives with the seat is a file whose first run is the seat's first run. They are
+# `@`-units and so are never enabled here; `/etc/toyquant/seats` is the list the block below this one reads.
+for unit in toyquant-relay@ toyquant-live@ toyquant-window-start@ toyquant-window-stop@; do
+  suffix=service
+  case "$unit" in *window-start@|*window-stop@) suffix=timer ;; esac
+  if [ -f "$REPO_DIR/deploy/$unit.$suffix" ]; then
+    run "install $unit.$suffix" install -m 0644 "$REPO_DIR/deploy/$unit.$suffix" "/etc/systemd/system/$unit.$suffix"
+    units="$units $unit"
+  else
+    echo "bootstrap: $REPO_DIR/deploy/$unit.$suffix is missing from the bundle" >&2
+  fi
+done
+# `wait_for_seat_ports.sh` is called by the templated unit and is only useful if the bundle carried it.
+if [ -f "$REPO_DIR/deploy/wait_for_seat_ports.sh" ]; then
+  run "install wait_for_seat_ports.sh" install -m 0755 "$REPO_DIR/deploy/wait_for_seat_ports.sh" \
+    /opt/toyquant/deploy/wait_for_seat_ports.sh
+else
+  echo "bootstrap: deploy/wait_for_seat_ports.sh is missing from the bundle" >&2
+fi
 if [ -n "$units" ]; then
   run "reload systemd" systemctl daemon-reload
   # A unit file written a moment before `daemon-reload` can be missed by the reload's scan, and the failure is confusing
@@ -156,6 +176,68 @@ if [ -n "$units" ]; then
         fi ;;
     esac
   done
+fi
+
+# **The second seat.** `/etc/toyquant/seats` is one seat name per line -- the operator's file, ignored by nothing but the
+# host -- and each name turns into three enabled units and two required config files:
+#
+#   live-<seat>.yaml   the engine's config, `live_config.py --flags` reads it   (the seat's instrument and knobs)
+#   live-<seat>.env    the relay's seat facts: instrument, tick, contract size, the two ports (credentials stay in `live.env`)
+#   toyquant-relay@<seat>.service, toyquant-live@<seat>.service,
+#   toyquant-window-start@<seat>.timer, toyquant-window-stop@<seat>.timer
+#
+# The order is the defect this block exists to prevent: `enable` before the files exist is a unit that starts at 13:30 and
+# exits 1 into a restart loop five times, which reads in the journal like a venue fault. So the files are checked first and
+# a missing one is named and fatal; a seat listed twice is refused; and the *timers* are enabled rather than the session,
+# so a bootstrap run in the middle of the day does not open a position outside the window.
+SEATS_FILE=/etc/toyquant/seats
+if [ -f "$SEATS_FILE" ]; then
+  seats=$(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$SEATS_FILE" | grep -v '^$' || true)
+  dupes=$(printf '%s\n' "$seats" | sort | uniq -d)
+  if [ -n "$dupes" ]; then
+    echo "bootstrap: $SEATS_FILE names the same seat twice: $(printf '%s' "$dupes" | tr '\n' ' ')" >&2
+    exit 1
+  fi
+  for seat in $seats; do
+    case "$seat" in
+      *[!a-z0-9]*) echo "bootstrap: seat '$seat' in $SEATS_FILE must be lower-case letters and digits (it becomes a unit name)" >&2; exit 1 ;;
+    esac
+    missing=""
+    [ -f "/etc/toyquant/live-$seat.yaml" ] || missing="$missing /etc/toyquant/live-$seat.yaml"
+    [ -f "/etc/toyquant/live-$seat.env" ] || missing="$missing /etc/toyquant/live-$seat.env"
+    if [ -n "$missing" ]; then
+      echo "bootstrap: seat '$seat' is named in $SEATS_FILE and is missing$missing" >&2
+      echo "bootstrap: the seat is not enabled; write both files (the templates are deploy/live-seat.env.example and" >&2
+      echo "bootstrap: config/live.example.yaml) and re-run the deploy" >&2
+      exit 1
+    fi
+    # The engine's own reader refuses a bad file before systemd ever starts it, and its message is the one a reader wants.
+    cfg=$(python3 "$REPO_DIR/tools/live/live_config.py" --flags "/etc/toyquant/live-$seat.yaml" 2>&1) || {
+      echo "bootstrap: live_config.py refused /etc/toyquant/live-$seat.yaml for seat '$seat':" >&2
+      printf '%s\n' "$cfg" >&2
+      exit 1
+    }
+    # The engine's symbol must be the instrument the relay was told to serve, or the seat quotes one book and orders
+    # another -- the mixed-venue defect the live page names, in its seat form.
+    symbol=$(printf '%s\n' "$cfg" | awk '{for (i = 1; i <= NF; i++) if ($i ~ /-USDT-SWAP$|-USD-SWAP$/) { print $i; exit }}')
+    relay_instrument=$(sed -n 's/^RELAY_INSTRUMENT=//p' "/etc/toyquant/live-$seat.env" | tail -1)
+    if [ -n "$symbol" ] && [ -n "$relay_instrument" ] && [ "$symbol" != "$relay_instrument" ]; then
+      echo "bootstrap: seat '$seat' asks the engine for '$symbol' while its relay serves '$relay_instrument'" >&2
+      exit 1
+    fi
+    for unit in "toyquant-relay@$seat.service" "toyquant-live@$seat.service" \
+                "toyquant-window-start@$seat.timer" "toyquant-window-stop@$seat.timer"; do
+      run "enable $unit at boot" systemctl enable "$unit"
+      state=$(systemctl show -p LoadState --value "$unit" 2>/dev/null || true)
+      case "$state" in
+        loaded) : ;;
+        *) echo "bootstrap: $unit did not load (LoadState='$state')" >&2; exit 1 ;;
+      esac
+    done
+    echo "bootstrap: seat '$seat' enabled -- $relay_instrument, session on the 13:30-15:32 UTC clock"
+  done
+else
+  echo "bootstrap: no $SEATS_FILE; the host runs seat 1 only (that is the default, not a fault)"
 fi
 # The daily report is a timer, not a unit: enabled and started, so `systemctl list-timers` can answer "when is the next
 # one" and `journalctl -u toyquant-report` answers "what did the last one say".
