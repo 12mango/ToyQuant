@@ -313,6 +313,23 @@ window selection this record refuses, and the only thing it reliably produces is
 registered before the run, in the section that opens the line, the way the passive-entry bar (net +2 bps, markout +4 bps,
 three windows) was written before those five replays existed.
 
+**A reopen is one command and one registration row, not a proposal.** Every parameter these rows were measured with is a
+flag or a driver default, so re-testing a closed window, seat or ladder is
+`bash tools/ops/jobq.sh add <name> --artifact <csv> --consumer "<the tool that reads it>" --bar "<the row's own bar>" --
+bash tools/sweep/up_ten_contract_cell.sh --start HH:MM --end HH:MM` and nothing else: the cell's defaults reproduce every
+recorded UP row to the digit, `--symbol` and `--tick` move it to another seat, `--debounce` and `--pause` to another arm,
+and `tools/study/window_admission.py` reads the verdict off the two CSVs. What the reopen keeps is the **bar**, because a
+row re-read without one is the window selection this page refuses -- and one line in a job file is what that costs.
+
+**And a precondition unlocks a row only where it moves that row's own number.** "The executor improved" is not a trigger
+by itself. The `12:30-14:30` window was refused on its thin-day share (21.4 percent against the 15 percent floor) and on
+`CE(0.02)` (+13.29 against the baseline's +14.75), and nothing in the record binds either clause to the post-only decline
+rate: that rate is a live-link figure (12 of 12 declined at a 113 ms round trip) while a window row is a replay figure,
+and the cell already carries `--settle-residual --settle-slippage-ticks=1` in its base flags, so these rows were measured
+with the settlement convention on and it is not a precondition still outstanding. So a lever that claims to unlock a row
+carries the same one-day two-value smoke a new flag carries before a ladder runs -- it shows the number the verdict rests
+on moving. A benefit that is only *expected* to move it is a re-run under a new name.
+
 **An arithmetic row is revisited when its trigger fires and not before.** The trigger is a number in the table -- a fee, a
 print count, a variance -- so "the market may have changed" is not one. That is what keeps a hard wall from consuming the
 compute that a method row can still turn into a measurement.
