@@ -110,14 +110,24 @@ done
 # The **seat templates**: a second instrument's relay, session, and window pair, installed whether or not a second seat
 # exists, because a file that only arrives with the seat is a file whose first run is the seat's first run. They are
 # `@`-units and so are never enabled here; `/etc/toyquant/seats` is the list the block below this one reads.
-for unit in toyquant-relay@ toyquant-live@ toyquant-window-start@ toyquant-window-stop@; do
-  suffix=service
-  case "$unit" in *window-start@|*window-stop@) suffix=timer ;; esac
-  if [ -f "$REPO_DIR/deploy/$unit.$suffix" ]; then
-    run "install $unit.$suffix" install -m 0644 "$REPO_DIR/deploy/$unit.$suffix" "/etc/systemd/system/$unit.$suffix"
+#
+# Three `.service` and two `.timer`, and the split matters: `toyquant-window-stop@` carries **both** -- a timer that fires a
+# oneshot -- and installing only the timer makes systemd refuse to start it with "Refusing to start, unit
+# toyquant-window-stop@<seat>.service to trigger not loaded" (measured 2026-11-29, the deploy that switched the seat on).
+for unit in toyquant-relay@ toyquant-live@ toyquant-window-stop@; do
+  if [ -f "$REPO_DIR/deploy/$unit.service" ]; then
+    run "install $unit.service" install -m 0644 "$REPO_DIR/deploy/$unit.service" "/etc/systemd/system/$unit.service"
     units="$units $unit"
   else
-    echo "bootstrap: $REPO_DIR/deploy/$unit.$suffix is missing from the bundle" >&2
+    echo "bootstrap: $REPO_DIR/deploy/$unit.service is missing from the bundle" >&2
+  fi
+done
+for unit in toyquant-window-start@ toyquant-window-stop@; do
+  if [ -f "$REPO_DIR/deploy/$unit.timer" ]; then
+    run "install $unit.timer" install -m 0644 "$REPO_DIR/deploy/$unit.timer" "/etc/systemd/system/$unit.timer"
+    units="$units $unit"
+  else
+    echo "bootstrap: $REPO_DIR/deploy/$unit.timer is missing from the bundle" >&2
   fi
 done
 # `wait_for_seat_ports.sh` is called by the templated unit. The bundle already puts it beside the units
