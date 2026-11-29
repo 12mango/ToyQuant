@@ -12,9 +12,13 @@
 #   * never beside a running instance of the seat (a second engine on one relay is not a probe);
 #   * only a seat whose clip is one contract and whose ceiling is at most 50 USD -- a probe cannot be aimed at the
 #     main seat by mistake (its ceiling is 60);
-#     main seat by mistake;
 #   * the config is read as the service user, because the 13:30 failure was an identity failure and a probe run as root
 #     would not reproduce it.
+#
+# And the account's *environment* is part of that identity: measured 2026-11-29, the first probe run left `HOME` at
+# root's, the engine died before its `[Mode]` line with `failed to create log directory '/home/.../logs': Permission
+# denied`, and it read like a defect in the seat when it was a defect in the harness. `runuser -l` is what the unit
+# has and the probe therefore runs with.
 #
 #   sudo bash /opt/toyquant/deploy/seat_probe.sh nes 2
 #   bash deploy/seat_probe.sh --self-test
@@ -96,7 +100,7 @@ probe() {
     fi
     # The identity under test: the flags are rendered as the account the unit runs as, so a file it cannot read is this
     # script's first failure rather than a start loop on the host.
-    if ! flags=$("$RUNUSER" -u "$SERVICE_USER" -- python3 "$FLAGS_TOOL" --flags "$yaml" 2>&1); then
+    if ! flags=$("$RUNUSER" -u "$SERVICE_USER" -l -- python3 "$FLAGS_TOOL" --flags "$yaml" 2>&1); then
         echo "seat_probe: the service user cannot render $yaml:" >&2
         echo "$flags" >&2
         return 1
@@ -116,7 +120,7 @@ probe() {
         fi
     done
     log=$(mktemp)
-    timeout $((seconds + 25)) "$RUNUSER" -u "$SERVICE_USER" -- "$BINARY" ws $flags > "$log" 2>&1
+    timeout $((seconds + 25)) "$RUNUSER" -u "$SERVICE_USER" -l -- "$BINARY" ws $flags > "$log" 2>&1
     status=$?
     echo "seat_probe: the engine exited $status"
     grep -E '^\[(START|Mode|RECON|ORDER-LOG|WS)' "$log" | sed 's/^/  /' || true
