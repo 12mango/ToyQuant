@@ -240,6 +240,7 @@ jobs:
             deploy/toyquant-window-stop@.timer deploy/live-seat.env.example "$staging/deploy/"
           install -m 0755 deploy/bootstrap_server.sh deploy/check_health.sh deploy/rollback.sh deploy/preflight.sh \
             deploy/wait_for_ports.sh deploy/wait_for_seat_ports.sh deploy/activate.sh "$staging/deploy/"
+          install -m 0755 deploy/seat_files.py "$staging/deploy/"
           install -m 0755 deploy/notify.py deploy/daily_report.py "$staging/deploy/"
           install -m 0644 deploy/notify.env.example "$staging/deploy/"
           install -m 0644 deploy/journald/toyquant.conf "$staging/deploy/journald/"

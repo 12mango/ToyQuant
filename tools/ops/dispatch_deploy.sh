@@ -94,7 +94,7 @@ in_progress() {  # in_progress <workflow-file> -> prints the run id when one is 
 }
 
 cmd_run() {
-  local workflow=deploy.yml body action="" at="" lines="" key="" value="" add=0 base_sha=""
+  local workflow=deploy.yml body action="" at="" lines="" key="" value="" add=0 base_sha="" seat=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --ops) workflow=ops.yml; action=${2:-}; shift 2 ;;
@@ -102,6 +102,9 @@ cmd_run() {
       --lines) lines=${2:-}; shift 2 ;;
       --key) key=${2:-}; shift 2 ;;
       --value) value=${2:-}; shift 2 ;;
+      # `--ops seat`'s name. The spec travels in `--key`/`--value` like `set-key`'s, so one input pair serves both actions
+      # and the seat's name is the only new one.
+      --seat) seat=${2:-}; shift 2 ;;
       --add) add=1; shift ;;
       # Cut 2: the release-path classifier diffs this commit against the one being deployed. A dispatch has no `before`,
       # so the base is named here or the classifier answers `full` -- which is the safe default.
@@ -123,13 +126,17 @@ cmd_run() {
   # for another workflow is refused here rather than arriving at a step that ignores them and reports a run that changed
   # nothing. Measured 2026-11-28: the card's four budget values were one dispatch away and the body had no room for them.
   if [ -n "$key$value" ] || [ "$add" = 1 ]; then
-    if [ "$workflow" != ops.yml ] || [ "${action:-}" != set-key ]; then
+    if [ "$workflow" != ops.yml ] || [ "${action:-}" != set-key ] && [ "${action:-}" != seat ]; then
       echo "dispatch_deploy: --key/--value/--add are '--ops set-key' inputs, not $workflow's (action '${action:-none}')" >&2
       return 2
     fi
   fi
   if [ "$add" = 1 ] && [ -z "$key" ]; then
     echo "dispatch_deploy: --add says 'append this key', and no --key was named" >&2
+    return 2
+  fi
+  if [ -n "$seat" ] && { [ "$workflow" != ops.yml ] || [ "${action:-}" != seat ]; }; then
+    echo "dispatch_deploy: --seat is '--ops seat''s input, not $workflow's (action '${action:-none}')" >&2
     return 2
   fi
   if [ -n "$key" ] || [ -n "$value" ]; then
@@ -181,6 +188,10 @@ cmd_run() {
     if [ -n "$lines" ]; then body="$body,\"lines\":\"$lines\""; fi
     if [ -n "$at" ]; then body="$body,\"at\":\"$at\""; fi
     if [ -n "$key" ]; then body="$body,\"key\":\"$key\",\"value\":\"$value\""; fi
+    if [ -n "$seat" ]; then
+      case "$seat" in *[!a-z0-9]*) echo "dispatch_deploy: --seat takes lower-case letters and digits, not '$seat'" >&2; return 2 ;; esac
+      body="$body,\"seat\":\"$seat\""
+    fi
     if [ "$add" = 1 ]; then body="$body,\"add\":true"; fi
     body="$body}}"
   else

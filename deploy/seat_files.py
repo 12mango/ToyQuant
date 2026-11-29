@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Write a seat's two files on the host, from a spec, atomically -- the `--ops seat` action's writer.
+
+Seat 1 is two files an operator wrote by hand (`/etc/toyquant/live.yaml` and `live.env`); a second seat needs the same pair
+under its own name. Handing that to a human on every seat is how a deploy ends up waiting for somebody to remember an
+`install` command, so this tool is the writer: it renders `/etc/toyquant/live-<seat>.yaml` from the *shipped*
+`config/live.example.yaml` (the shape a deploy already proves) and `/etc/toyquant/live-<seat>.env` from the facts it is
+given, checks both, and only then moves them into place.
+
+The three refusals are the ones that would otherwise be a 13:30 red:
+
+  * a port equal to seat 1's `8765`/`8766` -- two relays cannot bind one address, and the failure reads as a venue fault;
+  * `max_exposure_usd` above the template's own ceiling -- one account carries both ledgers, so a seat may not raise the
+    sum; halving it per seat is what keeps the old ceiling true of the pair;
+  * a key it does not know, by name, rather than a line silently not written (the reason `live_config.py` exists).
+
+`--dry-run` prints both files and writes nothing, which is what a review reads. `--self-test` builds a seat in a temporary
+directory and asserts the refusals plus a clean `live_config.py --check`, so the writer is proved on a box with no host on it.
+
+    python3 deploy/seat_files.py --seat nes \
+        --key instrument,market_port,order_port,contract_size,tick,lot,max_exposure_usd \
+        --value NES-USDT-SWAP,8767,8768,10,0.0001,1,100
+"""
+
+import argparse
+import datetime
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+# The keys a seat's spec may set, and the line each one lands on. Anything else is refused by name: `kill_switch_loss_usd`
+# or `starting_cash` are the operator's to set on seat 1 and to copy, not for a writer to invent.
+YAML_KEYS = {
+    "instrument": ("symbol", r"(?m)^(\s*)symbol:.*$"),
+    "record_orders": ("record_orders", r"(?m)^(\s*)record_orders:.*$"),
+    "max_exposure_usd": ("max_exposure_usd", r"(?m)^(\s*)max_exposure_usd:.*$"),
+    "order_size": ("order_size", r"(?m)^(\s*)order_size:.*$"),
+    "inventory_limit": ("inventory_limit", r"(?m)^(\s*)inventory_limit:.*$"),
+}
+ENV_KEYS = ("contract_size", "tick", "lot")
+SEAT_1_PORTS = ("8765", "8766")
+
+
+def parse_assignments(keys, values):
+    allowed = set(YAML_KEYS) | set(ENV_KEYS) | {"market_port", "order_port"}
+    if len(keys) != len(values):
+        raise SystemExit(f"seat_files: {len(keys)} key(s) against {len(values)} value(s) -- they are zipped, so they must match")
+    spec = {}
+    for key, value in zip(keys, values):
+        if key not in allowed:
+            raise SystemExit(f"seat_files: unknown key '{key}'; a seat takes {', '.join(sorted(allowed))}")
+        spec[key] = value
+    return spec
+
+
+def check_spec(seat, spec, template_ceiling):
+    if not re.fullmatch(r"[a-z0-9]+", seat):
+        raise SystemExit(f"seat_files: seat '{seat}' must be lower-case letters and digits: it becomes a unit name")
+    instrument = spec.get("instrument", "")
+    if instrument and not re.fullmatch(r"[A-Z0-9]+-(USDT|USD)-SWAP", instrument):
+        raise SystemExit(f"seat_files: instrument '{instrument}' is not a venue perpetual like BTC-USDT-SWAP")
+    for name in ("market_port", "order_port"):
+        port = spec.get(name, "")
+        if port and not re.fullmatch(r"\d{2,5}", port):
+            raise SystemExit(f"seat_files: {name} '{port}' is not a port")
+        if port in SEAT_1_PORTS:
+            raise SystemExit(f"seat_files: {name} {port} is seat 1's; a second seat needs its own pair (the relay cannot "
+                             f"bind an address seat 1 already holds)")
+    market, order = spec.get("market_port"), spec.get("order_port")
+    if market and order and market == order:
+        raise SystemExit(f"seat_files: market_port and order_port are both {market}; the relay binds two addresses")
+    ceiling = spec.get("max_exposure_usd")
+    if ceiling:
+        try:
+            ceiling_value = float(ceiling)
+        except ValueError:
+            raise SystemExit(f"seat_files: max_exposure_usd '{ceiling}' is not a number")
+        if ceiling_value <= 0 or ceiling_value > template_ceiling:
+            raise SystemExit(f"seat_files: max_exposure_usd {ceiling} is outside (0, {template_ceiling:g}]; one account "
+                             f"carries every seat, so a seat may not raise the ceiling the template sets")
+    record = spec.get("record_orders")
+    if record and not record.startswith("/"):
+        raise SystemExit(f"seat_files: record_orders '{record}' must be an absolute path (the unit's StateDirectory owns it)")
+
+
+def render_yaml(template, seat, spec):
+    text = template
+    values = {key: spec[key] for key in YAML_KEYS if key in spec}
+    for key, value in values.items():
+        yaml_name, pattern = YAML_KEYS[key]
+        text, count = re.subn(pattern, lambda m, v=value, k=yaml_name: f"{m.group(1)}{k}: {v}", text)
+        if count != 1:
+            raise SystemExit(f"seat_files: the template has {count} '{key}' line(s); it must have exactly one")
+    for name, template_key in (("market_port", "market_endpoint"), ("order_port", "venue_endpoint")):
+        if name not in spec:
+            continue
+        text, count = re.subn(rf"(?m)^(\s*){template_key}:.*$",
+                              lambda m, v=spec[name], k=template_key: f"{m.group(1)}{k}: 127.0.0.1:{v}", text)
+        if count != 1:
+            raise SystemExit(f"seat_files: the template has {count} '{template_key}' line(s)")
+    if "record_orders" not in spec:
+        text, count = re.subn(r"(?m)^(\s*)record_orders:.*$",
+                              lambda m: f"{m.group(1)}record_orders: /var/lib/toyquant/live-{seat}", text)
+        if count != 1:
+            raise SystemExit("seat_files: the template has no single record_orders line")
+    return text
+
+
+def render_env(seat, spec):
+    lines = [f'# Seat "{seat}": the instrument\'s facts and its two ports, no credential -- the templates load live.env first.']
+    for key, name in (("instrument", "RELAY_INSTRUMENT"), ("contract_size", "RELAY_CONTRACT_SIZE"),
+                      ("tick", "RELAY_TICK_SIZE"), ("lot", "RELAY_LOT_SIZE")):
+        if key in spec:
+            lines.append(f"{name}={spec[key]}")
+    lines.append("RELAY_QUANTITY_SCALE=1000000")
+    lines.append("RELAY_ORDER_INST_TYPE=SWAP")
+    for key, name in (("market_port", "RELAY_MARKET_LISTEN"), ("order_port", "RELAY_ORDER_LISTEN")):
+        if key in spec:
+            lines.append(f"{name}=127.0.0.1:{spec[key]}")
+    return "\n".join(lines) + "\n"
+
+
+def install(etc, repo, seat, spec, dry_run=False):
+    template_path = Path(repo) / "config" / "live.example.yaml"
+    template = template_path.read_text()
+    ceiling_match = re.search(r"(?m)^\s*max_exposure_usd:\s*([0-9.]+)", template)
+    if not ceiling_match:
+        raise SystemExit(f"seat_files: {template_path} has no max_exposure_usd, so a seat's ceiling cannot be bounded")
+    check_spec(seat, spec, float(ceiling_match.group(1)))
+    yaml_text = render_yaml(template, seat, spec)
+    env_text = render_env(seat, spec)
+    yaml_path = Path(etc) / f"live-{seat}.yaml"
+    env_path = Path(etc) / f"live-{seat}.env"
+    if dry_run:
+        print(f"== would write {yaml_path}\n{yaml_text}== would write {env_path}\n{env_text}", end="")
+        return 0
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    with tempfile.TemporaryDirectory(dir=str(etc)) as scratch:
+        staged_yaml = Path(scratch) / "live.yaml"
+        staged_env = Path(scratch) / "live.env"
+        staged_yaml.write_text(yaml_text)
+        staged_env.write_text(env_text)
+        # The same reader the unit runs, on the file that is about to become the unit's config: a seat that passes here
+        # cannot fail at `ExecStartPre`, which is the difference between a deploy log and a 13:30 restart loop.
+        check = subprocess.run([sys.executable, str(Path(repo) / "tools" / "live" / "live_config.py"),
+                                "--check", str(staged_yaml)], capture_output=True, text=True)
+        if check.returncode != 0:
+            raise SystemExit(f"seat_files: live_config.py refused the rendered seat config:\n{check.stdout}{check.stderr}")
+        print(f"seat_files: {check.stdout.strip()}")
+        for source, target in ((staged_yaml, yaml_path), (staged_env, env_path)):
+            if target.exists():
+                backup = target.with_name(target.name + f".{stamp}")
+                shutil.copy2(target, backup)
+                print(f"seat_files: backed up {target} -> {backup}")
+            os.chmod(source, 0o640)
+            shutil.move(str(source), str(target))
+            print(f"seat_files: wrote {target}")
+    seats = Path(etc) / "seats"
+    named = [line.strip() for line in seats.read_text().splitlines()] if seats.exists() else []
+    if seat not in named:
+        seats.write_text("\n".join(named + [seat]) + "\n")
+        print(f"seat_files: added '{seat}' to {seats}")
+    else:
+        print(f"seat_files: {seats} already names '{seat}'")
+    return 0
+
+
+def self_test():
+    repo = Path(__file__).resolve().parents[1]
+    with tempfile.TemporaryDirectory() as etc:
+        good = {"instrument": "NES-USDT-SWAP", "market_port": "8767", "order_port": "8768",
+                "contract_size": "10", "tick": "0.0001", "lot": "1", "max_exposure_usd": "100"}
+        install(etc, str(repo), "nes", good)
+        written = (Path(etc) / "live-nes.yaml").read_text()
+        assert "symbol: NES-USDT-SWAP" in written, written
+        assert "127.0.0.1:8767" in written and "127.0.0.1:8768" in written, written
+        assert "record_orders: /var/lib/toyquant/live-nes" in written, written
+        assert (Path(etc) / "live-nes.env").read_text().startswith('# Seat "nes"')
+        assert "nes" in (Path(etc) / "seats").read_text()
+        # Idempotent: a second run does not duplicate the seat name.
+        install(etc, str(repo), "nes", good)
+        assert (Path(etc) / "seats").read_text().count("nes") == 1
+        for spec, needle in ((dict(good, market_port="8765"), "seat 1's"),
+                             (dict(good, max_exposure_usd="500"), "may not raise the ceiling"),
+                             (dict(good, instrument="nes"), "not a venue perpetual"),
+                             (dict(good, market_port="8768"), "both")):
+            try:
+                install(etc, str(repo), "nes", spec)
+            except SystemExit as error:
+                assert needle in str(error), (needle, str(error))
+            else:
+                raise AssertionError(f"seat_files accepted {spec}")
+        try:
+            parse_assignments(["kill_switch_loss_usd"], ["50"])
+        except SystemExit as error:
+            assert "unknown key" in str(error)
+        else:
+            raise AssertionError("seat_files accepted a key that is not a seat's")
+    print("seat_files self-test OK (a seat rendered and checked, idempotent on seats, four refusals, one unknown key)")
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--seat", help="the seat name: lower-case letters and digits")
+    parser.add_argument("--key", help="comma-separated spec keys")
+    parser.add_argument("--value", help="comma-separated values, zipped with --key")
+    parser.add_argument("--etc", default="/etc/toyquant", help="where the host keeps live-<seat>.{yaml,env} and `seats`")
+    parser.add_argument("--repo", default="/opt/toyquant", help="the deploy's tree (its config/live.example.yaml is the template)")
+    parser.add_argument("--dry-run", action="store_true", help="print the two files and write nothing")
+    parser.add_argument("--self-test", action="store_true", help="build a seat in a temp dir and prove the refusals")
+    args = parser.parse_args()
+    if args.self_test:
+        return self_test()
+    if not args.seat:
+        parser.error("--seat is required")
+    keys = args.key.split(",") if args.key else []
+    values = args.value.split(",") if args.value else []
+    return install(args.etc, args.repo, args.seat, parse_assignments(keys, values), args.dry_run)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

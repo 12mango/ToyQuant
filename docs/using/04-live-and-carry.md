@@ -926,9 +926,9 @@ two window timers for each name there. The files a seat needs are two, and the c
 
 | path | what lives there | who writes it |
 |---|---|---|
-| `/etc/toyquant/live-<seat>.yaml` | the seat's instrument and quoting shape, checked by the same `live_config.py` | the operator (copy `config/live.example.yaml`) |
-| `/etc/toyquant/live-<seat>.env` | the instrument's `ctVal`, tick, lot and its two ports -- no key | the operator (copy `deploy/live-seat.env.example`) |
-| `/etc/toyquant/seats` | the seat names the bootstrap enables | the operator |
+| `/etc/toyquant/live-<seat>.yaml` | the seat's instrument and quoting shape, checked by the same `live_config.py` | `--ops seat` (the shipped template, rendered) |
+| `/etc/toyquant/live-<seat>.env` | the instrument's `ctVal`, tick, lot and its two ports -- no key | `--ops seat` |
+| `/etc/toyquant/seats` | the seat names the bootstrap enables | `--ops seat` appends the name |
 
 The bootstrap refuses a seat whose files are missing, whose name is not lower-case-and-digits, that is listed twice, or
 whose `engine.symbol` disagrees with the relay's `RELAY_INSTRUMENT` -- each by name, before systemd starts anything -- and it

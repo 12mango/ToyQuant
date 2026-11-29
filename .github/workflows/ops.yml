@@ -19,6 +19,7 @@ on:
           - diagnose    # why systemd and this repository disagree: the units it knows, and what is on disk
           - preflight   # would tonight's session start? the config, the binary and the sockets, without starting it
           - set-key     # change one instrument-owned setting in live.yaml, with a backup and the flags re-read
+          - seat        # write or replace a second seat's two files (live-<seat>.yaml and live-<seat>.env), with a backup
           - ledger      # the window series: one row per closed window, as daily_report.py appended it
           - report      # run the report now for the window `at` names: writes the ledger row, mails nothing
           - probe-venue # the host's path to the venue: DNS, TCP, TLS and one GET per name, read-only
@@ -39,6 +40,9 @@ on:
         description: set-key only -- append a key whose line is absent; without it an absent key is refused, because a new key is a decision
         type: boolean
         default: false
+      seat:
+        description: seat only -- the seat's name, lower-case letters and digits (it becomes a unit name)
+        default: ""
 
 concurrency:
   group: ops-${{ github.ref }}
@@ -82,6 +86,11 @@ jobs:
           scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             tools/live/venue_probe.py \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-venue-probe.py"
+          # The seat writer travels the same way: `--ops seat` must render a seat with the template and the refusals this
+          # commit carries, not with whatever the last deploy left in /opt/toyquant.
+          scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
+            deploy/seat_files.py \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-seat-files.py"
 
       # One step, one SSH session, and the script is the heredoc's: an action that needs `sudo` gets it from the same
       # account the deploy uses, and every branch prints what it did rather than exiting silently.
@@ -251,6 +260,31 @@ jobs:
               echo "-- and the next session would run with"
               sudo python3 /tmp/toyquant-live-config.py --flags /etc/toyquant/live.yaml 2>&1 | head -30
               exit "$SET_STATUS"
+              ;;
+            seat)
+              # A second seat's two files, written on the host rather than by hand. The writer is
+              # `/opt/toyquant/deploy/seat_files.py`: it renders `live-<seat>.yaml` from the **shipped** template (so a seat
+              # gets the shape a deploy proves), writes `live-<seat>.env` from the facts given, refuses seat 1's ports, a
+              # ceiling above the template's, an instrument that is not a venue perpetual and a key it does not know,
+              # checks the result with `live_config.py`, backs up what was there and only then moves it into place. It is
+              # the seat-level half of `set-key`, and it exists because the guardrail used to be "the seat is the
+              # operator's": the owner delegated that on 2026-11-29, so the decision is now a command with the same three
+              # authorities (allowlist, parser, couplings) rather than a hand edit nobody can re-run.
+              if [ -z "${SEAT:-}" ]; then
+                echo "seat: name the seat (--seat)" >&2; exit 2
+              fi
+              if [ -z "${KEY:-}" ] || [ -z "${VALUE:-}" ]; then
+                echo "seat: --key/--value carry the seat's spec (instrument,market_port,order_port,...)" >&2; exit 2
+              fi
+              sudo python3 /tmp/toyquant-seat-files.py --seat "$SEAT" --key "$KEY" --value "$VALUE" \
+                --etc /etc/toyquant --repo /opt/toyquant
+              SEAT_STATUS=$?
+              echo "-- /etc/toyquant/seats now says"
+              sudo cat /etc/toyquant/seats 2>&1 || true
+              echo "-- and the next session of that seat would run with"
+              sudo python3 /opt/toyquant/tools/live/live_config.py --flags "/etc/toyquant/live-$SEAT.yaml" 2>&1 | head -30
+              echo "-- one deploy enables the units for a seat named in that file (the bootstrap asks LoadState for each)"
+              exit "$SEAT_STATUS"
               ;;
             preflight)
               # The six checks the deploy runs before it restarts anything, on their own: the binary starts, the
