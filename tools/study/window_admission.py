@@ -176,7 +176,8 @@ def main():
         for line in lines:
             print(line)
     print(f"window_admission: {len(args.candidate) - failed} pass, {failed} fail "
-          f"(baseline {args.baseline}, floor {FLOOR[args.kind]} fills, gamma {args.gamma})")
+          f"(baseline {args.baseline}, floor {FLOOR[args.kind]} fills, gamma {args.gamma}) "
+          f"[the record's clauses; a candidate measured from 2026-11-29 on is decided by significance.py]")
     return 0
 
 

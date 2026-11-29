@@ -63,6 +63,17 @@ compatibility path. Everything below assumes that page.
   executor improved" or "the ruler changed" is a claim with a one-day two-value smoke behind it, not a licence to re-run,
   because a lever that changes nothing on a moving book is a bug until that smoke shows it moving a number. An
   arithmetic row keeps the trigger the table writes for it, and nothing is unlocked by a change the row does not name.
+- **A screening threshold says which of four kinds it is, or it is not a threshold.** Physical (a venue's tick, lot size
+  or fee), analytic (a closed-form statistic with its citation), an exogenous risk boundary the owner declares before
+  the run (`alpha`, the survival leverage `L_max`, the trial count `N`, the capital base `Cap`), or a **power
+  requirement** -- the sample a test needs to distinguish the effect it is looking for, which follows from the standard
+  error and the declared `alpha` and is the only honest form of a fill floor. A number that fits none of the four is an
+  opinion wearing a decimal point: refuse it, and refuse it whichever of us proposed it -- "it looked right" is not a
+  source. The page is `docs/METHODOLOGY_SCREENING.md`, the arithmetic is `tools/study/significance.py`, and a candidate
+  is judged by it once its `alpha`, `N` and `Cap` are written in its ROADMAP card. Two limits travel with the page: the
+  funnel has no power at `T = 28` against a multiple-testing hurdle of 0.46 a day (measured: 0 of 49 series pass, the
+  live window reads 0.181), and a marginal test taken at weight zero admits a negative-Sharpe candidate, which is why
+  the verdict needs `max(0, rho * SR_P)` and a finite position.
 - **A workflow problem is persisted where the workflow lives, not remembered.** Every failure that cost a session time
   -- a wedged pty, a command that ran against the wrong directory, a file read twice and taken for a loop, a request
   read mid-write -- leaves its form here (`.clinerules`) or in the tool's own header, with the **measured date and the

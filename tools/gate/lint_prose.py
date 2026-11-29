@@ -409,6 +409,10 @@ def main():
                         # It is the script's flag and not the engine's -- the engine's own form is
                         # `--advance-debounce-ms` -- and it is named in the frontier map as an arm a reopen can move.
                         "--debounce",
+                        # `tools/study/significance.py` owns these two: the significance level and the number of
+                        # independent candidates the multiple-testing hurdle is taken over. Both are the owner's
+                        # declared inputs rather than defaults, and the methodology page names them as such.
+                        "--alpha", "--trials",
                         # `tools/ops/predeploy.sh` is called by that same dispatcher, so its off switch is the
                         # dispatcher's flag too: a deploy that skips the local preflight says so on the command line.
                         "--no-predeploy",

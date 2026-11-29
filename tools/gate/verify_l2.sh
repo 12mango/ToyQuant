@@ -593,6 +593,10 @@ tier1() {
   # replacement clauses read against the baseline's own numbers. A conclusion read off a table by eye is a conclusion
   # that depends on who read it; this is the same reading twice.
   python3 tools/study/window_admission.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The funnel's arithmetic: the moments of a hand-computable series, the standard error's closed form, the expected
+  # maximum rising with the trial count, and a refusal by name. A page that quotes a deflated ratio needs the number
+  # under it to be one the gate can recompute.
+  python3 tools/study/significance.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The report itself: its window's clock, its empty cells, the bar's five clauses and the ledger row one window a
   # file. It needs no network and no journal, so a change to the mail's arithmetic fails here instead of on the host.
   python3 deploy/daily_report.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
