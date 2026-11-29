@@ -135,9 +135,13 @@ cmd_run() {
     echo "dispatch_deploy: --add says 'append this key', and no --key was named" >&2
     return 2
   fi
-  if [ -n "$seat" ] && { [ "$workflow" != ops.yml ] || { [ "${action:-}" != seat ] && [ "${action:-}" != seat-start ]; }; }; then
-    echo "dispatch_deploy: --seat is '--ops seat'/'--ops seat-start''s input, not $workflow's (action '${action:-none}')" >&2
-    return 2
+  if [ -n "$seat" ]; then
+    # The seat is an input of three actions: writing one, starting one, and reading its order record.
+    case "$workflow:${action:-}" in
+      ops.yml:seat|ops.yml:seat-start|ops.yml:orders) ;;
+      *) echo "dispatch_deploy: --seat is '--ops seat'/'--ops seat-start'/'--ops orders''s input, not $workflow's (action '${action:-none}')" >&2
+         return 2 ;;
+    esac
   fi
   if [ -n "$key" ] || [ -n "$value" ]; then
     if [ -z "$key" ] || [ -z "$value" ]; then

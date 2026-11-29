@@ -256,7 +256,8 @@ def rule_ops_actions(texts):
     ops = texts["ops_workflow"]
     # The host-side name is the same file with the runner's prefix and hyphens (`/tmp/toyquant-start-seat.sh`), so the
     # rule accepts either spelling: the point is that the branch runs the script the tree carries, not where it lands.
-    for action, script in (("seats", "seat_inventory.sh"), ("seat-start", "start_seat.sh")):
+    for action, script in (("seats", "seat_inventory.sh"), ("seat-start", "start_seat.sh"),
+                           ("orders", "order_summary.py")):
         names = (script, "toyquant-" + script.replace("_", "-"))
         if f"- {action}" not in ops:
             problems.append(f"ops.yml does not offer the '{action}' action in its choices")
@@ -717,14 +718,15 @@ CLEAN = {
                 "sudo bash /opt/toyquant/deploy/preflight.sh\n"
                 "if systemctl is-active --quiet toyquant-live; then sudo bash /opt/toyquant/deploy/check_health.sh; fi\n"
                 "ssh host '\nset -euo pipefail\necho hello\n'\n",
-    "ops_workflow": "- seats\n- seat-start\n            restart)\n"
+    "ops_workflow": "- seats\n- seat-start\n- orders\n            restart)\n"
                     "sudo systemctl restart toyquant-relay\n"
                     "sudo bash /opt/toyquant/deploy/wait_for_ports.sh 127.0.0.1:8765 127.0.0.1:8766\n"
                     "sudo bash /opt/toyquant/deploy/preflight.sh\n"
                     "sudo systemctl restart toyquant-live\n"
                     "            ;;\n"
                     "            seats)\n              sudo bash /tmp/toyquant-seat-inventory.sh\n              ;;\n"
-                    "            seat-start)\n              sudo bash /tmp/toyquant-start-seat.sh \"$SEAT\"\n              ;;\n",
+                    "            seat-start)\n              sudo bash /tmp/toyquant-start-seat.sh \"$SEAT\"\n              ;;\n"
+                    "            orders)\n              sudo python3 /tmp/toyquant-order-summary.py --file x\n              ;;\n",
     "bootstrap": "systemctl daemon-reload\n"
                  "usermod -aG systemd-journal toyquant\n"
                  "install -m 0640 deploy/calendar.yaml /etc/toyquant/calendar.yaml\n"

@@ -256,6 +256,9 @@ def main():
                         # `deploy/start_seat.sh`'s repair-only switch: it fixes the two files' identity and reports,
                         # and starts nothing -- the action's dry half, named in the tool's own inventory line.
                         "--no-start",
+                        # `deploy/order_summary.py`'s three: which record, which instrument's rows, and how many rows to
+                        # print last. The record is a file the tool reads, not a run the engine makes.
+                        "--file", "--symbol", "--tail",
                         # `tools/ops/window_ledger.py`'s second table: the three context columns beside the window.
                         # It is the reader's own switch, and the engine has no such option.
                         "--context",

@@ -21,6 +21,7 @@ on:
           - set-key     # change one instrument-owned setting in live.yaml, with a backup and the flags re-read
           - seat        # write or replace a second seat's two files (live-<seat>.yaml and live-<seat>.env), with a backup
           - seat-start  # repair one seat's file identity and start its pair (the unit's ExecStartPre does the config check)
+          - orders      # the order record, summarised: counts by kind and by reason, then the last rows
           - seats       # the host inventory: every seat, its ceiling and ports, its unit and last [RECON], the sum against the account
           - ledger      # the window series: one row per closed window, as daily_report.py appended it
           - report      # run the report now for the window `at` names: writes the ledger row, mails nothing
@@ -102,6 +103,9 @@ jobs:
           scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             deploy/seat_inventory.sh \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-seat-inventory.sh"
+          scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
+            deploy/order_summary.py \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-order-summary.py"
 
       # One step, one SSH session, and the script is the heredoc's: an action that needs `sudo` gets it from the same
       # account the deploy uses, and every branch prints what it did rather than exiting silently.
@@ -177,6 +181,19 @@ jobs:
               # touches no other seat.
               if [ -z "${SEAT:-}" ]; then echo "seat-start needs a seat" >&2; exit 2; fi
               sudo bash /tmp/toyquant-start-seat.sh "$SEAT"
+              ;;
+            orders)
+              # The order record, summarised where it lives: seat 1 writes `/var/lib/toyquant/live_orders.csv` and a seat
+              # writes `live-<seat>_orders.csv` (seat_files.py gives each seat its own prefix), so `--seat` chooses the
+              # file. Counts by kind and by cancel/reject reason first, then the rows -- the price beside its refusal is
+              # what a post-only question is read from.
+              RECORD=/var/lib/toyquant/live_orders.csv
+              if [ -n "${SEAT:-}" ]; then RECORD="/var/lib/toyquant/live-${SEAT}_orders.csv"; fi
+              if ! sudo test -f "$RECORD"; then
+                echo "orders: no $RECORD yet -- the record starts with the first session that carries --record-orders"
+                exit 1
+              fi
+              sudo /usr/bin/python3 /tmp/toyquant-order-summary.py --file "$RECORD" --tail "${LINES:-20}"
               ;;
             probe-venue)
               # Read-only by construction, so it may run beside a live window: DNS, the TCP connect, the TLS handshake and
