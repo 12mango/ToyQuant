@@ -102,11 +102,12 @@ jobs:
           VALUE: ${{ inputs.value }}
           ADD: ${{ inputs.add }}
           AT: ${{ inputs.at }}
+          SEAT: ${{ inputs.seat }}
         run: |
           set -euo pipefail
           ssh -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
-            "ACTION=$ACTION LINES=$LINES KEY=$KEY VALUE=$VALUE ADD=$ADD AT=$AT bash -s" <<'REMOTE'
+            "ACTION=$ACTION LINES=$LINES KEY=$KEY VALUE=$VALUE ADD=$ADD AT=$AT SEAT=$SEAT bash -s" <<'REMOTE'
           set -uo pipefail
           echo "action=$ACTION host=$(hostname) $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
           # The tool is the workflow's own copy (the step above), not the host's: an action must be able to run the fix it
