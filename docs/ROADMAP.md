@@ -298,11 +298,14 @@ median must still be positive and the best day's share **below 0.35**; and a win
 only if it beats the `13:30-15:30` baseline on **`CE(0.02)` and the positive-day share together**. A boundary that is
 not on the hour or the half hour is not tested at all.
 
-**Order, and why it is not the batch numbers.** B2 runs first because it is the decision the live line is waiting on
-and costs tens of minutes (the panorama's own rate was 84 cuts in 34 minutes); B1 is the map and costs hours; B3 waits
-on nothing but its own tapes. The queue is serial, each row is `out/jobs/<name>.job`, and the CSVs are
-`out/windows/<name>/f1_control.csv` -- in the tree, so a reboot loses the log and not the measurement. Tonight's
-13:30-15:30 live pair is untouched by any of this: the queue is local and runs at `nice 10`.
+**Order, and why it is not the batch numbers.** The measured cost is about thirty seconds a day-window (a cut is a
+decompressed slice of a 1.5 GB archive), so a six-window batch is ~85 minutes and the 24 atoms are ~5.5 hours. B2 runs
+first because it is the decision the live line is waiting on; **B3 runs second** because 42 minutes buys three admission
+rows, and **B1 runs last with its atoms re-ordered by decision value** -- 12, 13, 11, 14, 10, 06, 07, 08, 09, 20, 19, 18,
+05, 15, 16, 17, then the rest -- so whatever part of the map fits covers the hours a window would be chosen from. The
+queue is serial, each row is `out/jobs/<name>.job`, and the CSVs are `out/windows/<name>/f1_control.csv` -- in the tree,
+so a reboot loses the log and not the measurement. Tonight's 13:30-15:30 live pair is untouched by any of this: the
+queue is local and runs at `nice 10`.
 
 **What closes each batch.** B2 is read as a table of six rows (median, positive days, worst day, CE, leave-one-out) and
 either one window clears the red lines or none does; B1 is the same table over 24 rows, and its finding is which *runs*
