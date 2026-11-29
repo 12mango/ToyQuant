@@ -90,15 +90,18 @@ summary() {  # summary: the sum, the account's equity, and the headroom
   sum=$(awk '{ s += $1 } END { printf "%.0f", s + 0 }' "$CEILING_FILE")
   equity=""
   if [ -r "$PROBE" ] && [ -r "$ETC_DIR/live.env" ]; then
-    # The interpreter is named by its path: a `runuser -u` command gets a minimal PATH, and a bare `python3` there is a
-    # probe that never starts -- measured 2026-11-29, the first run of this inventory said "equity unavailable" while
-    # the account was readable the whole time.
-    equity=$("$RUNUSER" -u "$SERVICE_USER" -- /usr/bin/python3 "$PROBE" balance 2>/dev/null | head -1) || equity=""
+    # The subcommand is `equity`, not `balance`: the probe's CLI maps `equity` to `balance()`, and a bare `balance` is an
+    # unknown command that answers nothing (measured 2026-11-29, on this inventory's first runs). The number comes out of
+    # its JSON as text, so no `jq` is needed on a host that does not have one.
+    equity_line=$("$RUNUSER" -u "$SERVICE_USER" -- /usr/bin/python3 "$PROBE" equity 2>/dev/null) || equity_line=""
+    equity=$(printf '%s\n' "$equity_line" | sed -n 's/.*"eq": *"\([0-9.]*\)".*/\1/p' | head -1)
   fi
   echo
   echo "sum: exposure ${sum:-0} USD across $(wc -l < "$CEILING_FILE" | tr -d ' ') seat(s)"
   if [ -z "$equity" ]; then
-    echo "account: equity unavailable (the probe could not read $ETC_DIR/live.env as $SERVICE_USER)"
+    # A bare `python3` under `runuser` gets a minimal PATH, so the interpreter is named by its path above; this note is
+    # therefore about the answer, not about the path.
+    echo "account: equity unavailable (the probe answered nothing as $SERVICE_USER; check $ETC_DIR/live.env)"
     return 0
   fi
   echo "account: equity $equity"
