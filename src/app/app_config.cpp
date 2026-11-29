@@ -1772,7 +1772,7 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                         "--cancel-latency-us=N, --trace-order=N, --funding-rates=FILE, --maker-fee-rate=R, "
                         "--fee-schedule=KEY=VALUE[,KEY=VALUE], "
                         "--markout-cover, --metrics, --markout-horizon=N, --parent=SIDE:QUANTITY:SECONDS, "
-                        "--algo=MARKET|TWAP:N|POV:X, --algo-entry=CROSS|POST:SECONDS, --flatten-band=N, "
+                        "--algo=market|twap:N|pov:X, --algo-entry=cross|post:SECONDS, --flatten-band=N, "
                         "--symbol-b=SYM with --trades-b=FILE and --depth-b=FILE, "
                         "--snapshot-out=FILE or --snapshot-in=FILE, --post-only, --close-out, or "
                         "--paper-broker with one of its faults";
