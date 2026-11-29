@@ -77,6 +77,10 @@ CUTS=${CUTS:-}
 # The cut directory's free-space floor, in GB, passed to the sweep's own guard. Empty leaves the tool's default (2); the
 # batches name 5, because the guard runs before a cut and an interrupted cut is a day lost rather than a number wrong.
 MIN_FREE=${MIN_FREE:-}
+# The clip and the inventory cap, in engine units (1e7 = one contract on UP's grid). The size ladder varies these
+# two and nothing else; the defaults are the frozen ten-contract cell, so every recorded row reproduces.
+SIZE=${SIZE:-100000000}
+CAP=${CAP:-1000000000}
 # The live halt threshold, as the same flag the seat runs with: `--pause-ticks-per-second`. Empty means the engine's own
 # default, which is what every recorded row before 2026-11-29 was measured at -- so a batch that names it is comparable
 # with the live seat and not with those rows, and the job row is where the difference is written down.
@@ -120,7 +124,7 @@ if [ -n "$PAUSE" ]; then BASE="$BASE --pause-ticks-per-second=$PAUSE"; fi
 # to the digit.
 CELL="--symbol $SYMBOL --days $DAYS --strategy active_l2 --models prorata
       --base-spread-grid 3 --refresh-grid 1 --latency-us $LATENCY --tick $TICK
-      --start $START --end $END --order-size 100000000 --inv-limit 1000000000"
+      --start $START --end $END --order-size $SIZE --inv-limit $CAP"
 if [ -n "$CUTS" ]; then CELL="$CELL --cuts $CUTS"; fi
 if [ -n "$MIN_FREE" ]; then CELL="$CELL --min-free-gb $MIN_FREE"; fi
 mkdir -p "$OUT"
