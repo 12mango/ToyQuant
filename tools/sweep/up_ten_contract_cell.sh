@@ -156,6 +156,14 @@ want f3_throttle1 && run f3_throttle1 "--throttle-adverse-bps=15 --throttle-unit
 # It does exactly what it says -- the handover falls from 2.30 to 0.78 bps and the residual from 1.2 contracts to zero,
 # and the peak position from 305M to 95M -- and it costs the median, the worst day (-75 to -162) and 29 percent of the
 # dollars, because the last ten minutes are the ones that move and the adding side is the only thing averaging into it.
+#
+# **Re-measured at the wire and at the live halt (2026-11-29),** because the arm was registered before either was the
+# ruler: at `--latency-us 100000 --pause-ticks-per-second=6` over the same twenty-eight days `f4_winddown10` reads
+# **+12.94 closed** [-23.63, +60.62], 54 fills, 23/28, leave-one-out 12.69, **CE 10.11** against the recorded window's
+# **+20.71 / CE 14.75 / 23 of 28 / 43 fills**, and the zero-tick arm is identical on every column again. So the soft
+# close is dominated at the wire too (median by 7.8 bps, CE by 4.6), the owner's bar -- `CE(0.02)` and the median both
+# above the hard close -- fails on both clauses, and the engine's execute-on-close state machine is **not** the next
+# thing to build. Jobs: `b4-winddown10-100ms`, `b4-winddown0-100ms`; verdicts in `out/jobs/*.verdict`.
 # The pure form the note asked for -- stop adding, leave the price alone -- is not expressible: `--wind-down-skew-ticks`
 # is refused below one tick by the engine.
 want f4_winddown10 && run f4_winddown10 "--wind-down-skew-minutes=10 --wind-down-skew-ticks=1 --wind-down-end=15:30"
