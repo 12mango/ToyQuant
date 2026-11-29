@@ -61,6 +61,21 @@ not a lever -- its detail is the last section of this page.
 recorder, the same broker, the same strategy, because none of them can tell a live feed from a replayed one. A session is
 therefore replayable, and a replay is a rehearsal.
 
+The section that follows is long because a session was wrong in five different ways before it was right. **What it
+establishes, and which line says so:**
+
+| the question | the line that answers it | what the line refuses |
+|---|---|---|
+| did the order reach the venue? | `[VENUE] placed=` on the relay, `[EXECUTION] submitted_orders` on the engine | -- |
+| did the account book what the venue filled? | `[RECON]` `quantity_breaks`/`fee_difference`, then `[EXECUTION] audited_*` | a fill it cannot attribute, counted in `late_fill_reports` |
+| is the account worth what the ledger says? | `[RECON] at=start`/`at=end`, `venue_equity_usd` against `ledger_equity_usd` | `status=unknown` when the venue cannot answer, `n/a` when the ledger cannot mark |
+| does the venue hold the position the ledger holds? | `[RECON] … position venue_units` against `ledger_units` | `position_break=n/a` when one unit means two things |
+| what did the session cost? | `[WIND-DOWN]` `fees_bps`/`total_bps`, `[PNL]` | a conclusion: the demo's fee schedule is not the live one |
+
+The account's own figures for every session named below are in the private record beside this page
+(`private/docs/live/session-record.md`). What stays here is the line shape, the venue's error codes and the
+mechanism -- those travel to another account; a balance does not.
+
 ```text
 ws <host:port> <symbol> [strategy] [quantity_scale] [queue_model] [flags]
 ```
@@ -285,14 +300,15 @@ A host that cannot reach the venue directly needs one flag rather than another t
 and the placement route behind an HTTP `CONNECT` tunnel, and the venue's own name is still what the tunnel asks for and
 what the certificate is checked against. Measured on 2026-11-21, on a host whose resolver answers `www.okx.com` with a
 link-local address: the market leg carried the venue's public stream through the tunnel, the order leg placed over REST,
-and the run closed flat with `[RECON] at=end venue_equity_usd=4914.47 ledger_equity_usd=4914.48
-equity_break_usd=-0.00123797 status=ok` beside `[RECON] at=end position venue_units=0 ledger_units=0 position_break=0
-status=ok`.
+and the run closed flat with `[RECON] at=end` printing `venue_equity_usd=… ledger_equity_usd=… equity_break_usd=…
+status=ok` beside `[RECON] at=end position venue_units=0 ledger_units=0 position_break=0 status=ok`. The account's own
+figures for a session are in the private record beside this page (`private/docs/live/session-record.md`); this page
+keeps the line shape and the mechanism, and a dollar figure on it would be the account's size.
 
 It fills, and the two sides agree. Measured on 2026-11-15 over 120 s through that route: `[VENUE] orders=20 cancels=32
 refused_by_adapter=16 write_failures=0 reports=103 dropped=0`, `[EXECUTION] submitted_orders=36 trade_reports=27
-fill_rate=0.132222`, `[PORTFOLIO] equity=998.5 fees_paid=1.0772 maker_trade_count=27`, `[PNL] gross_pnl_usd=-0.423298
-net_pnl_usd=-1.50049`, and `[RECON] status=ok` with `quantity_breaks=0 fee_difference=0.000000`. On the relay's side:
+fill_rate=0.132222`, `[PORTFOLIO] maker_trade_count=27` beside the fee total the venue charged, a `[PNL]` net the fee moved
+below the gross, and `[RECON] status=ok` with `quantity_breaks=0 fee_difference=0.000000`. On the relay's side:
 `order channel done: orders=20 cancels=32 replies=103 refused=0 write_failures=0 sessions=1 placed=20 venue_refusals=19
 transport_failures=0 logins=1 subscribes=1 reconnects=0 messages=74 unreadable=0`. `placed=20` is the number this route
 exists for: twenty placements signed with an ISO-millisecond timestamp and sent as HTTP, none of them over the socket. The
@@ -302,11 +318,12 @@ order by the time the cancel arrives -- and each was answered `REJECT <id> venue
 Three things the demo venue taught on the Python route, before the port, and all are in the tree now. **A contract fills in
 parts**: a one-contract order came back `accFillSz: "0.45"`, and the channel read that with `int()`, which dropped the
 private connection on the first such push and lost every state message after it. **A live fill carried no fee**: the
-adapter's `FILL` frame had no field for one, so `fees_paid` was zero while the venue had charged `fee: "-0.14999409"` on the
-same fill -- the relay now carries the venue's own `fillFee`, negated because the venue writes a charge as negative.
+adapter's `FILL` frame had no field for one, so `fees_paid` was zero while the venue had charged a fee on the same fill (the
+push's own `fee` field) -- the relay now carries the venue's own `fillFee`, negated because the venue writes a charge as
+negative.
 **A live fill carried no symbol**: the position was booked under the empty string, `[EXPOSURE]` printed `legs=:-14300:-0`,
 and the account reported its cash as equity, because no midpoint can be found for a position with no name. The adapter now
-stamps the symbol from the order it sent, and the same run prints `legs=BTC-USDT-SWAP:-6700:-439.749`.
+stamps the symbol from the order it sent, and the same run prints `legs=BTC-USDT-SWAP:-6700:<notional>`.
 
 ### What the route costs, and what it survived
 
@@ -355,9 +372,10 @@ venue-equity `[RECON]` line at `at=start`, before it quotes, and again at `at=en
 `GET /api/v5/account/balance`:
 `venue_equity_usd=… ledger_equity_usd=… equity_break_usd=… tolerance_usd=… status=ok|break`. **The venue's number is its
 USDT equity -- `details[ccy=USDT].eq` -- not the account-wide `totalEq`.** A USD-margined strategy's ledger holds one
-currency, and an account can carry spot holdings in others: the demo account's 1 BTC and 100 OKB are about 73,000 of an
-80,000 `totalEq`, and their prices move a number the strategy never traded. Measured on 2026-11-17, flat: `totalEq`
-80,031.54 against a USDT equity of 4,981.77. The break is signed (venue minus ledger) and the tolerance is printed --
+currency, and an account can carry spot holdings in others: on the demo account the spot BTC and OKB inside `totalEq` were
+an order of magnitude larger than the strategy's USDT equity, so their prices moved a number the strategy never traded.
+Measured on 2026-11-17, flat, the two read a factor of sixteen apart, and only one of them is the cash the engine can lose.
+The break is signed (venue minus ledger) and the tolerance is printed --
 the larger of 0.05 USD and one basis point of the USDT equity, because the venue marks a position at its own price and
 the ledger at the last midpoint, while a missing fee is around a basis point of a small account -- which lets the
 reader see the width of the claim rather than only its verdict. A venue that cannot answer -- the socket-only placement
@@ -368,8 +386,9 @@ that passed.
 **The opening balance is a flag, and the start line is its check.** `--starting-cash=USD` sets the cash the portfolio
 opens with, which is also the exposure ceiling and the `[EXECUTION] starting_cash_usd` field. The default 1000 is the
 replay account; a funded venue is why the flag exists. Pass the venue's **USDT equity**, not its `totalEq`. Measured on
-2026-11-17 with the account flat: `--starting-cash=4981.77` opened `at=start venue_equity_usd=4981.77
-ledger_equity_usd=4981.77 equity_break_usd=0.004472 tolerance_usd=0.498177 status=ok`. The number to pass is what
+2026-11-17 with the account flat: `--starting-cash=<the probe's eq>` opened `at=start venue_equity_usd=… ledger_equity_usd=…
+equity_break_usd=… tolerance_usd=… status=ok`, both sides reading the same number and the break a fraction of one basis
+point of it. The number to pass is what
 `tools/live/okx_probe.py all` prints as `"eq"` from `details[ccy=USDT]`, and the same tool's `position` rows are how a
 position left over from an earlier session is found and taken off with `market B <contracts>` before the next run -- a
 residual is otherwise the only thing that turns the start line into a `break`. A run that ends flat keeps the
@@ -386,16 +405,14 @@ stated in the journal: `[RECON] at=start` is then a comparison of the venue with
 and the line above it says `source=venue-adopted`. **The accounting check is `[RECON] at=end`** -- a healthy session
 prints `at=end equity_break_usd` inside the tolerance, and that is the line to read after a deploy.
 
-**The earlier 80k figures on this page were the account's `totalEq`.** Seeding the ledger with 80k measured the demo's
-spot BTC/OKB as if they were the strategy's cash: a run at `--starting-cash=80076.7` read `-75.65`, another `-22.15`,
-and a probe that happened to sit 4.12 USD away read `ok`; those are totalEq movements, not the ledger's accounting.
-The strategy's USDT equity is the number that belongs in the flag, and it is about 4,982 here. A run that ends with a
-position compares the venue's mark with the ledger's last midpoint; on the demo's thin book the close-out can leave a
-residual (`[WIND-DOWN] … no_liquidity=1`), and the end line then breaks by the mark difference -- a position valued
-twice, not a missing fill. The single controlled run on that basis opened `ok` and ended `at=end
-venue_equity_usd=4980.19 ledger_equity_usd=4981.52 equity_break_usd=-1.32221 status=break`: one contract remained,
-`[WIND-DOWN]` closed none (`no_liquidity=1`), and the venue's mark against the run's last midpoint is the 1.32
-difference. The account was flattened afterwards with the venue's `close-position`.
+**The earlier 80k figures on this page were the account's `totalEq`.** Seeding the ledger with it measured the demo's spot
+BTC/OKB as if they were the strategy's cash: runs that read `ok` were reading spot price movement, and a probe that sat a
+few dollars away read `ok` by luck rather than by accounting. The strategy's USDT equity is the number that belongs in the
+flag -- `tools/live/okx_probe.py all` prints it as `"eq"` -- and the run that closed on that basis with a residual is in the
+private record. That run's end line breaks by the mark difference when a position is left open: the venue counts it once and
+the ledger booked it at its own last midpoint, so the break is a position valued twice rather than a fill that never
+arrived, and the `[WIND-DOWN]` residual beside it (`no_liquidity=1`) is the same fact. The account is flattened afterwards
+with the venue's `close-position`.
 
 **A limit close on the demo has a floor it must stay above.** `--close-out-cross-bps=N` puts the closing IOC N basis
 points through the midpoint, because a live venue's book is not the market leg's last snapshot. The band also has an
@@ -411,8 +428,8 @@ still the venue's own price.
 
 **The 20 bps band cleared the floor, and the close now books what the venue filled -- but the venue still ends ahead of
 the engine.** The 2026-11-17 run with `--close-out-cross-bps=20` put the sell at 64,122, inside the floor.
-`[WIND-DOWN] position=10000 closed=8000 residual=2000 notional_usd=643.442 spread_bps=20 fees_usd=0.257375
-fees_bps=4.99995 total_bps=25` is that exit priced: 8,000 units in five taker fills and 2,000 left. The demo7 run
+`[WIND-DOWN] position=10000 closed=8000 residual=2000 spread_bps=20 fees_bps=4.99995 total_bps=25` is that exit priced:
+8,000 units in five taker fills and 2,000 left. The demo7 run
 printed `closed=0` for a close the venue had filled, because the position was read as soon as the placement was
 acknowledged and the reports arrived after it. `Pipeline::close_out` now gives a live venue a bounded wait -- 1000 ms
 -- to deliver the fill through the caller's drain before reading what is left; a replay's fill is synchronous and the
@@ -420,14 +437,13 @@ wait is skipped, which is why no recorded number moved, and a book with no size 
 `no_liquidity=1` after the wait.
 
 **Five minutes through the tunnel, with the position line agreeing on a nonzero number.** Measured 2026-11-21, `ws` on
-BTC-USDT-SWAP, cap 4000, rate 2/s, and `--starting-cash` set to the venue's own USDT equity: `[RECON] at=start
-venue_equity_usd=4873.97 ledger_equity_usd=4873.97 equity_break_usd=-2.77474e-07 status=ok` and `[RECON] at=end
-venue_equity_usd=4850.19 ledger_equity_usd=4850.2 equity_break_usd=-0.00386365 status=ok`, beside `[RECON] at=end
+BTC-USDT-SWAP, cap 4000, rate 2/s, and `--starting-cash` set to the venue's own USDT equity: `[RECON] at=start` and
+`[RECON] at=end` each read `venue_equity_usd=… ledger_equity_usd=… equity_break_usd=… status=ok`, beside `[RECON] at=end
 position venue_units=-1400 ledger_units=-1400 position_break=0 status=ok` -- the first session on this line whose two
 sides compared a **nonzero** position and agreed. `[VENUE]` read `frames_sent=612 frames_received=869 orders=326
 cancels=281 refused_by_adapter=75 write_failures=0 reports=909 dropped=0 duplicates=2 rate_limited=75`: every refusal was
-the rate, none the cap. Its wind-down printed `position=-1400 closed=0 residual=-11400 notional_usd=82.602 spread_bps=40
-fees_usd=0.295079 fees_bps=0 total_bps=40 no_liquidity=1`, which was two facts in one field -- the exit's reduce-only
+the rate, none the cap. Its wind-down printed `position=-1400 closed=0 residual=-11400 spread_bps=40 fees_bps=0
+total_bps=40 no_liquidity=1`, which was two facts in one field -- the exit's reduce-only
 order did not fill, and a resting quote filled the other way during its wait, growing the position by 10,000 units -- so
 the line now prints `grew=10000` beside it.
 
@@ -453,11 +469,11 @@ positive is not an edge. What they pin is the arithmetic of the question: a pass
 cannot pay a two-basis-point maker fee in any of the three.
 
 **The same shape with add-liquidity-only, measured.** 2026-11-23, 300 s, `ws` on BTC-USDT-SWAP, cap 4000, rate 2/s, the
-run given `--post-only` and a `--starting-cash` read from the venue first: `[PNL] gross_pnl_usd=0.17664
-maker_notional_usd=20803.6 net_pnl_usd=-4.41232 breakeven_maker_rate=8.49085e-06`, `[PORTFOLIO] fees_paid=4.58896
-maker_fees=4.16071 taker_fees=0.428249 maker_trade_count=44 taker_trade_count=1`, `[EXECUTION] submitted_orders=172
-trade_reports=45 post_only_cancels=87`, and both `[RECON]` lines `status=ok` with the position flat after
-`[WIND-DOWN] position=14100 closed=14100 residual=0 fees_bps=5.00091`. Fees were **2.21 bps** of maker notional -- the
+run given `--post-only` and a `--starting-cash` read from the venue first: `[PNL]` printed a gross a fraction of the fee
+total, with `breakeven_maker_rate` beside it to say what the venue would have had to charge for the run to break even,
+`[PORTFOLIO]` split the fees into `maker_fees` over 44 maker fills and `taker_fees` over 1 taker fill, `[EXECUTION]
+submitted_orders=172 trade_reports=45 post_only_cancels=87`, and both `[RECON]` lines `status=ok` with the position flat
+after `[WIND-DOWN] position=14100 closed=14100 residual=0 fees_bps=5.00091`. Fees were **2.21 bps** of maker notional -- the
 maker's own 2.00 plus the exit's 0.21 -- against 3.36 / 3.88 / 3.80 above, so the flag saved 1.15 to 1.67 bps, and the
 venue's split is its own word now: 44 maker fills and one taker fill, that being the closing order. The cost is in the
 same line: **87 of 172 quotes were declined as marketable**, and the venue delivers that decline as a cancel, which is
@@ -540,8 +556,8 @@ exit against the position that is left; and the app drains the order leg until t
 early by 100 ms of no frames) before it prices the summary and the close. Both are live-only -- the pump and the live
 venue are the signal -- so every replay's close keeps its synchronous read and no recorded number moved.
 
-Measured on 2026-11-17 with a fresh 60 s run: `[WIND-DOWN] position=10000 closed=0 residual=10000 notional_usd=650.005
-spread_bps=20 fees_usd=0 fees_bps=0 total_bps=20 no_liquidity=1`, and the venue's probe afterwards read `pos: "1"` --
+Measured on 2026-11-17 with a fresh 60 s run: `[WIND-DOWN] position=10000 closed=0 residual=10000
+spread_bps=20 fees_bps=0 total_bps=20 no_liquidity=1`, and the venue's probe afterwards read `pos: "1"` --
 the engine's 10,000 units are one contract, so the two sides agree. The close did not fill because the venue's bid was
 below the 20 bps sell.
 
@@ -565,9 +581,10 @@ The session that followed closed the last gap. The venue answers a cancel for an
 `sCode 51400`, which the relay reports as `REJECT`, and the fill that made the order unfillable arrives after it; the
 adapter now keeps an order's entry for the whole session, so those fills are booked in the order's own side instead of
 being dropped. Measured on 2026-11-17 (60 s, passive_l2): `[WIND-DOWN] position=-10000 closed=10000 residual=0
-notional_usd=647.473 spread_bps=0.101008 fees_usd=0.32374 fees_bps=5.00005 total_bps=5.10106`, the venue's probe
+spread_bps=0.101008 fees_bps=5.00005 total_bps=5.10106`, the venue's probe
 afterwards `position: flat`, `[VENUE] orders=4 cancels=3 refused_by_adapter=0 dropped=0`, and `[RECON] at=end
-venue_equity_usd=4956.58 ledger_equity_usd=4956.58 equity_break_usd=-8.49732e-08 tolerance_usd=0.495658 status=ok`.
+venue_equity_usd=… ledger_equity_usd=… equity_break_usd=… tolerance_usd=… status=ok` with the two sides equal to within a
+ten-millionth of the balance.
 The exit cost 0.10 bps against the mark and 5.00 bps of taker fee, and the account the run ends with is flat on both
 sides. That run also read `strategy_net_position=20000` against the flat account with `strategy_position_mismatches=10`,
 and the cause was not the close: the fills whose cancel the venue answered `51400` arrived after the `REJECT`, the
@@ -601,9 +618,9 @@ cancels=57 refused_by_adapter=37 reports=100 dropped=0` with `[EXECUTION] audite
 orphan_order_reports=13`; after, `[VENUE] frames_sent=43 frames_received=70 orders=21 cancels=20 refused_by_adapter=362
 reports=54 dropped=0 duplicates=14` with `[EXECUTION] submitted_orders=383 audited_rejected_orders=368 ...
 late_fill_reports=8 late_fill_quantity=40400`, `strategy_net_position=0` with `strategy_position_mismatches=0`,
-`[WIND-DOWN] position=-400 closed=400 residual=0 notional_usd=25.606 spread_bps=0 fees_bps=4.99964 total_bps=4.99964`,
-the venue's probe `pos=0`, and `[RECON] at=end venue_equity_usd=4952.84 ledger_equity_usd=4952.85
-equity_break_usd=-0.00457172 status=ok`. The orphan count is not printed at all, because it is zero. The submission
+`[WIND-DOWN] position=-400 closed=400 residual=0 spread_bps=0 fees_bps=4.99964 total_bps=4.99964`,
+the venue's probe `pos=0`, and `[RECON] at=end equity_break_usd=… status=ok` with a break five thousandths of a dollar.
+The orphan count is not printed at all, because it is zero. The submission
 count is the other half of the same fact: with the refusals visible, the strategy quotes again after each one instead of
 believing it is working, so 383 quotes met a 20-order cap and 362 were refused. The cap bounds a session rather than a
 rate, so a maker that re-quotes spends the rest of the run being refused; that is the cap behaving as specified and the
@@ -620,7 +637,7 @@ duplicates=11 max_orders=20 orders_per_second=0 rate_limited=0` and `[EXECUTION]
 with `--venue-max-orders=200 --venue-orders-per-second=2`, `[VENUE] frames_sent=97 frames_received=154 orders=48
 cancels=47 refused_by_adapter=19 reports=118 dropped=0 duplicates=34 max_orders=200 orders_per_second=2
 rate_limited=19`, `[EXECUTION] submitted_orders=67 trade_reports=23 trade_report_quantity=141200 orders_that_filled=7
-late_fill_reports=13 late_fill_quantity=70600`, and `[WIND-DOWN] position=7600 closed=7600 residual=0 notional_usd=486.631
+late_fill_reports=13 late_fill_quantity=70600`, and `[WIND-DOWN] position=7600 closed=7600 residual=0
 spread_bps=0.671555 fees_bps=4.99966 total_bps=5.67122`. The rate run placed more than twice as many orders, was refused
 a tenth as often, and its own attempt count fell by two thirds: a strategy whose orders rest does not need to replace
 them as often as one whose orders are refused. Both runs end with `strategy_net_position=0`, the venue's probe `pos=0`
@@ -645,8 +662,8 @@ with nothing and the channel's state change is the line. Measured on 2026-11-18,
 `[VENUE] frames_sent=135 frames_received=172 orders=73 cancels=60 refused_by_adapter=36 reports=183 dropped=0
 duplicates=0`, `[EXECUTION] audited_orders=109 audited_filled_orders=13 audited_cancelled_orders=55
 audited_rejected_orders=41 late_fill_reports=14 late_fill_quantity=50000 strategy_net_position=0
-strategy_position_mismatches=0`, `[WIND-DOWN] position=10500 closed=10500 residual=0 notional_usd=665.05
-total_bps=5.00003`, the venue's probe `pos=0` and `[RECON] at=end equity_break_usd=0.00282702 status=ok`; the run
+strategy_position_mismatches=0`, `[WIND-DOWN] position=10500 closed=10500 residual=0 total_bps=5.00003`, the venue's probe `pos=0` and `[RECON] at=end
+equity_break_usd=… status=ok`; the run
 before it read `duplicates=1`, and the session before the change `duplicates=31`. A refused cancel is untouched: it
 still ends the order, because the channel has nothing to say about an order the venue refused to cancel.
 
@@ -662,15 +679,15 @@ the same at `at=end`. The start line is what a resumed session needs: `--snapsho
 and the venue is the only one that can say whether those are still the positions it holds. The tolerance is zero units
 because a quantity is exact. Measured on 2026-11-19, 60 s, passive_l2: `[RECON] at=start position venue_units=0
 ledger_units=0 position_break=0 tolerance_units=0 status=ok` and the same at the end, beside `[RECON] at=end
-venue_equity_usd=4917.96 ledger_equity_usd=4917.96 equity_break_usd=9.74505e-05 status=ok`, with `[WIND-DOWN]
+venue_equity_usd=… ledger_equity_usd=… equity_break_usd=… status=ok`, with `[WIND-DOWN]
 position=10000 closed=10000 residual=0 total_bps=5`.
 
 **The venue's own break was measured on 2026-11-21**, in the one shape whose two sides count the same thing: `ws` on
 BTC-USDT-SWAP, whose instrument is the venue's. With the account flat the run read `[RECON] at=start position
 venue_units=0 ledger_units=0 position_break=0 tolerance_units=0 status=ok` and the same pair at the end. One contract sold
 on the venue from outside the engine made the next run read `[RECON] at=start position venue_units=-10000 ledger_units=0
-position_break=-10000 tolerance_units=0 status=break` beside `[RECON] at=start venue_equity_usd=4908.6
-ledger_equity_usd=4917.96 equity_break_usd=-9.35721 status=break`: both lines see the same position, which is why both are
+position_break=-10000 tolerance_units=0 status=break` beside `[RECON] at=start venue_equity_usd=… ledger_equity_usd=…
+equity_break_usd=<one contract's mark difference> status=break`: both lines see the same position, which is why both are
 printed. The size of that fault is what the venue says it is, not what the order asked for -- an IOC priced at a bid
 that moved fills a fraction or nothing, so a probe that reads `pos=-0.01` after sending `sz=1` has a hundredth of a
 contract, and its break is `-100` units rather than `-10000`. Read the row, then read the line.
@@ -679,12 +696,12 @@ contract, and its break is `-100` units rather than `-10000`. Read the row, then
 resumed against a replay's own clock -- so the shape that reaches `at=start` on a resume is `l2_replay --live-orders
 --snapshot-in`: the market leg a file, the order leg a socket. `tools/live/resume_live.sh fresh|resume|break` is the
 three runs, and they were measured against the demo venue on 2026-11-19. The fresh one wrote `[SNAPSHOT] orders=1
-legs=0 cash_usd=4917.96`; the resume printed `[RESUME] symbol=BTC-PERPETUAL last_ts=1585785597986000 orders=1 live=0
-gone=1 cancelled=0 cash_usd=4917.96 legs=0 next_order_id=2` -- the venue had already let the order go -- and `[RECON]
+legs=0 cash_usd=…`; the resume printed `[RESUME] symbol=BTC-PERPETUAL last_ts=1585785597986000 orders=1 live=0
+gone=1 cancelled=0 cash_usd=… legs=0 next_order_id=2` -- the venue had already let the order go -- and `[RECON]
 at=start position venue_units=0 ledger_units=0 position_break=0 tolerance_units=0 status=ok`. The third run is the
 `break` verdict, and the fault was the file rather than the venue: a copy of that snapshot with one fabricated position
-of 10,000 units added, resumed to `[RECON] at=start venue_equity_usd=4917.96 ledger_equity_usd=104918
-equity_break_usd=-100000 tolerance_usd=10.4918 status=break` beside `[RECON] at=start position venue_units=0
+of 10,000 units added, resumed to `[RECON] at=start venue_equity_usd=… ledger_equity_usd=…
+equity_break_usd=-100000 tolerance_usd=… status=break` beside `[RECON] at=start position venue_units=0
 ledger_units=10000 position_break=-10000 tolerance_units=0 status=break`. Both lines see the same disagreement, which is
 the point of printing both: a position the venue does not hold is 100,000 USD of face in the ledger's account -- this
 instrument's unit is a 10 USD contract -- and nothing at the venue.
@@ -726,18 +743,19 @@ and the ending is reported once (the venue's later answer to a cancel for that o
 audited_filled_orders=10 audited_cancelled_orders=31 cancelled_after_fill_orders=0 orders_that_filled=10
 filled_orders_by_size=0/0,0/0,0/0,0/0,0/0,10/102700 late_fill_reports=11 late_fill_quantity=62700
 strategy_net_position=0 strategy_position_mismatches=0`, `[VENUE] orders=47 cancels=37 refused_by_adapter=10
-duplicates=31 rate_limited=10`, `[WIND-DOWN] position=12700 closed=12700 residual=0 notional_usd=811.726
-fees_bps=4.99999 total_bps=5.01447`, the venue's probe `pos=0` and `[RECON] at=end equity_break_usd=0.00361225
+duplicates=31 rate_limited=10`, `[WIND-DOWN] position=12700 closed=12700 residual=0
+fees_bps=4.99999 total_bps=5.01447`, the venue's probe `pos=0` and `[RECON] at=end equity_break_usd=…
 status=ok`. The two halves of the run's fills add up: ten completed orders carried 102,700 units and the eleven late
 fills the remaining 62,700 of `trade_report_quantity=165400`.
 
 **The end-of-run balance was asked twice in the earlier run and answered once; the fixed run answered twice.** The 20 bps
 demo7 run sent 17 frames (9 orders, 6 cancels, 2 `EQUITY`) and received 23 (22 order reports and one answer):
-`at=start` read `venue_equity_usd=4977.92 ledger_equity_usd=4977.92 equity_break_usd=4.28026e-07 status=ok`, `at=end`
+`at=start` read `venue_equity_usd=… ledger_equity_usd=… equity_break_usd=… status=ok`, `at=end`
 read `venue_equity_usd=n/a status=unknown`. `LiveVenue::refresh_equity` now splits its timeout into two attempts, so a
 lost request or answer is retried inside the same budget; a venue that answers `unavailable` is not retried, because
-that is its word rather than a lost frame. The fixed run's `at=start` read `equity_break_usd=-2.46474e-07 status=ok` and
-`at=end venue_equity_usd=4976.7 ledger_equity_usd=4976.62 equity_break_usd=0.0802475 tolerance_usd=0.497662 status=ok`,
+that is its word rather than a lost frame. The fixed run's `at=start` read `equity_break_usd=… status=ok` and
+`at=end venue_equity_usd=… ledger_equity_usd=… equity_break_usd=… tolerance_usd=… status=ok` with the break inside one
+fifth of a basis point,
 with 20 frames sent and 34 received -- both answers landed on the first send, so the retry was exercised by the stand-in
 that ignores the first send rather than by the venue.
 
@@ -761,7 +779,7 @@ the recovery counted it rather than assuming a fill or a cancel. A controlled or
 protocol and still working at the snapshot produced `[RESUME] orders=1 live=1 gone=0 cancelled=1` with `[VENUE]
 cancels=1`: query, cancel, settle and query again all against the venue. The placement reply carries no `sz`, so the
 ACK used to read that missing field and say `ACK <id> 0`; it is now the size sent (`ACK 907654 10000`). The two queries
-also answer outside a session: `PENDING 0`, `EQUITY 80089.191`.
+also answer outside a session: `PENDING 0`, `EQUITY <the account's USDT equity>`.
 
 **The budget is per endpoint.** A token bucket in the REST placer allows ten calls a second per path -- well under the
 venue's quota -- and an HTTP 429 is retried twice before it becomes a `REJECT`. The two facts are counted separately:
@@ -825,12 +843,12 @@ python3 tools/live/venue_relay.py --instrument BTC-USDT-SWAP --order-listen 127.
 ```
 
 Measured on 2026-11-14 over ninety seconds through it, with the exposure cap set: `[VENUE] orders=20 cancels=20 reports=66
-dropped=0`, `[EXECUTION] submitted_orders=28 trade_reports=15 fill_rate=0.333214` with `max_abs_exposure_usd=656.583` and
+dropped=0`, `[EXECUTION] submitted_orders=28 trade_reports=15 fill_rate=0.333214` with
 `exposure_over_collateral_fills=0`, `[BROKER] fills_seen=15`, `[RECON] status=ok` with `quantity_breaks=0
-fee_difference=0.000000`. The account closed at `[PORTFOLIO] cash=1437.13 realized_pnl=-2.55906
-unrealized_pnl=-0.064655 equity=997.376 fees_paid=2.99724` and `[PNL] gross_pnl_usd=0.373523
-net_pnl_usd=-2.62371`: gross positive, net not, because the fee is 2.99724 of a 0.373523 gross. Fifteen fills in ninety
-seconds is a wire acceptance, not a rate.
+fee_difference=0.000000`. `[PORTFOLIO]` closed with a cash, a fee total and an equity, and `[PNL]` printed a gross and a net
+below it because the fee was several times the gross: gross positive, net not -- the fee schedule is what decides that
+sign, and it is the reason a demo run's `fees_paid` is not a live conclusion. Fifteen fills in ninety seconds is a wire
+acceptance, not a rate.
 ///
 
 ### The error codes this line has actually produced

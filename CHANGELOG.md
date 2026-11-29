@@ -6,6 +6,33 @@ and when — is in [Roadmap](docs/ROADMAP.md#change-log), and the two are delibe
 The repository is named `ToyQuant`. The `-v1` suffix that older links and a local clone may still carry is a leftover
 from the first frozen tag, `v1.0-demo`, which is a *version* and stays: every reference in `docs/` and on the published
 site now points at `ToyQuant`.
+## The live sessions' figures leave the public page (2026-11-29 UTC)
+
+Stage 2 of the publication boundary reached the largest page in the guide. `docs/using/04-live-and-carry.md` keeps what a
+reader of the instrument needs -- the two channels, the `[RECON]` line shapes, the venue's error codes, the flags and the
+deploy's contents -- and every account figure it used to quote (equity, `[PNL]`, `[PORTFOLIO]`, `notional_usd`,
+`fees_usd`, `cash_usd`, session by session) is now in `private/docs/live/session-record.md`, one row per session with the
+public sentence it backs.
+
+- **The test that decided each figure**: could a stranger reconstruct the account's size from it? A `[WIND-DOWN]` line's
+  `fees_bps` and `total_bps` pass -- they are basis points of notional and the notional is the strategy's own units. The
+  same line's `notional_usd` and `fees_usd` do not, and they went. The units of a position stayed: they are the demo
+  book's, they are what a replay reproduces, and they are how a reader checks the contract-size arithmetic.
+- **Two shapes replaced the numbers where the sentence needed one**: `venue_equity_usd=… ledger_equity_usd=… status=ok`
+  where the point is that both sides met, and a prose relation where the point is the ratio -- the demo's `totalEq` read
+  **sixteen times** its USDT equity, which is the lesson the old pair of figures carried.
+- **The page gained the table it was missing.** Five rows: the question a live session can be asked, the line that answers
+  it, and what that line refuses (`status=unknown` when the venue cannot answer, `n/a` when the ledger cannot mark,
+  `position_break=n/a` when one unit means two things). The eight hundred lines of measured narrative below it are the
+  receipts, in the order the failures arrived.
+- **What is left of stage 2 is the seat names** -- the deny-list's audit count, 22 files naming the first seat and 4 the
+  second. They are not moved by this change and the reason is written down rather than assumed: a page that names the
+  archive directory (`docs/DATA.md`) or a recorded sweep row is naming the published research subject, and cutting the name
+  out of those would make the row unreproducible without making the account's size any less public. The count is the
+  progress bar, and it is quoted when it moves.
+
+Proved by: `docs OK` on the page as edited, with `lint_prose` 0 and `check_links` 424/0.
+
 ## The re-record lands: the orderings flip, and one candidate survives only at the real latency (2026-11-29 UTC)
 
 Twenty-six cell arms over the sixty days at both latencies, the twelve candidates screened on the seven days on disk, and
