@@ -126,18 +126,29 @@ jobs:
             echo "instrument=$INST (RELAY_INSTRUMENT)"
           fi
           probe() { sudo env INST_ID="${INST:-BTC-USDT-SWAP}" python3 "$TOOL" "$1" 2>&1 | tail -10 || true; }
+          # The seat instances too: the list the bootstrap reads is the only place their names are written down, and a
+          # seat whose unit failed has to be nameable from here -- otherwise the only way to see it is to already know
+          # what to look for. Built before the case so both `status` and `tail-logs` read the same list.
+          SEAT_UNITS=""
+          if [ -f /etc/toyquant/seats ]; then
+            for seat in $(sudo sed -e 's/#.*//' -e 's/[[:space:]]//g' /etc/toyquant/seats 2>/dev/null | grep -v '^$'); do
+              SEAT_UNITS="$SEAT_UNITS toyquant-relay@$seat toyquant-live@$seat"
+            done
+          fi
           case "$ACTION" in
             status)
-              for unit in toyquant-relay toyquant-live; do
-                printf '%s: %s\n' "$unit" "$(systemctl is-active "$unit" 2>&1)"
+              for unit in toyquant-relay toyquant-live $SEAT_UNITS; do
+                printf '%s: %s\n' "$unit" "$(systemctl is-active "$unit" 2>&1 || true)"
                 for prop in SubState Result NRestarts ExecMainStatus; do
-                  printf '  %s=%s\n' "$prop" "$(systemctl show -p "$prop" --value "$unit" 2>/dev/null)"
+                  printf '  %s=%s\n' "$prop" "$(systemctl show -p "$prop" --value "$unit" 2>/dev/null || true)"
                 done
               done
               echo '-- account'; probe position; probe pending; probe equity
               echo '-- last five lines each'
-              sudo journalctl -u toyquant-live -n 5 --no-pager -q
-              sudo journalctl -u toyquant-relay -n 5 --no-pager -q
+              for unit in toyquant-live toyquant-relay $SEAT_UNITS; do
+                echo "-- $unit"
+                sudo journalctl -u "$unit" -n 5 --no-pager -q || true
+              done
               ;;
             seats)
               # The host inventory (L2) in one answer: every seat, its ceiling and its two ports, the unit's state and its
@@ -153,10 +164,10 @@ jobs:
               python3 /tmp/toyquant-venue-probe.py
               ;;
             tail-logs)
-              echo "-- toyquant-live, last $LINES"
-              sudo journalctl -u toyquant-live -n "$LINES" --no-pager -q
-              echo "-- toyquant-relay, last 20"
-              sudo journalctl -u toyquant-relay -n 20 --no-pager -q
+              for unit in toyquant-live toyquant-relay $SEAT_UNITS; do
+                echo "-- $unit, last $LINES"
+                sudo journalctl -u "$unit" -n "$LINES" --no-pager -q || true
+              done
               ;;
             restart)
               # The relay first, for the same reason the deploy does it: the preflight's sixth check asks whether the two
