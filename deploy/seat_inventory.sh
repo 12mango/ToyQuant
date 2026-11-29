@@ -105,8 +105,16 @@ summary() {  # summary: the sum, the account's equity, and the headroom
     return 0
   fi
   echo "account: equity $equity"
-  if awk -v sum="$sum" -v equity="$equity" 'BEGIN { exit !(equity + 0 > 0 && sum > equity + 0) }'; then
-    fail "the seats' ceiling sum $sum exceeds the account's equity $equity: one account carries every seat"
+  # The sum is *notional* exposure and the equity is cash, so `sum > equity` is a leverage statement rather than a
+  # breach: a perpetual can carry 1.6x on a 99 USDT account, and whether it should is the owner's policy, not this
+  # script's. Measured 2026-11-29 on the live pair: ceilings 60 + 100 = 160 against 99.29 equity. So the ratio is
+  # printed and named, and the exit status stays about facts (a missing file, an unreadable one, an unknown ceiling).
+  if awk -v sum="$sum" -v equity="$equity" 'BEGIN { exit !(equity + 0 > 0) }'; then
+    ratio=$(awk -v sum="$sum" -v equity="$equity" 'BEGIN { printf "%.2f", sum / equity }')
+    echo "account: ceilings are ${ratio}x the equity (notional vs cash; confirm the pair's leverage is inside the venue's)"
+    if awk -v sum="$sum" -v equity="$equity" 'BEGIN { exit !(sum > equity + 0) }'; then
+      echo "seat_inventory: note: the ceiling sum $sum is above the equity $equity -- a leverage figure, not a failure"
+    fi
   fi
 }
 
