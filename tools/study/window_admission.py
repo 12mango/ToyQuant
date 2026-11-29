@@ -74,19 +74,27 @@ def adjudicate(baseline, candidate, kind, gamma=0.02):
     bs, cs = base["summary"], cand["summary"]
     measured = cs["measured"] or 0
     base_measured = bs["measured"] or 0
+    # The thin-day share's denominator is the days that reported a fill count, not the days that reported a closed P&L:
+    # an atom whose window closed with no trade has a `0` in `fills` and an empty `closed_bps`, and dividing by the
+    # closed count produced `126 percent` (measured 2026-11-29, the first atom adjudication).
+    fill_days = len(cand["fills"])
     thin = sum(1 for value in cand["fills"] if value < floor)
-    thin_share = (thin / measured) if measured else 1.0
+    thin_share = (thin / fill_days) if fill_days else 1.0
+    closed_total = sum(cand["closed"])
     positive_share = (cs["closed_positive"] / measured) if measured else 0.0
     base_positive_share = (bs["closed_positive"] / base_measured) if base_measured else 0.0
     clauses = [
         ("fills", cs["fills_median"] is not None and cs["fills_median"] >= floor,
-         f"median {fmt(cs['fills_median'], 0)} >= {floor}"),
-        ("thin", measured > 0 and thin_share <= THIN_SHARE,
-         f"{thin}/{measured} days under the floor = {thin_share:.1%} <= {THIN_SHARE:.0%}"),
+         f"median {fmt(cs['fills_median'], 1)} >= {floor}"),
+        ("thin", fill_days > 0 and thin_share <= THIN_SHARE,
+         f"{thin}/{fill_days} days under the floor = {thin_share:.1%} <= {THIN_SHARE:.0%}"),
         ("tail", cs["leave_one_out_median"] is not None and cs["leave_one_out_median"] > 0,
          f"leave-one-out {fmt(cs['leave_one_out_median'], 2, True)} > 0"),
-        ("spread", cs["best_share"] is not None and cs["best_share"] < BEST_SHARE,
-         f"best day's share {fmt(cs['best_share'], 3)} < {BEST_SHARE}"),
+        # A share of a total that is not positive has no meaning: PROS's baseline summed to about zero and its share
+        # read `-5.697`, which the literal comparison would have passed.
+        ("spread", closed_total > 0 and cs["best_share"] is not None and cs["best_share"] < BEST_SHARE,
+         f"best day's share {fmt(cs['best_share'], 3)} < {BEST_SHARE}" if closed_total > 0
+         else f"best day's share not defined (the closed total is {closed_total:+.2f})"),
         ("ce", cs["ce"] is not None and bs["ce"] is not None and cs["ce"] > bs["ce"],
          f"CE {fmt(cs['ce'], 2, True)} > baseline {fmt(bs['ce'], 2, True)}"),
         ("positive", positive_share > base_positive_share,
@@ -130,6 +138,12 @@ def self_test():
         # The same mixed row clears the 1 h fill floor and still fails the thin-day clause.
         ok, lines = adjudicate(str(baseline), str(mixed), "1h")
         assert not ok and "FAIL(thin)" in lines[0], lines
+        # A candidate whose closed total is not positive has no best-day share, and the clause says so instead of
+        # comparing a meaningless fraction with 0.35 (PROS's baseline summed to about zero and read `-5.697`).
+        losing = scratch / "losing.csv"
+        write(losing, [30] * 5, [-5, -4, 2, 1, -2])
+        ok, lines = adjudicate(str(baseline), str(losing), "2h")
+        assert not ok and "not defined" in lines[0], lines
         # An empty file is a refusal that names it, not a row of zeros.
         (scratch / "empty.csv").write_text(header, encoding="utf-8")
         try:

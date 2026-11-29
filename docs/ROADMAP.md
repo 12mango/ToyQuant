@@ -309,9 +309,35 @@ queue is serial, each row is `out/jobs/<name>.job`, and the CSVs are `out/window
 so a reboot loses the log and not the measurement. Tonight's 13:30-15:30 live pair is untouched by any of this: the
 queue is local and runs at `nice 10`.
 
-**What closes each batch.** B2 is read as a table of six rows (median, positive days, worst day, CE, leave-one-out) and
-either one window clears the red lines or none does; B1 is the same table over 24 rows, and its finding is which *runs*
-of adjacent hours are candidates; B3 is an admission decision for PROS, and a comparison of its good hours with UP's.
+**What the batches answered (rows landed 2026-11-29, 100 ms, halt 6, the same 28 days).** The baseline was re-run inside
+B2 rather than borrowed, and every candidate is adjudicated by `tools/study/window_admission.py` against it.
+
+| window | fills | closed median | positive | leave-one-out | CE(0.02) | verdict |
+|---|---:|---:|---:|---:|---:|---|
+| **13:30-15:30** (baseline) | 43 | **+20.71** | 23/28 | +20.05 | **+14.75** | the baseline |
+| 12:30-14:30 | 50 | +19.67 | 24/28 | +18.40 | +13.29 | fail: 21.4% of days thin, CE below |
+| 11:30-14:30 (3 h) | 62 | +19.44 | 20/28 | +19.01 | +9.63 | fail: CE and positive share |
+| 10:30-14:30 (4 h) | 80 | +11.70 | 19/28 | +11.54 | +1.41 | fail: CE and positive share |
+| 06:30-08:30 | 37 | +17.33 | 21/28 | +16.53 | +1.58 | fail: 42.9% thin, CE, positive |
+| 06:30-09:30 (3 h) | 41 | +17.02 | 21/28 | +15.92 | +1.59 | fail: 42.9% thin, CE, positive |
+
+**The verdict on the flexible window: the two hours stay.** Lengthening the run does not buy the settlement it was
+supposed to save -- the 3 h and 4 h windows add variance faster than edge (CE 9.63 and 1.41 against 14.75), and the
+12:30 slot's higher positive share (24/28) comes with a thinner fill profile (21.4% of days under 25 fills) and a lower
+CE. Every smaller window is dominated where it matters. **No window replaces or joins 13:30-15:30 on this evidence**,
+which is the same answer the 100 ms pair gave from the other direction.
+
+**PROS is not admitted.** Its own best window is CE-negative (13:30-15:30: +7.55 median, CE **-10.25**, 18/28), and its
+two alternatives are worse (12:30-14:30 CE -9.56 with a negative closed total; 06:30-08:30 median -0.11, 13/28). It
+stays a watch-pool instrument, and a reopen needs a sample in which the tail is not one day -- the same sentence the
+admission row already carried.
+
+**The 24 atoms: none passes, and that is the finding.** Every hour fails the thin-day floor (25 to 60 percent of days
+under 12 fills) and/or CE; the strongest are 12:00-13:00 (+19.96 on 24 fills, 21.4% thin), 14:00-15:00 (+18.53, 22,
+25.9%), 18:00-19:00 (+18.01, 15, 40.7%) and 13:00-14:00 (+16.15, 24, 25.0%). The midday 12-15 cluster holds every atom
+above +16 -- so the edge is in being in that session, not in one hour of it, which is what the two-hour window already
+captures. **No merged window is registered from the atoms**: their role was to say where the session is, and it said it.
+
 
 ### The rulers, the states, and the decisions of 2026-11-28 UTC
 
