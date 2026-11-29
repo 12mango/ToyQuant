@@ -398,6 +398,15 @@ def main():
                         # `tools/ops/resume.sh` owns this one: print the whole handoff and the whole queue instead of the
                         # state block and the unfinished rows. Named with the tool in `docs/TOOLS.md`.
                         "--full",
+                        # `tools/sweep/okx_maker_baseline.py` owns these two: the UTC clock times the day's slice is cut
+                        # between. `up_ten_contract_cell.sh` passes them through as `--start`/`--end` and
+                        # `tools/sweep/window_grid.sh` moves them, which is Tier 1 #9. Named in `docs/TOOLS.md`.
+                        "--start",
+                        "--end",
+                        # `tools/sweep/window_grid.sh` owns these two: which arm of the cell a slot is measured on, and
+                        # which slots the grid visits. Both are named in `docs/TOOLS.md` with the tool.
+                        "--windows",
+                        "--arm",
                         # `tools/study/sweep_summary.py` owns this one: the risk-aversion coefficient its CE column uses,
                         # registered by the owner in `docs/ROADMAP.md` (0.02 per bps) and named with the tool in
                         # `docs/TOOLS.md`. A caller can pass 0 to leave the column off.
