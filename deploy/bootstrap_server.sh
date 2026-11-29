@@ -225,14 +225,27 @@ if [ -f "$SEATS_FILE" ]; then
       echo "bootstrap: seat '$seat' asks the engine for '$symbol' while its relay serves '$relay_instrument'" >&2
       exit 1
     fi
-    for unit in "toyquant-relay@$seat.service" "toyquant-live@$seat.service" \
-                "toyquant-window-start@$seat.timer" "toyquant-window-stop@$seat.timer"; do
+    for unit in "toyquant-relay@$seat.service" "toyquant-live@$seat.service"; do
       run "enable $unit at boot" systemctl enable "$unit"
       state=$(systemctl show -p LoadState --value "$unit" 2>/dev/null || true)
       case "$state" in
         loaded) : ;;
         *) echo "bootstrap: $unit did not load (LoadState='$state')" >&2; exit 1 ;;
       esac
+    done
+    # The **timers** are started as well as enabled, and that difference is tonight's whole question: `enable` schedules an
+    # elapse at the next boot, so a seat switched on at 06:00 would first fire after a reboot -- `systemctl list-timers`
+    # showing `NEXT = -` beside a unit that is loaded and enabled, which is what this line was written from (measured
+    # 2026-11-29). Starting a timer opens no position; it is the session the timer would start that must wait for 13:30.
+    for unit in "toyquant-window-start@$seat.timer" "toyquant-window-stop@$seat.timer"; do
+      run "enable --now $unit" systemctl enable --now "$unit"
+      state=$(systemctl show -p LoadState --value "$unit" 2>/dev/null || true)
+      case "$state" in
+        loaded) : ;;
+        *) echo "bootstrap: $unit did not load (LoadState='$state')" >&2; exit 1 ;;
+      esac
+      active=$(systemctl is-active "$unit" 2>/dev/null || true)
+      [ "$active" = "active" ] || { echo "bootstrap: $unit is '$active' after enable --now; it would not fire" >&2; exit 1; }
     done
     echo "bootstrap: seat '$seat' enabled -- $relay_instrument, session on the 13:30-15:32 UTC clock"
   done

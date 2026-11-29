@@ -334,6 +334,8 @@ jobs:
               sudo cat /etc/toyquant/seats 2>&1 || echo '(no /etc/toyquant/seats: seat 1 only)'
               echo '-- every seat unit systemd knows, and its file state'
               for unit in $(systemctl list-unit-files --no-legend 'toyquant-*@*' 2>/dev/null | awk '{ print $1 }'); do
+                # A template file (`name@.service`) is not an instance: `show` refuses it. Only enabled instances are listed.
+                case "$unit" in *@.service|*@.timer) continue ;; esac
                 printf '%-40s %-12s %s\n' "$unit" \
                   "$(systemctl show -p UnitFileState --value "$unit" 2>&1)" \
                   "$(systemctl show -p LoadState --value "$unit" 2>&1)"
