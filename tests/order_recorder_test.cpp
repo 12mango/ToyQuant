@@ -231,7 +231,9 @@ int main()
     assert(written[1] == "0,order,7,BTC-PERPETUAL,B,6421.5,10,100,,,,,,,gtc");
     assert(written[2] == "1,report,7,BTC-PERPETUAL,B,6421.5,10,100,resting,none,none,unknown,0,,");
     assert(written[3] == "2,report,7,BTC-PERPETUAL,B,6421.5,5,105,trade,none,none,maker,-0.04,,");
-    assert(written[4] == "3,cancel,7,,,0,0,0,,,,,0,,");
+    // The cancel carries the submission's own fields and the session clock's last event (the fill at 105): a row an
+    // analyst can count inside a window, which the earlier empty-cells shape could not be (measured 2026-11-29).
+    assert(written[4] == "3,cancel,7,BTC-PERPETUAL,B,6421.5,10,105,,,,,,,gtc");
 
     // The replay: the same four calls against the file instead of the venue, and the reports have to be the same
     // sequence field for field -- but on the recorded clock. Every answer is held until the run's own clock is past

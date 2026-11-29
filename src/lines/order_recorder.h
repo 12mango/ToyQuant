@@ -4,6 +4,7 @@
 #include <fstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "exchange/execution_report.h"
@@ -27,8 +28,12 @@ has to keep in step with.
 and a report records what the venue answered, field for field, which is what makes the reader's claim
 possible: `RecordedVenue` replays this file as an engine and has to produce the same reports rather than
 similar ones. Only a report fills the report columns -- `exec_type`, the two reasons, `liquidity_role`,
-`fee` -- so a submission leaves them empty and a cancel carries an id and zeros: a reader cannot mistake a
-default for something the venue said.
+`fee` -- so a submission leaves them empty. A cancel carries the id **and the submission's own fields**
+(symbol, side, price, quantity, owner, time in force) plus the session clock's last event time, because a
+window's question is "what was cancelled, where and when" and a row holding only an id cannot be counted
+inside one: measured 2026-11-29, 679 cancel rows sat in a record with no symbol and no time, so the
+post-only question could not be read per window at all. Its `ts` is the last event the recorder saw rather
+than a wall clock, so two replays of one file still agree.
 
 What the file carries as time is the session's own clock -- the event a submission was decided at and the
 timestamp a report arrived with -- because that is what a replay has to agree with. A wall-clock time
@@ -74,10 +79,25 @@ class OrderRecorder
     void write_row(std::string row);
     void require_writable(std::string_view value, const char* what) const;
 
+    // What a submission said, kept by id so a cancel can name what it cancelled. The map is the recorder's, not the
+    // venue's: a cancel arrives with an id only, and the row a window is read from has to say symbol, side, price and
+    // quantity or the window cannot count it.
+    struct Submitted
+    {
+        std::string symbol;
+        exchange::Side side{exchange::Side::Buy};
+        double price{0.0};
+        uint64_t qty{0};
+        std::string owner;
+        TimeInForce time_in_force{TimeInForce::Gtc};
+    };
+
     std::string prefix_;
     std::string path_;
     std::ofstream out_;
     uint64_t sequence_{0};
+    uint64_t last_ts_{0};
+    std::unordered_map<uint64_t, Submitted> submitted_;
     OrderLogSummary summary_;
 };
 

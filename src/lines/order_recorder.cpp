@@ -287,20 +287,24 @@ OrderLogRow parse_row(const std::string& path, std::size_t number, const std::st
     if (!parse_unsigned(fields[2], row.order_id))
         fail(path, number, "the order id '" + std::string(fields[2]) + "' is not a number");
 
-    // A cancel carries an id and nothing else. A submission carries what the strategy asked for; a report
-    // carries every field, because reproducing those fields is the whole point of the file.
-    if (row.kind == OrderLogKind::Cancel)
+    // A submission and a cancel both carry what the strategy asked for: a cancel names the order it withdrew with
+    // that order's own fields, so a window can count it (measured 2026-11-29: 679 cancel rows with no symbol and no
+    // time could not be read per window). A report carries every field, because reproducing those fields is the whole
+    // point of the file. The five report columns are empty on the other two kinds, and a token in one of them is
+    // refused rather than read as a default.
+    if (row.kind == OrderLogKind::Cancel && fields[3].empty())
     {
+        // A cancel of an order this recorder never saw a submission for: the cells are empty and zero, which is a
+        // defect the reader shows rather than invents a symbol for.
         for (std::size_t index = 3; index < fields.size(); ++index)
         {
             if (!fields[index].empty() && fields[index] != "0")
                 fail(path, number,
-                     "a cancel row carries an order id and nothing else, and column " +
+                     "a cancel row with no symbol carries nothing else, and column " +
                          std::to_string(index + 1) + " is '" + std::string(fields[index]) + "'");
         }
         return row;
     }
-
     row.symbol = std::string(fields[3]);
     if (!side_of(fields[4], row.side))
         fail(path, number, "'" + std::string(fields[4]) + "' is not a side (B or S)");
@@ -311,10 +315,17 @@ OrderLogRow parse_row(const std::string& path, std::size_t number, const std::st
     if (!parse_unsigned(fields[7], row.ts))
         fail(path, number, "the timestamp '" + std::string(fields[7]) + "' is not a number");
     row.owner = std::string(fields[13]);
-    if (row.kind == OrderLogKind::Submission)
+    if (row.kind != OrderLogKind::Report)
     {
         if (!tif_of(fields[14], row.time_in_force))
             fail(path, number, "'" + std::string(fields[14]) + "' is not a time in force (gtc, ioc or fok)");
+        for (std::size_t index = 8; index <= 12; ++index)
+        {
+            if (!fields[index].empty() && fields[index] != "0")
+                fail(path, number,
+                     "column " + std::to_string(index + 1) + " belongs to a report and is '" +
+                         std::string(fields[index]) + "' on a " + std::string(fields[1]) + " row");
+        }
         return row;
     }
     // A report carries no time in force, so the column is empty there; a token in it still has to be a real one,
@@ -384,15 +395,29 @@ void OrderRecorder::record_submission(const exchange::Order& order)
                           price_text(order.price), unsigned_text(order.qty), unsigned_text(order.ts),
                           std::string{}, std::string{}, std::string{}, std::string{}, std::string{},
                           order.owner, tif_token(order.time_in_force)));
+    submitted_[order.id] = Submitted{order.symbol, order.side, order.price, order.qty, order.owner,
+                                     order.time_in_force};
+    last_ts_ = order.ts;
     ++summary_.submissions;
 }
 
 void OrderRecorder::record_cancel(uint64_t order_id)
 {
+    // The submission's fields, so the row can be counted inside a window. An id this recorder never saw a submission
+    // for keeps the empty cells: a cancel of an unknown order is a defect the reader should see, not a row invented
+    // here.
+    const auto found = submitted_.find(order_id);
+    const Submitted* what = found == submitted_.end() ? nullptr : &found->second;
+    if (what != nullptr) require_writable(what->symbol, "symbol");
     write_row(join_fields(unsigned_text(sequence_), std::string(kind_token(OrderLogKind::Cancel)),
-                          unsigned_text(order_id), std::string{}, std::string{}, std::string("0"),
-                          std::string("0"), std::string("0"), std::string{}, std::string{},
-                          std::string{}, std::string{}, std::string("0"), std::string{}, std::string{}));
+                          unsigned_text(order_id), what != nullptr ? what->symbol : std::string{},
+                          what != nullptr ? side_token(what->side) : std::string{},
+                          what != nullptr ? price_text(what->price) : std::string("0"),
+                          what != nullptr ? unsigned_text(what->qty) : std::string("0"),
+                          unsigned_text(last_ts_), std::string{}, std::string{}, std::string{},
+                          std::string{}, std::string{},
+                          what != nullptr ? what->owner : std::string{},
+                          what != nullptr ? tif_token(what->time_in_force) : std::string{}));
     ++summary_.cancels;
 }
 
@@ -400,6 +425,7 @@ void OrderRecorder::record_report(const ExecutionReport& report)
 {
     require_writable(report.symbol, "symbol");
     require_writable(report.owner, "owner");
+    last_ts_ = report.ts;
     write_row(join_fields(unsigned_text(sequence_), std::string(kind_token(OrderLogKind::Report)),
                           unsigned_text(report.order_id), report.symbol, side_token(report.side),
                           price_text(report.price), unsigned_text(report.quantity),
