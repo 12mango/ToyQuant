@@ -586,6 +586,10 @@ tier1() {
   # The join that puts those columns beside a sweep's per-day rows: the cache round-trip, the blank-not-zero rule and
   # the day it cannot fill, which is the shape that decides whether a cross-month row is readable at all.
   python3 tools/study/env_columns.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The admission ruler as code: six clauses registered before the batch ran, one line a candidate, and the two
+  # replacement clauses read against the baseline's own numbers. A conclusion read off a table by eye is a conclusion
+  # that depends on who read it; this is the same reading twice.
+  python3 tools/study/window_admission.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The report itself: its window's clock, its empty cells, the bar's five clauses and the ledger row one window a
   # file. It needs no network and no journal, so a change to the mail's arithmetic fails here instead of on the host.
   python3 deploy/daily_report.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1

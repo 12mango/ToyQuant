@@ -296,7 +296,9 @@ re-runs the baseline instead of borrowing one.
 median fill count of **25 or more** (a 1 h atom **12 or more**) and at most **15 percent** thin days; the leave-one-out
 median must still be positive and the best day's share **below 0.35**; and a window replaces or joins the live schedule
 only if it beats the `13:30-15:30` baseline on **`CE(0.02)` and the positive-day share together**. A boundary that is
-not on the hour or the half hour is not tested at all.
+not on the hour or the half hour is not tested at all. The clauses are code rather than prose now --
+`tools/study/window_admission.py` prints one line a candidate with every clause's number beside its limit, so the
+verdict is the same whoever reads the rows.
 
 **Order, and why it is not the batch numbers.** The measured cost is about thirty seconds a day-window (a cut is a
 decompressed slice of a 1.5 GB archive), so a six-window batch is ~85 minutes and the 24 atoms are ~5.5 hours. B2 runs
