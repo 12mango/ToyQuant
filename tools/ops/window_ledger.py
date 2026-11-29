@@ -5,6 +5,7 @@
 with `--ops ledger`, save it, or pipe it in with `--file -`:
 
     python3 tools/ops/window_ledger.py --file - --table --progress 300
+    python3 tools/ops/window_ledger.py --file ledger.csv --context
     python3 tools/ops/window_ledger.py --file ledger.csv --emit docs/_figures/windows.svg
 
 **And it reads the row out of a job log, which is how the series reaches this tree without a paste.** The host is the
@@ -119,6 +120,22 @@ def table(rows):
               f"{cell(row.get('equity_usd'), '.2f'):>8} {cell(row.get('markout_ticks'), '+.3f'):>9}")
 
 
+def context_table(rows):
+    """The instrument's own series beside the window: what the market was doing in the 24 hours before each open.
+
+    A second table rather than three more columns on the first, because it answers a different question: the first is
+    what the strategy did, this one is what it was trading into. `daily_report.py` writes the three from
+    `tools/live/venue_context.py`; a row from before the columns existed prints `-`, and `-` is not a zero.
+    """
+    def cell(value, fmt):
+        return "-" if value is None else format(value, fmt)
+
+    print(f"{'window start':>18} {'turnover usd':>12} {'oi chg %':>9} {'funding':>11}")
+    for row in rows:
+        print(f"{row['window_start_utc']:>18} {cell(row.get('turnover_24h_usd'), '.0f'):>12} "
+              f"{cell(row.get('oi_change_24h_pct'), '+.2f'):>9} {cell(row.get('funding_rate'), '.8f'):>11}")
+
+
 def progress(rows, target):
     """Cumulative fills, the rate they arrive at, and the windows left to the target."""
     counted = [value for value in (fills_of(row) for row in rows) if value is not None]
@@ -203,6 +220,15 @@ def self_test():
     assert [fills_of(row) for row in rows] == [12.0, 27.0, None], [fills_of(row) for row in rows]
     assert check(rows) == [], check(rows)
     assert sum(value for value in (fills_of(row) for row in rows) if value is not None) == 39
+    # The three context columns are numbers like the rest, and an empty one is None rather than zero: a window from
+    # before the columns existed reads as blank, not as a dead market.
+    with_context = parse_rows(io.StringIO(
+        "window_start_utc,turnover_24h_usd,oi_change_24h_pct,funding_rate\n"
+        "2026-11-28T13:30Z,2719187,+19.45,0.00005\n"
+        "2026-11-29T13:30Z,,,\n"))
+    assert with_context[0]["oi_change_24h_pct"] == 19.45 and with_context[0]["funding_rate"] == 0.00005
+    assert with_context[1]["turnover_24h_usd"] is None
+    context_table(with_context)
     assert any("two rows for one window" in problem for problem in check(rows + [dict(rows[0])]))
     assert any("no fill count" in problem for problem in check([dict(rows[2], sessions=1.0)]))
     assert progress(rows, 300) == 0
@@ -244,6 +270,8 @@ def main():
                         help="read the CSV out of an `--ops ledger` job log (or - for stdin) instead of --file")
     parser.add_argument("--save", type=Path, metavar="CSV", help="write the rows a --from-log read rebuilt")
     parser.add_argument("--table", action="store_true", help="one line a window")
+    parser.add_argument("--context", action="store_true",
+                        help="the three public columns beside the window (turnover, open interest, funding)")
     parser.add_argument("--progress", type=int, metavar="N", help="cumulative fills against a target of N")
     parser.add_argument("--check", action="store_true",
                         help="monotone windows, one row each, a count where a session ran")
@@ -271,6 +299,8 @@ def main():
     status = 0
     if args.table:
         table(rows)
+    if args.context:
+        context_table(rows)
     if args.progress:
         status = progress(rows, args.progress) or status
     if args.emit:

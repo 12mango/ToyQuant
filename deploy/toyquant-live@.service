@@ -27,6 +27,10 @@ Environment=PYTHONUNBUFFERED=1
 WorkingDirectory=/opt/toyquant
 StateDirectory=toyquant
 ExecStartPre=/bin/bash -c 'python3 /opt/toyquant/tools/live/live_config.py --check /etc/toyquant/live-%i.yaml'
+# The calendar, per seat: the seat's own instrument decides the token layer, and the macro layer does not care which
+# seat it is. Same reader and same calendar as seat 1's unit; a closed window fails this line, so the instance never
+# starts and the notifier names the date.
+ExecStartPre=/usr/bin/python3 /opt/toyquant/tools/live/calendar_gate.py --config /etc/toyquant/live-%i.yaml --calendar /etc/toyquant/calendar.yaml
 # The two addresses are the *seat's*, read from its environment rather than written into this line: a unit that named
 # 8765/8766 would wait for seat 1's relay and start against the wrong book. The script is tracked and testable for the same
 # reason `wait_for_ports.sh` is -- systemd parses an Exec line for escapes before bash ever sees it.

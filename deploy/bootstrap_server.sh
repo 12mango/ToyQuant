@@ -324,6 +324,15 @@ if [ ! -f "$ETC_DIR/notify.env" ] && [ -f "$REPO_DIR/deploy/notify.env.example" 
     "$REPO_DIR/deploy/notify.env.example" "$ETC_DIR/notify.env"
   echo "bootstrap: $ETC_DIR/notify.env carries placeholders -- fill them in to receive a mail when a unit fails"
 fi
+# The calendar both live units read before a window opens. Seeded once and never rewritten, like the other three, so an
+# operator's own rows -- a seat's next unlock, a date the venue announced late -- survive every deploy. A host without
+# it refuses every window by name (the reader exits 1 and says which file), which is the safe direction of a missing
+# input; this line is what keeps that from being the first session's failure.
+if [ ! -f "$ETC_DIR/calendar.yaml" ] && [ -f "$REPO_DIR/deploy/calendar.yaml" ]; then
+  run "seed $ETC_DIR/calendar.yaml from the template" install -m 0640 -g "$SERVICE_USER" \
+    "$REPO_DIR/deploy/calendar.yaml" "$ETC_DIR/calendar.yaml"
+  echo "bootstrap: $ETC_DIR/calendar.yaml holds the token and macro dates; add a row before a known release"
+fi
 
 if [ "$DRY_RUN" = 0 ]; then
   echo

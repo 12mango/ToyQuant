@@ -236,6 +236,18 @@ def main():
                         # run; these name which field and how to scale it, so they are the tool's flags, not the
                         # engine's. `--window` chooses the series and is the same tool's.
                         "--window-field", "--window-scale", "--window",
+                        # The calendar gate, the context reader and the sweep join: their flags are named in the
+                        # inventory in `docs/TOOLS.md`, and none of them belongs to the engine. `--calendar` and the
+                        # two window flags are the gate's (a file and a window it is asked about); `--row`/`--csv`/
+                        # `--json` are the context reader's three output shapes; `--sweep`/`--cache`/`--fetch`/`--out`/
+                        # `--allow-missing` are the join's. A document that names them is describing a tool, and the
+                        # rule below would otherwise read them as undocumented engine flags.
+                        "--calendar", "--window-minutes", "--window-start", "--window-end", "--date",
+                        "--list", "--days", "--row", "--csv", "--json",
+                        "--sweep", "--cache", "--fetch", "--out", "--allow-missing",
+                        # `tools/ops/window_ledger.py`'s second table: the three context columns beside the window.
+                        # It is the reader's own switch, and the engine has no such option.
+                        "--context",
                         # Flags of the venue relay rather than of the engine's parser. They are named in
                         # its own --help and in the roadmap, and the relay is the tool that owns them:
                         # `--ping-seconds` and `--drop-after-seconds` are the keepalive test hooks, and the

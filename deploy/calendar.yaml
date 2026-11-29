@@ -1,0 +1,294 @@
+# The calendar a live seat is checked against before its window opens. Two layers, one file, because both are
+# *scheduled* events and both take a passive quoter by surprise -- but they differ in what is known about them.
+#
+# **How it reaches a host.** This file is tracked and shipped, and `deploy/bootstrap_server.sh` seeds it to
+# `/etc/toyquant/calendar.yaml` (0640 root:toyquant) when that file is absent, exactly like `live.yaml` and `live.env`.
+# It is tracked rather than kept under `private/` for a mechanical reason: the deploy bundle is `git ls-files`, so an
+# ignored file cannot reach the host, and a gate reading a file the host never received would allow every window in
+# silence. The dates here are public -- the unlock schedule is on the venue's own page and the BLS/Fed schedules are
+# published -- so nothing in this file is an account's business. An operator extends the host's copy, and a later
+# bootstrap never rewrites it.
+#
+# **The two rules.** `tools/live/calendar_gate.py` runs as an `ExecStartPre` of both live units, so a refused window is
+# a unit that never starts and a notifier mail naming the date. A token row closes from `date 00:00 UTC - band_hours`
+# through `date 24:00 UTC + band_hours` (a release is a day, and the band is 24 hours by the owner's instruction, 48
+# here because the last large release cost the token -48.3 percent in a week). A macro row closes when its instant --
+# converted from `08:30` or `14:00` US eastern by the reader, so daylight saving is the reader's arithmetic and not a
+# hand-written UTC table that is wrong for half the year -- falls inside the window.
+#
+# **`verified` is not decoration.** A macro row whose date has not been checked against its source is downgraded by the
+# reader to a *warning*: a seat closed on a guessed date loses a window, and a seat open on a guessed date is the tail
+# this file exists to avoid. Every row below is verified, and `source` names where against.
+tokens:
+  - instrument: NES-USDT-SWAP
+    kind: cliff
+    date: 2026-12-24
+    band_hours: 48
+    size: 20780000
+    pct_circulating: 8.1
+    policy: skip
+    source: "the registered L5 row (docs/ROADMAP.md); 20.78M tokens, 8.1 percent of circulating"
+    note: "the token's own history has a -48.3 percent week after the last large release"
+# The macro layer: the BLS schedule's own rows, all verified. `08:30` US eastern is 13:30 UTC in winter and 12:30 UTC
+# in summer, and the reader converts it -- the CPI line is inside the recorded 13:30-15:30 window in winter and one
+# hour before it in summer, which is exactly the arithmetic this layer exists to get right.
+#
+# BLS source: https://www.bls.gov/schedule/news_release/cpi.htm, snapshot 2026-11-24 (web.archive.org, read 2026-11-29:
+# the live host refuses this machine's address). NFP: .../empsit.htm, snapshot 2026-11-15. FOMC: federalreserve.gov's
+# meeting calendar, read 2026-11-29; the statement is 14:00 ET on the meeting's second day, which is outside today's
+# windows -- the rows are here so a window that moves into the evening is caught, and so a bad day can be read with its
+# cause beside it.
+macro:
+  - name: CPI
+    date: 2026-11-10
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS CPI schedule, snapshot 2026-11-24"
+  - name: CPI
+    date: 2026-12-10
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS CPI schedule, snapshot 2026-11-24"
+  - name: CPI
+    date: 2027-01-13
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS CPI schedule, snapshot 2026-11-24"
+  - name: CPI
+    date: 2027-02-11
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS CPI schedule, snapshot 2026-11-24"
+  - name: CPI
+    date: 2027-03-10
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS CPI schedule, snapshot 2026-11-24"
+  - name: CPI
+    date: 2027-04-13
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS CPI schedule, snapshot 2026-11-24"
+  - name: CPI
+    date: 2027-05-12
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS CPI schedule, snapshot 2026-11-24"
+  - name: CPI
+    date: 2027-06-10
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS CPI schedule, snapshot 2026-11-24"
+  - name: CPI
+    date: 2027-07-14
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS CPI schedule, snapshot 2026-11-24"
+  - name: CPI
+    date: 2027-08-11
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS CPI schedule, snapshot 2026-11-24"
+  - name: CPI
+    date: 2027-09-14
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS CPI schedule, snapshot 2026-11-24"
+  - name: CPI
+    date: 2027-10-14
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS CPI schedule, snapshot 2026-11-24"
+  - name: CPI
+    date: 2027-11-10
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS CPI schedule, snapshot 2026-11-24"
+  - name: CPI
+    date: 2027-12-10
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS CPI schedule, snapshot 2026-11-24"
+  - name: NFP
+    date: 2026-11-06
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS Employment Situation schedule, snapshot 2026-11-15"
+  - name: NFP
+    date: 2026-12-04
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS Employment Situation schedule, snapshot 2026-11-15"
+  - name: NFP
+    date: 2027-01-08
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS Employment Situation schedule, snapshot 2026-11-15"
+  - name: NFP
+    date: 2027-02-05
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS Employment Situation schedule, snapshot 2026-11-15"
+  - name: NFP
+    date: 2027-03-05
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS Employment Situation schedule, snapshot 2026-11-15"
+  - name: NFP
+    date: 2027-04-02
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS Employment Situation schedule, snapshot 2026-11-15"
+  - name: NFP
+    date: 2027-05-07
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS Employment Situation schedule, snapshot 2026-11-15"
+  - name: NFP
+    date: 2027-06-04
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS Employment Situation schedule, snapshot 2026-11-15"
+  - name: NFP
+    date: 2027-07-02
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS Employment Situation schedule, snapshot 2026-11-15"
+  - name: NFP
+    date: 2027-08-06
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS Employment Situation schedule, snapshot 2026-11-15"
+  - name: NFP
+    date: 2027-09-03
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS Employment Situation schedule, snapshot 2026-11-15"
+  - name: NFP
+    date: 2027-10-08
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS Employment Situation schedule, snapshot 2026-11-15"
+  - name: NFP
+    date: 2027-11-05
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS Employment Situation schedule, snapshot 2026-11-15"
+  - name: NFP
+    date: 2027-12-03
+    time: "08:30"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "BLS Employment Situation schedule, snapshot 2026-11-15"
+  - name: FOMC
+    date: 2026-12-09
+    time: "14:00"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "Federal Reserve FOMC calendar, read 2026-11-29 (Dec 8-9)"
+  - name: FOMC
+    date: 2027-01-27
+    time: "14:00"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "Federal Reserve FOMC calendar, read 2026-11-29 (Jan 26-27)"
+  - name: FOMC
+    date: 2027-03-17
+    time: "14:00"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "Federal Reserve FOMC calendar, read 2026-11-29 (Mar 16-17)"
+  - name: FOMC
+    date: 2027-04-28
+    time: "14:00"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "Federal Reserve FOMC calendar, read 2026-11-29 (Apr 27-28)"
+  - name: FOMC
+    date: 2027-06-09
+    time: "14:00"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "Federal Reserve FOMC calendar, read 2026-11-29 (Jun 8-9)"
+  - name: FOMC
+    date: 2027-07-28
+    time: "14:00"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "Federal Reserve FOMC calendar, read 2026-11-29 (Jul 27-28)"
+  - name: FOMC
+    date: 2027-09-15
+    time: "14:00"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "Federal Reserve FOMC calendar, read 2026-11-29 (Sep 14-15)"
+  - name: FOMC
+    date: 2027-10-27
+    time: "14:00"
+    zone: us-eastern
+    policy: skip
+    verified: true
+    source: "Federal Reserve FOMC calendar, read 2026-11-29 (Oct 26-27)"
+

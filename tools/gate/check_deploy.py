@@ -34,6 +34,7 @@ from pathlib import Path
 
 TOOLS_LIVE = Path(__file__).resolve().parents[1] / "live"
 sys.path.insert(0, str(TOOLS_LIVE))
+import calendar_gate  # noqa: E402  (the reader is the authority on what a calendar is)
 import live_config  # noqa: E402  (the reader is the authority on which keys exist)
 
 # The relay's environment surface: a quoted name of this shape, in the module *without* its own `self_test()` -- the tests
@@ -166,7 +167,8 @@ def rule_bundled(texts):
                    "toyquant-window-start.timer", "toyquant-window-stop.service", "toyquant-window-stop.timer",
                    "toyquant-relay@.service", "toyquant-live@.service", "toyquant-window-start@.timer",
                    "toyquant-window-stop@.service", "toyquant-window-stop@.timer", "wait_for_seat_ports.sh",
-                   "live-seat.env.example", "seat_files.py", "report_seats.sh"):
+                   "live-seat.env.example", "seat_files.py", "report_seats.sh", "calendar.yaml",
+                   "calendar_gate.py", "venue_context.py"):
         name = script.rsplit("/", 1)[-1]
         if script not in workflow and name not in workflow:
             problems.append(f"{script} is not in the deploy's package step")
@@ -208,6 +210,38 @@ def rule_seat_template(texts):
             problems.append(f"deploy/live-seat.env.example does not set {name}")
     if re.search(r"^(TOYQUANT_API_KEY|TOYQUANT_API_SECRET|TOYQUANT_PASSPHRASE)=", seat, re.MULTILINE):
         problems.append("deploy/live-seat.env.example carries a credential; the key belongs to /etc/toyquant/live.env alone")
+    return problems
+
+
+def rule_calendar(texts):
+    """Every live unit is stopped by the calendar, and the calendar is one the reader accepts.
+
+    A door bolted on one seat and not the other is the defect this rule is shaped against: seat 1 runs the plain unit
+    and every other seat an instance, so the two files are separate and only the template is easy to remember. The
+    calendar itself is parsed here by `calendar_gate` -- the same reader the unit runs -- because a shipped file with a
+    typo'd key is a gate that refuses the file on the host at 13:30 rather than in this repository.
+    """
+    problems = []
+    for unit in ("live_unit", "live_unit_at"):
+        if "calendar_gate.py" not in texts[unit]:
+            problems.append(f"{unit} never runs the calendar gate: a seat starts its window unchecked")
+        elif "/etc/toyquant/calendar.yaml" not in texts[unit]:
+            problems.append(f"{unit} runs the calendar gate against another file: the host's copy is "
+                            f"/etc/toyquant/calendar.yaml")
+    gate_line = [line for line in texts["live_unit_at"].splitlines() if "calendar_gate.py" in line]
+    if gate_line and "/etc/toyquant/live-%i.yaml" not in gate_line[0]:
+        problems.append("the seat template's calendar gate does not read /etc/toyquant/live-%i.yaml: every seat would "
+                        "be checked against seat 1's instrument")
+    if "calendar.yaml" not in texts["bootstrap"]:
+        problems.append("the bootstrap never seeds /etc/toyquant/calendar.yaml: the units' gate exits 1 and every "
+                        "window is refused")
+    try:
+        events = calendar_gate.parse_calendar(texts["calendar"], "deploy/calendar.yaml")
+    except calendar_gate.Refused as error:
+        problems.append(f"deploy/calendar.yaml is not a calendar the reader accepts: {error}")
+    else:
+        if not events["tokens"] or not events["macro"]:
+            problems.append("deploy/calendar.yaml has no token row or no macro row: the file exists and says nothing")
     return problems
 
 
@@ -560,6 +594,7 @@ RULES = (("env_names", rule_env_names), ("template_keys", rule_template_keys), (
          ("timer_install", rule_timer_install), ("report_sandbox", rule_report_sandbox),
          ("report_identity", rule_report_identity), ("deploy_start", rule_deploy_start),
          ("seat_template", rule_seat_template),
+         ("calendar", rule_calendar),
          ("rollback_latch", rule_rollback_latch), ("light_path", rule_light_path),
          ("state_dir", rule_state_dir))
 
@@ -580,6 +615,7 @@ FILES = {"env": ".env.example",
          "window_start": "deploy/toyquant-window-start.timer",
          "window_stop": "deploy/toyquant-window-stop.timer",
          "daily_report": "deploy/daily_report.py",
+         "calendar": "deploy/calendar.yaml",
          "report_unit": "deploy/toyquant-report.service",
          "activate": "deploy/activate.sh",
          "rollback": "deploy/rollback.sh",
@@ -618,6 +654,8 @@ CLEAN = {
     "live_unit": "[Unit]\nAfter=toyquant-relay.service\nRequires=toyquant-relay.service\n"
                  "OnFailure=toyquant-notify@%n.service\n[Service]\nTimeoutStopSec=25\n"
                  "ExecStartPre=/bin/bash -c 'python3 /opt/toyquant/tools/live/live_config.py --check x'\n"
+                 "ExecStartPre=/usr/bin/python3 /opt/toyquant/tools/live/calendar_gate.py --config /etc/toyquant/live.yaml"
+                 " --calendar /etc/toyquant/calendar.yaml\n"
                  "ExecStart=/bin/bash -c 'exec /opt/toyquant/toy_quant ws'\n",
     "relay_unit": "[Unit]\nBefore=toyquant-live.service\nOnFailure=toyquant-notify@%n.service\n[Service]\n"
                   "ExecStart=/usr/bin/python3 /opt/toyquant/tools/live/venue_relay.py\n",
@@ -627,6 +665,8 @@ CLEAN = {
                     "TimeoutStopSec=25\nKillSignal=SIGTERM\nRestart=on-failure\n"
                     "ExecStartPre=/bin/bash -c 'python3 /opt/toyquant/tools/live/live_config.py --check"
                     " /etc/toyquant/live-%i.yaml'\n"
+                    "ExecStartPre=/usr/bin/python3 /opt/toyquant/tools/live/calendar_gate.py"
+                    " --config /etc/toyquant/live-%i.yaml --calendar /etc/toyquant/calendar.yaml\n"
                     "ExecStartPre=/bin/bash /opt/toyquant/deploy/wait_for_seat_ports.sh\n"
                     "ExecStart=/bin/bash -c 'exec /opt/toyquant/toy_quant ws'\n",
     "relay_unit_at": "[Unit]\nBefore=toyquant-live@%i.service\nOnFailure=toyquant-notify@%n.service\n[Service]\n"
@@ -635,7 +675,9 @@ CLEAN = {
     "seat_env_example": "RELAY_INSTRUMENT=NES-USDT-SWAP\nRELAY_CONTRACT_SIZE=10\nRELAY_TICK_SIZE=0.0001\n"
                         "RELAY_MARKET_LISTEN=127.0.0.1:8767\nRELAY_ORDER_LISTEN=127.0.0.1:8768\n",
     "notify_unit": "[Service]\nExecStart=/usr/bin/python3 /opt/toyquant/deploy/notify.py --unit %i\n",
-    "workflow": "install -m 0755 toy_quant; install tools/live/live_config.py tools/live/venue_relay.py; reverted_release; deploy-light:\n  run: rsync config\n"
+    "workflow": "install -m 0755 toy_quant; install tools/live/live_config.py tools/live/venue_relay.py;"
+                " install tools/live/calendar_gate.py tools/live/venue_context.py; install deploy/calendar.yaml;"
+                " reverted_release; deploy-light:\n  run: rsync config\n"
                 "install deploy/toyquant-notify@.service deploy/toyquant-report.service deploy/toyquant-report.timer "
                 "deploy/toyquant-window-start.timer deploy/toyquant-window-stop.service deploy/toyquant-window-stop.timer; "
                 "install deploy/toyquant-relay@.service deploy/toyquant-live@.service "
@@ -660,6 +702,7 @@ CLEAN = {
                     "            ;;\n",
     "bootstrap": "systemctl daemon-reload\n"
                  "usermod -aG systemd-journal toyquant\n"
+                 "install -m 0640 deploy/calendar.yaml /etc/toyquant/calendar.yaml\n"
                  "install -m 0644 deploy/toyquant-report.timer /etc/systemd/system/\n"
                  "install -m 0644 deploy/toyquant-window-start.timer /etc/systemd/system/\n"
                  "install -m 0644 deploy/toyquant-window-stop.timer /etc/systemd/system/\n"
@@ -686,6 +729,8 @@ CLEAN = {
     "window_stop": "[Timer]\nOnCalendar=*-*-* 15:32:00 UTC\nUnit=toyquant-window-stop.service\n",
     "daily_report": "run([\"journalctl\", \"-u\", UNIT, \"--since\", start, \"--until\", end, \"--utc\"])\n"
                     "LEDGER = \"/opt/toyquant/data/runtime/window_ledger.csv\"\n",
+    "calendar": "tokens:\n  - instrument: BTC-USDT-SWAP\n    date: 2026-12-24\n"
+                "macro:\n  - name: CPI\n    date: 2026-12-10\n    time: \"08:30\"\n    verified: true\n",
     "shutdown_h": "std::uint64_t deadline_ms{10'000};\n",
 }
 
@@ -804,6 +849,14 @@ def self_test():
     check("seat_template", lambda t: t.update(relay_unit_at=t["relay_unit_at"].replace(
         "EnvironmentFile=/etc/toyquant/live.env\nEnvironmentFile=/etc/toyquant/live-%i.env\n",
         "EnvironmentFile=/etc/toyquant/live-%i.env\n")), "instead of the shared credentials")
+    # The calendar: a gate on one unit and not the other, a host file nothing seeds, and a row the reader refuses --
+    # the three ways a calendar is present and protects nothing.
+    check("calendar", lambda t: t.update(live_unit=t["live_unit"].replace("calendar_gate.py", "nothing.py")),
+          "never runs the calendar gate")
+    check("calendar", lambda t: t.update(bootstrap=t["bootstrap"].replace("calendar.yaml", "elsewhere")),
+          "never seeds")
+    check("calendar", lambda t: t.update(calendar=t["calendar"].replace("    date: 2026-12-10\n", "")),
+          "reader accepts")
     del defects
     print(f"check_deploy self-test OK ({len(RULES)} rule(s), each on a defect and on the clean copy)")
     return 0

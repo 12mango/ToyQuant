@@ -50,6 +50,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "live"))
 import notify  # noqa: E402
 import okx_probe  # noqa: E402
+import venue_context  # noqa: E402
 
 UNIT = os.environ.get("SERVICE_NAME", "toyquant-live")
 
@@ -204,7 +205,7 @@ def field_of(line, name):
     return rest if end < 0 else rest[:end]
 
 
-def ledger_row(start_utc, end_utc, lines, groups):
+def ledger_row(start_utc, end_utc, lines, groups, environment=None):
     """One row per window, for the long series the mail cannot show.
 
     The columns are the numbers the window's own journal carries, so the ledger cannot say anything the journal did not:
@@ -217,6 +218,12 @@ def ledger_row(start_utc, end_utc, lines, groups):
     the window's own question turned on (2026-11-28: 343 submissions against 11,086 rate-limited attempts is a statement
     about the budget; 34 fills and +1.22 ticks is a statement about the strategy, and the row could only say the second).
     A row that carries them is read once, from the host, by `tools/ops/dispatch_deploy.sh window`.
+
+    **The three context columns are not the strategy's numbers and are not read from its journal.** Turnover, open
+    interest and funding are what the *instrument* was doing in the 24 hours before the window opened, from the venue's
+    public series (`tools/live/venue_context.py`), and they are here because the journal alone cannot separate "the
+    market changed" from "the engine changed" -- the NES row is the cross-month reversal that needed it. An empty cell
+    is a series the venue did not answer; the mail's environment group says which.
     """
     portfolios = [line for line in lines if "[PORTFOLIO]" in line]
     pnls = [line for line in lines if "[PNL]" in line]
@@ -256,6 +263,10 @@ def ledger_row(start_utc, end_utc, lines, groups):
         "price_refresh_count": field_of(last_strategy, "price_refresh_count"),
         "risk_pause_count": field_of(last_strategy, "risk_pause_count"),
         "capture_ticks": field_of(last_execution, "captured_edge_per_unit_ticks"),
+        # The instrument's own context, before the window: three public columns, empty when the venue did not answer.
+        "turnover_24h_usd": (environment or {}).get("turnover_24h_usd", ""),
+        "oi_change_24h_pct": (environment or {}).get("oi_change_24h_pct", ""),
+        "funding_rate": (environment or {}).get("funding_rate", ""),
         "equity_usd": (account.get("equity", "").replace(" USDT", "").replace(",", "")
                        if account.get("equity", "").endswith(" USDT") else ""),
         "read_at": account.get("read_at", ""),
@@ -425,6 +436,31 @@ def account_facts():
             "read_at": f"{at:%Y-%m-%dT%H:%MZ}"}
 
 
+def context_facts(start_utc):
+    """The three public context columns for the 24 hours before `start_utc`, as cells, with the reason for an empty one.
+
+    A report that cannot reach the venue's public series still reports: the cells are empty, the group says which
+    series is missing, and the journal half is untouched. That is the same rule the other groups follow -- a zero
+    here would read as a dead instrument, which is exactly the fact these columns exist to distinguish from a quiet
+    strategy.
+    """
+    try:
+        found = venue_context.context(instrument_of_the_seat(), start_utc)
+    except (OSError, ValueError) as error:
+        return {"turnover_24h_usd": "", "oi_change_24h_pct": "", "funding_rate": "", "notes": [str(error)]}
+    row = venue_context.row_of(found)
+    row["notes"] = list(found.get("notes") or [])
+    return row
+
+
+def environment_group(context):
+    """The mail's environment block: three numbers, and the reason an empty one is empty."""
+    return {"turnover_24h_usd": context.get("turnover_24h_usd") or "unavailable",
+            "oi_change_24h_pct": context.get("oi_change_24h_pct") or "unavailable",
+            "funding_rate": context.get("funding_rate") or "unavailable",
+            "note": "; ".join(context.get("notes") or []) or "the 24 h before the window opened"}
+
+
 def window_note(now, start=WINDOW_START, end=WINDOW_END):
     """Which window this mail is about, in one sentence the reader cannot misread.
 
@@ -588,6 +624,8 @@ def main():
     text = journal_text(start_utc, end_utc)
     lines = (text or "").splitlines()
     verdict = verdict_of(lines)
+    # The instrument's own context, read once: the ledger row and the mail's group are the same three numbers.
+    environment = context_facts(start_utc)
     # The series is read before this window's row is appended, so the chart is the history the new row joins rather than a
     # series that already contains itself.
     series = series_block(read_ledger(args.ledger))
@@ -598,10 +636,11 @@ def main():
                    "note": window_note(now, args.window_start, args.window_end)},
         "session": session_facts(start_utc, end_utc, text),
         "account": account_facts(),
+        "environment": environment_group(environment),
         "host": host_facts(),
     }
     subject, body = compose(groups)
-    row = ledger_row(start_utc, end_utc, (text or "").splitlines(), groups)
+    row = ledger_row(start_utc, end_utc, (text or "").splitlines(), groups, environment)
     row["verdict"] = "PASS" if verdict.startswith("verdict PASS") else "FAIL"
     settings = notify.load_settings()
     if args.dry_run:
@@ -705,6 +744,31 @@ def self_test():
     assert empty["net_pnl_usd"] == "" and empty["sessions"] == "0" and empty["equity_usd"] == "", empty
     # The mail writes `4,797.31 USDT` for a reader; the ledger is parsed by a tool, so the cell is a number.
     assert ledger_row(start, end, [], {"account": {"equity": "4,797.31 USDT"}})["equity_usd"] == "4797.31"
+    # The three context columns ride the row, and an empty series is an empty cell: the columns exist whether or not
+    # the venue answered, so a reader of the CSV never has to guess which version wrote the file.
+    assert row["turnover_24h_usd"] == "" and row["oi_change_24h_pct"] == "" and row["funding_rate"] == "", row
+    with_context = ledger_row(start, end, lines, {"account": {}},
+                              {"turnover_24h_usd": "2719187", "oi_change_24h_pct": "+19.45",
+                               "funding_rate": "0.00005000"})
+    assert with_context["turnover_24h_usd"] == "2719187", with_context
+    assert with_context["funding_rate"] == "0.00005000", with_context
+    # The mail's environment group names the reason a column is empty instead of printing a zero.
+    quiet_group = environment_group({"notes": ["no hourly volume series"]})
+    assert quiet_group["turnover_24h_usd"] == "unavailable", quiet_group
+    assert "no hourly volume series" in quiet_group["note"], quiet_group
+    # `context_facts` reads the venue through `venue_context` and turns a refusal into an empty cell plus its reason.
+    saved_context = venue_context.context
+    try:
+        venue_context.context = lambda instrument, at: {"turnover_24h_usd": 439609.0, "oi_change_24h_pct": -3.5,
+                                                        "funding_rate": 0.00024, "notes": []}
+        found = context_facts(start)
+        assert (found["turnover_24h_usd"], found["oi_change_24h_pct"], found["funding_rate"]) == \
+            ("439609", "-3.50", "0.00024000"), found
+        venue_context.context = lambda instrument, at: (_ for _ in ()).throw(OSError("no route to the venue"))
+        found = context_facts(start)
+        assert found["turnover_24h_usd"] == "" and any("no route" in note for note in found["notes"]), found
+    finally:
+        venue_context.context = saved_context
     # One row per window, even when a window is reported twice: a backfill replaces the row rather than adding a second
     # one, because two rows for one window are a series that double-counts (measured 2026-11-27: the first backfill ran
     # against a journal the account could not read, and re-deriving it must not leave both rows behind).

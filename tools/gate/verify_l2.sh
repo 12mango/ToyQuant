@@ -577,6 +577,18 @@ tier1() {
   # The live config is a contract: the template's keys are the engine's flags, and an unknown key is refused by name. That
   # is what keeps `config/live.yaml` from silently becoming a different run than its file says.
   python3 tools/live/live_config.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The calendar gate is the live units' `ExecStartPre`: its DST arithmetic, its band edges, its two policies and the
+  # typos it refuses decide whether a window opens, so they run here rather than on the host at 13:30 UTC.
+  python3 tools/live/calendar_gate.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The three public context columns: the 24-hour arithmetic, the floor on a short series, and the rule that a venue
+  # refusal is an empty cell with a reason rather than a zero. The report and the backtest join both read this module.
+  python3 tools/live/venue_context.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The join that puts those columns beside a sweep's per-day rows: the cache round-trip, the blank-not-zero rule and
+  # the day it cannot fill, which is the shape that decides whether a cross-month row is readable at all.
+  python3 tools/study/env_columns.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The report itself: its window's clock, its empty cells, the bar's five clauses and the ledger row one window a
+  # file. It needs no network and no journal, so a change to the mail's arithmetic fails here instead of on the host.
+  python3 deploy/daily_report.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # A figure that no longer matches the script that draws it is a picture of a system that changed, and neither the
   # site build nor the prose lint reads a `.svg`. Both figures are checked here for that reason: the same contract,
   # and the path figures are the ones a reader meets before any number.

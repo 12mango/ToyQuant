@@ -44,6 +44,12 @@ StateDirectory=toyquant
 # engine fault and is a configuration one. Measured 2026-11-27: the report showed `ExecMainStatus=1` and `MainPID=0` while
 # the sentence that explained it was in `live_config.py`'s mouth.
 ExecStartPre=/bin/bash -c 'python3 /opt/toyquant/tools/live/live_config.py --check /etc/toyquant/live.yaml'
+# The calendar, before the relay wait: a cliff release or a macro print closes the window here, and the unit's own
+# failure is the notifier mail naming the date -- which is the point, because nobody is awake at 13:30 UTC to read a
+# journal. `calendar_gate.py` exits 3 for a closed window and 0 for an open one, and it prints one line either way, so a
+# window that opens on a CPI day leaves that fact in the session's journal. A plain python call with two paths: no shell
+# line for systemd to parse twice, and the reader has its own `--self-test`.
+ExecStartPre=/usr/bin/python3 /opt/toyquant/tools/live/calendar_gate.py --config /etc/toyquant/live.yaml --calendar /etc/toyquant/calendar.yaml
 # The relay binds its two sockets a moment after systemd considers it started, and the engine connects exactly once at
 # startup -- so without this wait the first start of the pair races and the engine exits on a refused connection, which
 # systemd then restarts forever. **Both** addresses are waited for: 8765 is where the book comes from and 8766 is where an
