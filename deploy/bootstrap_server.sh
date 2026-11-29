@@ -120,12 +120,12 @@ for unit in toyquant-relay@ toyquant-live@ toyquant-window-start@ toyquant-windo
     echo "bootstrap: $REPO_DIR/deploy/$unit.$suffix is missing from the bundle" >&2
   fi
 done
-# `wait_for_seat_ports.sh` is called by the templated unit and is only useful if the bundle carried it.
-if [ -f "$REPO_DIR/deploy/wait_for_seat_ports.sh" ]; then
-  run "install wait_for_seat_ports.sh" install -m 0755 "$REPO_DIR/deploy/wait_for_seat_ports.sh" \
-    /opt/toyquant/deploy/wait_for_seat_ports.sh
-else
-  echo "bootstrap: deploy/wait_for_seat_ports.sh is missing from the bundle" >&2
+# `wait_for_seat_ports.sh` is called by the templated unit. The bundle already puts it beside the units
+# (`deploy.yml`'s package step installs it 0755 into the tree), so this only checks it is there: an `install` from
+# `$REPO_DIR/deploy/` to `/opt/toyquant/deploy/` is the same file onto itself, which `install` refuses -- measured
+# 2026-11-29, and the refusal took the whole deploy down before systemd was touched.
+if [ ! -f "$REPO_DIR/deploy/wait_for_seat_ports.sh" ]; then
+  echo "bootstrap: deploy/wait_for_seat_ports.sh is missing from the bundle; a second seat's engine cannot wait for its ports" >&2
 fi
 if [ -n "$units" ]; then
   run "reload systemd" systemctl daemon-reload

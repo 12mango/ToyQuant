@@ -146,7 +146,10 @@ fi
 # be running: seat 1 if its unit is active, plus one per active seat instance. A *third* `toy_quant` is the defect; a second
 # seat's `toy_quant` is the feature.
 engines_expected=0
-systemctl is-active --quiet "$SERVICE_NAME" && engines_expected=1
+# `if` and not `systemctl ... && engines_expected=1`: under `set -e` a compound whose first command fails exits the script,
+# so on a host outside its window -- the engine down, which is its normal state at 05:39 -- the health check would die before
+# printing one line. Measured 2026-11-29: the deploy that first carried this block went red with no `health:` output at all.
+if systemctl is-active --quiet "$SERVICE_NAME"; then engines_expected=1; fi
 engines_expected=$((engines_expected + SEAT_COUNT))
 duplicates=$(pgrep -c -f "$PROGRAM" 2>/dev/null || true)
 if [ "${duplicates:-0}" -gt "$engines_expected" ]; then
