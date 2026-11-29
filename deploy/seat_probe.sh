@@ -178,8 +178,10 @@ probe() {
         tail -5 "$log" >&2
         return 1
     fi
-    if ! grep -q 'step=session' "$log"; then
-        echo "seat_probe: FAILED -- the start reached the ledger but not the session (last step: ${last_step:-none})" >&2
+    # The session step is proven by the feed's own line when the binary predates the `[START]` steps: a host still
+    # running the previous deploy has no `step=session` line to find, and a probe must not read that as a hang.
+    if ! grep -qE 'step=session|\[WS\] connected=1' "$log"; then
+        echo "seat_probe: FAILED -- the start reached the ledger but not the feed (last step: ${last_step:-none})" >&2
         return 1
     fi
     echo "seat_probe: OK -- [START] steps through session, [RECON] baseline printed, engine exited $status"
