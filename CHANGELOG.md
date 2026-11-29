@@ -25,11 +25,11 @@ public sentence it backs.
   it, and what that line refuses (`status=unknown` when the venue cannot answer, `n/a` when the ledger cannot mark,
   `position_break=n/a` when one unit means two things). The eight hundred lines of measured narrative below it are the
   receipts, in the order the failures arrived.
-- **What is left of stage 2 is the seat names** -- the deny-list's audit count, 22 files naming the first seat and 4 the
-  second. They are not moved by this change and the reason is written down rather than assumed: a page that names the
-  archive directory (`docs/DATA.md`) or a recorded sweep row is naming the published research subject, and cutting the name
-  out of those would make the row unreproducible without making the account's size any less public. The count is the
-  progress bar, and it is quoted when it moves.
+- **What is left of stage 2 is the seat names** -- the deny-list's audit count as measured on this change, 33 files naming
+  the first seat and 9 the second. They are not moved by this change and the reason is written down rather than assumed: a
+  page that names the archive directory (`docs/DATA.md`) or a recorded sweep row is naming the published research subject,
+  and cutting the name out of those would make the row unreproducible without making the account's size any less public.
+  The count is the progress bar, and it is quoted when it moves.
 
 Proved by: `docs OK` on the page as edited, with `lint_prose` 0 and `check_links` 424/0.
 
@@ -1248,7 +1248,8 @@ the health check and the failure hook -- and every finding below was visible in 
   four parts of the performance history moved with `git rm --cached` + `mv` into `private/docs/`, and each path now carries
   a stub that says what the page recorded, which public page documents the same method, and who may ask for the numbers.
   Nine inbound `page.md#anchor` links were dropped to the page in the same change, because a stub has no sections. The
-  deny-list's audit count -- 22 files naming the first seat, 4 the second -- is what stage 2 has left.
+  deny-list's audit count -- 22 files naming the first seat and 4 the second when stage 1 closed, 33 and 9 when the
+  `using/04` money moved on 2026-11-29, the count having grown with the pages written since -- is what stage 2 has left.
 - **`.gitignore` covers the private side**: `private/`, `local_reports/`, `deploy/secrets/` and key material by extension.
 - **The deploy is a closed loop, and the unit had a defect.** `ExecStart` pointed at `/opt/toyquant/out/build/linux-debug/toy_quant`,
   a path no bundle ever ships; it now runs `/opt/toyquant/toy_quant` under an unprivileged `toyquant` account, reads
