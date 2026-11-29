@@ -71,6 +71,7 @@ nav:
       - Strategy retrospective: RETROSPECTIVE.md
       - Engine retrospective: LOW_LATENCY.md
       - The screening methodology: METHODOLOGY_SCREENING.md
+      - The expansion methodology: METHODOLOGY_EXPANSION.md
       - Architecture decisions (ADR):
           - The rules and the index: adr/index.md
           - 0001. The event stays a variant: adr/0001-the-event-stays-a-variant.md

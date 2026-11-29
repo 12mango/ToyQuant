@@ -74,6 +74,15 @@ compatibility path. Everything below assumes that page.
   funnel has no power at `T = 28` against a multiple-testing hurdle of 0.46 a day (measured: 0 of 49 series pass, the
   live window reads 0.181), and a marginal test taken at weight zero admits a negative-Sharpe candidate, which is why
   the verdict needs `max(0, rho * SR_P)` and a finite position.
+- **An example's fee line and tick regime are replaced before its method is borrowed.** The public small-team paradigms
+  (`hftbacktest`, NautilusTrader) are read for method, not for results: their market-making examples sit on a maker
+  rebate and a tick regime this account does not have, so a number copied from one is a claim about another account.
+  Two rules follow, and `docs/METHODOLOGY_EXPANSION.md` is the page: **no multi-seat batch before a replay reproduces one
+  live window** (fills and net PnL, with the feed, entry and response latencies estimated from the record's own rows --
+  the tree has two latency knobs and one round-trip measurement, and a single constant is what invited the ten-second
+  "10 ms" arm), and **a seat's quoting rule follows its tick regime** (queue and a BBO-collapse cancel on a large tick; a
+  volatility-scaled half-spread on a small one), never one static tick template across both. The shared gateway is an ADR
+  at three seats, not a refactor started before the seat count forces it.
 - **A workflow problem is persisted where the workflow lives, not remembered.** Every failure that cost a session time
   -- a wedged pty, a command that ran against the wrong directory, a file read twice and taken for a loop, a request
   read mid-write -- leaves its form here (`.clinerules`) or in the tool's own header, with the **measured date and the
