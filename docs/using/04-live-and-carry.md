@@ -1073,26 +1073,27 @@ every reader.
 (`--wind-down-end` is minutes of the UTC day), the archive's timestamps are UTC, the host is in Tokyo and the operator is
 in Hong Kong -- so every document, timer and report names the zone, and only the clock changes:
 
-| the same two hours | where it is read |
+| the same three hours | where it is read |
 |---|---|
-| `13:30-15:30 UTC` | the engine's wind-down, the archive, `journalctl --utc`, `daily_report.py`, and **the host** (its clock is `Etc/UTC`, measured 2026-11-27) |
-| `21:30-23:30 HKT` | the operator's own day; the window opens at 21:30 and closes at 23:30 |
-| `22:30-00:30 JST` | the host's *location*, and any shell that is configured to it -- the one reading that can silently differ |
+| `12:30-15:30 UTC` | the engine's wind-down, the archive, `journalctl --utc`, `daily_report.py`, and **the host** (its clock is `Etc/UTC`, measured 2026-11-27) |
+| `20:30-23:30 HKT` | the operator's own day; the window opens at 20:30 and closes at 23:30 |
+| `21:30-00:30 JST` | the host's *location*, and any shell that is configured to it -- the one reading that can silently differ |
 
 > The window does not cross midnight in UTC or in Hong Kong; it crosses it in Tokyo's zone, which is the host's location but
 > not its clock. That is the whole reason a timer names its zone instead of relying on one: the host's `Etc/UTC` is a
 > configuration, and a configuration is a thing someone can change.
 
 **How the session ends at the close, with nobody watching -- the host owns both moments.** Two timers, both named in UTC:
-`toyquant-window-start.timer` starts `toyquant-live.service` at `13:30:00 UTC` and `toyquant-window-stop.timer` stops it
+`toyquant-window-start.timer` starts `toyquant-live.service` at `12:30:00 UTC` and `toyquant-window-stop.timer` stops it
 at `15:32:00 UTC` (two minutes past the close, so the last quote's fill has been reported). `systemctl list-timers` shows
 both next fires, in the host's own clock. The boot-time start stays enabled as well, so a reboot brings a session up
 rather than a silent host -- the timers bound it, they do not replace it. `Persistent=false` on both on purpose: a timer is
-a moment, not a debt, and a host that was down at 13:30 must not open a session when it comes back at 16:00.
+a moment, not a debt, and a host that was down at 12:30 must not open a session when it comes back at 16:00.
 
 Neither moment *flattens*. The residual is carried and priced by `settle_residual` (`[SETTLE]`), and flattening it is
 `close_out: true` -- a taker cross the measured cell did not take, so it is the operator's call rather than a default. If
-you would rather the engine end the session from its own start instead of at a wall clock, `ws_seconds: 7200` is the key,
+you would rather the engine end the session from its own start instead of at a wall clock, `ws_seconds: 10800` is the key
+for this window (three hours; the template's 7200 is the two-hour shape it was written for),
 and the file's comment says what it does.
 
 **The host actions, from a browser instead of an SSH session.** `.github/workflows/ops.yml` is a dispatch workflow with a
@@ -1107,7 +1108,7 @@ menu; every action runs one SSH session and prints its result into the run's log
 | `flatten` | `okx_probe.py flatten`: one market order with `reduceOnly`, then prints position and pending | closes the position |
 | `preflight` | the deploy's six checks on their own (binary, config, `[Mode]` as the service user, credentials, file modes, both sockets), starting the relay for the socket check and **not** the engine | starts the relay |
 | `diagnose` | what systemd knows about both units (load state, file path, unit-file state, stop timeout), what is on disk, the unit search path, the three timers' next fires, the host's clock, the flags the session will run with, and whether the manager can be written to | nothing |
-| `set-key` | the settings of `live.yaml` the instrument owns or the owner delegated (`engine.ws_seconds=7200`), one or a comma-separated list zipped with `value`; the tool's allowlist refuses a size, a loss limit, the seat or an endpoint by name, the file's lines are replaced with their comments kept, the write is atomic with one backup, and the flags are printed again. A key whose line is absent is refused unless `add` is set, because a new key is a decision | the next session's arguments |
+| `set-key` | the settings of `live.yaml` the instrument owns or the owner delegated (`engine.ws_seconds=10800`), one or a comma-separated list zipped with `value`; the tool's allowlist (**`AGENT_KEYS | OWNER_DELEGATED`**) refuses a loss limit, the seat, an endpoint or the inventory ceiling by name -- the *clip* (`engine.order_size`) is in the delegated set since 2026-11-30 and nothing else about size is -- the file's lines are replaced with their comments kept, the write is atomic with one backup, and the flags are printed again. A key whose line is absent is refused unless `add` is set, because a new key is a decision | the next session's arguments |
 | `ledger` | the window series `daily_report.py` appends to `/opt/toyquant/data/runtime/window_ledger.csv`: the header, the last twenty rows and the line count, or a sentence when the file does not exist yet | nothing |
 | `report` | `daily_report.py --no-mail` for the window the `at` input names (empty = now): the mail printed, the ledger row written, nothing sent | one ledger row |
 | `orders` | the order record summarised where it lives, by `deploy/order_summary.py`: counts by kind and by cancel/reject reason, then the last `lines` rows -- the price beside its refusal | nothing |
@@ -1158,7 +1159,7 @@ that does not leave ten seconds past the engine's own deadline.
 the step then starts the relay if it is down (the preflight's socket check reads it), waits for both ports, runs
 `deploy/preflight.sh`, and reports the session without touching it: if `toyquant-live` is active the health check runs and
 the session keeps trading; if it is not, that is the state between windows and the window timer will start *this* binary at
-13:30 UTC. The reason is measured: a restart is a SIGTERM to a session that may hold quotes, and on 2026-11-27 a stop
+12:30 UTC. The reason is measured: a restart is a SIGTERM to a session that may hold quotes, and on 2026-11-27 a stop
 timed out after 13 s and the quotes stayed at the venue with nothing left to cancel them; a redeploy inside a window would
 do exactly that. A hotfix that must land immediately is `--ops restart`, which prints the account before it acts.
 

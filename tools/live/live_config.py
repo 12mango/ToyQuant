@@ -131,6 +131,11 @@ OWNER_DELEGATED = {
     "engine.max_orders_per_second",
     "engine.order_burst",
     "link.venue_max_orders",
+    # The clip. The owner's instruction of 2026-11-30 set it at ten contracts for the 12:30-15:30 window, and the handful of
+    # keys a size decision touches is exactly the set `OWNER_DELEGATED` exists for: `engine.inventory_limit` is deliberately
+    # **not** here, because the ceiling is the operator's and it was not changed (the host reads 10 contracts, which is the
+    # registered live ceiling and one clip); the clip alone moved, and undoing it is this line's removal plus one `--set`.
+    "engine.order_size",
 }
 
 # What `--set` may change: the instrument's own keys and the ones the owner delegated. Anything else is refused by name.
@@ -276,6 +281,7 @@ engine:
   post_only: true
   max_orders_per_second: 8
   order_burst: 1
+  order_size: 10000000
 link:
   market_endpoint: 127.0.0.1:8765
   order_latency_us: 10000
@@ -372,7 +378,7 @@ link:
         assert "was 10000" in message, message
         assert "--order-latency-us=20000" in flags(parse(open(target, encoding="utf-8").read())), "the edit did not land"
         assert any(name.startswith("live.yaml.") for name in __import__("os").listdir(directory)), "no backup"
-        for refused, expect in (("engine.order_size=100000000", "is the operator's"),
+        for refused, expect in (("engine.inventory_limit=200000000", "is the operator's"),
                                 ("engine.not_a_key=1", "not a live setting")):
             try:
                 set_key(target, refused)
@@ -380,6 +386,13 @@ link:
                 assert expect in str(error), (refused, str(error))
             else:
                 raise AssertionError(f"{refused} was accepted")
+        # The clip is the one key the owner delegated on 2026-11-30 (the window's size) and the ceiling beside it is not:
+        # one lands, the other is refused, and the pair is asserted together so a later delegation cannot move the
+        # ceiling by accident as well.
+        assert "order_size: 10000000" in open(target, encoding="utf-8").read()
+        message = set_key(target, "engine.order_size=100000000")
+        assert "was 10000000" in message, message
+        assert "order_size: 100000000" in open(target, encoding="utf-8").read(), "the clip did not land"
         # The order-budget card is one edit or none: the keys the owner delegated land together, in one write and one
         # backup, because half of them is a file that describes a session nobody registered.
         before_backups = [name for name in __import__("os").listdir(directory) if name.startswith("live.yaml.")]
@@ -394,7 +407,7 @@ link:
         with open(target, encoding="utf-8") as handle:
             before_text = handle.read()
         try:
-            set_key(target, "engine.order_burst=8,engine.order_size=100000000")
+            set_key(target, "engine.order_burst=8,engine.inventory_limit=200000000")
         except ValueError as error:
             assert "is the operator's" in str(error), str(error)
         else:
