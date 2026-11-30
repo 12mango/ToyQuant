@@ -280,9 +280,12 @@ compatibility path. Everything below assumes that page.
   and left two rows merged (the `docs/TOOLS.md` table twice, and a studies section whose first sentence went with the
   heading). Measured again **three times on 2026-11-30**, every one of them while *inserting* a row into a change log
   (`docs/ROADMAP.md` twice, `CHANGELOG.md` once -- where the heading went): an insert's `old_text` is the **first line of
-  the row or section below it**, and quoting only that line's opening is what merges them. A paragraph takes an interior
-  anchor; a table takes the following row; and the region is read back, with `awk -F'|' 'NF!=5'` on the table as the
-  one-second check that every row still has its columns.
+  the row or section below it**, and quoting only that line's opening is what merges them. And **five more times the same
+  day**, including three headings that a paragraph replacement ate (`docs/ROADMAP.md` twice -- the L2 card and the
+  parameter card -- and `CHANGELOG.md` once): a replacement whose `old_text` *is* a heading deletes it, so the new text
+  must end with that heading verbatim. A paragraph takes an interior anchor; a table takes the following row; a heading is
+  included in the replacement; and the region is read back, with `awk -F'|' 'NF!=5'` on the table as the one-second check
+  that every row still has its columns.
 - **Deleting a tool breaks a document, not the program.** Before removing anything, grep the documents and the gate for
   it; if nothing names it, say so in the commit message.
 - **A window's numbers arrive through a tool, never through a paste.** `bash tools/ops/dispatch_deploy.sh window` dispatches
