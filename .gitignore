@@ -124,6 +124,10 @@ deploy/secrets/
 # The one-verb runner this terminal needs: every command starts detached and its result is two files under `/tmp/tq`.
 # A machine-local workflow, not a repository fact, and it names `/tmp` -- see `.clinerules` section 3.
 .run.sh
+# The DSH-compatible name for the working rules: a root-scoped symlink to `.clinerules`, so a harness whose instruction
+# loader discovers `AGENTS.md` (and not Cline's file name) reads the same file. Machine-local workflow, not a repository
+# fact -- the rules themselves are tracked under their own name, and the link is only a second name for them.
+/AGENTS.md
 
 # General system temporary files and editor caches
 *.log
