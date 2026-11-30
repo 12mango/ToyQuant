@@ -25,7 +25,8 @@ if ! command -v powershell.exe >/dev/null 2>&1; then
     exit 1
 fi
 
-OUT="out/export"
+. tools/lib/roots.sh
+OUT="$TQ_OUT_DIR/export"
 # The post-commit hook writes the manifest before it copies, so a copy that dies leaves the next sync with nothing to
 # diff -- the reviewer's `diff.patch` would be empty for the change under review. TOYQUANT_SINCE names the base for
 # exactly that case: `TOYQUANT_SINCE=<commit> bash tools/export/push_windows.sh` re-publishes the change since it.

@@ -30,6 +30,10 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools" / "lib"))
+import roots  # noqa: E402  -- the generated roots, resolved in one place (Cut 4)
+
 # What a reviewer reads. The deploy is part of the instrument -- a unit file, a health check, the workflow that ships
 # them -- and it used to sit outside both halves, so a commit touching one produced an empty `diff.patch`: measured
 # 2026-11-27, three ops/deploy commits in a row read "0 file(s) in diff.patch" while the change was real. `config/` is
@@ -242,7 +246,7 @@ def main():
                         help=f"emit into the folder a client syncs (${DRIVE_ENV}), with a diff since the last sync, "
                              "then check it")
     parser.add_argument("--since", help="the commit the diff starts at (default: the last bundle's commit)")
-    parser.add_argument("--out", help="where the bundle lives (default out/export, and the sync folder for --sync)")
+    parser.add_argument("--out", help="where the bundle lives (default $TQ_OUT_DIR/export, and the sync folder for --sync)")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
@@ -256,7 +260,7 @@ def main():
         if not Path(target).is_dir() and not Path(target).parent.is_dir():
             parser.error(f"{target} does not exist and neither does its parent: create the synced folder first")
         return sync(target, since=args.since)
-    out = args.out or "out/export"
+    out = args.out or str(roots.out("export"))
     if args.emit:
         return emit(out, since=args.since)
     return check(out)

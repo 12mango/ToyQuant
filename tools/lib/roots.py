@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""The two generated roots, resolved in one place: `TQ_DATA_DIR` and `TQ_OUT_DIR`.
+
+`data/` is the tree's input and `out/` is its output, and they are 55 GB against 6.7 MB of source. Cut 4 of the tree's
+four lifetimes moves them out of the checkout, so every reader asks this module for a root instead of writing `data/`
+or `out/` as a string. Until the move they default to the paths they have always had, which is what lets the migration
+be one reader at a time rather than a rename of forty files.
+
+    from roots import data, out
+    tape = data("v2", "crypto", "NES-USDT-SWAP", "okx_trades_2026-11-26_NES-USDT-SWAP.csv")
+    csv = out("windows", "w50b-1230-1530", "f1_control.csv")
+
+A relative `TQ_DATA_DIR` or `TQ_OUT_DIR` is resolved against the repository root, never against the caller's current
+directory: a session started from `/tmp` and one started from the tree have to read the same files. A path a caller
+builds is returned unresolved, so a missing file is named by the caller in the tool's own words (`docs/TOOLS.md`,
+convention 3) rather than by this module.
+"""
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _root(env, default):
+    value = os.environ.get(env)
+    if not value:
+        return ROOT / default
+    path = Path(value).expanduser()
+    return path if path.is_absolute() else ROOT / path
+
+
+def data_dir():
+    """The input root: `data/` unless `TQ_DATA_DIR` names another."""
+    return _root("TQ_DATA_DIR", "data")
+
+
+def out_dir():
+    """The output root: `out/` unless `TQ_OUT_DIR` names another."""
+    return _root("TQ_OUT_DIR", "out")
+
+
+def data(*parts):
+    """A path under the input root."""
+    return data_dir().joinpath(*parts)
+
+
+def out(*parts):
+    """A path under the output root."""
+    return out_dir().joinpath(*parts)
+
+
+def self_test():
+    """The defaults are today's paths, an absolute override wins, and a relative one lands under the root."""
+    import tempfile
+
+    assert data_dir() == ROOT / "data", data_dir()
+    assert out_dir() == ROOT / "out", out_dir()
+    saved = os.environ.get("TQ_DATA_DIR"), os.environ.get("TQ_OUT_DIR")
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["TQ_DATA_DIR"] = tmp
+            assert data_dir() == Path(tmp), data_dir()
+            assert data("v2", "crypto") == Path(tmp) / "v2" / "crypto", data("v2", "crypto")
+        os.environ["TQ_OUT_DIR"] = "elsewhere/out"
+        assert out_dir() == ROOT / "elsewhere" / "out", out_dir()
+        assert out("windows") == ROOT / "elsewhere" / "out" / "windows", out("windows")
+    finally:
+        for env, value in zip(("TQ_DATA_DIR", "TQ_OUT_DIR"), saved):
+            if value is None:
+                os.environ.pop(env, None)
+            else:
+                os.environ[env] = value
+    print(f"roots self-test OK: root={ROOT} data={data_dir()} out={out_dir()}")
+
+
+if __name__ == "__main__":
+    self_test()
