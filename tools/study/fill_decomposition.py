@@ -46,9 +46,11 @@ def close_record(path, end_mid=None, curve=False):
     A live window's record has no cut beside it, and the venue's archive for the day may not exist at all (2026-11-29:
     the depth and the trade archive both answer 404). Its fills still close the account by cash: gross is
     `sum(sells) - sum(buys)` at `price * contracts * 10`, net is that less the fees, and a leftover position is marked at
-    `--end-mid`. What it cannot do is split the gross into capture and drift -- that needs the mid at each fill, which is
-    what the recorder is being asked for -- so the split this prints is `net = gross - fees` and the *engine's* capture is
-    the only other witness: `drift = net - capture + fees` is the remainder, not a measurement.
+    `--end-mid`. The gross's split into capture and drift used to need a book this tool could not see, and since
+    2026-11-30 the recorder stamps `mid` on every row, so the record answers it by itself: `spread` is
+    `sign * (mid - price) * coins` per fill and `drift` is the same quantity taken from that mid to the window's mark.
+    The two sum to `gross` exactly when the window ends flat; with a residual the difference is that position's mark,
+    which is `unrealized` and is printed beside them rather than folded in.
 
     Returns the totals and, with `curve`, one row per fill so the window's path is a series rather than a number.
     """
@@ -98,6 +100,28 @@ def close_record(path, end_mid=None, curve=False):
         unrealized = (end_mid - average) * held
     totals = {"fills": len(fills), "gross": cash, "fees": fees, "unrealized": unrealized,
               "net": cash + unrealized - fees, "position": position, "end_mid": end_mid}
+    # The split the record can answer on its own, now that every row carries `mid`: what each fill earned at the instant
+    # it happened, and what that position then lost or gained as the book moved to the window's mark. A record written
+    # before 2026-11-30 has no such column, and then this stays out of the totals rather than being estimated.
+    marks = []
+    for row in fills:
+        try:
+            value = float((row.get("mid") or "").strip())
+        except ValueError:
+            value = 0.0
+        marks.append(value if value > 0.0 else None)
+    if all(mark is not None for mark in marks):
+        end_mark = end_mid if end_mid else marks[-1]
+        spread = drift = 0.0
+        for row, mark in zip(fills, marks):
+            coins = float(row["qty"]) / QUANTITY_SCALE
+            price = float(row["price"])
+            sign = 1.0 if row["side"] == "B" else -1.0
+            spread += sign * (mark - price) * coins
+            drift += sign * (end_mark - mark) * coins
+        totals.update(spread=spread, drift=drift, end_mark=end_mark, split=True)
+    else:
+        totals.update(split=False)
     return totals, "", points if curve else None
 
 
@@ -232,6 +256,15 @@ def main():
         print(f"record {args.record}: fills={totals['fills']} gross={totals['gross']:+.6f} "
               f"unrealized={totals['unrealized']:+.6f} fees={totals['fees']:.6f} net={totals['net']:+.6f} "
               f"position={totals['position']:g} end_mid={totals['end_mid'] if totals['end_mid'] else 'n/a'}")
+        if totals.get("split"):
+            # The identity a residual makes inexact is named rather than hidden: spread + drift is the position marked at
+            # `end_mark`, so it equals gross only when the window ends flat, and the difference is `unrealized`.
+            print(f"split: spread={totals['spread']:+.6f} drift={totals['drift']:+.6f} "
+                  f"sum={totals['spread'] + totals['drift']:+.6f} end_mark={totals['end_mark']:.6f} "
+                  f"gross={totals['gross']:+.6f}")
+        else:
+            print("split: n/a -- this record carries no `mid` column, so capture against drift is not computable "
+                  "from it (records written before 2026-11-30)")
         if points:
             print("ts,side,price,contracts,cumulative_net,position")
             for stamp, side, price, contracts, cumulative, position in points:

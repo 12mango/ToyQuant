@@ -22,7 +22,7 @@ reads, and this writes the venue's side in a shape of its own, because an execut
 in the replay formats and inventing one there would put a venue's field into a format a second reader
 has to keep in step with.
 
-    seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,reject_reason,liquidity_role,fee,owner,tif
+    seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,reject_reason,liquidity_role,fee,owner,tif,local_us,mid
 
 `kind` is `order` (a submission), `cancel` or `report`. A submission records what the strategy asked for
 and a report records what the venue answered, field for field, which is what makes the reader's claim
@@ -38,6 +38,21 @@ than a wall clock, so two replays of one file still agree.
 What the file carries as time is the session's own clock -- the event a submission was decided at and the
 timestamp a report arrived with -- because that is what a replay has to agree with. A wall-clock time
 would make two runs of the same recording differ.
+
+**`local_us` is a second clock on purpose, and it is the only column read as one.** It is the writing
+process's own wall clock in **microseconds since the Unix epoch**, taken when the row is written, and it is
+on every kind, so `report.local_us - order.local_us` for one id is that order's round trip measured on one
+clock. It cannot be the session clock: a submission carries the engine's event time and a report carries
+the venue frame's *market* time, and measured 2026-11-30 that made 359 of 738 first reports on the
+2026-11-29 window predate their own submission -- a p50 over the half that lined up would have been a
+number about the clocks. `ts` is never to be subtracted across kinds; `local_us` always may be, within one
+file. The two columns sit at the end so a reader that only knows the first fifteen still parses them.
+
+**`mid` is the midpoint of the last top of book this writer saw**, written on every row: at a submission it
+is the book the decision was made against, at a report it is the book the answer arrived into, which is the
+one a fill's spread is measured from. Empty means no quote had been seen yet, and a reader reads that as
+zero rather than inventing a mid. It is a *last seen* value, not a reconstruction: a desk wants the mid at
+the fill instant, and the last event the process had is the closest thing it can honestly claim.
 
 A value the format cannot carry is refused rather than written approximately: a symbol or an owner holding
 the comma the file splits on, a price that does not round-trip through the shortest decimal, or a report
@@ -70,6 +85,11 @@ class OrderRecorder
     void record_cancel(uint64_t order_id);
     void record_report(const ExecutionReport& report);
 
+    // The book every following row is stamped against. A mid needs both sides -- a one-sided quote, or a zero
+    // price, leaves the previous one standing rather than writing half a mid -- because the column's job is to
+    // say what the book was, and a mid invented from one side is not that.
+    void note_book(double bid_price, double ask_price);
+
     void flush();
 
     const OrderLogSummary& summary() const { return summary_; }
@@ -97,6 +117,8 @@ class OrderRecorder
     std::ofstream out_;
     uint64_t sequence_{0};
     uint64_t last_ts_{0};
+    // Zero until a two-sided quote has been seen: the column then reads empty, which is a fact and not a price.
+    double last_mid_{0.0};
     std::unordered_map<uint64_t, Submitted> submitted_;
     OrderLogSummary summary_;
 };
@@ -127,6 +149,10 @@ struct OrderLogRow
     double fee{0.0};
     std::string owner;
     TimeInForce time_in_force{TimeInForce::Gtc};
+    // The writer's own clock in microseconds since the epoch, and the mid it last saw (0 when the row carried
+    // none). Different units on purpose: `ts` is the session's clock, this one is the file's.
+    uint64_t local_us{0};
+    double mid{0.0};
 };
 
 // Reads a recording. Throws std::runtime_error naming the file and the line for a row that cannot be

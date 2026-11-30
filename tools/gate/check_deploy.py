@@ -415,6 +415,32 @@ def rule_preflight_isolation(texts):
     return problems
 
 
+def rule_preflight_fatal(texts):
+    """A red preflight stops the activation: a deploy may not report a host that cannot open a window.
+
+    Measured 2026-11-27: `preflight: FAIL nothing listens on 127.0.0.1:8765` was printed twice by two deploys that both
+    reported success. The preflight is a *verdict* only if the script acts on it, so the call has to sit inside a guard
+    that exits -- printing the failure and carrying on to the report is the shape this rule refuses, and it is the one
+    the 2026-11-27 log shows.
+    """
+    activation = texts["activate"]
+    call = activation.find("deploy/preflight.sh")
+    if call < 0:
+        # `deploy_order` already refuses the missing call, with its own reason; two rules for one defect read as two.
+        return []
+    line_start = activation.rfind("\n", 0, call) + 1
+    line_end = activation.find("\n", call)
+    line = activation[line_start:line_end if line_end >= 0 else len(activation)].strip()
+    if "if !" not in line:
+        return [f"deploy/activate.sh runs the preflight unguarded (`{line}`): its failure is a message beside a green "
+                f"deploy, and a host that cannot open a window reports success"]
+    close = activation.find("\nfi", call)
+    if close < 0 or "exit" not in activation[call:close]:
+        return ["deploy/activate.sh's preflight guard prints its failure and carries on: the guard has to exit, or the "
+                "deploy still reports a host that cannot open a window"]
+    return []
+
+
 def rule_report_clock(texts):
     """Every timer names its zone, and the daily mail's interval is the window rather than a rolling day.
 
@@ -643,7 +669,8 @@ RULES = (("env_names", rule_env_names), ("template_keys", rule_template_keys), (
          ("ordering", rule_ordering), ("stop_window", rule_stop_window), ("bundled", rule_bundled),
          ("coupling", rule_coupling), ("notify_refs", rule_notify_refs), ("deploy_order", rule_deploy_order),
          ("unit_reload", rule_unit_reload), ("ssh_quoting", rule_ssh_quoting),
-         ("preflight_isolation", rule_preflight_isolation), ("report_clock", rule_report_clock),
+         ("preflight_isolation", rule_preflight_isolation), ("preflight_fatal", rule_preflight_fatal),
+         ("report_clock", rule_report_clock),
          ("timer_install", rule_timer_install), ("report_sandbox", rule_report_sandbox),
          ("report_identity", rule_report_identity), ("deploy_start", rule_deploy_start),
          ("seat_template", rule_seat_template),
@@ -781,7 +808,7 @@ CLEAN = {
     "report_unit": "[Service]\nUser=toyquant\nSupplementaryGroups=systemd-journal\nProtectSystem=strict\nReadWritePaths=-/opt/toyquant/data/runtime\n",
     "activate": "systemctl daemon-reload\nsystemctl reset-failed toyquant-relay toyquant-live || true\n"
                 "systemctl start toyquant-relay\nbash \"$REPO_DIR/deploy/wait_for_ports.sh\" 127.0.0.1:8765 127.0.0.1:8766\n"
-                "bash \"$REPO_DIR/deploy/preflight.sh\"\n"
+                "if ! bash \"$REPO_DIR/deploy/preflight.sh\"; then\n  echo preflight red\n  exit 1\nfi\n"
                 "if systemctl is-active --quiet toyquant-live; then\n"
                 "  bash \"$REPO_DIR/deploy/check_health.sh\" || bash \"$REPO_DIR/deploy/rollback.sh\" --refuse \"$RELEASE\"\n"
                 "  echo \"reverted_release\"\n"

@@ -2,7 +2,9 @@
 """Summarise an order record: what was submitted, what came back, and why the refusals happened.
 
 `--record-orders` writes `<prefix>_orders.csv` with fifteen columns (`seq,kind,order_id,symbol,side,price,qty,ts,
-exec_type,cancel_reason,reject_reason,liquidity_role,fee,owner,tif`), one row per order event. The window's question --
+exec_type,cancel_reason,reject_reason,liquidity_role,fee,owner,tif`) and, since 2026-11-30, two more at the end
+(`local_us,mid`): the writer's own microsecond clock and the midpoint it last saw. The fifteen are matched by prefix, so a
+record from either binary reads and a dump of it keeps every column the file carried. The window's question --
 "why does a post-only quote get declined at the price it was sent at" -- is a question about *reasons and prices*, so
 this tool prints the counts by kind, by cancel reason and by reject reason, then the rows themselves: a reason histogram
 that names `PostOnly` fifty times beside a price column is the first thing to read, and the raw tail is the second.
@@ -11,8 +13,8 @@ that names `PostOnly` fifty times beside a price column is the first thing to re
     python3 deploy/order_summary.py --file /var/lib/toyquant/live-nes_orders.csv --symbol NES-USDT-SWAP
     python3 deploy/order_summary.py --self-test
 
-A file whose header is not the recorder's fifteen columns is refused by name: a summary of another file's columns reads
-as a quiet window, which is the failure this tool exists to avoid.
+A file whose header does not start with the recorder's fifteen columns is refused by name: a summary of another file's
+columns reads as a quiet window, which is the failure this tool exists to avoid.
 """
 import argparse
 import csv
@@ -29,9 +31,12 @@ def load(path):
     with open(path, newline="", encoding="utf-8", errors="replace") as handle:
         reader = csv.DictReader(handle)
         found = tuple(reader.fieldnames or ())
-        if found != HEADER:
-            raise SystemExit(f"order_summary: {path} has columns {list(found)}, not the recorder's fifteen "
-                             f"({','.join(HEADER)})")
+        # A prefix, not an equality: the recorder gained `local_us` and `mid` on 2026-11-30 and a reader that demanded
+        # exactly fifteen would refuse every record the new binary writes. A file that does not *start* with the
+        # fifteen is still somebody else's file, and is named as such.
+        if found[:len(HEADER)] != HEADER:
+            raise SystemExit(f"order_summary: {path} has columns {list(found)}, which do not start with the recorder's "
+                             f"fifteen ({','.join(HEADER)})")
         rows = list(reader)
     if not rows:
         raise SystemExit(f"order_summary: {path} has a header and no rows -- a record with nothing in it is a session "
@@ -145,13 +150,21 @@ def self_test():
             assert "no zone" in str(refused), refused
         else:
             raise AssertionError("a bound with no zone was accepted")
+        # A record from the binary that carries the writer's clock and the mid reads, and nothing about the extra
+        # columns changes the summary: the fifteen are matched by prefix, so both vintages of the file are one format.
+        wide_path = Path(scratch) / "wide.csv"
+        wide_path.write_text(header.rstrip("\n") + ",local_us,mid\n"
+                             + "1,order,o1,UP-USDT-SWAP,B,0.19,1,1000,,,,,,,tif,1700000000000001,0.1905\n",
+                             encoding="utf-8")
+        wide_rows = load(str(wide_path))
+        assert {"local_us", "mid"} <= set(wide_rows[0].keys()), wide_rows[0].keys()
         # A foreign header is refused by name, and an empty record too: a summary of nothing reads as a quiet window.
         wrong = Path(scratch) / "wrong.csv"
         wrong.write_text("a,b,c\n1,2,3\n", encoding="utf-8")
         try:
             load(str(wrong))
         except SystemExit as refused:
-            assert "not the recorder's fifteen" in str(refused), refused
+            assert "do not start with the recorder's fifteen" in str(refused), refused
         else:
             raise AssertionError("a foreign header was accepted")
         empty = Path(scratch) / "empty.csv"
@@ -193,8 +206,12 @@ def main():
             raise SystemExit(f"order_summary: no row of {args.file} is inside {args.since or 'the first row'}.."
                              f"{args.until or 'the last row'} -- an empty dump reads as a quiet window")
         writer = csv.writer(sys.stdout, lineterminator="\n")
-        writer.writerow(HEADER)
-        writer.writerows([[row[name] for name in HEADER] for row in chosen])
+        # The file's own columns, whatever they are: a dump that wrote the fifteen it was compiled against would drop
+        # the clock and the mid the record exists to carry, and the artifact would be a different file from the one the
+        # session wrote.
+        columns = [name for name in chosen[0].keys() if name is not None]
+        writer.writerow(columns)
+        writer.writerows([[row[name] for name in columns] for row in chosen])
         return 0
     for line in summarise(rows, args.file):
         print(line)

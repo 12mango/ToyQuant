@@ -6,6 +6,41 @@ and when — is in [Roadmap](docs/ROADMAP.md#change-log), and the two are delibe
 The repository is named `ToyQuant`. The `-v1` suffix that older links and a local clone may still carry is a leftover
 from the first frozen tag, `v1.0-demo`, which is a *version* and stays: every reference in `docs/` and on the published
 site now points at `ToyQuant`.
+## The record carries its own clock and the mid at every fill (2026-11-30 UTC)
+
+The order record could say what the venue answered and not *when this process saw it*, nor *what the book was*. `ts` is the
+session's clock -- an event time on a submission, the venue frame's market time on a report -- so the two ends of a round
+trip were not subtractable, and a fill's spread against the mid needed a depth archive a live day may not have at all
+(2026-11-29 answers 404 on both the depth and the trade endpoint). Two columns close both gaps, and both are written on
+every row:
+
+- **`local_us`** is the writing process's own wall clock in **microseconds since the Unix epoch**, so
+  `report.local_us - order.local_us` for one id is that order's round trip on one clock. This is the 2026-11-29 record's
+  refused clause answered: on that window **359 of 738** first reports predated their own submission, and
+  `record_stats.py` refused a p50 over the half that happened to line up.
+- **`mid`** is the midpoint of the last two-sided top of book the writer saw: at a submission the book the decision was
+  made against, at a report the book the answer arrived into. `RecordingEngine` remembers it (it already forwards
+  `process_bbo` and `process_l2_top`), so no other component changed. Empty means no quote had been seen yet; a one-sided
+  quote leaves the previous mid standing rather than writing half of a new one.
+
+What reads them: `record_stats.py` measures the round trip on `local_us` when the record carries it and still refuses the
+session clock **by name** when it does not; `fill_decomposition.py --record` now splits gross into **spread and drift**
+from the record alone, prints the identity with the residual's mark beside it, and says `n/a` for a record that predates
+the column; `order_summary.py --rows` and `record_dump.py` keep every column the file carried instead of rewriting their
+own fifteen, and the three header checks match the fifteen as a *prefix* so both vintages read.
+
+The pairing did not survive the change unexamined, and one defect fell out of it: a cancel of an order the recorder never
+saw a submission for is stamped with the recorder's last event time by design, and the reader's "empty and zero" check
+over every column after the symbol refused exactly that row -- so a recovered order's cancel made the whole file
+unreadable. `ts` is now exempt from that check and the row reads.
+
+Proved by: `tier0`/`tier1` green; `order_recorder_test` pins the seventeen-column header, the first fifteen fields of four
+rows literally and the two new ones by shape (a wall clock cannot be pinned), the mid of a submission and of the trade
+that followed it, a one-sided quote leaving the last mid alone, and the parser carrying both columns; `record_dump.py`,
+`order_summary.py` and `record_stats.py` each carry a self-test that a seventeen-column record reads. What is **not**
+proved yet: no live window has run on the new binary, so the first window's `--ops ledger` plus `record_stats.py` on its
+record is what says the round trip is measurable in practice, and the 2026-11-29 row stands exactly as it was measured.
+
 ## The volatility halt learns the price's own ruler (2026-11-29 UTC)
 
 `--pause-ticks-per-second` is an absolute tick speed, and a tick is not the same distance on two instruments: the live

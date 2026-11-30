@@ -1,6 +1,7 @@
 #include "lines/order_recorder.h"
 
 #include <charconv>
+#include <chrono>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
@@ -14,8 +15,19 @@ namespace
 {
 constexpr std::string_view kHeader =
     "seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,reject_reason,liquidity_role,fee,"
-    "owner,tif";
-constexpr std::size_t kColumns = 15;
+    "owner,tif,local_us,mid";
+constexpr std::size_t kColumns = 17;
+
+// The writing process's own clock in microseconds since the Unix epoch. It is the only column two kinds can be
+// subtracted across: `ts` is the session's clock (an event time on a submission, the venue frame's market time on a
+// report), and measured 2026-11-30 that made 359 of 738 first reports on 2026-11-29's window predate their own
+// submission, so a round trip taken from `ts` was a number about the clocks.
+std::uint64_t local_now_us()
+{
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                          std::chrono::system_clock::now().time_since_epoch())
+                                          .count());
+}
 
 std::string unsigned_text(uint64_t value)
 {
@@ -31,6 +43,13 @@ std::string price_text(double value)
     const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
     if (result.ec != std::errc{}) throw std::runtime_error("a price could not be written to the order log");
     return std::string(buffer, result.ptr);
+}
+
+// Empty rather than zero when no two-sided quote has been seen: the column is a fact about the book, and a zero
+// price is not a mid the reader could tell apart from an instrument at zero.
+std::string mid_text(double mid)
+{
+    return mid > 0.0 ? price_text(mid) : std::string{};
 }
 
 // A row is assembled field by field and joined, so a column is added by naming it here and in the header
@@ -292,12 +311,27 @@ OrderLogRow parse_row(const std::string& path, std::size_t number, const std::st
     // time could not be read per window). A report carries every field, because reproducing those fields is the whole
     // point of the file. The five report columns are empty on the other two kinds, and a token in one of them is
     // refused rather than read as a default.
+    //
+    // The clock and the mid are read before any kind branches: every row carries them, and a cancel of an order this
+    // recorder never saw still happened at a local time and against a book.
+    if (!parse_unsigned(fields[7], row.ts))
+        fail(path, number, "the timestamp '" + std::string(fields[7]) + "' is not a number");
+    if (fields[15].empty())
+        fail(path, number, "the local arrival stamp is empty; every row carries one");
+    if (!parse_unsigned(fields[15], row.local_us))
+        fail(path, number,
+             "the local arrival stamp '" + std::string(fields[15]) + "' is not a number of microseconds");
+    if (!fields[16].empty() && !parse_price(fields[16], row.mid))
+        fail(path, number, "the mid '" + std::string(fields[16]) + "' is not a number");
     if (row.kind == OrderLogKind::Cancel && fields[3].empty())
     {
         // A cancel of an order this recorder never saw a submission for: the cells are empty and zero, which is a
-        // defect the reader shows rather than invents a symbol for.
-        for (std::size_t index = 3; index < fields.size(); ++index)
+        // defect the reader shows rather than invents a symbol for. `ts` is the exception -- a cancel is stamped with
+        // the recorder's last event time by design, so requiring zero there refused the very row a recovered order's
+        // cancel produces.
+        for (std::size_t index = 3; index < 15; ++index)
         {
+            if (index == 7) continue;
             if (!fields[index].empty() && fields[index] != "0")
                 fail(path, number,
                      "a cancel row with no symbol carries nothing else, and column " +
@@ -312,8 +346,6 @@ OrderLogRow parse_row(const std::string& path, std::size_t number, const std::st
         fail(path, number, "the price '" + std::string(fields[5]) + "' is not a number");
     if (!parse_unsigned(fields[6], row.quantity))
         fail(path, number, "the quantity '" + std::string(fields[6]) + "' is not a number");
-    if (!parse_unsigned(fields[7], row.ts))
-        fail(path, number, "the timestamp '" + std::string(fields[7]) + "' is not a number");
     row.owner = std::string(fields[13]);
     if (row.kind != OrderLogKind::Report)
     {
@@ -394,7 +426,8 @@ void OrderRecorder::record_submission(const exchange::Order& order)
                           unsigned_text(order.id), order.symbol, side_token(order.side),
                           price_text(order.price), unsigned_text(order.qty), unsigned_text(order.ts),
                           std::string{}, std::string{}, std::string{}, std::string{}, std::string{},
-                          order.owner, tif_token(order.time_in_force)));
+                          order.owner, tif_token(order.time_in_force), unsigned_text(local_now_us()),
+                          mid_text(last_mid_)));
     submitted_[order.id] = Submitted{order.symbol, order.side, order.price, order.qty, order.owner,
                                      order.time_in_force};
     last_ts_ = order.ts;
@@ -417,7 +450,8 @@ void OrderRecorder::record_cancel(uint64_t order_id)
                           unsigned_text(last_ts_), std::string{}, std::string{}, std::string{},
                           std::string{}, std::string{},
                           what != nullptr ? what->owner : std::string{},
-                          what != nullptr ? tif_token(what->time_in_force) : std::string{}));
+                          what != nullptr ? tif_token(what->time_in_force) : std::string{},
+                          unsigned_text(local_now_us()), mid_text(last_mid_)));
     ++summary_.cancels;
 }
 
@@ -432,8 +466,16 @@ void OrderRecorder::record_report(const ExecutionReport& report)
                           unsigned_text(report.ts), exec_type_token(report.exec_type),
                           cancel_reason_name(report.cancel_reason), reject_reason_name(report.reject_reason),
                           role_token(report.liquidity_role), price_text(report.fee), report.owner,
-                          std::string{}));
+                          std::string{}, unsigned_text(local_now_us()), mid_text(last_mid_)));
     ++summary_.reports;
+}
+
+void OrderRecorder::note_book(double bid_price, double ask_price)
+{
+    // Both sides or nothing: a one-sided quote has no midpoint, and the previous one is a truer statement of the last
+    // book the writer saw than half of a new one.
+    if (bid_price > 0.0 && ask_price > 0.0 && ask_price >= bid_price)
+        last_mid_ = (bid_price + ask_price) / 2.0;
 }
 
 void OrderRecorder::flush()

@@ -171,6 +171,24 @@ bool names(const std::string& message, const std::string& path, std::size_t line
     return message.find(path) != std::string::npos &&
            message.find(path + ":" + std::to_string(line) + ":") != std::string::npos;
 }
+
+// The first fifteen fields literally, then the two the recorder gained in 2026-11-30 checked by shape: `local_us` is a
+// wall clock, so pinning the whole line would be a test that expires, and everything the fifteen-column contract
+// promised is still pinned exactly -- a column that moved breaks the prefix.
+bool row_is(const std::string& line, const std::string& first_fifteen, const std::string& mid)
+{
+    const std::string prefix = first_fifteen + ",";
+    if (line.rfind(prefix, 0) != 0) return false;
+    const std::string tail = line.substr(prefix.size());
+    const std::size_t comma = tail.find(',');
+    if (comma == std::string::npos) return false;
+    const std::string stamp = tail.substr(0, comma);
+    // Microseconds since the Unix epoch: sixteen digits today, and a counter would be nine at most.
+    if (stamp.size() < 12) return false;
+    for (const char digit : stamp)
+        if (digit < '0' || digit > '9') return false;
+    return tail.substr(comma + 1) == mid;
+}
 }  // namespace
 
 int main()
@@ -225,15 +243,44 @@ int main()
     assert(written.size() == 11);
     assert(written[0] ==
            "seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,reject_reason,liquidity_role,"
-           "fee,owner,tif");
+           "fee,owner,tif,local_us,mid");
     // Pinned rather than described: a column that moved would still parse, and these two lines are what say it
-    // did not move.
-    assert(written[1] == "0,order,7,BTC-PERPETUAL,B,6421.5,10,100,,,,,,,gtc");
-    assert(written[2] == "1,report,7,BTC-PERPETUAL,B,6421.5,10,100,resting,none,none,unknown,0,,");
-    assert(written[3] == "2,report,7,BTC-PERPETUAL,B,6421.5,5,105,trade,none,none,maker,-0.04,,");
+    // did not move. No quote was pushed in this block, so the mid is empty on every row -- a fact, not a zero.
+    assert(row_is(written[1], "0,order,7,BTC-PERPETUAL,B,6421.5,10,100,,,,,,,gtc", ""));
+    assert(row_is(written[2], "1,report,7,BTC-PERPETUAL,B,6421.5,10,100,resting,none,none,unknown,0,,", ""));
+    assert(row_is(written[3], "2,report,7,BTC-PERPETUAL,B,6421.5,5,105,trade,none,none,maker,-0.04,,", ""));
     // The cancel carries the submission's own fields and the session clock's last event (the fill at 105): a row an
     // analyst can count inside a window, which the earlier empty-cells shape could not be (measured 2026-11-29).
-    assert(written[4] == "3,cancel,7,BTC-PERPETUAL,B,6421.5,10,105,,,,,,,gtc");
+    assert(row_is(written[4], "3,cancel,7,BTC-PERPETUAL,B,6421.5,10,105,,,,,,,gtc", ""));
+
+    // The mid, which is the column a fill's spread is measured from: the decorator remembers the last two-sided top of
+    // book and stamps every row with it, so the report carrying the trade reads the book the trade arrived into. A
+    // one-sided quote has no midpoint, so it leaves the last one standing rather than writing half of a new one.
+    {
+        const std::string mid_prefix = (root / "mid").string();
+        ScriptedVenue venue;
+        RecordingEngine engine(venue, mid_prefix);
+        BboQuote quote{};
+        quote.bid_price = 0.2174;
+        quote.ask_price = 0.2176;
+        engine.process_bbo(quote);
+        BboQuote one_sided{};
+        one_sided.bid_price = 0.30;
+        engine.process_l2_top(one_sided);
+        engine.send_order(make_order(7, exchange::Side::Buy, 0.2174, 10, 100));
+        engine.recorder().flush();
+        assert(venue.bbo_updates == 1 && venue.l2_updates == 1);
+        const std::vector<std::string> rows = lines_of(mid_prefix + "_orders.csv");
+        assert(rows.size() == 4);
+        assert(row_is(rows[1], "0,order,7,BTC-PERPETUAL,B,0.2174,10,100,,,,,,,gtc", "0.2175"));
+        assert(row_is(rows[2], "1,report,7,BTC-PERPETUAL,B,0.2174,10,100,resting,none,none,unknown,0,,", "0.2175"));
+        assert(row_is(rows[3], "2,report,7,BTC-PERPETUAL,B,0.2174,5,105,trade,none,none,maker,-0.04,,", "0.2175"));
+        // Read back: the parser carries both new columns, and the local stamp is the one clock two kinds share.
+        const std::vector<OrderLogRow> parsed = read_order_log(mid_prefix + "_orders.csv");
+        assert(parsed.size() == 3);
+        assert(parsed[0].local_us > 0 && parsed[0].mid == 0.2175);
+        assert(parsed[2].local_us >= parsed[0].local_us && parsed[2].mid == 0.2175);
+    }
 
     // The replay: the same four calls against the file instead of the venue, and the reports have to be the same
     // sequence field for field -- but on the recorded clock. Every answer is held until the run's own clock is past
@@ -296,10 +343,10 @@ int main()
         {
             std::ofstream out(interleaved);
             out << "seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,reject_reason,"
-                   "liquidity_role,fee,owner,tif\n";
-            out << "0,order,7,BTC-PERPETUAL,B,6421.5,10,100,,,,,,,gtc\n";
-            out << "1,report,7,BTC-PERPETUAL,B,6421.5,10,200,resting,none,none,unknown,0,,\n";
-            out << "2,report,7,BTC-PERPETUAL,B,6421.5,5,150,trade,none,none,maker,0,,\n";
+                   "liquidity_role,fee,owner,tif,local_us,mid\n";
+            out << "0,order,7,BTC-PERPETUAL,B,6421.5,10,100,,,,,,,gtc,1700000000000001,\n";
+            out << "1,report,7,BTC-PERPETUAL,B,6421.5,10,200,resting,none,none,unknown,0,,,1700000000000011,\n";
+            out << "2,report,7,BTC-PERPETUAL,B,6421.5,5,150,trade,none,none,maker,0,,,1700000000000021,\n";
         }
         RecordedVenue replay(interleaved);
         std::vector<ExecutionReport> replayed;
@@ -349,8 +396,8 @@ int main()
         {
             std::ofstream out(broken);
             out << "seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,reject_reason,"
-                   "liquidity_role,fee,owner,tif\n"
-                << "0,fill,7,BTC-PERPETUAL,B,6421.5,10,100,,,,,0,,\n";
+                   "liquidity_role,fee,owner,tif,local_us,mid\n"
+                << "0,fill,7,BTC-PERPETUAL,B,6421.5,10,100,,,,,0,,,1700000000000001,\n";
         }
         bool refused = false;
         try

@@ -3,9 +3,14 @@
 
 The replay's physics is a set of constants -- 100 ms of latency, a post-only refusal rate the book implies, a close-out
 cost -- and the live record is the only place those constants can be measured. This tool reads `--record-orders`'s CSV
-(`seq,kind,...,tif`, the same fifteen columns `deploy/order_summary.py` checks) and prints: the round trip time from a
-submission to the first report for the same id (p50/p90/p99 and n); the post-only and reject rates as a share of
-submissions; and the funnel's counts, so one window is one screen.
+(the fifteen columns `deploy/order_summary.py` checks, matched by prefix so a record from either binary reads) and prints:
+the round trip time from a submission to the first report for the same id (p50/p90/p99 and n); the post-only and reject
+rates as a share of submissions; and the funnel's counts, so one window is one screen.
+
+**The round trip is measured on `local_us` when the record carries it** -- the writer's own microsecond clock, on both
+the submission and the report, which is one clock and therefore subtractable. On a record written before 2026-11-30 the
+only pair available is `ts` (the engine's event time against the venue frame's market time), and that one is *refused by
+name* rather than averaged: on the 2026-11-29 window 359 of 738 first reports predated their own submission.
 
     python3 tools/live/record_stats.py --file /var/lib/toyquant/live_orders.csv
     python3 tools/live/record_stats.py --file /var/lib/toyquant/live_nes_orders.csv --since 1795965300000 --until 1795971600000
@@ -29,8 +34,11 @@ def load(path):
     with open(path, newline="", encoding="utf-8", errors="replace") as handle:
         reader = csv.DictReader(handle)
         found = tuple(reader.fieldnames or ())
-        if found != HEADER:
-            raise SystemExit(f"record_stats: {path} has columns {list(found)}, not the recorder's fifteen")
+        # A prefix: the recorder gained `local_us` and `mid` on 2026-11-30, and a reader that demanded exactly fifteen
+        # would refuse every record the new binary writes -- including the two columns this tool now prefers.
+        if found[:len(HEADER)] != HEADER:
+            raise SystemExit(f"record_stats: {path} has columns {list(found)}, which do not start with the recorder's "
+                             f"fifteen")
         rows = list(reader)
     if not rows:
         raise SystemExit(f"record_stats: {path} has a header and no rows -- nothing was measured")
@@ -110,38 +118,61 @@ def stats(rows, since=None, until=None, close=None):
     submits = [row for row in rows if row["kind"] == "order"]
     post_only = [row for row in reports if row["cancel_reason"] == "post_only"]
     rejects = [row for row in reports if row["reject_reason"] and row["reject_reason"] != "none"]
+    # The first report for an id, on each clock the record may carry. The local one is preferred because both ends of it
+    # are written by this process; the session clock is kept for a record written before 2026-11-30, and refused by name
+    # when its two ends disagree, which they do on every live window measured so far.
+    have_local = bool(rows) and "local_us" in rows[0]
     first_report = {}
+    first_local = {}
     for row in reports:
         key = row["order_id"]
-        if key and key not in first_report and int(row["ts"] or 0) > 0:
+        if not key:
+            continue
+        if key not in first_report and int(row["ts"] or 0) > 0:
             first_report[key] = int(row["ts"])
+        if have_local and key not in first_local and int(row["local_us"] or 0) > 0:
+            first_local[key] = int(row["local_us"])
     rtts = []
-    # A round trip needs both ends on one clock, and this record's two are not: a submission carries the engine's event
-    # clock and a report carries the *market* time of the frame it came from, so on 2026-11-29's window 359 of 738 first
-    # reports predate their own submission. Subtracting them anyway answers a p50 over the half that happened to line up,
-    # which is a number about the clocks rather than about the wire -- so the measurement is refused by name.
+    local_rtts = []
     inversions = 0
+    local_inversions = 0
     for row in submits:
         key, sent = row["order_id"], int(row["ts"] or 0)
         got = first_report.get(key)
-        if got is None or sent <= 0:
+        if got is not None and sent > 0:
+            if got < sent:
+                inversions += 1
+            else:
+                rtts.append(got - sent)
+        if not have_local:
             continue
-        if got < sent:
-            inversions += 1
+        sent_local = int(row["local_us"] or 0)
+        got_local = first_local.get(key)
+        if got_local is None or sent_local <= 0:
+            continue
+        if got_local < sent_local:
+            local_inversions += 1
         else:
-            rtts.append(got - sent)
+            local_rtts.append(got_local - sent_local)
+    # One clock, named: `local_us` when the record has it, `ts` when it does not. Never the better-looking of the two.
+    clock, chosen, trouble = ("local_us", local_rtts, local_inversions) if have_local else ("ts", rtts, inversions)
+    rtt_note = ""
+    if trouble:
+        rtt_note = (f"not measurable on this record: {trouble} of {len(submits)} first reports predate their submission "
+                    f"on the {clock} clock")
+        if not have_local:
+            rtt_note += (", so the submission and report stamps are different clocks (the engine's event clock against "
+                         "the venue frame's market time)")
     count = len(submits) or 1
     outside = [row for row in rows if close is None or not (close[0] <= int(row["ts"] or 0) < close[1])]
     return {
         "rows": len(rows), "submits": len(submits), "reports": len(reports), "fills": len(fills),
-        "rtt_p50": None if inversions else pct(rtts, 0.50),
-        "rtt_p90": None if inversions else pct(rtts, 0.90),
-        "rtt_p99": None if inversions else pct(rtts, 0.99),
-        "rtt_n": len(rtts),
-        "rtt_note": "" if not inversions else (
-            f"not measurable on this record: {inversions} of {len(submits)} first reports predate their submission, so "
-            f"the submission and report stamps are different clocks (the engine's event clock against the venue frame's "
-            f"market time)"),
+        "rtt_p50": None if trouble else pct(chosen, 0.50),
+        "rtt_p90": None if trouble else pct(chosen, 0.90),
+        "rtt_p99": None if trouble else pct(chosen, 0.99),
+        "rtt_n": len(chosen),
+        "rtt_clock": clock,
+        "rtt_note": rtt_note,
         "post_only_rate": len(post_only) / count, "reject_rate": len(rejects) / count,
         "fill_rate": len(fills) / count,
         "cancels_requested": cancels_requested,
@@ -151,8 +182,14 @@ def stats(rows, since=None, until=None, close=None):
 
 
 def report(path, result):
+    local = result.get("rtt_clock") == "local_us"
+
     def ms(value):
-        return "-" if value is None else f"{value} ms"
+        # `local_us` is microseconds by definition; a `ts` round trip is in the record's own unit, which on the live
+        # venue is milliseconds, so it is printed as the raw number the rows carry.
+        if value is None:
+            return "-"
+        return f"{value / 1000:.3f} ms" if local else f"{value} ms"
 
     def group(name, fills):
         if fills is None:
@@ -163,7 +200,7 @@ def report(path, result):
 
     rtt_line = (f"rtt: {result['rtt_note']}" if result.get("rtt_note")
                 else f"rtt: p50={ms(result['rtt_p50'])} p90={ms(result['rtt_p90'])} p99={ms(result['rtt_p99'])} "
-                     f"(n={result['rtt_n']})")
+                     f"(n={result['rtt_n']} clock={result.get('rtt_clock', 'ts')})")
     lines = [f"file: {path}",
              f"rows={result['rows']} submits={result['submits']} reports={result['reports']} "
              f"fills={result['fills']}",
@@ -256,6 +293,19 @@ def self_test():
     mixed = stats(load(path4), since=0, until=10000)
     assert mixed["rtt_p50"] is None and "predate" in mixed["rtt_note"], mixed
     assert any("not measurable" in line for line in report(path4, mixed)), report(path4, mixed)
+    # The same inversion with `local_us` present is *measurable*: the writer's own clock is one clock, so the two ends
+    # subtract even when the session stamps disagree -- which is the whole reason the column exists.
+    with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(list(HEADER) + ["local_us", "mid"])
+        writer.writerow([1, "order", "z", "UP-USDT-SWAP", "B", "0.21", "10000000", 2000, "", "", "", "", "", "", "",
+                         1700000000000000, "0.21"])
+        writer.writerow([2, "report", "z", "UP-USDT-SWAP", "B", "0", "0", 1900, "resting", "none", "", "unknown", "",
+                         "", "", 1700000000120000, "0.21"])
+        path5 = handle.name
+    local = stats(load(path5), since=0, until=10**18)
+    assert local["rtt_clock"] == "local_us" and local["rtt_p50"] == 120000, local
+    assert any("clock=local_us" in line and "120.000 ms" in line for line in report(path5, local)), report(path5, local)
     print("record_stats self-test OK")
 
 

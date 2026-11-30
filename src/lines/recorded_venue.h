@@ -48,8 +48,18 @@ class RecordingEngine : public IMatchingEngine
     // Measured 2026-11-25 on one day and one eight-hour window of `UP-USDT-SWAP`: 123 fills with the queue
     // counters populated and 207 with every one of them zero, from this one omission. `PaperBroker` and
     // `OrderGateway` both forward it; this class did not.
-    void process_bbo(const BboQuote& quote) override { venue_.process_bbo(quote); }
-    void process_l2_top(const BboQuote& quote) override { venue_.process_l2_top(quote); }
+    void process_bbo(const BboQuote& quote) override
+    {
+        // Remembered before it is forwarded, because the row the answer is written on is stamped with it: a fill's
+        // `mid` is the book the fill arrived into and nothing else in the tree has that value at that instant.
+        recorder_.note_book(quote.bid_price, quote.ask_price);
+        venue_.process_bbo(quote);
+    }
+    void process_l2_top(const BboQuote& quote) override
+    {
+        recorder_.note_book(quote.bid_price, quote.ask_price);
+        venue_.process_l2_top(quote);
+    }
     void process_market_trade(const MarketTrade& trade) override { venue_.process_market_trade(trade); }
 
     void set_report_callback(ReportCallback cb) override;

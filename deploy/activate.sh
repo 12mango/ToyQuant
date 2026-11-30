@@ -63,7 +63,15 @@ else
   # The preflight answers "would this start" in seconds, and points both of the engine's endpoints at 127.0.0.1:1 for
   # its own run, because the relay's order channel serves exactly one client and a check that took it would leave the
   # session without one (measured 2026-11-27).
-  bash "$REPO_DIR/deploy/preflight.sh"
+  #
+  # **A red preflight is fatal.** It used to be a line whose status nobody read, and measured 2026-11-27 two deploys
+  # printed `preflight: FAIL nothing listens on 127.0.0.1:8765` and both reported success -- a green deploy on a host
+  # that could not open a window, which is the failure this guard exists to refuse. The relay is left running (it is not
+  # the session), the exit names the script, and the next step is to read the file the preflight named.
+  if ! bash "$REPO_DIR/deploy/preflight.sh"; then
+    echo "::error::preflight is red for the files this deploy landed; the activation stops here rather than reporting a host that cannot open a window"
+    exit 1
+  fi
 fi
 
 # The session is reported, never touched -- with one exception, and it is the one this card exists for. A session that is
