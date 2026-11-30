@@ -266,7 +266,7 @@ def main():
                         # `deploy/order_summary.py --rows`, `tools/live/record_dump.py --from-log/--save` and the
                         # `dispatch_deploy.sh` verb that drives them: the record's dump names its own switches, and none
                         # of them is something the engine accepts.
-                        "--rows", "--from-log", "--save",
+                        "--rows", "--from-log", "--save", "--curve", "--end-mid",
                         # The seat's own name, on `dispatch_deploy.sh`'s verbs and on the `--ops` actions that take one
                         # (`seat`, `seat-start`, `orders`, `record`, `tail-logs`): a tool's input, not the engine's --
                         # a seat is a unit and a pair of files, and no run of the binary is told about one.
