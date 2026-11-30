@@ -17,7 +17,12 @@ python3="/usr/bin/python3"
 if [ -f /etc/toyquant/seats ]; then
   for seat in $(sed -e 's/#.*//' -e 's/[[:space:]]//g' /etc/toyquant/seats | grep -v '^$'); do
     echo "report: seat $seat ($(date -u '+%H:%M:%SZ'))"
-    "$python3" "$here/daily_report.py" --seat "$seat" "$@" || status=$?
+    # A seat may trade hours other than seat 1's, and its report has to name the window it actually ran: the
+    # hours are the ones the bootstrap turns into timer drop-ins, read here from the same file.
+    seat_start=$(sed -n 's/^WINDOW_START=//p' "/etc/toyquant/live-$seat.env" 2>/dev/null | tail -1)
+    seat_stop=$(sed -n 's/^WINDOW_STOP=//p' "/etc/toyquant/live-$seat.env" 2>/dev/null | tail -1)
+    "$python3" "$here/daily_report.py" --seat "$seat" \
+      ${seat_start:+--window-start "$seat_start"} ${seat_stop:+--window-end "$seat_stop"} "$@" || status=$?
   done
 else
   echo "report: no /etc/toyquant/seats; seat 1 only"

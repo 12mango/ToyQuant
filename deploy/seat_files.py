@@ -42,6 +42,9 @@ YAML_KEYS = {
     "inventory_limit": ("inventory_limit", r"(?m)^(\s*)inventory_limit:.*$"),
 }
 ENV_KEYS = ("contract_size", "tick", "lot")
+# A seat may trade hours other than the template's 12:30-15:32, and the hours live in the seat's own env file
+# because they are a property of that instrument: the bootstrap turns them into timer drop-ins.
+WINDOW_KEYS = {"window_start": "WINDOW_START", "window_stop": "WINDOW_STOP"}
 # The group the unit runs as, and therefore the group its two files must carry: `install -m 0640 -g` is what the
 # bootstrap does for seat 1, and this reader has to do the same or the seat is unreadable to the only account that
 # reads it.
@@ -50,7 +53,7 @@ SEAT_1_PORTS = ("8765", "8766")
 
 
 def parse_assignments(keys, values):
-    allowed = set(YAML_KEYS) | set(ENV_KEYS) | {"market_port", "order_port"}
+    allowed = set(YAML_KEYS) | set(ENV_KEYS) | set(WINDOW_KEYS) | {"market_port", "order_port"}
     if len(keys) != len(values):
         raise SystemExit(f"seat_files: {len(keys)} key(s) against {len(values)} value(s) -- they are zipped, so they must match")
     spec = {}
@@ -125,6 +128,9 @@ def render_env(seat, spec):
     for key, name in (("market_port", "RELAY_MARKET_LISTEN"), ("order_port", "RELAY_ORDER_LISTEN")):
         if key in spec:
             lines.append(f"{name}=127.0.0.1:{spec[key]}")
+    for key, name in WINDOW_KEYS.items():
+        if key in spec:
+            lines.append(f"{name}={spec[key]}")
     return "\n".join(lines) + "\n"
 
 

@@ -68,7 +68,11 @@ def instrument_of_the_seat():
 okx_probe.INST = instrument_of_the_seat()
 # The window, in UTC, named once. The engine's own session clock is UTC (`--wind-down-end` is "minutes of the UTC day"),
 # the archive's timestamps are UTC, and this report reads the journal between two UTC instants.
-WINDOW_START = os.environ.get("TOYQUANT_WINDOW_START_UTC", "13:30")
+# The default window is the seat-1 one the timer opens: 12:30-15:30 UTC since 2026-11-30. It sat at 13:30 after the
+# window moved, and every ledger row then named a window an hour later than the session it measured (measured
+# 2026-12-01: the row said 13:30 while the record spanned 12:30:19-15:30:01). A seat with other hours passes
+# `--window-start/--window-end`, which `report_seats.sh` reads from the seat's own env file.
+WINDOW_START = os.environ.get("TOYQUANT_WINDOW_START_UTC", "12:30")
 WINDOW_END = os.environ.get("TOYQUANT_WINDOW_END_UTC", "15:30")
 # How far past the window's last second the journal is read. The session's own summary is printed where its wind-down
 # runs, which is *after* the window edge: measured 2026-11-27, `[WIND-DOWN]` through `[WS]` at 15:30:02, two seconds past
@@ -682,11 +686,14 @@ def self_test():
     for needle in ("-- window", "-- session", "-- account", "-- host", "2 working order(s)", "1.1 GiB",
                    "maker_trade_count=44"):
         assert needle in body, (needle, body)
-    # The three readings of one interval: the window is 13:30-15:30 UTC, which is 21:30-23:30 in Hong Kong and
-    # 22:30-00:30 in Tokyo -- the crossing of local midnight is the point, and the reason the mail names the clock.
+    # The three readings of one interval: seat 1's window is 12:30-15:30 UTC, which is 20:30-23:30 in Hong Kong and
+    # 21:30-00:30 in Tokyo -- the crossing of local midnight is the point, and the reason the mail names the clock.
     start, end = window_at(datetime(2026, 11, 27, 16, 0, tzinfo=timezone.utc))
-    assert (start.hour, start.minute) == (13, 30) and (end.hour, end.minute) == (15, 30), (start, end)
-    assert zone_range(start, end) == "UTC 13:30-15:30  HKT 21:30-23:30  JST 22:30-00:30", zone_range(start, end)
+    assert (start.hour, start.minute) == (12, 30) and (end.hour, end.minute) == (15, 30), (start, end)
+    assert zone_range(start, end) == "UTC 12:30-15:30  HKT 20:30-23:30  JST 21:30-00:30", zone_range(start, end)
+    # And a seat with its own hours names them: NES trades 01:00-04:30 UTC, so its row carries those two clocks.
+    seat_start, seat_end = window_at(datetime(2026, 11, 27, 16, 0, tzinfo=timezone.utc), "01:00", "04:30")
+    assert (seat_start.hour, seat_end.hour) == (1, 4), (seat_start, seat_end)
     # Before the window has closed, the last complete one is yesterday's: 15:29Z is inside the window itself.
     start, end = window_at(datetime(2026, 11, 27, 15, 29, tzinfo=timezone.utc))
     assert start.date().isoformat() == "2026-11-26" and end.date().isoformat() == "2026-11-26", (start, end)

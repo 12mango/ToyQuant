@@ -247,6 +247,27 @@ if [ -f "$SEATS_FILE" ]; then
     # elapse at the next boot, so a seat switched on at 06:00 would first fire after a reboot -- `systemctl list-timers`
     # showing `NEXT = -` beside a unit that is loaded and enabled, which is what this line was written from (measured
     # 2026-11-29). Starting a timer opens no position; it is the session the timer would start that must wait for 13:30.
+    # A seat's own hours, when its env file names two. The template carries one clock for every seat, so a seat that
+    # must trade elsewhere gets a systemd drop-in written from its own file rather than a second template to keep in
+    # step. It is written before the timers are started below, because `enable --now` reads what is on disk.
+    seat_start=$(sed -n 's/^WINDOW_START=//p' "/etc/toyquant/live-$seat.env" | tail -1)
+    seat_stop=$(sed -n 's/^WINDOW_STOP=//p' "/etc/toyquant/live-$seat.env" | tail -1)
+    if [ -n "$seat_start" ] || [ -n "$seat_stop" ]; then
+      for pair in "start:$seat_start" "stop:$seat_stop"; do
+        kind=${pair%%:*}
+        when=${pair#*:}
+        [ -n "$when" ] || continue
+        case "$when" in
+          [0-2][0-9]:[0-5][0-9]) : ;;
+          *) echo "bootstrap: seat '$seat' names WINDOW_${kind^^}=$when, which is not HH:MM" >&2; exit 1 ;;
+        esac
+        dir="/etc/systemd/system/toyquant-window-$kind@$seat.timer.d"
+        run "seat $seat: $kind window at $when UTC" install -d "$dir"
+        printf '[Timer]\nOnCalendar=*-*-* %s:00 UTC\n' "$when" \
+          | run "seat $seat: $kind drop-in" tee "$dir/10-seat-window.conf" >/dev/null
+      done
+      run "reload after seat $seat's window" systemctl daemon-reload
+    fi
     for unit in "toyquant-window-start@$seat.timer" "toyquant-window-stop@$seat.timer"; do
       run "enable --now $unit" systemctl enable --now "$unit"
       state=$(systemctl show -p LoadState --value "$unit" 2>/dev/null || true)
