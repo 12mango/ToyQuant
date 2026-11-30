@@ -675,6 +675,13 @@ the file, the variable or the port? A change that cannot answer all three is not
   agreeing about quoting. A wait, a probe or any other shell logic belongs in a tracked script beside the unit
   (`deploy/wait_for_ports.sh`), which `bash -n` and a local run can check; the unit line takes a path and its arguments.
 
+- **A workflow step has a character ceiling, and the ops menu's shared heredoc sits at it.** Measured 2026-11-30: an
+  action branch inlined into `.github/workflows/ops.yml`'s one remote script made *every* dispatch answer
+  `422 ... Exceeded max expression length 21000` -- `stop` and `flatten` included, so nothing on the host could be
+  reached -- and the step measured 23,031 characters before the branch and 24,255 after it. An action's body belongs in
+  a tracked script shipped beside the others (`deploy/record_window.sh`, `deploy/order_summary.py`), named by
+  `check_deploy.py`'s ops-actions rule; a dispatch that answers 422 for any action is this, not the token.
+
 - **A check that reads a running process must run after the thing that starts it.** `deploy/preflight.sh` asks whether the
   relay's two sockets are open, and the workflow ran it *before* restarting the relay: on a host the operator had stopped
   (`ops stop`) there was nothing listening, so the job failed at the first check and no deploy could bring the host back

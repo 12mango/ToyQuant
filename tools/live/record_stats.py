@@ -55,7 +55,9 @@ def _fills(group_rows, close=None):
     reports = [row for row in group_rows if row["kind"] == "report"]
     chosen = []
     for row in reports:
-        if not (row["exec_type"] == "trade" or row["liquidity_role"]):
+        # A fill is a trade report: an acknowledgement or a cancel carries `liquidity_role=unknown` on a live record, and
+        # counting that as a fill is how one window read 1,532 of them against the journal's 56 (measured 2026-11-30).
+        if row["exec_type"] != "trade":
             continue
         ts = int(row["ts"] or 0)
         if close is None or inside(row, close):
@@ -82,6 +84,12 @@ def stats(rows, since=None, until=None, close=None):
         return True
 
     rows = [row for row in rows if inside(row)]
+    # A fill is a trade report, and only that. The first version of this test also accepted any row carrying a
+    # `liquidity_role`, which on a live record is `unknown` on every acknowledgement and cancel: the 2026-11-29 window
+    # read 1,532 "fills" and a fill rate of **2.08** where the journal booked 56 trades, and a rate above one is the one
+    # number a reader must meet before trusting the rest (measured 2026-11-30, the record's own first dump).
+    reports = [row for row in rows if row["kind"] == "report"]
+    fills = [row for row in reports if row["exec_type"] == "trade"]
     # The two endings a post-only order can have, separated by the only witness the record carries: whether a cancel
     # left this client before the venue's answer. Measured 2026-11-30: both relays labelled every cancel of a post-only
     # order `post_only`, so one window's 679 own cancels read as 682 venue refusals; the rows are what tell them apart,
@@ -100,8 +108,6 @@ def stats(rows, since=None, until=None, close=None):
             else:
                 venue_declines += 1
     submits = [row for row in rows if row["kind"] == "order"]
-    reports = [row for row in rows if row["kind"] == "report"]
-    fills = [row for row in reports if row["exec_type"] == "trade" or row["liquidity_role"]]
     post_only = [row for row in reports if row["cancel_reason"] == "post_only"]
     rejects = [row for row in reports if row["reject_reason"] and row["reject_reason"] != "none"]
     first_report = {}
@@ -110,17 +116,32 @@ def stats(rows, since=None, until=None, close=None):
         if key and key not in first_report and int(row["ts"] or 0) > 0:
             first_report[key] = int(row["ts"])
     rtts = []
+    # A round trip needs both ends on one clock, and this record's two are not: a submission carries the engine's event
+    # clock and a report carries the *market* time of the frame it came from, so on 2026-11-29's window 359 of 738 first
+    # reports predate their own submission. Subtracting them anyway answers a p50 over the half that happened to line up,
+    # which is a number about the clocks rather than about the wire -- so the measurement is refused by name.
+    inversions = 0
     for row in submits:
-        key = row["order_id"]
-        sent = int(row["ts"] or 0)
+        key, sent = row["order_id"], int(row["ts"] or 0)
         got = first_report.get(key)
-        if got is not None and sent > 0 and got >= sent:
+        if got is None or sent <= 0:
+            continue
+        if got < sent:
+            inversions += 1
+        else:
             rtts.append(got - sent)
     count = len(submits) or 1
     outside = [row for row in rows if close is None or not (close[0] <= int(row["ts"] or 0) < close[1])]
     return {
         "rows": len(rows), "submits": len(submits), "reports": len(reports), "fills": len(fills),
-        "rtt_p50": pct(rtts, 0.50), "rtt_p90": pct(rtts, 0.90), "rtt_p99": pct(rtts, 0.99), "rtt_n": len(rtts),
+        "rtt_p50": None if inversions else pct(rtts, 0.50),
+        "rtt_p90": None if inversions else pct(rtts, 0.90),
+        "rtt_p99": None if inversions else pct(rtts, 0.99),
+        "rtt_n": len(rtts),
+        "rtt_note": "" if not inversions else (
+            f"not measurable on this record: {inversions} of {len(submits)} first reports predate their submission, so "
+            f"the submission and report stamps are different clocks (the engine's event clock against the venue frame's "
+            f"market time)"),
         "post_only_rate": len(post_only) / count, "reject_rate": len(rejects) / count,
         "fill_rate": len(fills) / count,
         "cancels_requested": cancels_requested,
@@ -140,11 +161,13 @@ def report(path, result):
         return (f"{name}: n={fills['n']} contracts={fills['contracts']:.0f} vwap={vwap} "
                 f"fee={fills['fee']:.6f}")
 
+    rtt_line = (f"rtt: {result['rtt_note']}" if result.get("rtt_note")
+                else f"rtt: p50={ms(result['rtt_p50'])} p90={ms(result['rtt_p90'])} p99={ms(result['rtt_p99'])} "
+                     f"(n={result['rtt_n']})")
     lines = [f"file: {path}",
              f"rows={result['rows']} submits={result['submits']} reports={result['reports']} "
              f"fills={result['fills']}",
-             f"rtt: p50={ms(result['rtt_p50'])} p90={ms(result['rtt_p90'])} p99={ms(result['rtt_p99'])} "
-             f"(n={result['rtt_n']})",
+             rtt_line,
              f"rates of submissions: fill={result['fill_rate']:.4f} "
              f"post_only={result['post_only_rate']:.4f} reject={result['reject_rate']:.4f}",
              # The split that a post-only question turns on: a `post_only` report with a cancel of ours before it is our
@@ -209,6 +232,30 @@ def self_test():
     split = stats(load(path2), since=0, until=10000)
     assert split["venue_declines"] == 1 and split["own_post_only"] == 1, split
     assert split["cancels_requested"] == 1, split
+    # A row with a role and no trade is not a fill: on a live record every acknowledgement and cancel carries
+    # `liquidity_role=unknown`, and counting those made one window read 1,532 fills against the journal's 56.
+    with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(HEADER)
+        writer.writerow([1, "order", "x", "UP-USDT-SWAP", "B", "0.21", "10000000", 1000, "", "", "", "", "", "", ""])
+        writer.writerow([2, "report", "x", "UP-USDT-SWAP", "B", "0", "0", 1100, "resting", "none", "", "unknown", "", "", ""])
+        writer.writerow([3, "report", "x", "UP-USDT-SWAP", "B", "0.21", "10000000", 1200, "trade", "", "", "maker",
+                         "0.001", "1", ""])
+        path3 = handle.name
+    shaped = stats(load(path3), since=0, until=10000)
+    assert shaped["reports"] == 2 and shaped["fills"] == 1, shaped
+    assert shaped["session_fills"]["n"] == 1, shaped
+    # Two clocks are refused by name rather than averaged: a first report stamped before its own submission is the
+    # record saying the two stamps are not one clock (measured 2026-11-30: 359 of 738 on the live window).
+    with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(HEADER)
+        writer.writerow([1, "order", "y", "UP-USDT-SWAP", "B", "0.21", "10000000", 2000, "", "", "", "", "", "", ""])
+        writer.writerow([2, "report", "y", "UP-USDT-SWAP", "B", "0", "0", 1900, "resting", "none", "", "unknown", "", "", ""])
+        path4 = handle.name
+    mixed = stats(load(path4), since=0, until=10000)
+    assert mixed["rtt_p50"] is None and "predate" in mixed["rtt_note"], mixed
+    assert any("not measurable" in line for line in report(path4, mixed)), report(path4, mixed)
     print("record_stats self-test OK")
 
 
