@@ -56,6 +56,15 @@ struct ExecutionQualityMetrics
     // add-liquidity-only. They are counted apart from the other cancels because they are not the strategy changing
     // its mind: they are the fills the venue declined, which is what `--post-only` buys and costs.
     uint64_t post_only_cancels{0};
+    // The in-session reduction slice (registered 2026-11-29): how long the position sat at or above a fraction of the
+    // inventory cap, and what the marked PnL did in that time. `max_abs_inventory` and `net_pos` say a run carried a
+    // position; these two say whether being rid of it would have helped, which a flatten band cannot be adopted without
+    // -- the same band takes AAPL from -3,165 to -871 and SPY from +262 to +161, so the sign is not a foregone one.
+    // `inv_above_frac` is the boundary the run asked for and 0 when it asked for none, so a run that did not ask keeps
+    // its recorded line.
+    double inv_above_frac{0.0};
+    double seconds_above_inv_frac{0.0};
+    double pnl_bps_above_cap{0.0};
     // State-machine health. A normal run leaves both at zero; they exist so a duplicate, late or
     // out-of-order report is a visible count rather than a silent rewrite of an order's state.
     uint64_t invalid_order_transitions{0};
@@ -714,6 +723,12 @@ struct RunSummary
         // Printed only when the run asked for add-liquidity-only, so a run that did not keeps its recorded line.
         if (execution_quality.post_only_cancels > 0)
             stream << " post_only_cancels=" << execution_quality.post_only_cancels;
+        // Printed only when the run named the boundary: the middle field is what it asked for (0 never prints), so a run
+        // that asked and never crossed says so with a zero rather than by silence.
+        if (execution_quality.inv_above_frac > 0.0)
+            stream << " inv_above_frac=" << execution_quality.inv_above_frac
+                   << " seconds_above_inv_frac=" << execution_quality.seconds_above_inv_frac
+                   << " pnl_bps_above_cap=" << execution_quality.pnl_bps_above_cap;
         if (execution_quality.invalid_order_transitions > 0)
             stream << " invalid_order_transitions=" << execution_quality.invalid_order_transitions;
         if (execution_quality.orphan_order_reports > 0)

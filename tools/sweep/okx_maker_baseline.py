@@ -51,6 +51,7 @@ from okx_data import depth_archive, trade_tape  # noqa: E402
 COLUMNS = ["day", "model", "strategy", "base", "refresh", "latency_us", "fills", "submitted", "cancels", "fill_rate", "fees_bps", "gross_bps", "closed_bps",
            "closed_per_fill_bps", "net_bps", "net_usd", "notional_usd", "breakeven_bps", "capture_ticks", "markout_ticks", "zero_queue",
            "max_inv", "net_pos", "hold_s", "settle_bps", "settled_bps",
+           "inv_above_frac", "seconds_above_inv_frac", "pnl_bps_above_cap",
            # The execution line's own decomposition, from the `[EXECUTION_ALGO]` block: `n/a` on every row a strategy other
            # than `execution_l2` produced. They are here because a close-out's cost can only be read against a benchmark
            # when the shortfall is beside the fee it paid, and a column that has to be grepped out of a log is not a table.
@@ -380,6 +381,12 @@ def main():
                            # marked result with that cost taken out. Both are the engine's own figures.
                            "settle_bps": fields.get("settle_cost_bps", "n/a"),
                            "settled_bps": fields.get("settled_net_bps", "n/a"),
+                           # The reduction slice, `n/a` for a run that did not ask for it: `seconds_above_inv_frac` is
+                           # book time with the position at or above a fraction of the cap and `pnl_bps_above_cap` what
+                           # the marked net did there. A zero here is a measured zero (the run asked and never crossed).
+                           "inv_above_frac": fields.get("inv_above_frac", "n/a"),
+                           "seconds_above_inv_frac": fields.get("seconds_above_inv_frac", "n/a"),
+                           "pnl_bps_above_cap": fields.get("pnl_bps_above_cap", "n/a"),
                            # The execution decomposition, `n/a` for every other strategy: a run that is not working a
                            # parent prints no `[EXECUTION_ALGO]` line, and "0.00" there would read as a measured zero.
                            "filled_ratio": fields.get("filled_ratio", "n/a"),

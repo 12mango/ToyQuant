@@ -182,6 +182,9 @@ struct AppConfig
     // From --pause-bps-per-second: the same halt in price terms, converted at the current mid. The parser refuses a run
     // that names both forms, so exactly one of the two is ever above zero.
     double pause_bps_per_second = 0.0;
+    // The in-session reduction slice's boundary as a fraction of the inventory cap (0 measures nothing, the default):
+    // `[EXECUTION]` prints `inv_above_frac`, `seconds_above_inv_frac` and `pnl_bps_above_cap` only when this is above zero.
+    double inv_above_frac = 0.0;
     // How far the inventory-aware strategy moves its quote centre at a full inventory, in ticks: the
     // Avellaneda and Stoikov reservation price in the form this engine can use, where the shift is
     // proportional to the position rather than solved from a risk aversion. 0 uses the strategy's own 2.0.

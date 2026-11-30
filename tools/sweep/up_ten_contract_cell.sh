@@ -90,6 +90,10 @@ PAUSE=${PAUSE:-}
 # re-derived by naming 31.6 and 47.4 here over the same sixty days. The engine refuses a run that names both rulers, so
 # a caller sets one of `PAUSE` and `PAUSE_BPS` and never both.
 PAUSE_BPS=${PAUSE_BPS:-}
+# Anything else the binary accepts, as one word list: a flag this script does not name itself (the inventory-cap
+# slice's `--inv-above-frac=1` is the first) travels here rather than as a new variable per lever. It is appended to
+# `BASE` below, after the arguments, for the reason the debounce is.
+EXTRA=${EXTRA:-}
 # The round trip a run is given, in **microseconds** because that is the engine's unit: 10000 is ten milliseconds and is the
 # value every recorded row was measured at, while the host's own probe reads 73 to 89 ms to the venue's edge and answer. Tier 1
 # #7 asks whether an arm's ranking survives the wire this project actually has, and that question is one flag:
@@ -124,6 +128,7 @@ done
 # `--advance-debounce-ms` here baked in 40000 and the debounce ladder ran one arm four times and agreed with itself to the
 # digit -- measured 2026-11-28, and the four identical CSVs are what gave the mistake away.
 BASE="--post-only --extra-layers=1 --advance-debounce-ms=$DEBOUNCE $SETTLE"
+if [ -n "$EXTRA" ]; then BASE="$BASE $EXTRA"; fi
 if [ -n "$PAUSE" ]; then BASE="$BASE --pause-ticks-per-second=$PAUSE"; fi
 if [ -n "$PAUSE_BPS" ]; then BASE="$BASE --pause-bps-per-second=$PAUSE_BPS"; fi
 # Ten contracts a clip into a hundred-contract cap, two layers, post-only, the frozen forty-second suppression. Built after

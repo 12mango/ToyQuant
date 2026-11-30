@@ -157,6 +157,19 @@ class Pipeline
     // price, and the IOC then closes nothing (`no_liquidity=1`). A small band puts the limit through the venue's book;
     // the fill is still the venue's own best price, so the band is the ceiling the summary reports, not the price.
     void set_close_out_cross_bps(double bps) { close_out_cross_bps_ = bps; }
+    // The in-session reduction slice: the boundary is `frac * cap_units`, where `cap_units` is the same
+    // `--inventory-limit` the strategy is held to, and it is sampled where the pipeline sees the position -- every
+    // event, after its own effects. The risk gate's own position limit is a *different* number (an exposure ceiling),
+    // which is why the cap is passed here rather than inferred. 0 (the default) measures nothing and changes no line.
+    void set_inv_above_limit(int64_t cap_units, double frac)
+    {
+        inv_above_cap_units_ = cap_units > 0 ? cap_units : 0;
+        inv_above_frac_ = frac > 0.0 ? frac : 0.0;
+        if (inv_above_cap_units_ == 0) inv_above_frac_ = 0.0;
+    }
+    // Closes the last period, from the run's end: a position still above the boundary when the feed stops contributes its
+    // time and its PnL, instead of vanishing with an open period.
+    void finalize_inventory_cap();
     uint64_t filtered_market_trades() const
     {
         return filtered_market_trades_;
@@ -425,6 +438,19 @@ class Pipeline
     uint64_t close_order_id_{0};
     bool close_refused_{false};
     ExecutionQualityMetrics execution_quality_;
+    // The in-session reduction slice's state: the boundary the run named, whether the position is above it now, when the
+    // period opened, the marked net it opened at, and the USD the closed periods accrued (divided by the run's maker
+    // notional once, at the end, so the bps figure shares [PNL]'s denominator).
+    double inv_above_frac_{0.0};
+    int64_t inv_above_cap_units_{0};
+    bool above_cap_{false};
+    uint64_t above_since_ts_{0};
+    // The last event the sampler saw. `last_event_ts()` is not that: it is advanced by `begin_event`, which the
+    // price-and-L2 paths call and a market-trade event does not, so a period that opened on a fill would be closed at an
+    // earlier timestamp and lose its time (found by the slice's own test, 2026-11-30).
+    uint64_t last_sample_ts_{0};
+    double above_open_pnl_{0.0};
+    double pnl_above_usd_{0.0};
     uint64_t quote_cycle_{0};
     // The pre-trade controls in one object, so the order path and the summary read the same counters and
     // the order of the checks is a property of the risk pipeline rather than of this loop.
@@ -432,6 +458,14 @@ class Pipeline
     // uses it and so does a latched kill switch, so a halt and a `--close-out` cannot disagree about what an exit
     // costs. Returns an empty summary when there is nothing to close.
     WindDownSummary send_close_order(uint64_t ts);
+
+    // The in-session reduction slice's one sample: called at the end of every event, so the position it reads is the one
+    // that event left. Cheap when the run did not ask (one comparison on a zero boundary).
+    void record_inventory_above_cap(uint64_t ts);
+    // The marked net, on [PNL]'s own definition -- called at a period's two edges and at the end, never per event. It
+    // marks the books it has quotes for first: `advance_mid` marks only when the kill switch is armed, so an unmarked
+    // portfolio values an open position at its entry and the slice would report realized drift for a carry.
+    double marked_net_usd();
 
     // The pre-trade decision, the order sequence and the report fan-out live here; the pieces it borrows are above.
     RiskPipeline risk_pipeline_;

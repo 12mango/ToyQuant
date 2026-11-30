@@ -134,6 +134,9 @@ void Pipeline::process_event(const MarketEvent& event)
     }
 
     std::visit([this](const auto& value) { handle_event(value); }, event);
+    // The reduction slice's one sample, after the event's own effects so the position read is the one it left. Off --
+    // the default -- is one comparison against a zero boundary.
+    record_inventory_above_cap(std::visit([](const auto& value) { return value.ts; }, event));
 }
 
 
@@ -238,6 +241,8 @@ void Pipeline::process_l2_market_view(const L2MarketView& view)
     // applied whatever quantity changes the view implied.
     ledger_.trace_sample("view", view.ts, engine_);
     ledger_.sample_resting(engine_);
+    // The reduction slice's sample, on the same rule the generic path uses: after the event's own effects.
+    record_inventory_above_cap(view.ts);
 }
 
 void Pipeline::process_l2_market_trade(const MarketTrade& trade)
@@ -275,6 +280,9 @@ void Pipeline::process_l2_market_trade(const MarketTrade& trade)
     engine_.process_market_trade(trade);
     ledger_.trace_sample("trade", trade.ts, engine_);
     ledger_.sample_resting(engine_);
+    // The reduction slice's sample: a fill is the event that most often moves the position across the boundary, so this
+    // is the one entry point it cannot be missing from.
+    record_inventory_above_cap(trade.ts);
 }
 
 PortfolioExposure Pipeline::exposure() const
@@ -630,6 +638,69 @@ ResidualSettlement Pipeline::settle_residual(double taker_bps, double slippage_t
     }
     return settlement;
 }
+
+double Pipeline::marked_net_usd()
+{
+    // Marked at the moment it is read. `advance_mid` marks the account only when the kill switch is armed (so every
+    // unarmed run keeps the path it had), and a slice that read entry values for an open position would report the
+    // realized drift of a position it is supposed to price as a carry. Only a run that asked for the slice reaches here,
+    // so no recorded line moves.
+    const std::unordered_map<std::string, double> marks = latest_marks();
+    if (!marks.empty()) portfolio_.mark_to_market(marks);
+    const double maker_notional = fill_accounting_.maker_notional_usd();
+    if (maker_notional <= 0.0) return 0.0;
+    return RunAccounting::pnl_summary(portfolio_, maker_notional, fill_accounting_.trade_reports()).net_pnl_usd;
+}
+
+void Pipeline::record_inventory_above_cap(uint64_t ts)
+{
+    // Named on the summary even when nothing crosses, so a run that asked and was never above the boundary reads as a
+    // zero rather than as a silence -- the two are different facts and a reader cannot tell them apart otherwise.
+    execution_quality_.inv_above_frac = inv_above_frac_;
+    if (ts != 0) last_sample_ts_ = ts;
+    if (inv_above_frac_ <= 0.0 || inv_above_cap_units_ <= 0 || ts == 0) return;
+    const double boundary = inv_above_frac_ * static_cast<double>(inv_above_cap_units_);
+    const bool above = static_cast<double>(std::llabs(fill_accounting_.position())) >= boundary;
+    if (above == above_cap_) return;
+    const double maker_notional = fill_accounting_.maker_notional_usd();
+    const uint64_t units_per_second = std::max<uint64_t>(1, clock_units_per_second(ts));
+    if (above)
+    {
+        above_cap_ = true;
+        above_since_ts_ = ts;
+        above_open_pnl_ = marked_net_usd();
+        return;
+    }
+    // Leaving the boundary: the period's book time is banked in the clock's own unit, and its PnL as the difference
+    // between two marks of the run's own net -- so the number says what the position was worth while it was above the
+    // boundary, not what its fills paid.
+    above_cap_ = false;
+    if (ts > above_since_ts_)
+        execution_quality_.seconds_above_inv_frac +=
+            static_cast<double>(ts - above_since_ts_) / static_cast<double>(units_per_second);
+    if (maker_notional > 0.0) pnl_above_usd_ += marked_net_usd() - above_open_pnl_;
+}
+
+void Pipeline::finalize_inventory_cap()
+{
+    execution_quality_.inv_above_frac = inv_above_frac_;
+    if (above_cap_)
+    {
+        const uint64_t last = last_sample_ts_;
+        const uint64_t end = last > above_since_ts_ ? last : above_since_ts_;
+        if (end > above_since_ts_)
+            execution_quality_.seconds_above_inv_frac += static_cast<double>(end - above_since_ts_) /
+                                                        static_cast<double>(std::max<uint64_t>(
+                                                            1, clock_units_per_second(end)));
+        pnl_above_usd_ += marked_net_usd() - above_open_pnl_;
+        above_cap_ = false;
+    }
+    // One denominator for all of it, the run's maker notional -- the same one `net_bps` is divided by, so the share of
+    // `net_bps` accrued above the cap is the ratio of the two figures and needs no second conversion.
+    const double maker_notional = fill_accounting_.maker_notional_usd();
+    if (maker_notional > 0.0) execution_quality_.pnl_bps_above_cap = pnl_above_usd_ / maker_notional * 10'000.0;
+}
+
 
 WindDownSummary Pipeline::send_close_order(uint64_t ts)
 {

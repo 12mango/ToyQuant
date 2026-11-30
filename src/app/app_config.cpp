@@ -118,6 +118,8 @@ constexpr std::string_view kTrendSignalPrefix = "--trend-signal=";
 constexpr std::string_view kTrendBurstPrefix = "--trend-burst=";
 constexpr std::string_view kPauseTicksPerSecondPrefix = "--pause-ticks-per-second=";
 constexpr std::string_view kPauseBpsPerSecondPrefix = "--pause-bps-per-second=";
+// The reduction slice's boundary, as a fraction of the inventory cap.
+constexpr std::string_view kInvAboveFracPrefix = "--inv-above-frac=";
 constexpr std::string_view kJumpWindowPrefix = "--jump-window-ms=";
 constexpr std::string_view kJumpTicksPrefix = "--jump-ticks=";
 constexpr std::string_view kJumpCooldownPrefix = "--jump-cooldown-ms=";
@@ -316,7 +318,9 @@ void print_usage(const char* executable)
                      "the active halt's threshold, which is 9.0 ticks a second and always on, so a large value is what "
                      "turns it off, and --pause-bps-per-second=B is the same halt in basis points a second converted at "
                      "the current mid, which is the form one threshold can carry between instruments; the two forms are "
-                     "mutually exclusive -- a run names one ruler\n";
+                     "mutually exclusive -- a run names one ruler; --inv-above-frac=F samples the position against F of "
+                     "the inventory cap on every event and prints how long it sat at or above it and the marked PnL it "
+                     "accrued there (0, the default, measures nothing)\n";
         std::cerr << "   limits: --max-exposure-usd=N is the exposure ceiling the summary measures the run "
                      "against, enforced rather than reported once it is named, and --kill-switch-loss-usd=N "
                      "latches when the loss reaches N dollars, closes the position it was holding at the "
@@ -1589,6 +1593,17 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 else
                     cfg.pause_bps_per_second = value;
             }
+            else if (flag.compare(0, kInvAboveFracPrefix.size(), kInvAboveFracPrefix) == 0)
+            {
+                // The reduction slice's boundary: a fraction of the inventory cap, sampled where the pipeline sees the
+                // position. 0 leaves the slice off, which is every recorded run, so no recorded line moves.
+                std::istringstream stream(flag.substr(kInvAboveFracPrefix.size()));
+                double value = 0.0;
+                if (!(stream >> value) || value < 0.0 || value > 1.0)
+                    error = "--inv-above-frac takes a fraction of the inventory cap in [0, 1]; 0 leaves the slice off";
+                else
+                    cfg.inv_above_frac = value;
+            }
             else if (flag.compare(0, kJumpWindowPrefix.size(), kJumpWindowPrefix) == 0)
             {
                 if (!parse_unsigned(flag.substr(kJumpWindowPrefix.size()), cfg.jump_window_ms))
@@ -1778,6 +1793,14 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                         "--paper-broker with one of its faults";
                 return false;
             }
+        }
+        // The reduction slice's boundary is a fraction *of the cap*, so a run that names the fraction and no cap has a
+        // boundary of nothing -- refused here rather than measured as a silent zero.
+        if (cfg.inv_above_frac > 0.0 && cfg.inventory_limit_override <= 0)
+        {
+            error = "--inv-above-frac is a fraction of the inventory cap, and this command line names no "
+                    "--inventory-limit: the boundary would be a fraction of nothing";
+            return false;
         }
         // The halt has two forms and exactly one may be named. They are the same rule written on different rulers, and
         // naming both would leave the run reading one of them silently -- a row whose threshold cannot be restated from

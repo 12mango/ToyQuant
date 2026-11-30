@@ -918,6 +918,7 @@ void Application::run_l2_session_mode() const
     pipeline.set_collateral(starting_cash_usd, instrument.unit_notional_usd, instrument.quantity_scale,
                             instrument.multiplier);
     pipeline.set_close_out_cross_bps(cfg_.close_out_cross_bps);
+    pipeline.set_inv_above_limit(cfg_.inventory_limit_override, cfg_.inv_above_frac);
     pipeline.set_profiler(profiler);
     apply_pipeline_limits(pipeline);
     // The broker's own commission and its floor, which are the only schedule terms the fee model needs at order
@@ -1214,6 +1215,9 @@ void Application::run_l2_session_mode() const
                " incremental_batches=", validation.incremental_batches,
                " incremental_snapshot_batches=", validation.incremental_snapshot_batches,
                crossed_book_suffix(l2_book), trade_reference_suffix(pipeline.trade_reference()));
+    // The reduction slice's last period closes here, after the final mark and before the line it prints on: a position
+    // still above the boundary when the feed stopped contributes its time and its PnL rather than vanishing.
+    pipeline.finalize_inventory_cap();
     logger.log(pipeline.summary().to_log_string());
     if (cfg_.settle_residual)
     {
@@ -1450,6 +1454,7 @@ void Application::run_multi_book_mode() const
         leg.pipeline->set_collateral(cfg_.starting_cash_usd, leg.instrument.unit_notional_usd,
                                      leg.instrument.quantity_scale, leg.instrument.multiplier);
         leg.pipeline->set_close_out_cross_bps(cfg_.close_out_cross_bps);
+        leg.pipeline->set_inv_above_limit(cfg_.inventory_limit_override, cfg_.inv_above_frac);
         leg.pipeline->set_profiler(profiler);
         apply_pipeline_limits(*leg.pipeline);
         leg.pipeline->set_schedule_terms(leg.instrument.fee_per_share,
@@ -1554,6 +1559,9 @@ void Application::run_multi_book_mode() const
     // The account's final mark at every leg's last midpoint, in one call: a leg whose book never showed a
     // two-sided quote is absent from the map and keeps the value the last mark gave it.
     portfolio.mark_to_market(books.marks());
+    // Each leg's last period closes here, on the same rule the single-book path uses: after the final mark, before the
+    // line it prints on.
+    for (const auto& leg : books.legs()) leg->pipeline->finalize_inventory_cap();
     logger.log("[L2 DATA] events=", validation.events, " trades=", validation.trades,
                " depth_snapshots=", validation.depth_snapshots,
                " incremental_batches=", validation.incremental_batches,

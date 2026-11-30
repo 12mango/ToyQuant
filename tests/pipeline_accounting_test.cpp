@@ -776,6 +776,56 @@ int main()
         assert(settlement.net_after_settle_usd < marked.net_pnl_usd);
     }
 
+    // The reduction slice: how long the position sat at or above a fraction of the inventory cap, and what the marked net
+    // did in that time. The boundary is sampled after every event, so it is the position that event left; the PnL is a
+    // difference of two marks of the run's own net, marked here rather than inherited from `advance_mid` (which marks only
+    // for an armed kill switch). Registered 2026-11-29, and the reason it comes before any flatten rule is that the same
+    // band takes AAPL from -3,165 to -871 and SPY from +262 to +161, so the sign is not a foregone one.
+    {
+        test_support::TempFile band_orders_file("pipeline_inv_above_orders.csv");
+        test_support::TempFile band_trades_file("pipeline_inv_above_trades.csv");
+        std::ofstream band_orders = band_orders_file.open();
+        std::ofstream band_trades = band_trades_file.open();
+        L2MarketMakerBase band_strategy(L2MarketMakerBaseConfig{.order_size = 10,
+                                                                .base_spread = 0.5,
+                                                                .inventory_limit = 20,
+                                                                .tick_size = 1.0,
+                                                                .signal_mode = L2SignalMode::Baseline});
+        MatchingEngine band_engine(1.0, FeeSchedule{.maker_rate = 0.0002,
+                                                    .taker_rate = 0.0005,
+                                                    .quantity_scale = 1,
+                                                    .unit_notional_usd = 10.0});
+        Portfolio band_portfolio(1, 1000.0, 10.0);
+        Pipeline band_pipeline(band_orders, band_trades, band_strategy, band_engine, band_portfolio, 1.0);
+        band_pipeline.set_collateral(1000.0, 10.0, 1, 1.0);
+        band_pipeline.set_position_limit(20);
+        // Half the cap: ten units is the boundary, so the fill below opens the period.
+        band_pipeline.set_inv_above_limit(20, 0.5);
+        band_pipeline.process_l2_market_view(L2MarketView{.symbol = "BAND",
+                                                          .ts = 10,
+                                                          .top = TopOfBook{100.0, 100, 101.0, 100},
+                                                          .micro_price = 100.5});
+        band_pipeline.process_l2_market_trade(MarketTrade{11, "BAND", 100.0, 200, Side::Sell, 1, "deribit"});
+        const auto* band_held = band_portfolio.find_position("BAND");
+        assert(band_held != nullptr && band_held->quantity == 10);
+        // Five book seconds later the mid is two dollars lower and the position is still there: the period runs, and the
+        // carry it is priced on is the mark's fall, not a fill's.
+        band_pipeline.process_l2_market_view(L2MarketView{.symbol = "BAND",
+                                                          .ts = 5'000'011,
+                                                          .top = TopOfBook{98.0, 100, 99.0, 100},
+                                                          .micro_price = 98.5});
+        band_pipeline.finalize_inventory_cap();
+        const ExecutionQualityMetrics& band_quality = band_pipeline.execution_quality();
+        assert(std::abs(band_quality.inv_above_frac - 0.5) < 1e-12);
+        // Exactly five seconds of book time: the sample is taken in the clock's own unit, not in events.
+        assert(std::abs(band_quality.seconds_above_inv_frac - 5.0) < 1e-9);
+        // The long was marked down while it sat above the boundary, so the slice is negative and its sign is the answer
+        // a flatten rule would trade against.
+        assert(band_quality.pnl_bps_above_cap < 0.0);
+        // A run that does not ask keeps its recorded line: the boundary is what prints, and it is zero here.
+        assert(band_pipeline.summary().to_log_string().find("seconds_above_inv_frac=5") != std::string::npos);
+    }
+
     // of reading the position once. The wait is bounded and it changes no decision: a venue that shows nothing inside
     // the budget still returns its residual and says `no_liquidity`, which is the one case the pump exists to tell
     // apart from a fill.
