@@ -175,7 +175,9 @@ cmd_run() {
     case "$key" in *[!0-9A-Za-z_.,-]*) echo "dispatch_deploy: --key takes section.name[,section.name], not '$key'" >&2; return 2 ;; esac
     # `/` is allowed in a value because `engine.record_orders` takes an absolute path, and `live_config.py` is the reader that
     # refuses a relative one -- the guard here is about what can reach a JSON body, not about what a path may look like.
-    case "$value" in *[!0-9A-Za-z_.,/-]*) echo "dispatch_deploy: --value takes a value[,value], not '$value'" >&2; return 2 ;; esac
+    # `:` is here for a seat's window hours (`--key window_start --value 01:00`): a clock is HH:MM, and refusing
+  # the colon made the one input a seat now takes unreachable.
+  case "$value" in *[!0-9A-Za-z_.,/:-]*) echo "dispatch_deploy: --value takes a value[,value], not '$value'" >&2; return 2 ;; esac
     local keys=() values=()
     IFS=',' read -r -a keys <<< "$key"
     IFS=',' read -r -a values <<< "$value"
