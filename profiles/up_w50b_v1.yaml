@@ -1,0 +1,35 @@
+# The `w50b` geometry, measured on 28 days and applied to the seat on 2026-11-30 10:03Z. This is the *strategy* layer:
+# what the cell ran, so that a replay can be started from this file and a `promote` can write these keys to the host in one
+# dispatch instead of N `--ops set-key` calls. The environment keys at the bottom are constant on this host and are carried
+# so the file parses with the same reader the seat uses (`tools/live/live_config.py`); a promote (ROADMAP slice 1) writes
+# the strategy keys only.
+engine:
+  symbol: UP-USDT-SWAP
+  strategy: active_l2
+  base_spread_ticks: 3
+  refresh_price_ticks: 1
+  order_size: 100000000
+  inventory_limit: 500000000
+  extra_layers: 1
+  post_only: true
+  advance_debounce_ms: 40000
+  pause_ticks_per_second: 6
+  order_burst: 4
+  max_orders_per_second: 20
+  max_exposure_usd: 160
+  kill_switch_loss_usd: 24.9
+  settle_residual: true
+  close_out: true
+  close_out_cross_bps: 20
+  ws_seconds: 10800
+  record_orders: /var/lib/toyquant/live
+# environment: constant on this host, not a strategy decision
+  live_orders: true
+  starting_cash: venue
+link:
+  market_endpoint: 127.0.0.1:8765
+  venue_endpoint: 127.0.0.1:8766
+  order_latency_us: 100000
+  cancel_latency_us: 100000
+  venue_max_orders: 3000
+  venue_orders_per_second: 20

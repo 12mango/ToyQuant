@@ -20,7 +20,7 @@ volatility changes, or when the account is funded. The owner's rule replaces it 
   **7.455 percent**. With the seat's `Cap_eff` of **152.6 USD** that is `L_noise` **22.75** at `k = 2.0`; `beta_eq = 5
   percent` of the account's **499.17** is `L_survival` **24.96**. The band holds to **k = 2.19**.
 - **`engine.kill_switch_loss_usd` joins `OWNER_DELEGATED`**, with the rule in the comment beside it, so the *derived*
-  value is applied by one `--set` instead of a hand edit: tonight's is **25**, against a **6** that sat 3.8 times inside
+  value is applied by one `--set` instead of a hand edit: tonight's is **24.9**, against a **6** that sat 3.8 times inside
   the 2-sigma noise of a fully loaded seat and would have ended the window on ordinary movement.
 
 Proved by: `code`/`fast` green, the tool's self-test, and the flag echo of the `set-key` that wrote 25. **Not built**: the

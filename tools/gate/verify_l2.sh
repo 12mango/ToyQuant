@@ -610,6 +610,10 @@ tier1() {
   # is a refusal here rather than a window with no rows in it.
   python3 tools/live/record_dump.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   python3 deploy/order_summary.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The parameter registry and the coupling invariants: 48 live keys classified, the authority rule held against the
+  # tool's own allowlist, and the relations a single-value check let drift -- a `$6` stop under a `$160` cap was one.
+  python3 tools/gate/check_params.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  python3 tools/gate/check_params.py >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The two seat scripts: the start repairs a file's identity and refuses a missing seat by name, and the probe refuses
   # the window, a running instance, a two-contract clip and the main seat's ceiling. Both were written in answer to the
   # 2026-11-29 NES start, and neither had a self-test in this list until it was asked for.

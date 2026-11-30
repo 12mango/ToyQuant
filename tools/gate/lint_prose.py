@@ -496,10 +496,11 @@ def main():
                         # `deploy/daily_report.py` also owns this one: the report with the row written and the mail
                         # printed rather than sent, which is how a window the timer missed is backfilled and how the
                         # write path is checked without mailing the operator a second copy.
-                        # `tools/study/window_sigma.py` owns this one: the multiples of sigma the noise bound is printed
-                        # at. Named in `docs/TOOLS.md` with the tool, and it is a study tool's knob rather than an
-                        # engine flag, which is the only kind this list may carry.
-                        "--k"}:
+                        # `tools/study/window_sigma.py` owns `--k` (the multiples of sigma the noise bound is printed at),
+                        # and `tools/gate/check_params.py` owns the six inputs its invariants need: the profile it reads,
+                        # and the account and market facts the bounds are evaluated against. Both are study/gate tools'
+                        # knobs rather than engine flags, which is the only kind this list may carry.
+                        "--k", "--profile", "--equity", "--price", "--sigma", "--beta", "--ct-val"}:
             problems.append(f"{flag} is mentioned in a document and is not a flag the binary accepts")
     for model in sorted(models):
         if model not in text.lower():
