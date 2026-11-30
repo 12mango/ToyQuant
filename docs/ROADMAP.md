@@ -328,6 +328,18 @@ its first run over these same rows admits none of them -- the numbers are in thi
 rule beside it is [the expansion methodology](METHODOLOGY_EXPANSION.md): no multi-seat batch before a replay reproduces
 one live window, a seat's quoting rule follows its tick regime, and the shared gateway is a decision at three seats.
 
+**The in-session reduction loop is not built, and its measurement is the first slice (registered 2026-11-29).** The tail
+defences are five rather than four: the speed halt, the position and loss ceilings, the rate limiter, the close, and
+`--flatten-band` / `--close-out`, which *do* cross. What is missing is (a) a **state** trigger for the crossing reduction
+(the band is a static position, and it is absent from the live file), (b) a BBO-collapse cancel, and (c) the **counter**
+without which neither can be judged: a run prints `max_abs_inventory` and the closing `net_pos`, but not how long the
+position sat above the cap nor how much of the day's PnL accrued in that time. So the first slice is two fields,
+`seconds_above_inv_frac` and `pnl_bps_above_cap`, printed in `[EXECUTION]`; the bar is that on `inv50-28d-100ms` and the
+100-contract control over the same 28 days they say what share of 2026-11-26's -5.20 USD was accrued above the cap.
+**The bar comes before the rule because the rule has two signs in the record**: the equities study has the same flatten
+band taking AAPL from -3,165 to -871 and SPY from +262 to +161, since every flatten pays the spread and the fee -- so
+"flatten above N" trades a certain cost for an uncertain drift and cannot be adopted without the split.
+
 **The funnel's declared inputs and the account's boundaries, decided 2026-11-29.** `alpha` is 0.10 for a screen and 0.05
 for a live seat. `N` is measured rather than chosen: the participation ratio of the trials' correlation matrix,
 `N^2 / sum c_ij^2`, reads **8** over the 53 series on disk -- which is why `12:30-14:30` passes at DSR **0.961** while the
