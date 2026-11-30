@@ -36,12 +36,18 @@ else
     python3 tools/export/bundle.py --sync --out "$OUT" || exit 1
 fi
 
-UNC="$(wslpath -w "$(pwd)/$OUT")"
+# `$OUT` may be absolute (it is, once `roots.sh` has resolved it) or relative, so the Windows path is built from
+# whichever it is: measured 2026-12-01, prefixing `pwd/` unconditionally turned it into
+# `\\wsl.localhost\Ubuntu\home\...\home\...\out\export` and Copy-Item found nothing to copy.
+case "$OUT" in /*) SRC="$OUT" ;; *) SRC="$(pwd)/$OUT" ;; esac
+UNC="$(wslpath -w "$SRC")"
 echo "copying $OUT -> $DEST"
 # Every call into Windows is bounded. WSL interop can block indefinitely when the Windows side is busy (a virus scan of
 # a 4 MB copy, a Drive FS flush), and a hung interop call hangs whatever shell or hook started it -- which is how this
 # repository's terminal wedged once, with every later command queued behind it.
-timeout 60 powershell.exe -NoProfile -Command "Copy-Item -Force -Path '$UNC\\*' -Destination '$DEST'" >/dev/null || {
+# `-ErrorAction Stop` because a PowerShell non-terminating error still exits 0: the doubled path above copied
+# nothing, printed nothing this script could see, and the four checks below were the only thing that noticed.
+timeout 60 powershell.exe -NoProfile -Command "Copy-Item -Force -ErrorAction Stop -Path '$UNC\\*' -Destination '$DEST'" >/dev/null || {
     echo "copy to $DEST failed or timed out" >&2; exit 1; }
 
 status=0
