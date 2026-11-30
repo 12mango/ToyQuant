@@ -221,6 +221,9 @@ OrderTranslator::Request OrderTranslator::request_of(std::string_view line)
         args << R"({"instId":")" << instrument_ << R"(","clOrdId":")" << cl_ord_id << '"';
         if (inst_code_ >= 0) args << R"(,"instIdCode":)" << inst_code_;
         args << '}';
+        // The witness the venue's answer is read against: a cancel that left this process is this client's ending,
+        // and only a cancel nobody here asked for is the venue declining a marketable quote.
+        orders_[std::string(cl_ord_id)].cancel_requested = true;
         return Request{.op = "cancel-order", .id = std::string(cl_ord_id), .args_object = args.str()};
     }
 
@@ -365,11 +368,14 @@ std::vector<std::string> OrderTranslator::decode_orders_entry(const Json& entry)
         const std::string state_text = state != nullptr ? state->as_text() : std::string();
         if (state_text == "canceled" && !known.terminal)
         {
-            // Who ended it. An order that asked to add liquidity only and was cancelled by the venue is the fill the
-            // venue declined -- the same fact the matcher reports as `CancelReason::PostOnly`, which is why one
-            // counter can read both modes. Everything else keeps the word this relay has always sent: a cancel this
-            // client asked for is the common case, and the venue's channel carries no reason of its own.
-            lines.push_back("CANCELED " + cl_ord_id + (known.post_only ? " post_only" : " user"));
+            // Who ended it, which is the only thing this field can be read as. A post-only order cancelled by the
+            // venue with no cancel of ours in flight is the fill the venue declined -- the same fact the matcher
+            // reports as `CancelReason::PostOnly`, which is why one counter can read both modes. A post-only order
+            // this client asked the venue to cancel is the common case and is not a refusal: the venue's channel
+            // carries no reason of its own, so the cancel we sent is the witness (measured 2026-11-30, when the
+            // order's own type alone made 682 of a live window's 679 cancels read as venue refusals).
+            const bool venue_declined = known.post_only && !known.cancel_requested;
+            lines.push_back("CANCELED " + cl_ord_id + (venue_declined ? " post_only" : " user"));
             known.terminal = true;
             emitted = true;
         }

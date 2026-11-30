@@ -114,13 +114,43 @@ def bps(price, mid):
     return 0.0 if mid <= 0 else (price - mid) / mid * 10000.0
 
 
+def tokens(result):
+    """The same measurement as one `key=value` line, because a document's marked block can only assert tokens.
+
+    Measured 2026-11-30: the prose above is what a reader wants and the block cannot read it -- `check_docs` compares
+    `key=value` fields -- so the calibration number had no way into a page except by being hand-copied. The line is
+    written last and carries only numbers that are already printed above it.
+    """
+    fields = [f"mid={result['mid']:.6f}", f"bid={result['best_bid']:.6f}", f"ask={result['best_ask']:.6f}",
+              f"quantity={result['quantity']:.0f}"]
+    tick = result.get("tick")
+    if tick:
+        fields.append(f"spread_ticks={(result['best_ask'] - result['best_bid']) / tick:.2f}")
+    walk = result["walk"]
+    if walk is None:
+        fields.append("walk=n/a")
+    else:
+        fields.append(f"walk={walk:.6f}")
+        fields.append(f"walk_bps={bps(walk, result['mid']):+.2f}")
+        if tick:
+            fields.append(f"walk_ticks={(result['mid'] - walk) / tick:.2f}")
+    fills = result.get("record")
+    if fills is not None:
+        fields.append(f"record_n={fills['n']}")
+        if fills["vwap"] is not None:
+            fields.append(f"record_vwap={fills['vwap']:.6f}")
+            fields.append(f"record_bps={bps(fills['vwap'], result['mid']):+.2f}")
+        fields.append(f"record_fee={fills['fee']:.6f}")
+    return "close_cost: " + " ".join(fields)
+
+
 def stamp(day, hhmmss):
     base = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc)
     hour, minute, second = (int(part) for part in hhmmss.split(":"))
     return base + timedelta(hours=hour, minutes=minute, seconds=second)
 
 
-def measure(depth, day, at, side, quantity, record=None, close_window=None, symbol=""):
+def measure(depth, day, at, side, quantity, record=None, close_window=None, symbol="", tick=None):
     """The mid, the book's price for the quantity and the record's own fill, in one dict."""
     target = stamp(day, at)
     target_ms = int(target.timestamp() * 1000)
@@ -130,7 +160,8 @@ def measure(depth, day, at, side, quantity, record=None, close_window=None, symb
     best_bid, best_ask = max(bids), min(asks)
     mid = 0.5 * (best_bid + best_ask)
     result = {"mid": mid, "best_bid": best_bid, "best_ask": best_ask,
-              "walk": walk(bids, asks, side, quantity), "quantity": quantity}
+              "walk": walk(bids, asks, side, quantity), "quantity": quantity,
+              "tick": tick if tick and tick > 0 else None}
     if record and close_window:
         start_text, end_text = close_window.split("-", 1)
         since = int(stamp(day, start_text).timestamp() * 1000)
@@ -153,6 +184,7 @@ def report(result):
                          + ("-" if result["walk"] is None else f"{bps(result['walk'], result['mid']):+.1f} bps") + ")")
     elif result["walk"] is not None:
         lines.append(f"the book against the mid: {bps(result['walk'], result['mid']):+.1f} bps")
+    lines.append(tokens(result))
     return lines
 
 
@@ -182,7 +214,7 @@ def self_test():
             close_ts = int(stamp(day, "15:30:01").timestamp() * 1000)
             writer.writerow([1, "report", "e", "UP-USDT-SWAP", "S", "0.2177", "70000000", close_ts, "trade", "",
                              "", "taker", "0.007619", "1", "IOC"])
-        result = measure(depth, day, "15:30:00", "sell", 7, record, "15:29:00-15:31:00", "UP-USDT-SWAP")
+        result = measure(depth, day, "15:30:00", "sell", 7, record, "15:29:00-15:31:00", "UP-USDT-SWAP", 0.0001)
         assert abs(result["mid"] - 0.2177) < 1e-12, result
         expected = (3 * 0.2176 + 4 * 0.2175) / 7
         assert abs(result["walk"] - expected) < 1e-12, result
@@ -191,6 +223,13 @@ def self_test():
         fills = result["record"]
         assert fills["n"] == 1 and abs(fills["contracts"] - 7.0) < 1e-12, fills
         assert abs(fills["vwap"] - 0.2177) < 1e-12 and abs(fills["fee"] - 0.007619) < 1e-12, fills
+        # The block-readable line: every token a marked block can assert, and each one the number printed above it.
+        parsed = dict(part.split("=", 1) for part in report(result)[-1].split()[1:])
+        assert parsed["mid"] == "0.217700" and parsed["quantity"] == "7", parsed
+        assert parsed["walk_bps"] == "-7.22", parsed
+        assert parsed["walk_ticks"] == "1.57", parsed
+        assert parsed["spread_ticks"] == "2.00", parsed
+        assert parsed["record_n"] == "1" and parsed["record_vwap"] == "0.217700", parsed
     print("close_cost self-test OK (mid 0.2177, the book's own price for 7 below it, the record's fill at the touch)")
 
 
@@ -204,6 +243,10 @@ def main(argv):
     parser.add_argument("--record", help="the recorder's CSV, to compare its fill with the book")
     parser.add_argument("--close-window", help="HH:MM:SS-HH:MM:SS, which fills are the wind-down's")
     parser.add_argument("--symbol", help="the record's symbol")
+    parser.add_argument("--tick", type=float, help="the instrument's tick, so the concession is also printed in ticks")
+    # The docs tier runs a `tool:` block as `<interpreter> <tool> <args> --binary <the binary it is checking>`, so a
+    # tool a page pins has to accept the flag even when it has no use for it.
+    parser.add_argument("--binary", help="ignored: the docs tier passes the binary it is checking")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
     if args.self_test:
@@ -213,7 +256,7 @@ def main(argv):
     if missing:
         raise SystemExit(f"close_cost: missing --{' --'.join(missing)}")
     result = measure(args.depth, args.day, args.at, args.side, args.quantity,
-                     args.record, args.close_window, args.symbol or "")
+                     args.record, args.close_window, args.symbol or "", args.tick)
     print("\n".join(report(result)))
     return 0
 

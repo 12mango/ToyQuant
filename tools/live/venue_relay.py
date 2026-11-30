@@ -782,6 +782,12 @@ class OrderTranslator:
             cl_ord_id = fields[1]
             if not cl_ord_id.isdigit():
                 raise OrderError(f"the order id '{cl_ord_id}' is not a number")
+            # The witness the venue's answer is read against. The venue's channel carries no reason for a cancel, so
+            # the only thing that separates "the venue declined a marketable quote" from "we pulled our own quote" is
+            # whether a cancel for this id left this process (measured 2026-11-30: the order's own type alone made a
+            # live window's 679 cancels read as 682 venue refusals, in 738 orders of which 56 filled).
+            if cl_ord_id in self.orders:
+                self.orders[cl_ord_id]["cancel_requested"] = True
             return {"id": cl_ord_id, "op": "cancel-order", "args": [dict(
                 {"instId": self.instrument, "clOrdId": cl_ord_id},
                 **({"instIdCode": self.inst_code} if self.inst_code is not None else {}))]}
@@ -874,9 +880,11 @@ class OrderTranslator:
                     emitted = True
                 state = entry.get("state")
                 if state == "canceled" and not known.get("terminal"):
-                    # An order that asked to add liquidity only and was cancelled by the venue is the fill the venue
-                    # declined; everything else keeps the word this relay has always sent.
-                    reason = "post_only" if known.get("post_only") else "user"
+                    # Who ended it: a post-only order the venue cancelled with no cancel of ours in flight is the fill
+                    # the venue declined; one this client asked the venue to cancel is the common case and is not a
+                    # refusal, because the venue's channel carries no reason of its own.
+                    venue_declined = known.get("post_only") and not known.get("cancel_requested")
+                    reason = "post_only" if venue_declined else "user"
                     lines.append(f"CANCELED {cl_ord_id} {reason}")
                     known["terminal"] = True
                     emitted = True
@@ -2131,6 +2139,13 @@ def self_test():
     assert translator.encode("ORDER 14 BTC-PERPETUAL B 6421.5 100000 Fok")["args"][0]["ordType"] == "fok"
     assert translator.decode({"arg": {"channel": "orders"}, "data": [
         {"clOrdId": "12", "state": "canceled", "accFillSz": "0"}]}) == ["CANCELED 12 post_only"]
+    # The same post-only order pulled by this client is not a refusal: the venue's channel carries no reason, so the
+    # cancel that left this process is the witness (measured 2026-11-30: without it a live window's 679 cancels read as
+    # 682 venue refusals).
+    translator.encode("ORDER 20 BTC-PERPETUAL B 6421.5 100000 PostOnly")
+    translator.encode("CANCEL 20")
+    assert translator.decode({"arg": {"channel": "orders"}, "data": [
+        {"clOrdId": "20", "state": "canceled", "accFillSz": "0"}]}) == ["CANCELED 20 user"]
     # The venue's internal instrument code goes on the wire only when the operator names it: its newer order
     # operation refuses without one, and a guessed default would be an order on the wrong contract.
     assert "instIdCode" not in argument, argument

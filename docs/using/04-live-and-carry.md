@@ -475,9 +475,11 @@ total, with `breakeven_maker_rate` beside it to say what the venue would have ha
 submitted_orders=172 trade_reports=45 post_only_cancels=87`, and both `[RECON]` lines `status=ok` with the position flat
 after `[WIND-DOWN] position=14100 closed=14100 residual=0 fees_bps=5.00091`. Fees were **2.21 bps** of maker notional -- the
 maker's own 2.00 plus the exit's 0.21 -- against 3.36 / 3.88 / 3.80 above, so the flag saved 1.15 to 1.67 bps, and the
-venue's split is its own word now: 44 maker fills and one taker fill, that being the closing order. The cost is in the
-same line: **87 of 172 quotes were declined as marketable**, and the venue delivers that decline as a cancel, which is
-why it lands in `post_only_cancels` rather than among the rejected orders. This window's gross was +0.085 bps, not the
+venue's split is its own word now: 44 maker fills and one taker fill, that being the closing order. The `87` in that line
+is **not** a count of refusals: until 2026-11-30 the relay labelled every cancel of a post-only order `post_only`, so the
+field counted our own re-quotes as the venue's answer. This window's reading is withdrawn with the others of that date
+(`docs/ROADMAP.md`, 2026-11-30); its fee half stands, because fees are the venue's own charge. This window's gross was
++0.085 bps, not the
 +0.92 / +1.07 above, so its net (-2.12 bps) is not a like-for-like comparison; the fee *rate* is, and it says the fee
 half is now the venue's two basis points while the gross half is still where a passive quote at this size fails.
 
@@ -497,8 +499,9 @@ the position flat (`[RECON] ... position_break=0 status=ok`).
 
 **The width, measured once, and the ratio it exposes.** The quote is two ticks wide by default (`default_spread =
 2 * tick_size`, 0.031 bps at 64k) and sits inside the book's own half-spread. Asking for six ticks moved the fills from
-44 to 24 and the gross from +0.085 to -1.045 bps, with 59 of 100 quotes still marketable on arrival: on this feed a
-wider quote is one that gets picked off, not one that earns more.
+44 to 24 and the gross from +0.085 to -1.045 bps: on this feed a wider quote is one that gets picked off, not one that
+earns more. That window's own `post_only_cancels` was read at the time as "59 of 100 quotes still marketable on arrival";
+it is the withdrawn counter of the paragraph above and it says nothing either way.
 
 | window | width | fees | fills (maker/taker) | gross | net |
 |---|---|---|---|---|---|
@@ -570,9 +573,12 @@ before the wire -- the one order it must not stop. The replay's close is still t
 **Two things a live order says that a replay's does not have to.** The kind of order leaves as the venue's own
 `ordType`: a quote asked to add liquidity only is `post_only`, an IOC is `ioc`, a FOK is `fok`, and only a Gtc quote is
 a plain `limit` -- so a quote whose price the book has gone through on the way is declined by the venue rather than
-filled against it at five basis points. A venue that cancels such a quote answers `CANCELED <id> post_only`, which the
-engine counts as `post_only_cancels`; one refused at placement arrives as a rejected order, and the two counters are
-read together. And the fill's role is the venue's word: the relay forwards OKX's `execType` (`M` rested, `T` took) as a
+filled against it at five basis points. A venue that cancels such a quote **with no cancel of ours in flight** answers
+`CANCELED <id> post_only`, which the engine counts as `post_only_cancels`; one refused at placement arrives as a
+rejected order, and the two counters are read together. The witness is the cancel the relay forwarded, because the
+venue's channel carries no reason of its own: measured 2026-11-30, without that witness every cancel of a post-only
+order -- 679 of them in one live window -- was reported as a refusal. And the fill's role is the venue's word: the relay
+forwards OKX's `execType` (`M` rested, `T` took) as a
 sixth field after the fee, and the adapter books the fee under that role. Without it a resting order was assumed to be a
 maker, so the taker fill a stale price turned it into was booked in `maker_trade_count` -- which is why the three
 windows' 3.36-3.88 bps of maker notional could only be decomposed by arithmetic instead of by the venue's own split.

@@ -99,10 +99,53 @@ selected than the replay's, and the seven days of fills it bought cost more than
 (`net_pnl_usd` -0.226); the wind-down is the part of it that now has a measured price: the venue's own statement for
 2026-11-29 reads one taker sell of **7 contracts at 0.2177**, realized **-0.0813** and fee **-0.00761950**, a balance
 change of **-0.0889** on a 15.24 USD notional -- **-58.3 bps**, against the replay's static `[SETTLE]` assumption of
-2.30 bps. The next two items are therefore registered here: calibrate that settle price as a depth walk over the cut's
-own book at 15:30, and measure a 30-second chased-IOC close against the single order on the same window
-(`tools/live/record_stats.py --day ... --close-window ...` splits the close's fills out of the session's, which is what
-made the 56 a number of two questions).
+2.30 bps. That -58.3 is the **carried position's mark**, not the exit's slippage (entry ~0.21886 against a fill at
+0.2177): the exit itself filled at the venue's own bid, against a limit sent through it. The two items this window
+registered -- calibrate the settle price as a depth walk at 15:30, and measure a 30-second chased-IOC close -- are read
+below, and the second of them closes on that reading rather than on a run.
+
+**The settle price, calibrated on the two closes whose book is on disk (2026-11-30).** `tools/live/close_cost.py`
+rebuilds the day's 400-level book at 15:30 from the archive itself and walks it for the residual. On 2026-11-27 the book
+is four ticks wide (0.1764 / 0.1768, mid 0.1766) and it takes **50 contracts at the bid itself** -- 2.00 ticks, **-11.33
+bps** from the mid. On 2026-11-26 it is three ticks wide (0.2161 / 0.2164) and takes **104 contracts at 0.216087** -- 1.63
+ticks, **-7.51 bps**. The depth penalty over the largest residual the month carried is therefore **0.13 ticks**, and the
+price a close pays is the touch, not one tick past it: `--settle-slippage-ticks=1` charges a tick the book did not take.
+Three consequences, and the third is the registered item.
+
+1. The constant is **validated in kind and pessimistic by one tick**: 22.0 bps of the closed notional on 11-27 against the
+   book's 16.3 (`5 bps taker + 3.00 ticks` against `5 + 2.00`; arithmetic on the tokens below), 16.6 against 12.5 on 11-26.
+2. **No recorded row moves.** A residual is at most ~1.5 percent of a day's maker notional, so 4 to 6 bps of a close is
+   about **0.1 bps of `settled_net_bps`**: 11-26's whole handover reads `settle_bps=0.241645` in the 28-day row and would
+   read 0.15 at zero slippage (arithmetic from that row). The extra tick is therefore left where it is -- a pessimism the
+   rows cannot see is not worth a re-record -- and the calibration is what says so.
+3. **The chased IOC closes on the measured case rather than on a build.** Its mechanism is a residual the touch cannot
+   take; at both closes whose book is on disk the touch took the whole residual at its own price, and 11-29's live close
+   filled 7 contracts at the venue's bid. It reopens at the first `[WIND-DOWN]` that prints `closed < position`,
+   `no_liquidity=1` or `refused=1` on a close whose book is on disk -- a trigger, not a schedule.
+
+<!-- toyquant:check
+tool: tools/live/close_cost.py --depth data/v2/crypto/UP-USDT-SWAP/UP-USDT-SWAP-L2orderbook-400lv-2026-11-27.tar.gz --day 2026-11-27 --at 15:30:00 --side sell --quantity 50 --tick 0.0001
+then: mid=0.176600 spread_ticks=4.00 walk=0.176400 walk_bps=-11.33 walk_ticks=2.00
+-->
+
+<!-- toyquant:check
+tool: tools/live/close_cost.py --depth data/v2/crypto/UP-USDT-SWAP/UP-USDT-SWAP-L2orderbook-400lv-2026-11-26.tar.gz --day 2026-11-26 --at 15:30:00 --side sell --quantity 104 --tick 0.0001
+then: mid=0.216250 spread_ticks=3.00 walk=0.216087 walk_bps=-7.51 walk_ticks=1.63
+-->
+
+**The 682 post-only refusals were our own cancels (2026-11-30).** The window's `[EXECUTION]` line read 738 submissions,
+56 fills and `post_only_cancels=682`, and the three decompose exactly -- 679 cancels were the engine's own and
+738 = 682 + 56 -- which is the tell that the venue never refused them. `tools/sweep/post_only_refusals.sh` measures what a
+venue does refuse, at the live file's shape (one contract a clip, ten a cap) and the frozen cell's, on the flat day and
+the trend day: **0.0 / 0.0 / 0.3 percent** of 720 to 789 quotes at 0, 10 ms and 100 ms on 2026-11-19, **0.0 / 0.0 / 0.5**
+of 653 to 683 on 2026-11-26; at 0.3 s, 1 s and 3 s it reads 0.6, 2.2 and 3.3 percent; and moving the quote from three
+ticks to one moves it by 0.1 to 0.4 points. **No latency and no distance this instrument can have produces 92 percent**,
+so the counter was not reading the venue: both relays labelled every cancel of a post-only order `post_only`
+(`tools/live/venue_relay.py`, `src/lines/venue_order_translator.cpp`), and the label is now the cancel this client sent,
+pinned by `venue_order_translator_test` and the relay's own self-test. What the window's record can still bound without
+its rows: of the 682, at least **3** were cancelled with no client cancel in flight (738 - 56 - 679) and at most all of
+them, and the split is the record dump's to name -- `--ops record --since/--until`, decided and not built. The live
+readings this counter produced before this date (87 of 172, 59 of 100) are withdrawn.
 
 **The multi-symbol screen's two tiers, registered before the b9 rows are read (2026-11-29).** The six admission clauses
 are not relaxed for any row: a fills median of 25 or more, a positive closed median, 85% or more positive days, the tail
@@ -872,6 +915,8 @@ reader needs for "why is the event a variant?" is a link they can send, and a ro
 | 2026-11-29 | **The expansion rule: what to copy from the one-to-five-person paradigms, and what not to.** [The expansion methodology](METHODOLOGY_EXPANSION.md) sets the premise first -- `hftbacktest`'s examples are Binance/Bybit maker accounts whose fee tier is not this account's 2 bps, so a method travels and a result does not -- then names the three gaps the comparison actually finds (a three-way latency split from the record's own `submission`/`ack`/`fill` rows, a BBO-collapse cancel for the large-tick regime, a volatility-scaled half-spread for the small-tick one), and closes the door on two: a rebate instrument's numbers, and a second engine for the live path. It also corrects one row the briefing listed as a gap -- prices and quantities are already integer ticks in engine units, so the fixed-point refactor has nothing to do -- and records the ladder `l2_replay -> ws --paper-broker -> 1 contract -> measured size -> a second seat`, with **rung 1 built and never used** and the shared gateway written as an ADR at three seats rather than a refactor to start | `this commit` |
 | 2026-11-29 | **The funnel's hurdle was computed on the wrong variance, and the live window's skew is one day.** (1) `SR0` now takes the null variance `1/(T-1)` instead of the trial list's own spread: the cross-section converges to the differences *between* candidates, so the earlier hurdle (0.464 at `T = 28`) was a property of the list and left any strategy below it unpassable at any sample size. The corrected hurdle is **0.430 at `N = 45`** and **0.100 at `N = 2`**, shrinking as `sqrt(1/T)`; the re-run reads the live window at DSR **0.222** (0.751 at `N = 2`) and `12:30-14:30` at **0.818** (0.997) -- the live window fails at every `N`, and the candidate's admission is a statement about `N`, which is why `N` is registered before a run. The folder run also names four duplicate series (`b6-up-size10`, `b8-win0630`, `b8-win1230`, `b9-pros`), so 45 distinct and not 49. (2) **The -1.30 skew is one day**: `--tails` drops 2026-11-26 and the skew falls to **-0.56**, and on that day the three isolated hours (13-14, 14-15, 15-16) made **+0.25, +0.31 and +0.42 USD** while the continuous 13:30-15:30 lost **5.20**, with `closed_bps` -8.91 against `net_bps` -69.08 and a peak position of **104 contracts** -- an inventory event in a trending hour, not a quoting one. What would move the window row is the inventory cap and the skew in a trend, not the schedule | `this commit` |
 | 2026-11-29 | **The five open decisions are settled where they can be measured, and the fifth is sized before it is built.** (1) `Cap` 60 USD a live seat, ~100 for the ten-clip cell; (2) `N` is the participation ratio of the trials' correlation matrix, **8 over 53 series** -- so `12:30-14:30` passes at DSR 0.961 and the live window fails at 0.456, and no one chooses the count; (3) inventory ceiling 50 contracts research / 5-10 live with a 1 percent tail rule, from the 11-26 test that turned -5.20 into -0.28 for 10 percent of the month's dollars; (4) the record's full dump is `--ops record --since/--until` with its own `check_deploy.py` rule and doc row -- decided, not yet built, because a live workflow changed at night with no static rule is the failure this repository keeps paying for; (5) the close is calibrated on **2026-11-27** (11-29 is a 404) and reads **-11.3 bps** for seven contracts against the mid -- the replay's own crossed-close charge (5 bps taker plus one tick, ~10.7 bps here), so the constant is validated rather than refuted, and the 2.30 bps the runs print is the settled *difference*, not the cost of crossing | `this commit` |
+| 2026-11-30 | **The close's price is the touch, and the chased IOC has no case on the closes that exist.** The depth walk the 11-29 window registered was run on the two closes whose book is on disk: at 15:30 the 2026-11-27 book is four ticks wide and takes **50 contracts at the bid itself** (2.00 ticks, -11.33 bps from the mid), and 2026-11-26's is three ticks wide and takes **104 contracts at 0.216087** (1.63 ticks, -7.51 bps), so the depth penalty over the month's largest residual is **0.13 ticks** and `--settle-slippage-ticks=1` charges a tick the book did not take. The constant is therefore validated in kind and pessimistic by one tick (22.0 against 16.3 bps of the closed notional on 11-27, 16.6 against 12.5 on 11-26), **no recorded row moves** -- a residual is at most ~1.5 percent of a day's maker notional, so the extra tick is ~0.1 bps of `settled_net_bps` against 11-26's own 0.24 -- and the **30-second chased IOC is closed on the measured case**: it exists for a residual the touch cannot take, and at both closes the touch took all of it, while 11-29's live close filled 7 contracts at the venue's bid. It reopens at the first `[WIND-DOWN]` printing `closed < position`, `no_liquidity=1` or `refused=1` on a close whose book is on disk. `tools/live/close_cost.py` now also prints its measurement as one `key=value` line, which is what the page's blocks re-derive | `this commit` |
+| 2026-11-30 | **The 682 post-only refusals were the strategy's own cancels, and the label is fixed.** The live window of 2026-11-29 read 738 submissions, 56 fills and `post_only_cancels=682`, which decomposes exactly: 679 cancels were the engine's own, and 738 = 682 + 56 -- so the venue refused nothing like 682 quotes. The instrument's own refusal share, measured by `tools/sweep/post_only_refusals.sh` at the live file's shape and the cell's on the flat and trend days, is **0.0 / 0.0 / 0.3 percent** at 0, 10 ms and 100 ms on 2026-11-19 and **0.0 / 0.0 / 0.5** on 2026-11-26, **0.6 / 2.2 / 3.3 percent** at 0.3 s, 1 s and 3 s, and moving the quote from three ticks to one changes it by 0.1 to 0.4 points -- no latency and no distance this instrument can have reaches 92 percent, so the counter was not reading the venue. Both relays labelled **every** cancel of a post-only order `post_only`; the label is now the cancel this client sent (`cancel_requested` in the translator, `known["cancel_requested"]` in the relay's), pinned by `venue_order_translator_test` and the relay's self-test. The window's record can still bound what the venue did without its rows: of the 682, at least **3** had no client cancel in flight, and the exact split needs `--ops record --since/--until` -- still the next cut. The live readings taken from this counter before today (`87 of 172`, `59 of 100`) are withdrawn on the pages that carried them | `this commit` |
 
 
 ### For an AI reviewing this plan

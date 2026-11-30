@@ -63,6 +63,13 @@ int main()
     // reports the same fact as a cancel whose reason is `post_only`, so one counter reads both modes.
     assert(decode_text(translator, R"({"arg":{"channel":"orders"},"data":[{"clOrdId":"12","state":"canceled",)"
                                  R"("accFillSz":"0"}]})") == std::vector<std::string>{"CANCELED 12 post_only"});
+    // And the same order pulled by this client is not a refusal. The venue's channel carries no reason of its own, so
+    // the witness is the cancel that left this process; without it a live window's 679 cancels read as 682 venue
+    // refusals (measured 2026-11-30, the window of 2026-11-29: 738 = 682 + 56 fills).
+    assert(translator.encode("ORDER 15 BTC-PERPETUAL B 6421.5 100000 PostOnly").find("post_only") != std::string::npos);
+    assert(translator.encode("CANCEL 15").find("cancel-order") != std::string::npos);
+    assert(decode_text(translator, R"({"arg":{"channel":"orders"},"data":[{"clOrdId":"15","state":"canceled",)"
+                                 R"("accFillSz":"0"}]})") == std::vector<std::string>{"CANCELED 15 user"});
 
 
     assert(translator.encode("CANCEL 7") ==

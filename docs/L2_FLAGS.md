@@ -207,8 +207,11 @@ existed every live fill arrived with `fee = 0`, and a live run's `[PNL]` was gro
 The role is the venue's too when it reports one: OKX's `execType` (`M` rested, `T` took) rides as a sixth field, and a
 fill the venue reports no fee for states a zero to keep the position. Without it the adapter's rule books the fill -- a
 Gtc order rests, so it is a maker -- which is what every live number before the field was carried was booked under. A
-venue that declines an add-liquidity-only quote ends the order as `CANCELED <id> post_only` (the relay remembers the
-order asked for it), so `post_only_cancels` counts it; a refusal at placement arrives as a rejected order instead.
+venue that declines an add-liquidity-only quote ends the order as `CANCELED <id> post_only` **when no cancel for it left
+this client**, so `post_only_cancels` counts the venue's refusal; a refusal at placement arrives as a rejected order
+instead. The witness is the cancel we sent, not the order's type: until 2026-11-30 the relay labelled *every* cancel of a
+post-only order `post_only`, so our own re-quoting was counted as the venue's answer (the live window of 2026-11-29 read
+682 of them in 738 orders, of which 679 cancels were the strategy's own).
 `tests/live_venue_test` pins those fields, the optional fee and the notional bound, and a run against the relay's
 simulated venue reconciles (`[RECON] status=ok`, no quantity break) -- by hand, not yet in the gate; the same run
 against the demo venue's own feed fills and reconciles, and ADR 0005 quotes it.

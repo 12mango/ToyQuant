@@ -259,6 +259,10 @@ def main():
                         # `deploy/order_summary.py`'s three: which record, which instrument's rows, and how many rows to
                         # print last. The record is a file the tool reads, not a run the engine makes.
                         "--file", "--symbol", "--tail",
+                        # `tools/live/close_cost.py`'s quantity: how many contracts the wind-down had to take out, which
+                        # is the size the day's book is walked for. The tool's flag, not the engine's -- a run sizes its
+                        # orders from its own position, and this names a number a reader asks about after the fact.
+                        "--quantity",
                         # The calendar's fetch and audit: where the auto layers go, whether to compare the public feed,
                         # which directory to merge, and the audit mode. All four are `tools/live/` flags, not the
                         # engine's -- the engine reads a calendar through the gate, never directly.

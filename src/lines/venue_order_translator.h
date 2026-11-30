@@ -102,9 +102,17 @@ class OrderTranslator
         std::uint64_t units{0};
         std::uint64_t contracts{0};
         // The order asked to add liquidity only. Kept because the venue's answer to such an order has to be read as
-        // the decline it is: a venue-side cancel of it is the quote that would have traded, which is the fact the
-        // engine counts under `post_only_cancels` and the matcher reports as a cancel with that reason.
+        // the decline it is: a venue-side cancel of it -- with no cancel this client asked for -- is the quote that
+        // would have traded, which is the fact the engine counts under `post_only_cancels` and the matcher reports as a
+        // cancel with that reason.
         bool post_only{false};
+        // This client asked the venue to cancel the order. It is the only witness that separates the two endings a
+        // post-only order can have, because the venue's channel carries no reason of its own. Measured 2026-11-30:
+        // without it every cancel of a post-only order was reported as a venue refusal, and the live window of
+        // 2026-11-29 read 682 refusals in 738 orders with 679 cancels requested -- 738 = 682 + 56 fills, which is the
+        // decomposition that says the 682 were our own re-quotes. A cancel whose write failed still sets it, so the
+        // error is an undercount of venue refusals rather than a claim the venue never made.
+        bool cancel_requested{false};
         double filled{0.0};
         bool terminal{false};
         // A close's acknowledgement is the engine's units, not the venue's rounded-up contract count.
