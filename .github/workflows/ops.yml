@@ -120,6 +120,11 @@ jobs:
           scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             deploy/seat_probe.sh \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-seat-probe.sh"
+          # The record action's body, for the same reason: it is a tracked script here rather than an inline branch,
+          # because that heredoc sits at GitHub's per-step character limit (measured 2026-11-30).
+          scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
+            deploy/record_window.sh \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-record-window.sh"
 
       # One step, one SSH session, and the script is the heredoc's: an action that needs `sudo` gets it from the same
       # account the deploy uses, and every branch prints what it did rather than exiting silently.
@@ -221,20 +226,9 @@ jobs:
               ;;
             record)
               # The whole record for a window, row by row: the artifact the post-only split and the per-fill edge are
-              # read from (Tier 2 #8). `--since`/`--until` are ISO-8601 UTC and the tool converts them into the record's
-              # own clock unit, measured from the file -- so this branch passes them through rather than converting a
-              # bound in a second place. A file that is not there is an error naming it, never an empty dump.
-              RECORD=/var/lib/toyquant/live_orders.csv
-              if [ -n "${SEAT:-}" ]; then RECORD="/var/lib/toyquant/live-${SEAT}_orders.csv"; fi
-              if ! sudo test -f "$RECORD"; then
-                echo "record: no $RECORD yet -- the record starts with the first session that carries --record-orders"
-                exit 1
-              fi
-              echo "record: $RECORD since=${SINCE:-first} until=${UNTIL:-last}"
-              WINDOW=""
-              if [ -n "${SINCE:-}" ]; then WINDOW="$WINDOW --since $SINCE"; fi
-              if [ -n "${UNTIL:-}" ]; then WINDOW="$WINDOW --until $UNTIL"; fi
-              sudo /usr/bin/python3 /tmp/toyquant-order-summary.py --file "$RECORD" --rows $WINDOW
+              # read from (Tier 2 #8). The body is a tracked script -- inlined here it pushed this remote heredoc past
+              # GitHub's 21,000-character step limit and every dispatch answered 422 with nothing run (measured 2026-11-30).
+              sudo bash /tmp/toyquant-record-window.sh "${SEAT:-}" "${SINCE:-}" "${UNTIL:-}"
               ;;
             probe-venue)
               # Read-only by construction, so it may run beside a live window: DNS, the TCP connect, the TLS handshake and

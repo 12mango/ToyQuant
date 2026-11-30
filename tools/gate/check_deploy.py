@@ -258,7 +258,7 @@ def rule_ops_actions(texts):
     # The host-side name is the same file with the runner's prefix and hyphens (`/tmp/toyquant-start-seat.sh`), so the
     # rule accepts either spelling: the point is that the branch runs the script the tree carries, not where it lands.
     for action, script in (("seats", "seat_inventory.sh"), ("seat-start", "start_seat.sh"),
-                           ("orders", "order_summary.py"), ("record", "order_summary.py")):
+                           ("orders", "order_summary.py"), ("record", "record_window.sh")):
         names = (script, "toyquant-" + script.replace("_", "-"))
         if f"- {action}" not in ops:
             problems.append(f"ops.yml does not offer the '{action}' action in its choices")
@@ -764,7 +764,7 @@ CLEAN = {
                     "            orders)\n              sudo python3 /tmp/toyquant-order-summary.py --file x\n              ;;\n"
                     "            record)\n              RECORD=/var/lib/toyquant/live_orders.csv\n"
                     "              if [ -n \"${SEAT:-}\" ]; then RECORD=\"/var/lib/toyquant/live-${SEAT}_orders.csv\"; fi\n"
-                    "              sudo python3 /tmp/toyquant-order-summary.py --file \"$RECORD\" --rows\n"
+                    "              sudo bash /tmp/toyquant-record-window.sh \"$SEAT\" \"$SINCE\" \"$UNTIL\"\n"
                     "              ;;\n",
     "bootstrap": "systemctl daemon-reload\n"
                  "usermod -aG systemd-journal toyquant\n"
