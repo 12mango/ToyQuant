@@ -500,7 +500,11 @@ def main():
                         # and `tools/gate/check_params.py` owns the six inputs its invariants need: the profile it reads,
                         # and the account and market facts the bounds are evaluated against. Both are study/gate tools'
                         # knobs rather than engine flags, which is the only kind this list may carry.
-                        "--k", "--profile", "--equity", "--price", "--sigma", "--beta", "--ct-val"}:
+                        "--k", "--profile", "--equity", "--price", "--sigma", "--beta", "--ct-val",
+                        # `tools/live/liquidity_gate.py` owns this one: the turnover floor a live season must clear. It is a
+                        # seat's exogenous constant (the owner's, like `Cap`) and not a measurement knob, and the gate
+                        # refuses a missing one as a failure rather than as a skip.
+                        "--floor-usd"}:
             problems.append(f"{flag} is mentioned in a document and is not a flag the binary accepts")
     for model in sorted(models):
         if model not in text.lower():

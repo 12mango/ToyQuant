@@ -228,7 +228,7 @@ jobs:
           rm -rf "$staging"
           mkdir -p "$staging/tools/live" "$staging/deploy/logrotate" "$staging/deploy/journald" "$staging/config"
           install -m 0755 "${{ env.BUILD_DIR }}/toy_quant" "$staging/toy_quant"
-          install -m 0644 tools/live/venue_relay.py tools/live/live_config.py tools/live/okx_probe.py "$staging/tools/live/"
+          install -m 0644 tools/live/venue_relay.py tools/live/live_config.py tools/live/okx_probe.py tools/live/liquidity_gate.py "$staging/tools/live/"
           # The calendar reader and the context reader. `calendar_gate.py` is the live units' `ExecStartPre`, so a
           # bundle without it is a unit whose first line fails; `venue_context.py` is imported by `daily_report.py`,
           # which is a report that would raise on import rather than mail a row.

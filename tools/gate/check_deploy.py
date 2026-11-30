@@ -450,6 +450,27 @@ def rule_preflight_fatal(texts):
     return []
 
 
+def rule_gate_condition(texts):
+    """A liquidity gate is an `ExecCondition=`, never an `ExecStartPre=`.
+
+    Measured on this host, twice, before the gate existed: a unit whose start-pre check returned non-zero is `Failed`, the
+    manager reads `degraded`, and the failure path (the notifier, the rollback) fires -- for a market that is simply closed
+    for the season. `ExecCondition=` is the line with the right semantics: 1-254 skips the start and marks nothing, 255
+    fails. So the gate's *presence* on an `ExecStartPre=` line is a defect, and it is checked by name rather than by a
+    reader noticing the unit colour.
+    """
+    problems = []
+    for name in ("live_unit", "live_unit_at"):
+        for line in texts[name].splitlines():
+            if "liquidity_gate.py" not in line:
+                continue
+            if not line.strip().startswith("ExecCondition="):
+                problems.append(f"{FILES[name]}: the liquidity gate is on `{line.split('=', 1)[0]}=`; a gate that says "
+                                f"'not tonight' must be an `ExecCondition=`, or systemd marks the unit failed and the host "
+                                f"degraded for a market that is only closed")
+    return problems
+
+
 def rule_report_clock(texts):
     """Every timer names its zone, and the daily mail's interval is the window rather than a rolling day.
 
@@ -679,7 +700,7 @@ RULES = (("env_names", rule_env_names), ("template_keys", rule_template_keys), (
          ("coupling", rule_coupling), ("notify_refs", rule_notify_refs), ("deploy_order", rule_deploy_order),
          ("unit_reload", rule_unit_reload), ("ssh_quoting", rule_ssh_quoting),
          ("preflight_isolation", rule_preflight_isolation), ("preflight_fatal", rule_preflight_fatal),
-         ("report_clock", rule_report_clock),
+         ("gate_condition", rule_gate_condition), ("report_clock", rule_report_clock),
          ("timer_install", rule_timer_install), ("report_sandbox", rule_report_sandbox),
          ("report_identity", rule_report_identity), ("deploy_start", rule_deploy_start),
          ("seat_template", rule_seat_template),
@@ -746,6 +767,8 @@ CLEAN = {
         "RELAY_MARKET_LISTEN", "RELAY_ORDER_LISTEN", "RELAY_ORDER_VENUE", "RELAY_ORDER_LIVE")) + "\n",
     "live_unit": "[Unit]\nAfter=toyquant-relay.service\nRequires=toyquant-relay.service\n"
                  "OnFailure=toyquant-notify@%n.service\n[Service]\nStateDirectory=toyquant\nTimeoutStopSec=25\n"
+                 "ExecCondition=/usr/bin/python3 /opt/toyquant/tools/live/liquidity_gate.py"
+                 " --config /etc/toyquant/live.yaml --floor-usd 5000000\n"
                  "ExecStartPre=/bin/bash -c 'python3 /opt/toyquant/tools/live/live_config.py --check x'\n"
                  "ExecStartPre=/usr/bin/python3 /opt/toyquant/tools/live/calendar_gate.py --config /etc/toyquant/live.yaml"
                  " --calendar /etc/toyquant/calendar.yaml\n"
@@ -756,6 +779,8 @@ CLEAN = {
                     "OnFailure=toyquant-notify@%n.service\n[Service]\n"
                     "EnvironmentFile=-/etc/toyquant/live.env\nEnvironmentFile=-/etc/toyquant/live-%i.env\n"
                     "TimeoutStopSec=25\nKillSignal=SIGTERM\nRestart=on-failure\n"
+                    "ExecCondition=/usr/bin/python3 /opt/toyquant/tools/live/liquidity_gate.py"
+                    " --config /etc/toyquant/live-%i.yaml --floor-usd 5000000\n"
                     "ExecStartPre=/bin/bash -c 'python3 /opt/toyquant/tools/live/live_config.py --check"
                     " /etc/toyquant/live-%i.yaml'\n"
                     "ExecStartPre=/usr/bin/python3 /opt/toyquant/tools/live/calendar_gate.py"
@@ -769,6 +794,7 @@ CLEAN = {
                         "RELAY_MARKET_LISTEN=127.0.0.1:8767\nRELAY_ORDER_LISTEN=127.0.0.1:8768\n",
     "notify_unit": "[Service]\nExecStart=/usr/bin/python3 /opt/toyquant/deploy/notify.py --unit %i\n",
     "workflow": "install -m 0755 toy_quant; install tools/live/live_config.py tools/live/venue_relay.py;"
+                " install tools/live/liquidity_gate.py;"
                 " install tools/live/calendar_gate.py tools/live/venue_context.py; install deploy/calendar.yaml;"
                 " install deploy/seat_inventory.sh; install deploy/seat_files.py; install deploy/start_seat.sh;"
                 " install tools/live/sync_venue_calendar.py deploy/toyquant-calendar.service deploy/toyquant-calendar.timer;"
@@ -900,6 +926,11 @@ def self_test():
         "without putting the previous binary back")
     check("preflight_fatal", lambda t: t.update(activate=t["activate"].replace(" --no-restart", "")),
           "missing --no-restart")
+    # A gate that says "not tonight" must not be a failed unit: `ExecCondition` skips it, `ExecStartPre` fails it.
+    check("gate_condition", lambda t: t.update(live_unit=t["live_unit"].replace(
+        "ExecCondition=/usr/bin/python3 /opt/toyquant/tools/live/liquidity_gate.py",
+        "ExecStartPre=/usr/bin/python3 /opt/toyquant/tools/live/liquidity_gate.py")),
+        "must be an `ExecCondition=`")
     # The ordering defect this rule was written for: the preflight before the relay's restart, which is what a stopped
     # host fails on. Dropping the restart line is the smallest edit that reproduces it.
     check("deploy_order", lambda t: t.update(activate=t["activate"].replace(

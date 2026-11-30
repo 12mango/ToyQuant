@@ -394,6 +394,20 @@ tree as it stands; each names the fact that closes it.
 | L4 | **the liquidity gate** (a gate tool beside the other live tools, reading a seat's last three days of venue volume -- `volCcy24h` from the public ticker, or the tape's own hourly ticks -- against a per-seat floor; the window timer's `ExecStartPre` refuses a dormant seat) | a cyclical instrument quoted through its dead season pays the fee and earns nothing; the gate is the difference between "the instrument is in a good phase" and "the fee was paid in a bad one" | a seat's gate closes on a measured dead day (the 9-10 月 NES week is the fixture) and opens on a live one, and the engine never starts behind a closed gate. **And since 2026-11-29 the numbers the gate would read are on the record**: `daily_report.py` writes `turnover_24h_usd`, `oi_change_24h_pct` and `funding_rate` for the 24 hours **before** each window, and `tools/study/env_columns.py` joins those three to a sweep's per-day rows -- so "the instrument is in a good phase" is measured before the gate exists, and a cross-month reversal (the NES case) is read as market-versus-engine instead of by memory |
 | L5 | **the calendar** (`deploy/calendar.yaml` + `/etc/toyquant/calendar.d/`, both layers; `tools/live/calendar_gate.py` is both live units' `ExecStartPre`) | a cliff release and a macro print are both scheduled unilateral events, and one of them -- the venue's own maintenance -- is announced at short notice, so it is **fetched** rather than written down: `sync_venue_calendar.py` runs from `toyquant-calendar.timer` at 01:00 UTC, writes `venue.yaml` into `/etc/toyquant/calendar.d/` (atomic, `0640 root:toyquant`, a `meta` block naming the fetch and its result) and the gate merges it with the operator's dated file. A failed fetch keeps the last known windows; the gate's `--audit` prints the horizon, the unverified count and each auto file's age, and `preflight` warns past ten days. `--cross-check` compares a public weekly feed with the operator's macro rows and writes a status-only file: an aggregator may warn, never close a window | **met locally 2026-11-29**: `--instrument NES-USDT-SWAP --at 2026-12-24T13:30Z` refuses in one line naming the date, `--instrument UP-USDT-SWAP --at 2026-12-10T13:30Z` refuses on the CPI instant, and `check_deploy`'s calendar rule holds both units, the timer and the seed. The host's own refusal is the first window inside a band after the next deploy (the Dec 4 NFP, or Dec 24) |
 
+**The gate's two engineering clauses, registered with it (2026-11-30).** `ExecCondition=`, never `ExecStartPre=`: 1-254
+skips the start and marks nothing, 255 fails, and the difference is the host reading `degraded` for a market that is
+merely closed -- measured twice on this host before the gate existed. And the floor's evidence comes from the **tapes on
+disk** rather than the venue's hourly series, which reaches only about thirty days back: `nes-turnover-tape` sums
+`price x size` per UTC day over NES's 60 days, and the venue's `turnover_24h_usd` is used only to check that the two bases
+agree on a day both can see.
+
+**And a seat's budget is not its own when two seats overlap.** NES and UP on one 12:30-15:30 window are two positions in
+one account, and in a BTC sell-off the alts' tail correlation goes to one: two 5 percent stops and two ~150 USD peaks
+compose to about **10 percent and 300 USD**, i.e. 0.6x equity. So `profiles/nes_v1.yaml` may not pass `check_params.py` on
+its own numbers -- if `nes-halfhour-28d` shows an overlap, the two seats' stops and ceilings are split so the *portfolio*
+drawdown stays inside 5 percent, or the owner raises `beta_eq` to 8-10 percent and that is written into the registry rather
+than discovered in a drawdown.
+
 **What N means, mechanically, and what is already true.** Seat 1 is the plain unit and every other seat is an instance of
 the templates, so the *unit* side of N is done: `seats` is a list, `bootstrap_server.sh` enables one instance per line and
 refuses a seat whose files disagree with each other, `check_health.sh` counts `1 + active instances`, `--ops seat` writes a
