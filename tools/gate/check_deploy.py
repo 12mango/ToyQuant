@@ -438,6 +438,15 @@ def rule_preflight_fatal(texts):
     if close < 0 or "exit" not in activation[call:close]:
         return ["deploy/activate.sh's preflight guard prints its failure and carries on: the guard has to exit, or the "
                 "deploy still reports a host that cannot open a window"]
+    # The half the first version of this rule missed: exiting on a red preflight is only half a verdict, because the tar
+    # has already replaced the binary -- the 12:30 timer would start an unproven program unless the previous one goes
+    # back. `--no-restart` is required with it: between windows a rollback that restarted the session would open a window
+    # outside the registered hours.
+    block = activation[call:close]
+    missing = [token for token in ("rollback.sh", "--refuse", "--no-restart") if token not in block]
+    if missing:
+        return [f"deploy/activate.sh exits on a red preflight without putting the previous binary back (missing "
+                f"{', '.join(missing)}): the window timer would start the release that failed its own check"]
     return []
 
 
@@ -808,7 +817,8 @@ CLEAN = {
     "report_unit": "[Service]\nUser=toyquant\nSupplementaryGroups=systemd-journal\nProtectSystem=strict\nReadWritePaths=-/opt/toyquant/data/runtime\n",
     "activate": "systemctl daemon-reload\nsystemctl reset-failed toyquant-relay toyquant-live || true\n"
                 "systemctl start toyquant-relay\nbash \"$REPO_DIR/deploy/wait_for_ports.sh\" 127.0.0.1:8765 127.0.0.1:8766\n"
-                "if ! bash \"$REPO_DIR/deploy/preflight.sh\"; then\n  echo preflight red\n  exit 1\nfi\n"
+                "if ! bash \"$REPO_DIR/deploy/preflight.sh\"; then\n"
+                "  bash \"$REPO_DIR/deploy/rollback.sh\" --refuse \"$RELEASE\" --no-restart\n  echo preflight red\n  exit 1\nfi\n"
                 "if systemctl is-active --quiet toyquant-live; then\n"
                 "  bash \"$REPO_DIR/deploy/check_health.sh\" || bash \"$REPO_DIR/deploy/rollback.sh\" --refuse \"$RELEASE\"\n"
                 "  echo \"reverted_release\"\n"
@@ -883,6 +893,13 @@ def self_test():
         "runs the preflight unguarded")
     check("preflight_fatal", lambda t: t.update(activate=t["activate"].replace("  exit 1\n", "")),
           "prints its failure and carries on")
+    # The other half: exiting without restoring the previous binary leaves the 12:30 timer to start the release that just
+    # failed its own check, and a rollback that restarted the session between windows would open one outside the hours.
+    check("preflight_fatal", lambda t: t.update(activate=t["activate"].replace(
+        "  bash \"$REPO_DIR/deploy/rollback.sh\" --refuse \"$RELEASE\" --no-restart\n", "")),
+        "without putting the previous binary back")
+    check("preflight_fatal", lambda t: t.update(activate=t["activate"].replace(" --no-restart", "")),
+          "missing --no-restart")
     # The ordering defect this rule was written for: the preflight before the relay's restart, which is what a stopped
     # host fails on. Dropping the restart line is the smallest edit that reproduces it.
     check("deploy_order", lambda t: t.update(activate=t["activate"].replace(

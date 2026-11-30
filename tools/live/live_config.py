@@ -142,6 +142,13 @@ OWNER_DELEGATED = {
     # switch is the operator's own brake at five times the size.
     "engine.inventory_limit",
     "engine.max_exposure_usd",
+    # The brake, by the owner's rule of 2026-11-30 rather than as a number: a stop is bounded below by the noise of a
+    # fully-loaded seat inside one window and above by the equity it may lose in a session --
+    # `k * Cap_eff * sigma_win <= L_stop <= beta_eq * E`. The value written here is the *derived* one (5 percent of the
+    # account's own equity at the time of writing), never a figure chosen by feel; `tools/study/window_sigma.py` measures
+    # the lower bound and `docs/ROADMAP.md`'s change-log rows carry the pair. What this delegation does NOT license is the
+    # brake as a tuning knob: `k_sigma` is a boundary parameter, and a stop moved to improve a window is window selection.
+    "engine.kill_switch_loss_usd",
 }
 
 # What `--set` may change: the instrument's own keys and the ones the owner delegated. Anything else is refused by name.
@@ -386,7 +393,7 @@ link:
         assert "was 10000" in message, message
         assert "--order-latency-us=20000" in flags(parse(open(target, encoding="utf-8").read())), "the edit did not land"
         assert any(name.startswith("live.yaml.") for name in __import__("os").listdir(directory)), "no backup"
-        for refused, expect in (("engine.kill_switch_loss_usd=50", "is the operator's"),
+        for refused, expect in (("engine.starting_cash=100", "is the operator's"),
                                 ("engine.not_a_key=1", "not a live setting")):
             try:
                 set_key(target, refused)
@@ -419,7 +426,7 @@ link:
         with open(target, encoding="utf-8") as handle:
             before_text = handle.read()
         try:
-            set_key(target, "engine.order_burst=8,engine.kill_switch_loss_usd=50")
+            set_key(target, "engine.order_burst=8,engine.starting_cash=100")
         except ValueError as error:
             assert "is the operator's" in str(error), str(error)
         else:

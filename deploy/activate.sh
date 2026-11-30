@@ -69,7 +69,17 @@ else
   # that could not open a window, which is the failure this guard exists to refuse. The relay is left running (it is not
   # the session), the exit names the script, and the next step is to read the file the preflight named.
   if ! bash "$REPO_DIR/deploy/preflight.sh"; then
-    echo "::error::preflight is red for the files this deploy landed; the activation stops here rather than reporting a host that cannot open a window"
+    RELEASE=$(cat "$REPO_DIR/RELEASE" 2>/dev/null || echo unknown)
+    echo "::error::preflight is red for the files this deploy landed; restoring the previous binary and refusing $RELEASE"
+    # `--no-restart`, because `$SESSION` is not running: a rollback that started it would open a window outside the
+    # registered hours (a start now with `ws_seconds=10800` ends three hours from now, and the 12:30 timer would then
+    # find the unit already up). The previous binary goes back -- the only version anybody has evidence for -- the latch
+    # names what was refused, and the window timer starts what is in place.
+    if bash "$REPO_DIR/deploy/rollback.sh" --refuse "$RELEASE" --no-restart; then
+      echo "activate: the previous binary is back and this release is latched; the window timer starts what is in place"
+    else
+      echo "::error::the rollback could not restore the previous binary; this host needs a person"
+    fi
     exit 1
   fi
 fi

@@ -6,7 +6,29 @@ and when — is in [Roadmap](docs/ROADMAP.md#change-log), and the two are delibe
 The repository is named `ToyQuant`. The `-v1` suffix that older links and a local clone may still carry is a leftover
 from the first frozen tag, `v1.0-demo`, which is a *version* and stays: every reference in `docs/` and on the published
 site now points at `ToyQuant`.
-## The size pair is the owner's; the values are not applied (2026-11-30 UTC)
+## A stop is a boundary, not a number (2026-11-30 UTC)
+
+A USD stop line is an opinion with a decimal point: it does not move when the position grows, when the instrument's
+volatility changes, or when the account is funded. The owner's rule replaces it with two dimensionless bounds,
+`k * Cap_eff * sigma_win <= L_stop <= beta_eq * E`, and the lower one is now measurable.
+
+- **`tools/study/window_sigma.py`** reads the live window out of a trade tape: the last print of each minute, the standard
+  deviation of one-minute log returns scaled by `sqrt(minutes)`, and the median and 95th percentile a bound is quoted
+  from. Its self-test pins an alternating tape against `a * sqrt((n^2-1)/(n(n-1)))` -- the naive `a` failed by 0.28
+  percent, which is the arithmetic and not the tool -- and refuses a day with fewer than half its minutes printed.
+- **On the 28 days the `w50b` rows were measured on**, over 12:30-15:30 UTC: `sigma_3h` median **4.737 percent**, p95
+  **7.455 percent**. With the seat's `Cap_eff` of **152.6 USD** that is `L_noise` **22.75** at `k = 2.0`; `beta_eq = 5
+  percent` of the account's **499.17** is `L_survival` **24.96**. The band holds to **k = 2.19**.
+- **`engine.kill_switch_loss_usd` joins `OWNER_DELEGATED`**, with the rule in the comment beside it, so the *derived*
+  value is applied by one `--set` instead of a hand edit: tonight's is **25**, against a **6** that sat 3.8 times inside
+  the 2-sigma noise of a fully loaded seat and would have ended the window on ordinary movement.
+
+Proved by: `code`/`fast` green, the tool's self-test, and the flag echo of the `set-key` that wrote 25. **Not built**: the
+engine's dimensionless form (a `kill_switch_equity_frac` key) and a start-time refusal when `L_noise > L_survival` --
+until those land the file carries a USD number whose derivation is on the roadmap row, and `k_sigma` is a boundary
+parameter that is never searched: a stop moved to improve a window is window selection.
+
+## The size pair is the owner's; the values waited for the account (2026-11-30 UTC)
 
 `live_config.py`'s allowlist gained `engine.inventory_limit` and `engine.max_exposure_usd` under `OWNER_DELEGATED`, on the
 owner's second instruction of the day: he added **400 USDT** so the seat could run the `w50b` geometry -- ten contracts a

@@ -496,7 +496,10 @@ def main():
                         # `deploy/daily_report.py` also owns this one: the report with the row written and the mail
                         # printed rather than sent, which is how a window the timer missed is backfilled and how the
                         # write path is checked without mailing the operator a second copy.
-                        "--no-mail"}:
+                        # `tools/study/window_sigma.py` owns this one: the multiples of sigma the noise bound is printed
+                        # at. Named in `docs/TOOLS.md` with the tool, and it is a study tool's knob rather than an
+                        # engine flag, which is the only kind this list may carry.
+                        "--k"}:
             problems.append(f"{flag} is mentioned in a document and is not a flag the binary accepts")
     for model in sorted(models):
         if model not in text.lower():
