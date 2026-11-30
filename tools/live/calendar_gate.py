@@ -316,17 +316,31 @@ def load(path):
     return parse_calendar(text, str(path))
 
 
-def merged(paths):
+def merged(paths, auto_from=None, warnings=None):
     """Every file's layers as one set, and the per-file pairs `--audit` reads the `meta` rows from.
 
     The operator's calendar and the auto layers are separate files on purpose: a fetch must never edit the dates a person
     wrote down. Merging here -- rather than in each writer -- is what keeps one definition of the set a window is judged
     against.
+
+    `auto_from` is the index of the first *auto* layer, and a file from there on **warns** instead of refusing. The `meta`
+    table above already says that no meta row can close or open a window, and a status-only file -- the daily
+    cross-check's -- is the file where a meta row is all there is. Measured 2026-11-30: a cross-check with nothing
+    unmatched wrote `note: ""`, the empty value refused that file, and the live unit's `ExecStartPre` reads this calendar,
+    so the 13:30 session would not have started. The operator's own files keep the strictness: a typo in what a person
+    wrote down still refuses, because that file's silence is a claim.
     """
     combined = {name: [] for name in SECTIONS}
     per_file = []
-    for path in paths:
-        events = load(path)
+    for index, path in enumerate(paths):
+        try:
+            events = load(path)
+        except Refused as error:
+            if auto_from is None or index < auto_from:
+                raise
+            if warnings is not None:
+                warnings.append(f"calendar: WARN {error}; the operator's dates still stand")
+            continue
         for name in SECTIONS:
             combined[name].extend(events[name])
         per_file.append((path, events))
@@ -507,13 +521,33 @@ macro:
         status_only = Path(scratch) / "macro-crosscheck.yaml"
         status_only.write_text('meta:\n  - fetched_at: "2026-11-29T01:00:00Z"\n    source: "faireconomy-week"\n'
                                '    result: "3 matched, 0 unmatched"\n', encoding="utf-8")
-        auto_events, per_file = merged([auto, status_only])
+        auto_events, per_file = merged([auto, status_only], auto_from=0)
         assert len(auto_events["maintenance"]) == 1 and not auto_events["macro"], auto_events
         overlapping = datetime(2026, 12, 1, 13, 30, tzinfo=timezone.utc)
         status, lines = check(auto_events, "UP-USDT-SWAP", overlapping, overlapping + timedelta(hours=2), "auto")
         assert status == 3 and any("Upgrade" in line for line in lines), (status, lines)
         earlier = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
         assert check(auto_events, "UP-USDT-SWAP", earlier, earlier + timedelta(hours=2), "auto")[0] == 0
+        # An auto layer that cannot be parsed warns and is skipped: the `meta` table says no meta row can close or open a
+        # window, so an empty value in the daily cross-check's status file must not become one (measured 2026-11-30:
+        # `note: ""` in macro-crosscheck.yaml refused the file, and the live unit's `ExecStartPre` reads this calendar,
+        # which would have stopped the 13:30 session).
+        broken = Path(scratch) / "macro-crosscheck.yaml"
+        broken.write_text('meta:\n  - fetched_at: "2026-11-30T01:00:00Z"\n    source: "faireconomy-week"\n'
+                          '    result: "3 matched, 0 unmatched"\n    note:\n', encoding="utf-8")
+        warnings = []
+        tolerant, kept = merged([auto, broken], auto_from=1, warnings=warnings)
+        assert len(tolerant["maintenance"]) == 1 and len(kept) == 1, (tolerant, kept)
+        assert warnings and "macro-crosscheck.yaml" in warnings[0] and "empty value" in warnings[0], warnings
+        # The operator's own file keeps the strictness: the same line in the file a person wrote still refuses.
+        strict = Path(scratch) / "operator.yaml"
+        strict.write_text(broken.read_text(), encoding="utf-8")
+        try:
+            merged([strict], auto_from=1)
+        except Refused as error:
+            assert "an empty value" in str(error), str(error)
+        else:
+            raise AssertionError("a typo in the operator's calendar was tolerated")
         audited = audit(auto_events, per_file, datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc))
         assert any("1 maintenance window(s)" in line for line in audited), audited
         assert any("WARN" in line and "venue.yaml" in line for line in audited), audited
@@ -544,13 +578,19 @@ def main():
         return self_test()
     paths = list(args.calendar or [calendar_path()])
     auto_dir = Path(args.calendar_dir)
+    # Everything appended here is an auto layer, and `merged` lets it warn rather than refuse: the daily cross-check's
+    # status file is written by a fetch, and the table above says no meta row can close a window.
+    operator_count = len(paths)
     if auto_dir.is_dir():
         paths += [str(path) for path in sorted(auto_dir.glob("*.yaml"))]
+    warnings = []
     try:
-        events, per_file = merged(paths)
+        events, per_file = merged(paths, auto_from=operator_count, warnings=warnings)
     except Refused as error:
         print(f"calendar_gate: {error}", file=sys.stderr)
         return 1
+    for line in warnings:
+        print(line, file=sys.stderr)
     if args.audit:
         for line in audit(events, per_file, datetime.now(timezone.utc)):
             print(line)

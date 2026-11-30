@@ -119,9 +119,16 @@ def render(entries, result, extra_meta=None):
     meta = {"fetched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "source": "okx-system-status", "result": result, "rows": str(len(entries))}
     meta.update(extra_meta or {})
-    for index, (key, value) in enumerate(meta.items()):
-        prefix = "  - " if index == 0 else "    "
-        lines.append(f"{prefix}{key}: \"{value}\"")
+    # A key with nothing to say is **absent**, not `""`: the gate refuses an empty value on purpose ("a key with nothing
+    # after it is a typo, not a default"), and the clean case of a cross-check -- nothing unmatched to note -- is exactly
+    # the one that produces an empty one. Measured 2026-11-30: `note: ""` in macro-crosscheck.yaml refused the file, and
+    # the live unit's `ExecStartPre` reads the calendar, so the 13:30 session would not have started.
+    written = 0
+    for key, value in meta.items():
+        if value is None or str(value) == "":
+            continue
+        lines.append(f'{"  - " if written == 0 else "    "}{key}: "{value}"')
+        written += 1
     if entries:
         lines.append("maintenance:")
     for row in entries:
@@ -238,6 +245,13 @@ def self_test():
         matched, unmatched = cross_check(core, feed)
         assert matched == ["2026-12-04T13:30Z NFP"], matched
         assert unmatched == ["2026-12-10T18:30Z Unknown"], unmatched
+        # A clean cross-check has nothing to note, and a key with no value must be *absent* rather than `""`: the gate
+        # refuses an empty value, and this file is one the live unit's `ExecStartPre` reads (measured 2026-11-30).
+        status = out_dir / "macro-crosscheck.yaml"
+        write_atomic(status, render([], "1 matched, 0 unmatched", {"source": "faireconomy-week", "note": ""}))
+        text = status.read_text()
+        assert "note" not in text, text
+        assert '  - fetched_at: "' in text and '    source: "faireconomy-week"' in text, text
     print("sync_venue_calendar self-test OK")
     return 0
 

@@ -1160,6 +1160,13 @@ the session keeps trading; if it is not, that is the state between windows and t
 timed out after 13 s and the quotes stayed at the venue with nothing left to cancel them; a redeploy inside a window would
 do exactly that. A hotfix that must land immediately is `--ops restart`, which prints the account before it acts.
 
+**A relay-side change is the case those two sentences do not cover.** The relay is a long-lived process, so a deploy whose
+relay is already up leaves the old code running: measured 2026-11-30, a green deploy at 05:12 left a relay whose journal
+still showed the previous day's start. `--ops restart` would activate it and also start `toyquant-live`, which between
+windows opens a session nobody registered -- a position that the next window would then inherit. The path that activates
+the file and opens nothing is `--ops stop` (the relay and the engine stop, and neither starts) followed by `--ops
+preflight`, whose relay start is the first one from the new file and whose engine probe dials `127.0.0.1:1`.
+
 `sudo bash /opt/toyquant/deploy/rollback.sh` puts the previous binary back -- the deploy copies the running one to
 `toy_quant.prev` before it unpacks -- restarts, and runs the same health check. It is one command and it is deliberately
 not automatic: an unattended rollback can flap a live session.
