@@ -23,7 +23,9 @@ one assignment and are asserted to land together.
 Proved by: `code` green, with the four `live_config.py` cases above in the tool self-tests. Open: the values, which need
 the account to show the deposit -- one `--ops set-key engine.order_size=100000000,engine.inventory_limit=500000000,
 engine.max_exposure_usd=160` and an `--ops set-key engine.extra_layers=1` is the whole application, and neither is run
-until `--ops diagnose` reads an equity that carries a 152.6 USD peak.
+until `--ops diagnose` reads an equity that carries a 152.6 USD peak. **Applied at 10:03Z the same day**: the transfer
+landed (`equity: 499.17 USDT`), and the two dispatches above ran with the flags re-printed as the evidence --
+`--order-size=100000000 --inventory-limit=500000000 --max-exposure-usd=160 --extra-layers=1`.
 
 ## The record carries its own clock and the mid at every fill (2026-11-30 UTC)
 
