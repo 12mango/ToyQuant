@@ -17,6 +17,9 @@
 #   tools/ops/dispatch_deploy.sh window           # dispatch `--ops ledger`, wait, and save the series into
 #                                                 # out/runtime/window_ledger.csv, then print it -- the window's
 #                                                 # numbers reaching this tree without a journal pasted by hand
+#   tools/ops/dispatch_deploy.sh record --since 2026-11-29T13:30:00Z --until 2026-11-29T15:30:00Z
+#                                                 # dispatch `--ops record`, save the window's rows under
+#                                                 # out/runtime/record-*.csv and print the reader's table
 #
 # The credential is one file, ignored, mode 600: `secrets/gh.token`, a fine-grained token for this repository with
 # **Actions: Read and write** and nothing else. It is not a push token and it cannot be: a token without `Contents: write`
@@ -35,7 +38,7 @@ TOKEN_FILE="${GH_TOKEN_FILE:-$ROOT/secrets/gh.token}"
 API=${TOYQUANT_API:-https://api.github.com}
 DRY_RUN=0
 
-usage() { sed -n '2,27p' "$0"; }
+usage() { sed -n '2,30p' "$0"; }
 
 repo_slug() {
   local url
@@ -94,11 +97,13 @@ in_progress() {  # in_progress <workflow-file> -> prints the run id when one is 
 }
 
 cmd_run() {
-  local workflow=deploy.yml body action="" at="" lines="" seconds="" key="" value="" add=0 base_sha="" seat=""
+  local workflow=deploy.yml body action="" at="" lines="" seconds="" key="" value="" add=0 base_sha="" seat="" since="" until=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --ops) workflow=ops.yml; action=${2:-}; shift 2 ;;
       --at) at=${2:-}; shift 2 ;;
+      --since) since=${2:-}; shift 2 ;;
+      --until) until=${2:-}; shift 2 ;;
       --lines) lines=${2:-}; shift 2 ;;
       --seconds) seconds=${2:-}; shift 2 ;;
       --key) key=${2:-}; shift 2 ;;
@@ -141,10 +146,23 @@ cmd_run() {
     # are read from, and an action that cannot be aimed at a seat answers only for seat 1 (measured 2026-11-29:
     # `--ops tail-logs --seat nes` was refused here, and the diagnosis of a seat with an empty record waited a round trip).
     case "$workflow:${action:-}" in
-      ops.yml:seat|ops.yml:seat-start|ops.yml:orders|ops.yml:tail-logs|ops.yml:journal|ops.yml:ledger|ops.yml:status|ops.yml:seats-check|ops.yml:seat-probe) ;;
-      *) echo "dispatch_deploy: --seat is '--ops seat'/'--ops seat-start'/'--ops orders' and the seat journal's input, not $workflow's (action '${action:-none}')" >&2
+      ops.yml:seat|ops.yml:seat-start|ops.yml:orders|ops.yml:record|ops.yml:tail-logs|ops.yml:journal|ops.yml:ledger|ops.yml:status|ops.yml:seats-check|ops.yml:seat-probe) ;;
+      *) echo "dispatch_deploy: --seat is '--ops seat'/'--ops seat-start'/'--ops orders'/'--ops record' and the seat journal's input, not $workflow's (action '${action:-none}')" >&2
          return 2 ;;
     esac
+  fi
+  # The record's two window bounds. They belong to `--ops record` alone, and they are ISO instants because the tool that
+  # converts them into the record's own clock unit is the one that reads the file -- a bound converted here would be a
+  # second conversion, and a wrong one selects a window silently.
+  if [ -n "$since$until" ]; then
+    if [ "$workflow" != ops.yml ] || [ "${action:-}" != record ]; then
+      echo "dispatch_deploy: --since/--until are '--ops record' inputs, not $workflow's (action '${action:-none}')" >&2
+      return 2
+    fi
+    for instant in "$since" "$until"; do
+      [ -z "$instant" ] && continue
+      case "$instant" in *[!0-9A-Za-z:.+-]*) echo "dispatch_deploy: --since/--until take ISO instants, not '$instant'" >&2; return 2 ;; esac
+    done
   fi
   if [ -n "$key" ] || [ -n "$value" ]; then
     if [ -z "$key" ] || [ -z "$value" ]; then
@@ -202,6 +220,8 @@ cmd_run() {
     if [ -n "$lines" ]; then body="$body,\"lines\":\"$lines\""; fi
     if [ -n "$seconds" ]; then body="$body,\"seconds\":\"$seconds\""; fi
     if [ -n "$at" ]; then body="$body,\"at\":\"$at\""; fi
+    if [ -n "$since" ]; then body="$body,\"since\":\"$since\""; fi
+    if [ -n "$until" ]; then body="$body,\"until\":\"$until\""; fi
     if [ -n "$key" ]; then body="$body,\"key\":\"$key\",\"value\":\"$value\""; fi
     if [ -n "$seat" ]; then
       case "$seat" in *[!a-z0-9]*) echo "dispatch_deploy: --seat takes lower-case letters and digits, not '$seat'" >&2; return 2 ;; esac
@@ -319,17 +339,12 @@ cmd_check() {
   echo "  ok -- Actions: Read and write is the last thing to confirm, and \`status\` proves it"
 }
 
-cmd_window() {
-  # One command from the host's window series to a file in this tree. The host is the only machine that can see the
-  # ledger, and until this verb existed the numbers were copied out of a journal by hand -- which is how a window came to
-  # be read from two lines pasted into a conversation while its own row carried neither. The file it saves is under
-  # `out/`, which is generated output and stays out of the commit, so the series travels with the tree without becoming a
-  # tracked copy of the host's state.
-  local save=${1:-$ROOT/out/runtime/window_ledger.csv} target=${2:-300} id job jobs
-  cmd_run --ops ledger || return 1
-  cmd_wait ops.yml || return 1
-  read -r id _ _ html <<<"$(newest_run ops.yml)"
-  echo "run $id: $html"
+fetch_job_log() {  # fetch_job_log <run-id> -> /tmp/tq/joblog.txt, the whole log with no rendering prefix
+  # The API hands a job's log as a redirect to a zip, so it is fetched and unpacked; `lines` prints it without the two
+  # spaces `tail` adds, which is what a *parser* needs -- a record, not a rendering. Two verbs below read a record out of
+  # it (the window series and the order record), so the fetch is one function rather than two copies.
+  local id=$1 jobs job
+  mkdir -p /tmp/tq
   jobs=$(api GET "/repos/$SLUG/actions/runs/$id/jobs")
   job=$(printf '%s' "$jobs" | python3 "$ROOT/tools/ops/jobs.py" last)
   if [ -z "$job" ]; then
@@ -342,10 +357,46 @@ cmd_window() {
       return 1
     }
   python3 "$ROOT/tools/ops/jobs.py" lines > /tmp/tq/joblog.txt || return 1
+}
+
+cmd_window() {
+  # One command from the host's window series to a file in this tree. The host is the only machine that can see the
+  # ledger, and until this verb existed the numbers were copied out of a journal by hand -- which is how a window came to
+  # be read from two lines pasted into a conversation while its own row carried neither. The file it saves is under
+  # `out/`, which is generated output and stays out of the commit, so the series travels with the tree without becoming a
+  # tracked copy of the host's state.
+  local save=${1:-$ROOT/out/runtime/window_ledger.csv} target=${2:-300} id
+  cmd_run --ops ledger || return 1
+  cmd_wait ops.yml || return 1
+  read -r id _ _ html <<<"$(newest_run ops.yml)"
+  echo "run $id: $html"
+  fetch_job_log "$id" || return 1
   # `--from-log` refuses a log with no CSV in it rather than writing an empty file: a pull that reports success over
   # nothing is the failure this whole path exists to prevent.
   python3 "$ROOT/tools/ops/window_ledger.py" --from-log /tmp/tq/joblog.txt --save "$save" \
     --table --progress "$target"
+}
+
+cmd_record() {
+  # One command from the host's order record to a file in this tree, and its reading in the same pass. The record is what
+  # the post-only split and the per-fill edge are read from (Tier 2 #8), and until this verb existed the only way to see
+  # its rows was to paste them out of a job log -- which is not a record a gate can re-derive. The file lands under
+  # `out/` (generated output, never committed) and the reader runs on it here, because a saved artifact nothing reads is
+  # a wait rather than a measurement.
+  local since=${1:-} until=${2:-} save=${3:-} id
+  local args=(--ops record)
+  [ -n "$since" ] && args+=(--since "$since")
+  [ -n "$until" ] && args+=(--until "$until")
+  cmd_run "${args[@]}" || return 1
+  cmd_wait ops.yml || return 1
+  read -r id _ _ html <<<"$(newest_run ops.yml)"
+  echo "run $id: $html"
+  fetch_job_log "$id" || return 1
+  if [ -z "$save" ]; then save="$ROOT/out/runtime/record-$(date -u +%Y%m%dT%H%MZ).csv"; fi
+  python3 "$ROOT/tools/live/record_dump.py" --from-log /tmp/tq/joblog.txt --save "$save" || return 1
+  # The saved file is already the window -- the host bounded it with the same two instants -- so the reader is given the
+  # file and never a second conversion of the bounds.
+  python3 "$ROOT/tools/live/record_stats.py" --file "$save"
 }
 
 main() {
@@ -357,9 +408,10 @@ main() {
     wait) cmd_wait "$@" ;;
     logs) cmd_logs "$@" ;;
     window) cmd_window "$@" ;;
+    record) cmd_record "$@" ;;
     check) cmd_check ;;
     -h|--help|help) usage ;;
-    *) echo "dispatch_deploy: unknown command $command (check|run|status|wait|logs|window)" >&2; return 2 ;;
+    *) echo "dispatch_deploy: unknown command $command (check|run|status|wait|logs|window|record)" >&2; return 2 ;;
   esac
 }
 

@@ -1095,7 +1095,7 @@ Neither moment *flattens*. The residual is carried and priced by `settle_residua
 you would rather the engine end the session from its own start instead of at a wall clock, `ws_seconds: 7200` is the key,
 and the file's comment says what it does.
 
-**Seven host actions from a browser, instead of an SSH session.** `.github/workflows/ops.yml` is a dispatch workflow with a
+**The host actions, from a browser instead of an SSH session.** `.github/workflows/ops.yml` is a dispatch workflow with a
 menu; every action runs one SSH session and prints its result into the run's log.
 
 | action | what it does | what it changes |
@@ -1110,6 +1110,8 @@ menu; every action runs one SSH session and prints its result into the run's log
 | `set-key` | the settings of `live.yaml` the instrument owns or the owner delegated (`engine.ws_seconds=7200`), one or a comma-separated list zipped with `value`; the tool's allowlist refuses a size, a loss limit, the seat or an endpoint by name, the file's lines are replaced with their comments kept, the write is atomic with one backup, and the flags are printed again. A key whose line is absent is refused unless `add` is set, because a new key is a decision | the next session's arguments |
 | `ledger` | the window series `daily_report.py` appends to `/opt/toyquant/data/runtime/window_ledger.csv`: the header, the last twenty rows and the line count, or a sentence when the file does not exist yet | nothing |
 | `report` | `daily_report.py --no-mail` for the window the `at` input names (empty = now): the mail printed, the ledger row written, nothing sent | one ledger row |
+| `orders` | the order record summarised where it lives, by `deploy/order_summary.py`: counts by kind and by cancel/reject reason, then the last `lines` rows -- the price beside its refusal | nothing |
+| `record` | the whole record for a window, row by row, in the recorder's own fifteen columns: `since`/`until` are ISO-8601 UTC and the tool converts them into the record's clock unit, measured from the file; `seat` chooses a seat's file. `bash tools/ops/dispatch_deploy.sh record --since ... --until ...` dispatches it, saves `out/runtime/record-*.csv` and prints `tools/live/record_stats.py`'s table in the same command | nothing |
 
 > `stop` and `flatten` are deliberately two actions. A stop that also flattened would close a position an operator was
 > holding on purpose; a flatten that did not stop the session would be undone by the next quote. A stale or rounded size

@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""The whole order record of one window, out of an `--ops record` job log.
+
+`--ops record` prints the recorder's own CSV (fifteen columns, one row per submission, cancel and report) bounded by
+the window's instants. That text arrives as a *job log*, where every line carries the runner's timestamp, so it cannot
+be saved as a file by hand without someone stripping the prefixes -- and a hand-stripped record is a second copy of the
+host's state that no gate re-derives. This tool is that step: the header is found by its own fifteen names, each
+following line has its timestamp removed, and the result is written as the file `tools/live/record_stats.py` reads.
+
+    python3 tools/live/record_dump.py --from-log /tmp/tq/joblog.txt --save out/runtime/record-1129.csv
+    python3 tools/live/record_dump.py --self-test
+
+A log with no recorder header, or a header with nothing under it, is an **error**: an artifact present but empty reads
+as a quiet window, which is the failure this path exists to rule out (2026-11-28: four CSVs with one header line each,
+read as four arms that "succeeded").
+"""
+import argparse
+import csv
+import re
+import sys
+from pathlib import Path
+
+HEADER = ("seq", "kind", "order_id", "symbol", "side", "price", "qty", "ts", "exec_type", "cancel_reason",
+          "reject_reason", "liquidity_role", "fee", "owner", "tif")
+HEADER_LINE = ",".join(HEADER)
+# The runner's own prefix on every line, and the two spaces `jobs.py tail` adds; either may be absent.
+PREFIX = re.compile(r"^\s*(?:\d{4}-\d{2}-\d{2}T[\d:.]+Z\s+)?")
+
+
+def rows_from_log(text):
+    """The header and the rows of the record, out of a job log, as the file's own lines."""
+    lines = text.splitlines()
+    start = None
+    for index, line in enumerate(lines):
+        if HEADER_LINE in line:
+            start = index
+            break
+    if start is None:
+        raise SystemExit(f"record_dump: no recorder header in that log -- the ops `record` action prints a header "
+                         f"starting `{HEADER_LINE}`, and a log without one is a different action's output")
+    width = len(HEADER)
+    rows = []
+    for line in lines[start + 1:]:
+        clean = PREFIX.sub("", line).strip()
+        if HEADER_LINE in clean:      # the header printed twice by a re-run is not a row
+            continue
+        try:
+            fields = next(csv.reader([clean]))
+        except (csv.Error, StopIteration):
+            break
+        # A row is the recorder's: fifteen fields and a sequence number in the first. The first line that is not one
+        # ends the record -- the log's epilogue follows it, and a partial row is the parser's objection, not the file's.
+        if len(fields) != width or not fields[0].isdigit():
+            break
+        rows.append(clean)
+    if not rows:
+        raise SystemExit("record_dump: the header is there and no row follows it -- an empty dump reads as a window "
+                         "that never reached the venue")
+    return rows
+
+
+def save(rows, target):
+    """Write the record as the file it was, header and rows, and answer how many rows it holds."""
+    path = Path(target)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(HEADER_LINE + "\n" + "\n".join(rows) + "\n", encoding="utf-8")
+    return path, len(rows)
+
+
+def self_test():
+    """A log with timestamps, a repeated header and an epilogue; and the two refusals."""
+    line = "2026-11-30T05:32:58.7168347Z "
+    body = [
+        line + "record: /var/lib/toyquant/live_orders.csv since=2026-11-29T13:30:00Z until=2026-11-29T15:30:00Z",
+        line + HEADER_LINE,
+        line + "1,order,7,UP-USDT-SWAP,B,0.21741,70000000,1796000000000,,,,,0,1,Gtc",
+        line + "2,report,7,UP-USDT-SWAP,B,0.21741,70000000,1796000000100,accepted,,,maker,0,1,Gtc",
+        line + HEADER_LINE,
+        line + "3,report,8,UP-USDT-SWAP,S,0.2177,70000000,1796000000200,trade,,,taker,0.0076,1,Ioc",
+        "",
+        line + "Cleaning up job",
+    ]
+    rows = rows_from_log("\n".join(body))
+    assert len(rows) == 3 and rows[2].startswith("3,report,8,"), rows
+    assert not any("Cleaning" in row for row in rows), rows
+    # A log with no header, and a header with nothing under it: both are refusals that name the reason.
+    for broken, needle in (("no record here\n", "no recorder header"),
+                           (HEADER_LINE + "\n" + line + "Cleaning up job\n", "no row follows it")):
+        try:
+            rows_from_log(broken)
+        except SystemExit as refused:
+            assert needle in str(refused), refused
+        else:
+            raise AssertionError(f"a log was accepted: {broken!r}")
+    print("record_dump self-test OK")
+    return 0
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--from-log", metavar="PATH", help="the text of an `--ops record` job log ('-' for stdin)")
+    parser.add_argument("--save", metavar="PATH", help="where the record is written")
+    parser.add_argument("--self-test", action="store_true")
+    args = parser.parse_args(argv)
+    if args.self_test:
+        return self_test()
+    if not args.from_log or not args.save:
+        parser.error("--from-log and --save name the log and the file (or --self-test)")
+    text = sys.stdin.read() if args.from_log == "-" else Path(args.from_log).read_text(encoding="utf-8",
+                                                                                        errors="replace")
+    rows = rows_from_log(text)
+    path, count = save(rows, args.save)
+    print(f"record_dump: rows={count} -> {path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

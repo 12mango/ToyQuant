@@ -22,6 +22,7 @@ on:
           - seat        # write or replace a second seat's two files (live-<seat>.yaml and live-<seat>.env), with a backup
           - seat-start  # repair one seat's file identity and start its pair (the unit's ExecStartPre does the config check)
           - orders      # the order record, summarised: counts by kind and by reason, then the last rows
+          - record      # the whole order record for a window (--since/--until), row by row, for the reader that calibrates
           - seats       # the host inventory: every seat, its ceiling and ports, its unit and last [RECON], the sum against the account
           - ledger      # the window series: one row per closed window, as daily_report.py appended it
           - report      # run the report now for the window `at` names: writes the ledger row, mails nothing
@@ -36,6 +37,12 @@ on:
         default: "2"
       at:
         description: report only -- the UTC instant whose window to report (empty = now)
+        default: ""
+      since:
+        description: record only -- the window's first instant, ISO-8601 UTC (empty = the record's first row)
+        default: ""
+      until:
+        description: record only -- the window's end, ISO-8601 UTC, exclusive (empty = the record's last row)
         default: ""
       key:
         description: set-key only -- a setting, e.g. engine.ws_seconds, or a comma-separated list zipped with `value`
@@ -124,6 +131,8 @@ jobs:
           VALUE: ${{ inputs.value }}
           ADD: ${{ inputs.add }}
           AT: ${{ inputs.at }}
+          SINCE: ${{ inputs.since }}
+          UNTIL: ${{ inputs.until }}
           SEAT: ${{ inputs.seat }}
           PROBE_SECONDS: ${{ inputs.seconds }}
         run: |
@@ -209,6 +218,23 @@ jobs:
                 exit 1
               fi
               sudo /usr/bin/python3 /tmp/toyquant-order-summary.py --file "$RECORD" --tail "${LINES:-20}"
+              ;;
+            record)
+              # The whole record for a window, row by row: the artifact the post-only split and the per-fill edge are
+              # read from (Tier 2 #8). `--since`/`--until` are ISO-8601 UTC and the tool converts them into the record's
+              # own clock unit, measured from the file -- so this branch passes them through rather than converting a
+              # bound in a second place. A file that is not there is an error naming it, never an empty dump.
+              RECORD=/var/lib/toyquant/live_orders.csv
+              if [ -n "${SEAT:-}" ]; then RECORD="/var/lib/toyquant/live-${SEAT}_orders.csv"; fi
+              if ! sudo test -f "$RECORD"; then
+                echo "record: no $RECORD yet -- the record starts with the first session that carries --record-orders"
+                exit 1
+              fi
+              echo "record: $RECORD since=${SINCE:-first} until=${UNTIL:-last}"
+              WINDOW=""
+              if [ -n "${SINCE:-}" ]; then WINDOW="$WINDOW --since $SINCE"; fi
+              if [ -n "${UNTIL:-}" ]; then WINDOW="$WINDOW --until $UNTIL"; fi
+              sudo /usr/bin/python3 /tmp/toyquant-order-summary.py --file "$RECORD" --rows $WINDOW
               ;;
             probe-venue)
               # Read-only by construction, so it may run beside a live window: DNS, the TCP connect, the TLS handshake and

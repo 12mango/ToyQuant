@@ -39,6 +39,42 @@ def load(path):
     return rows
 
 
+def clock_scale(rows):
+    """The record's clock unit, from the width of its own `ts` column: 10 digits a second, 13 a millisecond, 16 a
+    microsecond. It is measured rather than assumed, because a bound converted with the wrong unit is a range that
+    silently selects nothing -- the live venue's market clock is milliseconds and a Deribit-recorded leg's is
+    microseconds, and only the file knows which one it was written with."""
+    for row in rows:
+        text = (row["ts"] or "").strip()
+        if text.isdigit():
+            scale = {"10": 1, "13": 1_000, "16": 1_000_000}.get(str(len(text)))
+            if scale is None:
+                raise SystemExit(f"order_summary: a ts of {len(text)} digits is not a second, millisecond or "
+                                 f"microsecond clock, so no bound can be converted into it")
+            return scale
+    raise SystemExit("order_summary: no row carries a numeric ts, so the record's clock unit cannot be read")
+
+
+def instant(text, scale):
+    """An ISO-8601 instant in the record's clock unit. A bound with no zone is refused: the record's bounds are UTC."""
+    from datetime import datetime
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise SystemExit(f"order_summary: '{text}' is not an ISO-8601 instant ({error})")
+    if moment.tzinfo is None:
+        raise SystemExit(f"order_summary: '{text}' carries no zone; the record's bounds are UTC")
+    return int(round(moment.timestamp() * 1_000_000)) * scale // 1_000_000
+
+
+def select(rows, since=None, until=None):
+    """The rows inside `[since, until)` in the record's own unit -- the window a session is read over."""
+    if since is None and until is None:
+        return rows
+    return [row for row in rows
+            if (since is None or int(row["ts"] or 0) >= since) and (until is None or int(row["ts"] or 0) < until)]
+
+
 def summarise(rows, path):
     """The counts a refusal question is read from, as text lines."""
     kinds = Counter(row["kind"] for row in rows)
@@ -88,6 +124,27 @@ def self_test():
         assert any("NES-USDT-SWAP=3" in line for line in lines), lines
         only_nes = tail(rows, 10, "NES-USDT-SWAP")
         assert len(only_nes) == 4 and not any("UP-USDT-SWAP" in line for line in only_nes), only_nes
+        # The dump's window is selected in the record's own unit, and the unit is read from the file rather than
+        # assumed: 13 digits is a millisecond clock, and the same ISO bound is a different number in each of the three.
+        ms_path = Path(scratch) / "milliseconds.csv"
+        def ms_row(seq, kind, ts, reason=""):
+            return f"{seq},{kind},o{seq},UP-USDT-SWAP,B,0.19,1,{ts},{reason},{reason},,maker,0.0,owner,tif"
+        ms_path.write_text(header + "\n".join([
+            ms_row(1, "order", 1796000000000),
+            ms_row(2, "cancel", 1796000000100),
+            ms_row(3, "report", 1796000000200, reason="post_only"),
+        ]) + "\n", encoding="utf-8")
+        ms_rows = load(str(ms_path))
+        assert clock_scale(ms_rows) == 1000, clock_scale(ms_rows)
+        assert len(select(ms_rows, instant("2026-11-30T00:00:00Z", 1000))) == 3
+        assert len(select(ms_rows, until=instant("2026-11-30T00:53:20.150Z", 1000))) == 2
+        # A bound with no zone is refused: the record's clock is UTC and a local reading of it moves the window by hours.
+        try:
+            instant("2026-11-30T00:53:20", 1000)
+        except SystemExit as refused:
+            assert "no zone" in str(refused), refused
+        else:
+            raise AssertionError("a bound with no zone was accepted")
         # A foreign header is refused by name, and an empty record too: a summary of nothing reads as a quiet window.
         wrong = Path(scratch) / "wrong.csv"
         wrong.write_text("a,b,c\n1,2,3\n", encoding="utf-8")
@@ -114,6 +171,10 @@ def main():
     parser.add_argument("--file", required=False, help="the record, e.g. /var/lib/toyquant/live_orders.csv")
     parser.add_argument("--symbol", default="", help="only this instrument's rows in the tail")
     parser.add_argument("--tail", type=int, default=20, help="how many rows to print last (default 20)")
+    parser.add_argument("--since", help="the dump's first instant, ISO-8601 UTC (used with --rows)")
+    parser.add_argument("--until", help="the dump's end instant, ISO-8601 UTC, exclusive (used with --rows)")
+    parser.add_argument("--rows", action="store_true",
+                        help="print the rows inside --since/--until as the recorder's own CSV, and nothing else")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
@@ -121,6 +182,20 @@ def main():
     if not args.file:
         parser.error("--file names the record (or --self-test)")
     rows = load(args.file)
+    if args.rows:
+        # The dump is a *record*, not a summary: no banner, no counts -- the header and the rows, so the caller can save
+        # exactly what the session wrote and read it with the same fifteen columns. An empty selection is an error that
+        # names the bounds: a dump of nothing reads as a quiet window.
+        scale = clock_scale(rows)
+        chosen = select(rows, instant(args.since, scale) if args.since else None,
+                        instant(args.until, scale) if args.until else None)
+        if not chosen:
+            raise SystemExit(f"order_summary: no row of {args.file} is inside {args.since or 'the first row'}.."
+                             f"{args.until or 'the last row'} -- an empty dump reads as a quiet window")
+        writer = csv.writer(sys.stdout, lineterminator="\n")
+        writer.writerow(HEADER)
+        writer.writerows([[row[name] for name in HEADER] for row in chosen])
+        return 0
     for line in summarise(rows, args.file):
         print(line)
     print(f"-- last {args.tail} row(s)" + (f" on {args.symbol}" if args.symbol else ""))

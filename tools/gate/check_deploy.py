@@ -258,7 +258,7 @@ def rule_ops_actions(texts):
     # The host-side name is the same file with the runner's prefix and hyphens (`/tmp/toyquant-start-seat.sh`), so the
     # rule accepts either spelling: the point is that the branch runs the script the tree carries, not where it lands.
     for action, script in (("seats", "seat_inventory.sh"), ("seat-start", "start_seat.sh"),
-                           ("orders", "order_summary.py")):
+                           ("orders", "order_summary.py"), ("record", "order_summary.py")):
         names = (script, "toyquant-" + script.replace("_", "-"))
         if f"- {action}" not in ops:
             problems.append(f"ops.yml does not offer the '{action}' action in its choices")
@@ -611,6 +611,34 @@ def rule_state_dir(texts):
     return []
 
 
+def rule_record_path(texts):
+    """`--ops record` reads the file the session writes, and the two spellings are one path.
+
+    Measured 2026-11-30: the post-only split and the per-fill edge needed the record's own rows, and the ops menu could
+    only summarise them, so the dump was built. Its path is written in two places -- the template's `engine.record_orders`
+    (the engine appends `_orders.csv` to it) and the action's `RECORD=` line -- and a pair that drifts is an action reading
+    a file nothing writes, whose refusal at run time reads like a window that never traded.
+    """
+    ops = texts["ops_workflow"]
+    if "record)" not in ops:
+        return []
+    record = yaml_pairs(texts["live_yaml"]).get(("engine", "record_orders"), "")
+    if not record:
+        return ["ops.yml offers the `record` action and the live template names no `engine.record_orders`: the action "
+                "would read a path no session writes"]
+    problems = []
+    expected = f"{record}_orders.csv"
+    if expected not in ops:
+        problems.append(f"ops.yml's `record` action does not read `{expected}`: that is the template's "
+                        f"`engine.record_orders` with the recorder's own suffix, and another path is a file no session "
+                        f"writes")
+    seat = f"{record.rsplit('/', 1)[0]}/live-${{SEAT}}_orders.csv"
+    if seat not in ops:
+        problems.append(f"ops.yml's `record` action does not aim at a seat's record (`{seat}`): a seat writes its own "
+                        f"prefix, so an action without it answers only for seat 1")
+    return problems
+
+
 RULES = (("env_names", rule_env_names), ("template_keys", rule_template_keys), ("endpoints", rule_endpoints),
          ("ordering", rule_ordering), ("stop_window", rule_stop_window), ("bundled", rule_bundled),
          ("coupling", rule_coupling), ("notify_refs", rule_notify_refs), ("deploy_order", rule_deploy_order),
@@ -621,6 +649,7 @@ RULES = (("env_names", rule_env_names), ("template_keys", rule_template_keys), (
          ("seat_template", rule_seat_template),
          ("calendar", rule_calendar),
          ("ops_actions", rule_ops_actions),
+         ("record_path", rule_record_path),
          ("rollback_latch", rule_rollback_latch), ("light_path", rule_light_path),
          ("state_dir", rule_state_dir))
 
@@ -673,13 +702,14 @@ CLEAN = {
            "RELAY_MARKET_LISTEN=127.0.0.1:8765\nRELAY_ORDER_LISTEN=127.0.0.1:8766\n"
            "RELAY_ORDER_VENUE=wss://wspap.okx.com:443/ws/v5/private?brokerId=9999\nRELAY_ORDER_LIVE=0\n",
     "live_yaml": "engine:\n  symbol: BTC-USDT-SWAP\n  strategy: active_l2\n  live_orders: true\n"
+                 "  record_orders: /var/lib/toyquant/live\n"
                  "link:\n  market_endpoint: 127.0.0.1:8765\n  venue_endpoint: 127.0.0.1:8766\n"
                  "  venue_max_orders: 20\n  venue_max_notional: 500\n  venue_orders_per_second: 5\n",
     "relay_py": "\n".join(f'os.environ["{name}"]' for name in (
         "TOYQUANT_API_KEY", "TOYQUANT_API_SECRET", "TOYQUANT_PASSPHRASE", "RELAY_INSTRUMENT",
         "RELAY_MARKET_LISTEN", "RELAY_ORDER_LISTEN", "RELAY_ORDER_VENUE", "RELAY_ORDER_LIVE")) + "\n",
     "live_unit": "[Unit]\nAfter=toyquant-relay.service\nRequires=toyquant-relay.service\n"
-                 "OnFailure=toyquant-notify@%n.service\n[Service]\nTimeoutStopSec=25\n"
+                 "OnFailure=toyquant-notify@%n.service\n[Service]\nStateDirectory=toyquant\nTimeoutStopSec=25\n"
                  "ExecStartPre=/bin/bash -c 'python3 /opt/toyquant/tools/live/live_config.py --check x'\n"
                  "ExecStartPre=/usr/bin/python3 /opt/toyquant/tools/live/calendar_gate.py --config /etc/toyquant/live.yaml"
                  " --calendar /etc/toyquant/calendar.yaml\n"
@@ -723,7 +753,7 @@ CLEAN = {
                 "sudo bash /opt/toyquant/deploy/preflight.sh\n"
                 "if systemctl is-active --quiet toyquant-live; then sudo bash /opt/toyquant/deploy/check_health.sh; fi\n"
                 "ssh host '\nset -euo pipefail\necho hello\n'\n",
-    "ops_workflow": "- seats\n- seat-start\n- orders\n            restart)\n"
+    "ops_workflow": "- seats\n- seat-start\n- orders\n- record\n            restart)\n"
                     "sudo systemctl restart toyquant-relay\n"
                     "sudo bash /opt/toyquant/deploy/wait_for_ports.sh 127.0.0.1:8765 127.0.0.1:8766\n"
                     "sudo bash /opt/toyquant/deploy/preflight.sh\n"
@@ -731,7 +761,11 @@ CLEAN = {
                     "            ;;\n"
                     "            seats)\n              sudo bash /tmp/toyquant-seat-inventory.sh\n              ;;\n"
                     "            seat-start)\n              sudo bash /tmp/toyquant-start-seat.sh \"$SEAT\"\n              ;;\n"
-                    "            orders)\n              sudo python3 /tmp/toyquant-order-summary.py --file x\n              ;;\n",
+                    "            orders)\n              sudo python3 /tmp/toyquant-order-summary.py --file x\n              ;;\n"
+                    "            record)\n              RECORD=/var/lib/toyquant/live_orders.csv\n"
+                    "              if [ -n \"${SEAT:-}\" ]; then RECORD=\"/var/lib/toyquant/live-${SEAT}_orders.csv\"; fi\n"
+                    "              sudo python3 /tmp/toyquant-order-summary.py --file \"$RECORD\" --rows\n"
+                    "              ;;\n",
     "bootstrap": "systemctl daemon-reload\n"
                  "usermod -aG systemd-journal toyquant\n"
                  "install -m 0640 deploy/calendar.yaml /etc/toyquant/calendar.yaml\n"
@@ -801,12 +835,19 @@ def self_test():
         "toyquant-notify@%n.service", "somebody-else@%n.service")), "not the notifier template")
     # The record's path: a template that writes one under `/var/lib` needs the unit to declare that directory, and a path
     # under the program's own tree is refused outright because the next deploy replaces it.
+    check("state_dir", lambda t: t.update(live_unit=t["live_unit"].replace("StateDirectory=toyquant\n", "")),
+          "declares no StateDirectory")
     check("state_dir", lambda t: t.update(live_yaml=t["live_yaml"].replace(
-        "  live_orders: true\n", "  live_orders: true\n  record_orders: /var/lib/toyquant/live\n")),
-          "StateDirectory=toyquant")
-    check("state_dir", lambda t: t.update(live_yaml=t["live_yaml"].replace(
-        "  live_orders: true\n", "  live_orders: true\n  record_orders: /opt/toyquant/live\n")),
-          "replaced by the next deploy")
+        "/var/lib/toyquant/live", "/opt/toyquant/live")), "replaced by the next deploy")
+    # `--ops record` reads the file the session writes: a drifted path is an action reading a file nothing produces, and
+    # a record action with no seat form answers only for seat 1.
+    check("record_path", lambda t: t.update(ops_workflow=t["ops_workflow"].replace(
+        "RECORD=/var/lib/toyquant/live_orders.csv", "RECORD=/var/lib/toyquant/orders.csv")), "does not read")
+    check("record_path", lambda t: t.update(ops_workflow=t["ops_workflow"].replace(
+        "if [ -n \"${SEAT:-}\" ]; then RECORD=\"/var/lib/toyquant/live-${SEAT}_orders.csv\"; fi\n", "")),
+          "does not aim at a seat")
+    check("record_path", lambda t: t.update(live_yaml=t["live_yaml"].replace(
+        "  record_orders: /var/lib/toyquant/live\n", "")), "names no `engine.record_orders`")
     # The ordering defect this rule was written for: the preflight before the relay's restart, which is what a stopped
     # host fails on. Dropping the restart line is the smallest edit that reproduces it.
     check("deploy_order", lambda t: t.update(activate=t["activate"].replace(

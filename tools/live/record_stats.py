@@ -82,6 +82,23 @@ def stats(rows, since=None, until=None, close=None):
         return True
 
     rows = [row for row in rows if inside(row)]
+    # The two endings a post-only order can have, separated by the only witness the record carries: whether a cancel
+    # left this client before the venue's answer. Measured 2026-11-30: both relays labelled every cancel of a post-only
+    # order `post_only`, so one window's 679 own cancels read as 682 venue refusals; the rows are what tell them apart,
+    # and this split is the number that says whether `post_only_cancels` was ever about the venue.
+    cancels_requested = 0
+    asked = set()
+    venue_declines = 0
+    own_post_only = 0
+    for row in rows:                      # the recorder writes in order, so the first row for an id is its first event
+        if row["kind"] == "cancel":
+            cancels_requested += 1
+            asked.add(row["order_id"])
+        elif row["kind"] == "report" and row["cancel_reason"] == "post_only":
+            if row["order_id"] in asked:
+                own_post_only += 1
+            else:
+                venue_declines += 1
     submits = [row for row in rows if row["kind"] == "order"]
     reports = [row for row in rows if row["kind"] == "report"]
     fills = [row for row in reports if row["exec_type"] == "trade" or row["liquidity_role"]]
@@ -106,6 +123,8 @@ def stats(rows, since=None, until=None, close=None):
         "rtt_p50": pct(rtts, 0.50), "rtt_p90": pct(rtts, 0.90), "rtt_p99": pct(rtts, 0.99), "rtt_n": len(rtts),
         "post_only_rate": len(post_only) / count, "reject_rate": len(rejects) / count,
         "fill_rate": len(fills) / count,
+        "cancels_requested": cancels_requested,
+        "venue_declines": venue_declines, "own_post_only": own_post_only,
         "session_fills": _fills(outside), "close_fills": _fills(rows, close) if close else None,
     }
 
@@ -127,7 +146,11 @@ def report(path, result):
              f"rtt: p50={ms(result['rtt_p50'])} p90={ms(result['rtt_p90'])} p99={ms(result['rtt_p99'])} "
              f"(n={result['rtt_n']})",
              f"rates of submissions: fill={result['fill_rate']:.4f} "
-             f"post_only={result['post_only_rate']:.4f} reject={result['reject_rate']:.4f}"]
+             f"post_only={result['post_only_rate']:.4f} reject={result['reject_rate']:.4f}",
+             # The split that a post-only question turns on: a `post_only` report with a cancel of ours before it is our
+             # own re-quote, and only one without is the venue declining a marketable quote.
+             f"post-only reports: venue_declines={result['venue_declines']} "
+             f"own_cancels={result['own_post_only']} (cancels_requested={result['cancels_requested']})"]
     for line in (group("fills outside the close window", result["session_fills"]),
                  group("fills inside the close window", result["close_fills"])):
         if line:
@@ -171,6 +194,21 @@ def self_test():
     close = split["close_fills"]
     assert close["n"] == 1 and close["contracts"] == 7.0, close
     assert abs(close["vwap"] - 0.2177) < 1e-12 and abs(close["fee"] - 0.007619) < 1e-12, close
+    # The label's two endings, which is the split a post-only question turns on: the same `cancel_reason=post_only`
+    # means "the venue declined this" only when no cancel of ours came first. Order b above has no cancel row, so it is
+    # a venue decline; a cancel row before the report is our own re-quote.
+    with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(HEADER)
+        writer.writerow([1, "order", "v", "UP-USDT-SWAP", "B", "0.21", "10000000", 1000, "", "", "", "", "", "", ""])
+        writer.writerow([2, "report", "v", "UP-USDT-SWAP", "B", "0", "0", 1050, "", "post_only", "", "", "", "", ""])
+        writer.writerow([3, "order", "w", "UP-USDT-SWAP", "S", "0.22", "10000000", 2000, "", "", "", "", "", "", ""])
+        writer.writerow([4, "cancel", "w", "UP-USDT-SWAP", "S", "0.22", "10000000", 2100, "", "", "", "", "", "", ""])
+        writer.writerow([5, "report", "w", "UP-USDT-SWAP", "S", "0", "0", 2200, "", "post_only", "", "", "", "", ""])
+        path2 = handle.name
+    split = stats(load(path2), since=0, until=10000)
+    assert split["venue_declines"] == 1 and split["own_post_only"] == 1, split
+    assert split["cancels_requested"] == 1, split
     print("record_stats self-test OK")
 
 
