@@ -195,7 +195,7 @@ probe() {
     timeout $((seconds + 40)) $(engine_cmd "$$") "$BINARY" ws $flags > "$log" 2>&1
     status=$?
     echo "seat_probe: the engine exited $status"
-    grep -E '^\[(START|Mode|RECON|ORDER-LOG|WS)' "$log" | sed 's/^/  /' || true
+    grep -E '^\[(START|Mode|RECON|ORDER-LOG|WS|SHUTDOWN|EXECUTION|STRATEGY)' "$log" | sed 's/^/  /' || true
     # The record the probe wrote, read with the tool that was written for its columns: a refusal histogram beside the
     # prices is the answer to "why did the venue refuse us", and a probe that left that file on a host nobody reads would
     # be answering the question and then dropping the answer.
