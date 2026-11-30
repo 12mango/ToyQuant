@@ -40,11 +40,29 @@ The line is executed with this interpreter, and the binary the gate passed in is
 the script's path are checked before the run, because a tool whose name moved should say so rather than
 report a missing field.
 
+A block that reads data files may name them, and then it is cached by their identity:
+
+    <!-- toyquant:check
+    tool: python3 tools/study/window_sigma.py --days ... --cap-usd 40
+    inputs: data/v2/crypto/NES-USDT-SWAP/okx_trades_*.csv
+    then: [SIGMA] days=27 ...
+    -->
+
+`inputs:` takes comma-separated globs. The first run executes the command and stores the fields it
+printed under a key built from the command, the size and mtime of every matched input and of every
+file the command names; a later run whose key is unchanged reuses those fields and prints `cached`
+rather than spending the minutes again. Measured 2026-12-01: the B2 sigma block reads 654 MB of
+trades and cost about two minutes on every `docs` and `fast` run, for a number that moves only when a
+tape or the tool does -- and a changed input changes the key, so the cache cannot hide a drift.
+
 Usage:
     python3 tools/gate/check_docs.py docs/PERFORMANCE_HISTORY.md [more.md ...]
 """
 
 import argparse
+import glob
+import hashlib
+import json
 import re
 import shlex
 import subprocess
@@ -79,7 +97,7 @@ def check_blocks(text):
 
 
 def parse_block(body):
-    """(kind, command, {field: value}, binary) in the order the block lists them.
+    """(kind, command, {field: value}, binary, inputs) in the order the block lists them.
 
     `binary:` is sticky for the runs that follow it, because a block describes one thing: a benchmark
     named once at the top rather than repeated on every line of it.
@@ -91,26 +109,29 @@ def parse_block(body):
     runs = []
     command = None
     binary = None
+    inputs = ()
     kind = "run"
     for raw_line in body:
         line = raw_line.strip()
         if line.startswith("binary:"):
             binary = line[len("binary:") :].strip()
+        elif line.startswith("inputs:"):
+            inputs = tuple(part.strip() for part in line[len("inputs:") :].split(",") if part.strip())
         elif line.startswith("tool:"):
             if command is not None:
-                runs.append((kind, command, {}, binary))
+                runs.append((kind, command, {}, binary, inputs))
             kind = "tool"
             command = line[len("tool:") :].strip()
         elif line.startswith("run:"):
             if command is not None:
-                runs.append((kind, command, {}, binary))
+                runs.append((kind, command, {}, binary, inputs))
             kind = "run"
             command = line[len("run:") :].strip()
         elif line.startswith("then:") and command is not None:
-            runs.append((kind, command, dict_of(line[len("then:") :]), binary))
+            runs.append((kind, command, dict_of(line[len("then:") :]), binary, inputs))
             command = None
     if command is not None:
-        runs.append((kind, command, {}, binary))
+        runs.append((kind, command, {}, binary, inputs))
     return runs
 
 
@@ -120,6 +141,46 @@ def dict_of(text):
     for field, value in FIELD_RE.findall(text):
         values.setdefault(field, value)
     return values
+
+
+
+ROOT = Path(__file__).resolve().parents[2]
+CACHE_PATH = ROOT / "out" / "gate" / "check_docs-cache.json"
+
+
+def cache_key(argv, inputs):
+    """A key over the command, every file it names, and every input the block lists.
+
+    Size and mtime rather than a content hash: the inputs here are 654 MB of trade tapes, and hashing them would cost
+    the minutes this cache exists to save. A tape is re-fetched by writing a new file, so its mtime moves; a tool that
+    changed moves too, because the script is one of the files the command names.
+    """
+    parts = [argv[0], *argv[1:]]
+    for token in argv:
+        path = Path(token)
+        if path.is_file():
+            stat = path.stat()
+            parts.append(f"{path}:{stat.st_size}:{stat.st_mtime_ns}")
+    for pattern in inputs:
+        matched = sorted(glob.glob(str(ROOT / pattern)))
+        if not matched:
+            return None
+        for name in matched:
+            stat = Path(name).stat()
+            parts.append(f"{name}:{stat.st_size}:{stat.st_mtime_ns}")
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()
+
+
+def load_cache():
+    try:
+        return json.loads(CACHE_PATH.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save_cache(cache):
+    CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    CACHE_PATH.write_text(json.dumps(cache, indent=0, sort_keys=True) + "\n")
 
 
 def expand(documents):
@@ -140,13 +201,17 @@ def main():
     args.documents = expand(args.documents)
 
     checked = 0
+    cache_hits = 0
+    cache = load_cache()
+    cache_dirty = False
     failures = []
     main_binary = Path(args.binary)
     for document in args.documents:
         text = document.read_text()
         for line_number, runs in check_blocks(text):
-            for kind, command, expected, binary in runs:
+            for kind, command, expected, binary, inputs in runs:
                 checked += 1
+                observed = None
                 if kind == "tool":
                     argv = shlex.split(command)
                     # A tool line is written as `python3 tools/x.py ...`; the interpreter is this one and the
@@ -163,8 +228,24 @@ def main():
                     argv = [sys.executable] + argv
                     if "--binary" not in argv:
                         argv += ["--binary", str(main_binary)]
-                    completed = subprocess.run(argv, capture_output=True, text=True)
-                    label = " ".join(argv[1:])
+                    key = cache_key(argv[1:], inputs) if inputs else None
+                    if key and key in cache:
+                        observed = cache[key]
+                        cache_hits += 1
+                        label = " ".join(argv[1:]) + " (cached)"
+                    else:
+                        completed = subprocess.run(argv, capture_output=True, text=True)
+                        label = " ".join(argv[1:])
+                        if completed.returncode != 0:
+                            failures.append(
+                                f"{document}:{line_number}: {label} exited "
+                                f"{completed.returncode}: {completed.stderr.strip()[:200]}"
+                            )
+                            continue
+                        observed = dict_of(completed.stdout + completed.stderr)
+                        if key:
+                            cache[key] = observed
+                            cache_dirty = True
                 else:
                     # A block that names a binary gets the one beside the binary the gate passed in, so the
                     # benchmark follows the preset the run is checking rather than a path written into a doc.
@@ -178,13 +259,13 @@ def main():
                         [str(executable)] + shlex.split(command), capture_output=True, text=True
                     )
                     label = f"{executable} {command}"
-                if completed.returncode != 0:
-                    failures.append(
-                        f"{document}:{line_number}: {label} exited "
-                        f"{completed.returncode}: {completed.stderr.strip()[:200]}"
-                    )
-                    continue
-                observed = dict_of(completed.stdout + completed.stderr)
+                    if completed.returncode != 0:
+                        failures.append(
+                            f"{document}:{line_number}: {label} exited "
+                            f"{completed.returncode}: {completed.stderr.strip()[:200]}"
+                        )
+                        continue
+                    observed = dict_of(completed.stdout + completed.stderr)
                 for field, want in expected.items():
                     have = observed.get(field)
                     if have != want:
@@ -193,11 +274,13 @@ def main():
                             f"the document says {want!r}"
                         )
 
+    if cache_dirty:
+        save_cache(cache)
     for failure in failures:
         print(f"FAIL {failure}")
     print(
         f"checked {checked} recorded run(s) in {len(args.documents)} document(s), "
-        f"{len(failures)} mismatch(es)"
+        f"{cache_hits} cached, {len(failures)} mismatch(es)"
     )
     return 1 if failures else 0
 
