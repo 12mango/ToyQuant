@@ -1168,6 +1168,80 @@ the band is wide, not tight, and that is the fact B3 computes the ceiling from r
 bar is the largest `Cap_eff` whose `k` at `L_noise = 2 * Cap_eff * sigma_p95` still clears 2, and 40 USD is where the
 seat sits today (`--ops seats`), not where this measurement puts it.
 
+### The NES window boundary, pre-registered (2026-12-01)
+
+`01:00-04:30Z` was picked from the half-hour table by eye. The tool below is the same one that moved seat 1 from
+`13:30-15:30` to `12:30-15:30`: the boundary is chosen on **physical quantities before any P&L**, the candidates are
+registered before the run, and the comparison is a risk-adjusted dollar figure rather than a bps number that ignores
+the ceiling each window allows.
+
+**Step one, the pre-screen (no backtest, so no DSR penalty).** Four candidates, each a natural boundary of the same
+morning: the registered 3.5 hours, two 3-hour cuts, and the 2.5-hour core. The half-spread is flat across all of them
+(5.4-5.8 bps a bucket), so the boundary does not pay in spread; it pays in two other currencies:
+
+| window | hours | p95 sigma | `Cap_eff` at k=2 | close 50 at the end | weakest bucket |
+|---|---|---|---|---|---|
+| `01:00-04:30` (registered) | 3.5 | 12.145% | **102.5** | -11.55 bps (04:30) | 01:30 / 03:30, 0.47 trades/s |
+| `01:00-04:00` | 3.0 | 11.332% | **109.9** | **-7.25 bps** (04:00) | 01:30, 0.47 |
+| `01:30-04:30` | 3.0 | 10.023% | **124.2** | -11.55 bps (04:30) | 03:30, 0.47 |
+| `02:00-04:30` | 2.5 | 8.162% | **152.5** | -11.55 bps (04:30) | 03:30, 0.47 |
+
+<!-- toyquant:check
+tool: python3 tools/study/window_sigma.py --dir data/v2/crypto --symbol NES-USDT-SWAP --days 2026-10-30,2026-10-31,2026-11-01,2026-11-02,2026-11-03,2026-11-04,2026-11-05,2026-11-06,2026-11-07,2026-11-08,2026-11-09,2026-11-10,2026-11-11,2026-11-12,2026-11-13,2026-11-14,2026-11-15,2026-11-16,2026-11-17,2026-11-18,2026-11-19,2026-11-20,2026-11-21,2026-11-22,2026-11-23,2026-11-24,2026-11-25,2026-11-26 --start 01:00 --end 04:00 --cap-usd 102.5 --k 2.0
+inputs: data/v2/crypto/NES-USDT-SWAP/okx_trades_*.csv
+then: [SIGMA] days=27 cap_usd=102.5 median=3.465% p95=11.332% L_noise(k=2)=23.23
+tool: python3 tools/study/window_sigma.py --dir data/v2/crypto --symbol NES-USDT-SWAP --days 2026-10-30,2026-10-31,2026-11-01,2026-11-02,2026-11-03,2026-11-04,2026-11-05,2026-11-06,2026-11-07,2026-11-08,2026-11-09,2026-11-10,2026-11-11,2026-11-12,2026-11-13,2026-11-14,2026-11-15,2026-11-16,2026-11-17,2026-11-18,2026-11-19,2026-11-20,2026-11-21,2026-11-22,2026-11-23,2026-11-24,2026-11-25,2026-11-26 --start 01:30 --end 04:30 --cap-usd 102.5 --k 2.0
+then: [SIGMA] days=27 cap_usd=102.5 median=3.553% p95=10.023% L_noise(k=2)=20.55
+tool: python3 tools/study/window_sigma.py --dir data/v2/crypto --symbol NES-USDT-SWAP --days 2026-10-30,2026-10-31,2026-11-01,2026-11-02,2026-11-03,2026-11-04,2026-11-05,2026-11-06,2026-11-07,2026-11-08,2026-11-09,2026-11-10,2026-11-11,2026-11-12,2026-11-13,2026-11-14,2026-11-15,2026-11-16,2026-11-17,2026-11-18,2026-11-19,2026-11-20,2026-11-21,2026-11-22,2026-11-23,2026-11-24,2026-11-25,2026-11-26 --start 02:00 --end 04:30 --cap-usd 102.5 --k 2.0
+then: [SIGMA] days=28 cap_usd=102.5 median=3.285% p95=8.162% L_noise(k=2)=16.73
+-->
+
+<!-- toyquant:check
+tool: python3 tools/live/close_cost.py --depth data/v2/crypto/NES-USDT-SWAP/NES-USDT-SWAP-L2orderbook-400lv-2026-11-26.tar.gz --day 2026-11-26 --at 04:00:00 --side sell --quantity 50 --tick 0.0001
+inputs: data/v2/crypto/NES-USDT-SWAP/NES-USDT-SWAP-L2orderbook-400lv-2026-11-26.tar.gz
+then: mid=0.218000 bid=0.217900 ask=0.218100 quantity=50 spread_ticks=2.00 walk=0.217842 walk_bps=-7.25 walk_ticks=1.58
+tool: python3 tools/live/close_cost.py --depth data/v2/crypto/NES-USDT-SWAP/NES-USDT-SWAP-L2orderbook-400lv-2026-11-26.tar.gz --day 2026-11-26 --at 04:30:00 --side sell --quantity 50 --tick 0.0001
+then: mid=0.221600 bid=0.221500 ask=0.221700 quantity=50 spread_ticks=2.00 walk=0.221344 walk_bps=-11.55 walk_ticks=2.56
+-->
+
+The sigma is `window_sigma.py` over the same 28 days at `--cap-usd 102.5` (the 3.5-hour cap that clears k=2 against
+the 24.9 line); `Cap_eff` is `24.9 / (2 * sigma_p95)`, so a shorter window buys a larger legal position: **102.5 to
+152.5 USD**, a 49 percent rise for the 2.5-hour cut. The close is `close_cost.py` on 2026-11-26, the live day: selling
+50 at **04:00 costs 7.25 bps against 11.55 at 04:30**, so the last half-hour is the expensive one to leave from -- and
+the `01:00` bucket is the *densest* of the morning (0.748 trades/s), so the two 3-hour cuts are not equivalent: one
+drops the strongest thirty minutes, the other the most expensive thirty.
+
+**Step two, the bar, registered before the run.** The four arms are the same cell with only `--start/--end` changed
+(`--symbol NES-USDT-SWAP --tick 0.0001 --latency-us=100000 --pause-bps=31.6`, the 28 days, `f1_control`), so the
+per-window ceiling ratio and the clip are held constant and a day-sample is shared. The verdict is **not** the closed
+bps: it is `closed_bps x Cap_eff` -- the dollars the same account could earn at the largest position that window's own
+sigma permits -- with `CE` as the tie-breaker, and a window whose arm is not positive on the same 20-of-28 days fails
+regardless. **The four arms, read (2026-12-01 19:2xZ).** Same cell, only the bounds moved, so the comparison is the windows and
+not the configuration:
+
+| window | closed bps | CE | Cap_eff | closed x Cap, USD | CE x Cap, USD | positive |
+|---|---|---|---|---|---|---|
+| `01:00-04:30` (registered) | **9.14** | **5.13** | 102.5 | 0.094 | 0.053 | 20 of 28 |
+| `01:00-04:00` | 5.39 | 4.74 | 109.9 | 0.059 | 0.052 | 20 of 28 |
+| `01:30-04:30` | 8.23 | 4.84 | 124.2 | **0.102** | **0.060** | 21 of 28 |
+| `02:00-04:30` | 7.63 | **0.50** | 152.5 | **0.116** | 0.008 | 20 of 28 |
+
+**And the bar does not settle it, which is the finding.** The primary metric -- `closed x Cap_eff` -- names
+`02:00-04:30` (0.116 against 0.102), and its 152.5 ceiling is the largest the sigma arithmetic allows. But its **CE is
+0.50, a tenth of every other arm's 4.7-5.1**: the 2.5-hour core keeps the margin and loses the tail, so the metric the
+ceiling was supposed to reward collapses once the tail is priced, and `CE x Cap` puts it last (0.008). The bar called CE
+a tie-breaker; a tenfold gap is not a tie, so the rule as written has two readings at exactly the decision it exists
+for. **It is not resolved here by choosing the friendlier reading**: the two orderings are in the table, the artifact
+rows are the four `out/windows/nes-win-*/f1_control.csv`, and the choice is the owner's -- take `02:00-04:30` on the
+written primary metric, or `01:30-04:30` on the risk-adjusted one (which is also the arm that improves on the
+registered window on *both* of the columns that survive the ceiling: closed 8.23 against 9.14 is lower, but the legal
+position is 21 percent larger). What neither arm escapes: the last half-hour is the expensive one to leave from
+(04:00 closes 4.3 bps cheaper at 50 contracts), so `01:00-04:00` pays the 4.3 for a 7 percent larger ceiling and loses
+about 40 percent of its closed bps -- the boundary that looked obvious in the pre-screen is the worst arm in the run.
+
+No arm may be re-cut by half an hour after its number is read; a boundary that loses here is closed, and
+the winner is frozen into `profiles/nes_v1.yaml` and the seat's timers in one change.
+
 **What the tree contradicts in the list, and what changes with it.**
 
 - **The seats share one clock.** `deploy/toyquant-window-start@.timer` is `OnCalendar=*-*-* 13:30:00 UTC` and

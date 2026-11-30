@@ -507,7 +507,9 @@ def main():
                         # `tools/live/liquidity_gate.py` owns this one: the turnover floor a live season must clear. It is a
                         # seat's exogenous constant (the owner's, like `Cap`) and not a measurement knob, and the gate
                         # refuses a missing one as a failure rather than as a skip.
-                        "--floor-usd"}:
+                        # `tools/study/window_sigma.py` also owns `--cap-usd`: the fully-loaded notional the noise bound is
+                        # quoted against, which is a property of the window being measured rather than of the engine.
+                        "--floor-usd", "--cap-usd"}:
             problems.append(f"{flag} is mentioned in a document and is not a flag the binary accepts")
     for model in sorted(models):
         if model not in text.lower():
