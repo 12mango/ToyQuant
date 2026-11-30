@@ -56,6 +56,8 @@ existing design, architecture and user documents are the whole plan.
 
 ### Parameter management: one registry, immutable profiles, and invariants as a gate (registered 2026-11-30)
 
+**Folded into the next-iteration card on 2026-12-01.** Its open half is C2 (Slice 1) and C3 (Slices 2-3) below; this section stays for the reasons Slice 0 gives and is no longer maintained as a second ledger.
+
 **The question.** Three failures in one day -- a `$6` stop that did not move when the exposure cap went to `$160`, a live
 seat three mechanisms away from the `w50b` it was meant to run (`extra_layers`, the stacking ratio, the halt's unit), and
 a `set-key` that runs the repository head's allowlist against the host's older binary -- are one defect: a parameter is
@@ -98,6 +100,8 @@ window rather than a stricter rule.
 
 
 ### The tree's four lifetimes (registered 2026-11-30)
+
+**Folded into the next-iteration card on 2026-12-01.** Cuts 2, 3 and 5 are C4 and cut 4 is C1; the counts this section measured (31 orphans, 71 readers) are that card's sizing and stay here as their derivation.
 
 **The question.** The instrument's source is **6.7 MB** (`src` 1.9, `tests` 0.8, `tools` 2.4, `docs` 1.2, `deploy` 0.4)
 and the working tree around it is **55 GB**: `data/` **42 GB in 1,145 files** and `out/` **13 GB in 3,528**. `tools/` is
@@ -143,6 +147,8 @@ not the tool count, and the honest response is cut 4 alone plus a retention deci
 
 
 ### L2 experiment card: releasing the local order budget (registered and confirmed 2026-11-28, awaiting the window)
+
+**Closed 2026-12-01, on the window it was waiting for.** The 2026-11-30 close reads `submitted=1473`, `rate_limited=0`, `post_only_cancels=19` (9 venue declines + 10 own cancels), `fills=89` -- so the local order budget never refused an order and the four settings this card would have moved are not the binding cap. The card is closed with nothing applied (the settings stay as they are), because its own question -- do the caps turn the live window's 12 fills into the replay's count -- cannot be answered here: the fills are 89 and the caps are idle.
 
 **The question.** The first live window submitted **2,591** orders and reached the venue with **201**: 2,390 were refused by
 `link.venue_max_orders=200`, and **18,098** placement attempts died one layer earlier in the risk bucket
@@ -287,6 +293,8 @@ for the leader's state is a wiring change that only earns its place if that coun
 
 ### Deploy experiment card: two cuts in the release path (registered 2026-11-28, before either is built)
 
+**Folded into the next-iteration card on 2026-12-01.** Its two cuts are the release-path halves of C2; the reasons they were registered stay here.
+
 **The question.** A deploy runs one path for every change: build, test, the seventeen-rule audit, a tar, an unpack, an
 activation and a health check. That is right for a binary and wrong for a one-line config edit -- and it is also the path
 with seven failures behind it. Two cuts are proposed; this card says what each has to clear and in what order, because
@@ -395,6 +403,8 @@ it needs no code and no data; the live-replay calibration stayed where the propo
 
 ### The live line's next shape: N seats, more windows, one gate (registered 2026-11-29)
 
+**Folded into the next-iteration card on 2026-12-01.** Its live-seat items are A2 and A4, its schedule item is the per-seat hours the tree now carries (a seat's `WINDOW_START`/`WINDOW_STOP` become timer drop-ins), and the rest is C2. Nothing here is maintained separately.
+
 The owner's three instructions of 2026-11-29, in the order they are worth taking: **the second seat must be the second of
 N rather than a pair**, **more windows a day because the data and the bugs are what is scarce**, and **NES is a cyclical
 instrument that needs a gate rather than a permanent seat**. The cuts below are ordered by what can be answered with the
@@ -484,6 +494,8 @@ does L3 get built.
 
 
 ### The 24-hour atom scan and the variable-length windows (registered 2026-11-29, running)
+
+**Reconciled 2026-12-01: not running.** `pgrep` finds no scanning process and `out/jobs/` has nothing pending or running, so the state in this heading was stale -- the scan died with the session that started it rather than with a verdict. Nothing it produced is quoted anywhere; re-running it is a decision, and it is not queued.
 
 The fixed two-hour window was an engineering convenience -- it made one cut comparable with another -- and the 100 ms
 pair above shows what it costs: a slot that looked 12.3 bps better at 10 ms is 2.3 bps better at the wire, so the
@@ -1110,6 +1122,7 @@ reader needs for "why is the event a variant?" is a link they can send, and a ro
 
 | 2026-12-01 | **The skew direction is closed by the owner on its own measured bar, and no further compute goes into it.** The arm is `w50-skew40-1230-1530` (cap 50, 40 percent on the adding side, `--max-exposure-usd=160`, 100 ms, 28 days): closed **+11.30**, CE **+8.67** against `w50b`'s **+15.62 / +10.70**, so the adding-side limit does not recover the skew half of the cap lever -- it starves the mean-reverting fills the tight cap was collecting and costs about **2 CE**. The seat stays on `w50b` (ten a clip into fifty, `w50-skew40` is one jobq row that will not be re-run twice), and the closure is registered as an input, a gate and a number rather than as a preference: the direction is reopened by nothing at this sample -- the lever's other half, the hard ceiling, is refused by the arithmetic already in this log (`inv100b` overruns $261.6 theoretical against the $160 exposure cap; at $39.0 two-sigma it crosses the $24.96 survival line), and a re-test would have to name a mechanism that is not a threshold, a ratio or a window. The artifact is `out/windows/w50-skew40-1230-1530/f1_control.csv` | `this commit` |
 | 2026-12-01 | **The L4 gate is armed with a floor derived from the instrument's own two months, and both units now carry it.** B1's tapes ran: `nes-turnover-60d` reads the dead month `2026-09-28..10-29` at **median 22,460 USD/day** (32 days, p75 44,832, p90 93,369, max 266,586) and the live one `10-30..11-26` at **median 140,502** (28 days, min 32,961, p10 50,525, p25 89,344); `nes-env-60d` reads the venue's own `turnover_24h_usd` at **median 2,160,633 over the 15 days its history still reaches**, which is the same market an order of magnitude up and confirms the tape arm rather than contradicting it. The floor is **50,000 USD/day**, and its kind is named: an **owner's boundary declared before use and derived from the two months** -- it misclassifies **10 of the 60 days**, the least any single cut does, sits above the dead month's p75 and below the live month's p25, and is a row in `config/liquidity_floors.json` rather than a number typed into a unit. A2 lands with it: `toyquant-live.service` and `toyquant-live@.service` each carry an `ExecCondition=` naming `tools/live/liquidity_gate.py --config ... --row`, the gate resolves its floor by instrument from that file, and `check_deploy.py`'s gate rule now refuses a unit with no such line. A4 lands too: `seat_probe.sh` prints `venue=<RELAY_ORDER_VENUE>` beside the two endpoints it used and refuses, by name, a probe whose env names no venue or whose order port disagrees with the address its config dials. **Still open on these three**: the off-window read that shows a closed market leaves a unit `inactive` and not `failed` needs a window where the gate actually skips (tonight NES passes at 2.2M against its 50,000), and the floor itself is the owner's to confirm or move -- it is a declared boundary, not a measurement | `this commit` |
+| 2026-12-01 | **One ledger: four cards are folded into this iteration, two are closed, and NES cannot open at 13:30 any more.** The L2 order-budget card is **closed with nothing applied** -- the window it waited for reads `submitted=1473 rate_limited=0 post_only_cancels=19 fills=89`, so the local budget never refused an order and the caps it would have lifted are not the binding constraint. The 24-hour atom card is **reconciled as dead**: no process, nothing queued, nothing quoted anywhere; re-running it is a decision rather than a resumption. The parameter-management, four-lifetimes, live-next-shape and deploy cards are **folded into this card** with their open halves named (C2/C3, C1/C4, A2/A4/C2, C2) -- the sections keep their reasons and stop being a second ledger. And the seat-hours question that was the first of the two owner decisions is **closed by the tree**: NES runs 01:00-04:30 from its own drop-ins and seat 1 runs 12:30-15:32, so 13:30 starts nothing for NES and the units stay enabled for its own window | `this commit` |
 ### The next iteration (registered 2026-12-01)
 
 **The question.** The NES seat's first live window traded nothing for one named reason -- the venue refused fifteen of
