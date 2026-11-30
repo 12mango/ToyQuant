@@ -13,11 +13,12 @@
 #   * only a seat whose clip is one contract, and the probe forces the run's ceiling down to `PROBE_CEILING` (50 USD)
 #     whatever the seat's file says -- a probe is one contract against a small ceiling, so it cannot be aimed at the main
 #     seat by mistake. The main seat's shape is ten contracts against a 160 USD ceiling since the owner funded the `w50b`
-#     geometry (2026-11-30); the clip is the discriminator that could not be overridden, and the ceiling is now an
-#     override rather than a refusal **because the refusal locked out the very seat this script was written for**: measured
-#     2026-11-30, `--ops seat-probe nes` answered "this seat's ceiling is '100' USD; a probe runs at most 50" on the seat
-#     whose empty record and 51006 refusals were what the probe exists to explain. Forcing the number keeps the guard's
-#     own constraint (a probe never carries more than 50 USD) and drops only the part that could not be met;
+#     geometry (2026-11-30); the clip is the discriminator that cannot be overridden, and the ceiling is an override
+#     rather than a refusal because a seat's ceiling is a risk number the owner moves. Measured 2026-11-30, `--ops seats`
+#     reads the NES seat at **40 USD**, so the refusal this replaces was not what kept the probe off that seat -- an
+#     earlier draft of this comment said it was, and the measurement is what corrected it. Forcing the number keeps the
+#     guard's own constraint (a probe never carries more than 50 USD) and drops the half that must not decide whether a
+#     seat can be diagnosed;
 #   * the config is read as the service user, because the 13:30 failure was an identity failure and a probe run as root
 #     would not reproduce it.
 #
@@ -46,8 +47,11 @@ PROBE_RECORD=${PROBE_RECORD:-/tmp/toyquant-probe}
 # seat at 40 both run at 50 or below here.
 PROBE_CEILING=${PROBE_CEILING:-50}
 # The reader the probe prints the record with, so the prices and reasons a few seconds of session produced reach the job
-# log instead of a file on a host nobody reads.
-SUMMARY_TOOL=${SUMMARY_TOOL:-/opt/toyquant/deploy/order_summary.py}
+# log instead of a file on a host nobody reads. The path is the ops action's own staging name: `ops.yml` copies
+# `deploy/order_summary.py` to `/tmp/toyquant-order-summary.py` for the `orders` action, and the deploy does not ship it to
+# `/opt/toyquant/deploy` -- measured 2026-11-30, the first version looked there, found nothing, and printed no record at
+# all, which reads as a session with no rows rather than as a missing reader.
+SUMMARY_TOOL=${SUMMARY_TOOL:-/tmp/toyquant-order-summary.py}
 PORT_WAIT_S=${PORT_WAIT_S:-20}
 NOW_UTC=${NOW_UTC:-}
 
@@ -196,7 +200,12 @@ probe() {
     # prices is the answer to "why did the venue refuse us", and a probe that left that file on a host nobody reads would
     # be answering the question and then dropping the answer.
     record="${PROBE_RECORD}_orders.csv"
-    if [ -f "$record" ] && [ -f "$SUMMARY_TOOL" ]; then
+    if [ ! -f "$record" ]; then
+        echo "seat_probe: the engine wrote no record at $record"
+    elif [ ! -f "$SUMMARY_TOOL" ]; then
+        echo "seat_probe: the record is at $record and its reader ($SUMMARY_TOOL) is missing -- named rather than skipped,"
+        echo "            because a probe that prints nothing reads as a session with no rows"
+    else
         echo "seat_probe: the record this probe wrote -- $record"
         python3 "$SUMMARY_TOOL" --file "$record" --tail 5 2>&1 | sed 's/^/  /' || true
     fi

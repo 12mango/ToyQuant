@@ -21,12 +21,18 @@ nothing and the record that would have said *at what price* was gone.
 - **The graceful stop's first tick flushes the record** and logs `[SHUTDOWN] step=record path=... submissions=...` before
   any cancel is sent, so a kill has a line to be read against the way `[START] step=` gives a start one.
 - **`deploy/seat_probe.sh` prints the record it wrote** (`order_summary.py`'s reason histogram beside the prices) and
-  **caps the probe's own ceiling at `PROBE_CEILING` (50 USD)** instead of refusing a seat above 50: the refusal had locked
-  the probe out of the one seat it was written for, since NES's file carries 100. It also **zeroes the seat's repricing
-  suppression** (`--advance-debounce-ms=0`), because the 40,000 the file carries means a probe of a few seconds never
-  reaches its first order -- the NES engine started at 13:30:02 and its first submission left at 13:30:36 -- and the
-  debounce decides *when* a quote goes out, not how it is priced. The clip guard -- the discriminator that separates a
-  probe's seat from the main seat's ten contracts -- still refuses.
+  **caps the probe's own ceiling at `PROBE_CEILING` (50 USD)** instead of refusing a seat above 50: a seat's ceiling is a
+  risk number the owner moves, and the probe's own safety is the cap it forces, not the seat's value. `--ops seats` reads
+  the NES seat at **40 USD**, so this refusal was *not* what kept the probe off that seat -- the first draft of this
+  paragraph said it was, and the measurement is the correction. It also **zeroes the seat's repricing suppression**
+  (`--advance-debounce-ms=0`), because the 40,000 the file carries means a probe of a few seconds never reaches its first
+  order -- the NES engine started at 13:30:02 and its first submission left at 13:30:36 -- and the debounce decides *when*
+  a quote goes out, not how it is priced. The clip guard -- the discriminator that separates a probe's seat from the main
+  seat's ten contracts -- still refuses.
+- **The probe's reader is the ops action's staging name** (`/tmp/toyquant-order-summary.py`), not
+  `/opt/toyquant/deploy/order_summary.py`, which the deploy does not ship. Measured 2026-11-30: the first version looked
+  there, found nothing and printed no record at all, which reads as a session with no rows; the file is now named whether
+  or not it can be read.
 
 Proved by: `tests/order_recorder_test.cpp` asserts the file is readable **while the writer holds it open** (the header
 alone, then a submission, then a cancel), `deploy/seat_probe.sh --self-test` (the cap and the clip refusal), and `code`
