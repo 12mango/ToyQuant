@@ -875,6 +875,14 @@ def self_test():
           "does not aim at a seat")
     check("record_path", lambda t: t.update(live_yaml=t["live_yaml"].replace(
         "  record_orders: /var/lib/toyquant/live\n", "")), "names no `engine.record_orders`")
+    # A preflight whose failure is a message rather than a verdict: measured 2026-11-27, two deploys printed
+    # `preflight: FAIL nothing listens on 127.0.0.1:8765` and both were green. Both halves are refused -- the unguarded
+    # call, and a guard that prints and then carries on to the report, which is the same thing with more words.
+    check("preflight_fatal", lambda t: t.update(activate=t["activate"].replace(
+        "if ! bash \"$REPO_DIR/deploy/preflight.sh\"", "bash \"$REPO_DIR/deploy/preflight.sh\"")),
+        "runs the preflight unguarded")
+    check("preflight_fatal", lambda t: t.update(activate=t["activate"].replace("  exit 1\n", "")),
+          "prints its failure and carries on")
     # The ordering defect this rule was written for: the preflight before the relay's restart, which is what a stopped
     # host fails on. Dropping the restart line is the smallest edit that reproduces it.
     check("deploy_order", lambda t: t.update(activate=t["activate"].replace(
