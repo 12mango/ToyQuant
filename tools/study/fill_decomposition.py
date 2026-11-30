@@ -36,7 +36,69 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fill_markout_by_state as fm  # noqa: E402  (the mid reader and its helpers, one implementation)
 
+CONTRACT_COINS = 10.0  # one UP contract is ten coins; `qty / 1e6` already lands in coins, so this is a note, not a factor
 QUANTITY_SCALE = 1e6  # engine units per coin, the same figure every recorded cell uses
+
+
+def close_record(path, end_mid=None, curve=False):
+    """One live record closed by cash flow -- the same identity without a book.
+
+    A live window's record has no cut beside it, and the venue's archive for the day may not exist at all (2026-11-29:
+    the depth and the trade archive both answer 404). Its fills still close the account by cash: gross is
+    `sum(sells) - sum(buys)` at `price * contracts * 10`, net is that less the fees, and a leftover position is marked at
+    `--end-mid`. What it cannot do is split the gross into capture and drift -- that needs the mid at each fill, which is
+    what the recorder is being asked for -- so the split this prints is `net = gross - fees` and the *engine's* capture is
+    the only other witness: `drift = net - capture + fees` is the remainder, not a measurement.
+
+    Returns the totals and, with `curve`, one row per fill so the window's path is a series rather than a number.
+    """
+    fills = []
+    with open(path, newline="") as handle:
+        for row in csv.DictReader(handle):
+            if row["kind"] == "report" and row["exec_type"] == "trade":
+                fills.append(row)
+    if not fills:
+        return None, "no fill in that record", None
+    fills.sort(key=lambda item: int(item["ts"]))
+    cash = fees = position = 0.0
+    points = []
+    for row in fills:
+        # `qty / QUANTITY_SCALE` is already **coins** (1e7 engine units = 1 contract = 10 coins on UP), which is the unit
+        # the tool's other pass and the fee column both use -- multiplying by the contract's coin value again was a
+        # factor of ten, caught by running it on the 11-29 record and comparing with the ledger's own net.
+        coins = float(row["qty"]) / QUANTITY_SCALE
+        price = float(row["price"])
+        sign = 1.0 if row["side"] == "B" else -1.0
+        cash -= sign * price * coins
+        fees += float(row["fee"] or 0.0)
+        position += sign * coins
+        points.append((int(row["ts"]), row["side"], price, coins, cash - fees, position))
+    unrealized = 0.0
+    if position:
+        if not end_mid:
+            return None, ("the window left a position and no --end-mid was given: a leftover is a mark, and an unmarked "
+                          "one is not a closure"), None
+        # The open side's average entry, on the same average-cost rule the portfolio uses, so the mark is the accounting's
+        # own and not a second basis invented here.
+        average = held = 0.0
+        for row in fills:
+            contracts = float(row["qty"]) / QUANTITY_SCALE
+            price = float(row["price"])
+            sign = 1.0 if row["side"] == "B" else -1.0
+            if held == 0.0 or (held > 0.0) == (sign > 0.0):
+                average = (average * abs(held) + price * contracts) / (abs(held) + contracts)
+                held += sign * contracts
+                continue
+            closing = min(contracts, abs(held))
+            held += sign * closing
+            if abs(held) < 1e-12:
+                held, average = 0.0, 0.0
+            if contracts - closing > 1e-12:
+                held, average = sign * (contracts - closing), price
+        unrealized = (end_mid - average) * held
+    totals = {"fills": len(fills), "gross": cash, "fees": fees, "unrealized": unrealized,
+              "net": cash + unrealized - fees, "position": position, "end_mid": end_mid}
+    return totals, "", points if curve else None
 
 
 def window_end_mid(mids):
@@ -147,7 +209,11 @@ def sweep_net_usd(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--days", required=True, help="comma separated days that have a record and a cut")
+    parser.add_argument("--days", help="comma separated days that have a record and a cut")
+    parser.add_argument("--record", help="a single record to close by cash flow, with no cut beside it")
+    parser.add_argument("--end-mid", dest="end_mid", type=float,
+                        help="the mark for a leftover position: the close's own price, or the window's last midpoint")
+    parser.add_argument("--curve", action="store_true", help="print one row per fill beside the totals")
     parser.add_argument("--follower", default="UP-USDT-SWAP")
     parser.add_argument("--records", default="/tmp/tq/fill_state")
     parser.add_argument("--sweep", help="the sweep CSV whose net_usd this reconciles against")
@@ -158,6 +224,22 @@ def main():
                              "wrote (a day where the replay counts more fills than the maker rows has the difference here)")
     args = parser.parse_args()
 
+    if args.record:
+        totals, error, points = close_record(args.record, args.end_mid, args.curve)
+        if totals is None:
+            print(f"fill_decomposition: {error}")
+            return 1
+        print(f"record {args.record}: fills={totals['fills']} gross={totals['gross']:+.6f} "
+              f"unrealized={totals['unrealized']:+.6f} fees={totals['fees']:.6f} net={totals['net']:+.6f} "
+              f"position={totals['position']:g} end_mid={totals['end_mid'] if totals['end_mid'] else 'n/a'}")
+        if points:
+            print("ts,side,price,contracts,cumulative_net,position")
+            for stamp, side, price, contracts, cumulative, position in points:
+                print(f"{stamp},{side},{price:.6f},{contracts:g},{cumulative:+.6f},{position:g}")
+        return 0
+    if not args.days:
+        print("fill_decomposition: --days names the days, or --record a single record")
+        return 2
     days = [part.strip() for part in args.days.split(",") if part.strip()]
     net = sweep_net_usd(args.sweep) if args.sweep else {}
     print(f"{'day':>12} {'fills':>6} {'spread':>9} {'drift':>9} {'fees':>8} {'net_of_the_three':>16} "
