@@ -97,6 +97,44 @@ window rather than a stricter rule.
 
 
 
+### The tree's four lifetimes (registered 2026-11-30)
+
+**The question.** The instrument's source is **6.7 MB** (`src` 1.9, `tests` 0.8, `tools` 2.4, `docs` 1.2, `deploy` 0.4)
+and the working tree around it is **55 GB**: `data/` **42 GB in 1,145 files** and `out/` **13 GB in 3,528**. `tools/` is
+**110 files** across eight directories and there are 51 documents. The ratio is **8,000:1** of generated material to
+source, and every session pays for it twice -- in search time and in the chance of reading a stale copy of a number. The
+cause is not that the engine grew; it is that four things with four different lifetimes share one tree: experiment
+scripts that change hourly, live code that must not move, append-only evidence, and documents that restate both. Can four
+boundaries plus a lifecycle stop the growth without a rewrite?
+
+**The four lifetimes, and the rule between them.** `core` (`src/`, `tests/`) is admitted slowly and only carries a
+mechanism that has been measured; `ops` (`deploy/`, `tools/live/`, `tools/ops/`) is everything that touches the host and
+the money, and it moves only through the deploy gate; `research` (`tools/study/`, `tools/sweep/`, `tools/fetch/`,
+`tools/bench/`, `tools/legacy/`) is consumable by design and must be archivable in one command; `registry` (`config/`,
+`profiles/`, `docs/`) is the single place a fact is written. The dependency is one-way: research may read any of the
+others, and **nothing under `src/` or `deploy/` may name a research script** -- the existing `[LAYERS]` check in
+`lint_prose.py` is where that is enforced, so the rule is an extension of it rather than a new tool.
+
+| # | cut | the bar that closes it |
+|---|---|---|
+| 1 | **extend before you create**, as a `.clinerules` bullet: a new tool, page, key or top-level directory names the file it could not extend, in the commit message | the next three commits each name the file they extended, or the reason none could be |
+| 2 | **an orphan count in the `code` tier**: every file under `tools/` whose name nothing outside itself reads, printed as a number and a list | the number is on every run and does not grow; each survivor names its reader or moves to `archive/studies/YYYY-MM/` by `git mv`, with the doc and gate greps recorded |
+| 3 | **one entry point**: `tq <verb>` dispatching to the modules that already exist (`tq record`, `tq audit`, `tq deploy`, `tq compute`) | the verbs do what the individual tools do, and the lint refuses a new top-level `tools/*.py` or `tools/*.sh` that is not a subcommand of it |
+| 4 | **`TQ_DATA_DIR` and `TQ_OUT_DIR`**, defaulting to today's paths: every reader resolves its root through one function | every recorded row re-derives with both roots outside the tree, and the reference replay hash is unchanged |
+| 5 | **tables generated from the registry**: the flag table is rendered from `config/param_registry.json` and the tool's own map | `docs/L2_FLAGS.md`'s table is generated, and `lint_prose.py` refuses a hand-written row for a registered key |
+
+**What is not in this card.** No directory is renamed and no file is moved before the 12:30 window: `verify_l2.sh`,
+`tools/gate/*`, `tools/live/*` and `deploy/*` are on the deploy and `ExecStartPre` path, and a reorganisation in their
+hour is the untested branch this repository's own rules refuse. Cut 4 is the one the owner feels most directly -- a
+download lands outside `data/` today and someone writes a script to file it -- and it is also the one that touches the
+most readers, so it goes first *after* the close and carries the re-derivation bar above.
+
+**What would overturn it.** If cut 2's count is small (a handful of orphans) then the bloat is the *generated* 55 GB and
+not the tool count, and the honest response is cut 4 alone plus a retention decision on `out/jobs/done/` -- which the
+`data_inventory.py` audit already knows how to print and refuses to prune without a named rule.
+
+
+
 ### L2 experiment card: releasing the local order budget (registered and confirmed 2026-11-28, awaiting the window)
 
 **The question.** The first live window submitted **2,591** orders and reached the venue with **201**: 2,390 were refused by

@@ -137,6 +137,19 @@ compatibility path. Everything below assumes that page.
 - **Do not weaken a check to make a number pass.** Not a `then:` value, not a lint whitelist entry, not a skipped tier.
   A whitelist addition is legitimate only for a flag that genuinely belongs to a tool rather than to the binary, and
   the comment above it has to say which.
+- **Extend before you create, and the commit says which file was extended or why none could be.** A new tool, page,
+  config key or top-level directory is the most expensive way to answer a question: every one is a name a later session
+  has to read, cross-reference and keep true, and the tree already carries **55 GB of generated material against 6.7 MB
+  of source** (`data/` 42 GB in 1,145 files, `out/` 13 GB in 3,528) with **110 files under `tools/`**. So the first move
+  is always the file that already carries the job -- the tool that parses that format, the page that owns that claim, the
+  registry entry beside the one being added, the existing `[LAYERS]` check rather than a new one -- and the commit
+  message says which. The failure this exists for is measurable: fixing one mislabelled counter (`post_only`) meant
+  editing **seven pages**, because one fact was written in seven places.
+- **A generated file is not a document, and `out/` and `data/` are not the tree.** `out/` holds 3,528 files and `data/`
+  42 GB, both ignored by git and neither reviewed; a reader who globs the tree pays for them on every turn. `data/` is
+  input and stays audited by `tools/fetch/data_inventory.py`; `out/` is output and nothing may be read from it as
+  evidence (`docs/TOOLS.md`, convention 4). Moving either root is one change with one bar -- every recorded row
+  re-derives with the root pointed elsewhere -- and it is never done in the hour before a window.
 - **A missing input is an error that names the file**, never a table of zeros (`docs/TOOLS.md`, convention 3).
 
 ## 3. Actions, commands and trial and error
