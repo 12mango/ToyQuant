@@ -177,6 +177,29 @@ probe() {
     fi
     guard_flags "$flags" || return 1
     flags=$(rewrite_flags "$flags" "$seconds")
+    # Which venue this probe dials, and which endpoints it used. The venue is an env fact (`RELAY_ORDER_VENUE`, read by
+    # the relay) and the endpoints are the seat's own two ports; a probe that cannot name all three leaves the next
+    # reader guessing which book the prices came from, which is what the fifteen `51006` refusals cost on 2026-11-30.
+    venue=$(sed -n 's/^RELAY_ORDER_VENUE=//p' "$ETC_DIR/live.env" "$envfile" 2>/dev/null | tail -1)
+    order_endpoint=$(printf '%s\n' "$flags" | tr ' ' '\n' | sed -n 's/^--venue-endpoint=//p' | tail -1)
+    market_endpoint=$(printf '%s\n' "$flags" | tr ' ' '\n' | sed -n 's/^--ws-endpoint=//p' | tail -1)
+    echo "seat_probe: venue=${venue:-?} market_endpoint=${market_endpoint:-?} order_endpoint=${order_endpoint:-?}"
+    if [ -z "$venue" ]; then
+        echo "seat_probe: refused -- neither live.env nor $envfile names RELAY_ORDER_VENUE, so the probe cannot say which" \
+             "venue it dials; a price with no venue is not a reading" >&2
+        return 1
+    fi
+    # The env's order port and the config's order endpoint have to be the same address: the seat's file names the relay
+    # it listens on and the yaml names the relay the engine dials, so a mismatch is one of the two left stale by a move.
+    order_port_env=$(sed -n 's/^RELAY_ORDER_LISTEN=.*:\([0-9][0-9]*\)$/\1/p' "$envfile" | tail -1)
+    if [ -n "$order_port_env" ] && [ -n "$order_endpoint" ]; then
+        case "$order_endpoint" in
+            *":$order_port_env") : ;;
+            *) echo "seat_probe: refused -- $envfile listens on $order_port_env for orders while the config dials" \
+                    "$order_endpoint; one of the two files is stale" >&2
+               return 1 ;;
+        esac
+    fi
     echo "seat_probe: seat=$seat seconds=$seconds (off-window, one contract, record=$PROBE_RECORD)"
     "$SYSTEMCTL" start "$RELAY_PREFIX@$seat" || { echo "seat_probe: the relay did not start" >&2; return 1; }
     # The trap must not read a `local`: it runs after `probe` has returned, when `seat` no longer exists.

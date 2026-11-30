@@ -1,0 +1,5 @@
+{
+  "_note": "The L4 liquidity gate's per-instrument floor in turnover_24h_usd, the owner's constant like `Cap`. NES: the two months in data/v2, the dead one 2026-09-28..10-29 (32 days, median 22,460, p75 44,832, p90 93,369) and the live one 10-30..11-26 (28 days, min 32,961, p10 50,525, p25 89,344, median 140,502); 50,000 misclassifies 10 of the 60 days, the least any single cut does -- it sits above the dead month's p75 and below the live month's p25. UP: 1,000,000, below every day the seat has run (the 2026-11-30 ledger read turnover_24h_usd 5,277,471) and above nothing measured as dead, so it is a boundary that never refuses the proven seat and would refuse a market an order of magnitude thinner.",
+  "UP-USDT-SWAP": 1000000,
+  "NES-USDT-SWAP": 50000
+}

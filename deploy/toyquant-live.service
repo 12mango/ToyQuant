@@ -49,6 +49,10 @@ ExecStartPre=/bin/bash -c 'python3 /opt/toyquant/tools/live/live_config.py --che
 # journal. `calendar_gate.py` exits 3 for a closed window and 0 for an open one, and it prints one line either way, so a
 # window that opens on a CPI day leaves that fact in the session's journal. A plain python call with two paths: no shell
 # line for systemd to parse twice, and the reader has its own `--self-test`.
+# The L4 liquidity gate: a seat whose instrument is in a dead season is skipped, not failed (exit 1-254 leaves the
+# unit inactive; only 255 is an internal error). The floor is per-instrument data in `config/liquidity_floors.json`,
+# so one unit shape carries every seat and no number is typed into a unit line.
+ExecCondition=/usr/bin/python3 /opt/toyquant/tools/live/liquidity_gate.py --config /etc/toyquant/live.yaml --row
 ExecStartPre=/usr/bin/python3 /opt/toyquant/tools/live/calendar_gate.py --config /etc/toyquant/live.yaml --calendar /etc/toyquant/calendar.yaml
 # The relay binds its two sockets a moment after systemd considers it started, and the engine connects exactly once at
 # startup -- so without this wait the first start of the pair races and the engine exits on a refused connection, which

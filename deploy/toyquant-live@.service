@@ -30,6 +30,10 @@ ExecStartPre=/bin/bash -c 'python3 /opt/toyquant/tools/live/live_config.py --che
 # The calendar, per seat: the seat's own instrument decides the token layer, and the macro layer does not care which
 # seat it is. Same reader and same calendar as seat 1's unit; a closed window fails this line, so the instance never
 # starts and the notifier names the date.
+# The L4 liquidity gate: a seat whose instrument is in a dead season is skipped, not failed (exit 1-254 leaves the
+# unit inactive; only 255 is an internal error). The floor is per-instrument data in `config/liquidity_floors.json`,
+# so one unit shape carries every seat and no number is typed into a unit line.
+ExecCondition=/usr/bin/python3 /opt/toyquant/tools/live/liquidity_gate.py --config /etc/toyquant/live-%i.yaml --row
 ExecStartPre=/usr/bin/python3 /opt/toyquant/tools/live/calendar_gate.py --config /etc/toyquant/live-%i.yaml --calendar /etc/toyquant/calendar.yaml
 # The two addresses are the *seat's*, read from its environment rather than written into this line: a unit that named
 # 8765/8766 would wait for seat 1's relay and start against the wrong book. The script is tracked and testable for the same

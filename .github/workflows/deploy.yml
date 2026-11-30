@@ -255,7 +255,7 @@ jobs:
           install -m 0644 deploy/toyquant-calendar.service deploy/toyquant-calendar.timer "$staging/deploy/"
           install -m 0644 deploy/journald/toyquant.conf "$staging/deploy/journald/"
           install -m 0644 deploy/logrotate/toyquant "$staging/deploy/logrotate/"
-          install -m 0644 config/live.example.yaml "$staging/config/"
+          install -m 0644 config/live.example.yaml config/liquidity_floors.json "$staging/config/"
           install -m 0644 .env.example "$staging/"
           tar -C "$staging" -czf out/toyquant-deploy.tar.gz .
           sha256sum out/toyquant-deploy.tar.gz

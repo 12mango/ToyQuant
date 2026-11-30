@@ -25,9 +25,16 @@ opens when it is blind is not a gate.
 `--row` prints the one `key=value` line the journal keeps, so a skipped window still says which number and which floor.
 The floor is a per-seat exogenous constant -- the owner's, like `Cap` -- derived from the instrument's own dead and live
 months and never from a window that happened to be positive; the ROADMAP's L4 row carries the derivation.
+
+The unit line names no number: `--floor-usd` defaults to `config/liquidity_floors.json`'s entry for the instrument, so a
+second seat carries its own floor on one shared unit shape and a new instrument is a row in that file. An instrument with
+no entry there is a configuration error and refuses the start (`255`), because a gate whose floor was not written for it is
+not a gate.
 """
 import argparse
+import json
 import sys
+from pathlib import Path
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -109,6 +116,20 @@ def self_test():
     return 0
 
 
+ROOT = Path(__file__).resolve().parents[2]
+FLOORS = ROOT / "config" / "liquidity_floors.json"
+
+
+def floor_of(symbol):
+    """The registered floor for one instrument, or None when the file has no entry for it."""
+    try:
+        data = json.loads(FLOORS.read_text())
+    except (OSError, ValueError):
+        return None
+    value = data.get(symbol)
+    return float(value) if isinstance(value, (int, float)) and value > 0 else None
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--instrument", default="", help="the seat's instrument; taken from --config when omitted")
@@ -121,13 +142,16 @@ def main(argv):
     args = parser.parse_args(argv)
     if args.self_test:
         return self_test()
-    if args.floor_usd <= 0.0:
-        # A gate with no floor passes everything, which reads as a working gate. That configuration is refused as a
-        # *failure* rather than a skip: the operator asked for a gate and did not give it one.
-        print("liquidity_gate: --floor-usd is required and must be positive; a gate without a floor passes every market",
-              file=sys.stderr)
-        return FAIL
     symbol = instrument_of(args)
+    if args.floor_usd <= 0.0:
+        # A gate with no floor passes everything, which reads as a working gate. The floor is the instrument's row in
+        # `config/liquidity_floors.json`, and a missing row is refused as a *failure* rather than a skip: the operator
+        # asked for a gate and did not write one for this instrument.
+        args.floor_usd = floor_of(symbol) or 0.0
+        if args.floor_usd <= 0.0:
+            print(f"liquidity_gate: no floor for {symbol} in config/liquidity_floors.json; a gate without a floor "
+                  f"passes every market", file=sys.stderr)
+            return FAIL
     found = venue_context.context(symbol, window_open(args.at))
     turnover = found.get("turnover_24h_usd")
     code, reason = decide(turnover, args.floor_usd)
