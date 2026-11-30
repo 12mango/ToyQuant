@@ -89,6 +89,7 @@ nav:
           - Low-Latency Design: performance/design.md
       - Archived studies: archive/studies.md
       - Research notes: archive/research-notes.md
+      - Workflow history: archive/workflow-history.md
   - Project meta:
       - Roadmap: ROADMAP.md
       - Design Review: DESIGN_REVIEW.md
