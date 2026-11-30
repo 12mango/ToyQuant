@@ -174,6 +174,39 @@ def check_against_host(etc, seat, spec, template_ceiling):
                     raise SystemExit(f"seat_files: {name} {port} is already {other}'s {variable}; two seats cannot bind it")
 
 
+def carry_over(etc, seat, spec):
+    """Fill the keys this call did not name from the files the seat already has.
+
+    `--ops seat` used to re-render both files from the shipped template, so a call that named two window keys rewrote the
+    instrument, the ceiling and the ports with the template's defaults: measured 2026-12-01, NES came back as
+    BTC-USDT-SWAP with no ports and its inventory check failed. A command that changes two keys must not change the rest,
+    so the seat's own files are the source for anything the caller left out.
+    """
+    env = Path(etc) / f"live-{seat}.env"
+    yaml_file = Path(etc) / f"live-{seat}.yaml"
+    pairs = {"instrument": "RELAY_INSTRUMENT", "contract_size": "RELAY_CONTRACT_SIZE",
+             "tick": "RELAY_TICK_SIZE", "lot": "RELAY_LOT_SIZE"}
+    if env.is_file():
+        for line in env.read_text(errors="replace").splitlines():
+            if "=" not in line or line.lstrip().startswith("#"):
+                continue
+            name, value = line.split("=", 1)
+            for key, env_name in pairs.items():
+                if name == env_name and key not in spec:
+                    spec[key] = value.strip()
+            for key, env_name in WINDOW_KEYS.items():
+                if name == env_name and key not in spec:
+                    spec[key] = value.strip()
+            for key, env_name in (("market_port", "RELAY_MARKET_LISTEN"), ("order_port", "RELAY_ORDER_LISTEN")):
+                if name == env_name and key not in spec:
+                    spec[key] = value.strip().rsplit(":", 1)[-1]
+    if yaml_file.is_file() and "max_exposure_usd" not in spec:
+        match = re.search(r"(?m)^\s*max_exposure_usd:\s*([0-9.]+)", yaml_file.read_text(errors="replace"))
+        if match:
+            spec["max_exposure_usd"] = match.group(1)
+    return spec
+
+
 def install(etc, repo, seat, spec, dry_run=False):
     template_path = Path(repo) / "config" / "live.example.yaml"
     template = template_path.read_text()
@@ -279,6 +312,19 @@ def self_test():
             assert "unknown key" in str(error)
         else:
             raise AssertionError("seat_files accepted a key that is not a seat's")
+    # The carry-over: a call that names only the window keys must leave the seat's own facts alone -- the defect this
+    # function was written for, measured on NES 2026-12-01.
+    with tempfile.TemporaryDirectory() as tmp:
+        Path(tmp, "live-nes.env").write_text(
+            "RELAY_INSTRUMENT=NES-USDT-SWAP\nRELAY_CONTRACT_SIZE=10\nRELAY_TICK_SIZE=0.0001\n"
+            "RELAY_LOT_SIZE=1\nRELAY_MARKET_LISTEN=127.0.0.1:8767\nRELAY_ORDER_LISTEN=127.0.0.1:8768\n")
+        Path(tmp, "live-nes.yaml").write_text("engine:\n  max_exposure_usd: 40\n")
+        carried = carry_over(tmp, "nes", {"window_start": "01:00"})
+        assert carried["instrument"] == "NES-USDT-SWAP", carried
+        assert carried["market_port"] == "8767" and carried["order_port"] == "8768", carried
+        assert carried["max_exposure_usd"] == "40", carried
+        assert carried["tick"] == "0.0001" and carried["contract_size"] == "10", carried
+        assert carried["window_start"] == "01:00", carried
     print("seat_files self-test OK (a seat rendered and checked, idempotent on seats, four refusals, one unknown key)")
     return 0
 
@@ -299,7 +345,8 @@ def main():
         parser.error("--seat is required")
     keys = args.key.split(",") if args.key else []
     values = args.value.split(",") if args.value else []
-    return install(args.etc, args.repo, args.seat, parse_assignments(keys, values), args.dry_run)
+    spec = carry_over(args.etc, args.seat, parse_assignments(keys, values))
+    return install(args.etc, args.repo, args.seat, spec, args.dry_run)
 
 
 if __name__ == "__main__":

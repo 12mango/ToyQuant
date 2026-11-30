@@ -97,7 +97,12 @@ summary() {  # summary: the sum, the account's equity, and the headroom
     equity=$(printf '%s\n' "$equity_line" | sed -n 's/.*"eq": *"\([0-9.]*\)".*/\1/p' | head -1)
   fi
   echo
-  echo "sum: exposure ${sum:-0} USD across $(wc -l < "$CEILING_FILE" | tr -d ' ') seat(s)"
+  # A seat's window is data now (a drop-in the bootstrap writes from `live-<seat>.env`), so the inventory names
+# the next elapse rather than trusting that one timer serves every seat.
+echo "-- windows (next elapse, UTC)"
+systemctl list-timers --all --no-pager 'toyquant-window-*' 2>/dev/null | sed -n '1,6p' || true
+
+echo "sum: exposure ${sum:-0} USD across $(wc -l < "$CEILING_FILE" | tr -d ' ') seat(s)"
   if [ -z "$equity" ]; then
     # A bare `python3` under `runuser` gets a minimal PATH, so the interpreter is named by its path above; this note is
     # therefore about the answer, not about the path.
