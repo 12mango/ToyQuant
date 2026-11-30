@@ -262,7 +262,10 @@ def main():
                         # `tools/live/close_cost.py`'s quantity: how many contracts the wind-down had to take out, which
                         # is the size the day's book is walked for. The tool's flag, not the engine's -- a run sizes its
                         # orders from its own position, and this names a number a reader asks about after the fact.
-                        "--quantity",
+                        # Its ladder mode adds three more (2026-11-30): how often to sample the book, the quantities to
+                        # walk for, and the concession to the mid that counts as "could have been taken out". They are
+                        # the same tool's reading of one archive, and no engine run is told about any of them.
+                        "--quantity", "--every", "--ladder", "--budget-bps",
                         # `deploy/order_summary.py --rows`, `tools/live/record_dump.py --from-log/--save` and the
                         # `dispatch_deploy.sh` verb that drives them: the record's dump names its own switches, and none
                         # of them is something the engine accepts.
