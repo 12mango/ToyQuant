@@ -6,6 +6,25 @@ and when — is in [Roadmap](docs/ROADMAP.md#change-log), and the two are delibe
 The repository is named `ToyQuant`. The `-v1` suffix that older links and a local clone may still carry is a leftover
 from the first frozen tag, `v1.0-demo`, which is a *version* and stays: every reference in `docs/` and on the published
 site now points at `ToyQuant`.
+## The size pair is the owner's; the values are not applied (2026-11-30 UTC)
+
+`live_config.py`'s allowlist gained `engine.inventory_limit` and `engine.max_exposure_usd` under `OWNER_DELEGATED`, on the
+owner's second instruction of the day: he added **400 USDT** so the seat could run the `w50b` geometry -- ten contracts a
+clip into fifty, `--extra-layers=1`, a 160 USD exposure cap -- instead of the 1x ping-pong a ten-contract clip had made of
+a ten-contract ceiling. A delegation is the *capability*, not a value, and that distinction is the whole of this change:
+nothing was applied. The host read `equity: 99.17 USDT` at 09:50Z, so the deposit had not reached the account the relay
+trades, and the `w50b` peak -- 70 contracts with the layer, 152.6 USD at 0.218 -- is 1.54x that cash against 0.31x of 499.
+
+Two assertions moved with the keys rather than around them. The self-test's "refused by name" case is the kill switch now:
+a brake a size decision must never carry with it, so the two sets stay apart. The zipped-assignment case (one write or
+none) uses it too, so the atomicity is still proved on a key that is still refused. The clip and the ceiling now land as
+one assignment and are asserted to land together.
+
+Proved by: `code` green, with the four `live_config.py` cases above in the tool self-tests. Open: the values, which need
+the account to show the deposit -- one `--ops set-key engine.order_size=100000000,engine.inventory_limit=500000000,
+engine.max_exposure_usd=160` and an `--ops set-key engine.extra_layers=1` is the whole application, and neither is run
+until `--ops diagnose` reads an equity that carries a 152.6 USD peak.
+
 ## The record carries its own clock and the mid at every fill (2026-11-30 UTC)
 
 The order record could say what the venue answered and not *when this process saw it*, nor *what the book was*. `ts` is the

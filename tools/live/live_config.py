@@ -96,10 +96,10 @@ FLAGS = {
 # Keys the *instrument* owns. An agent may set these with `--set`: they change how a measurement is taken -- a debounce,
 # a ladder cap, a latency, the session's own length -- and not how much money is at risk.
 #
-# Everything else in `FLAGS` is the operator's, and `--set` refuses it by name: the seat (`symbol`, `strategy`), the size
-# (`order_size`, `inventory_limit`), the two loss limits, the exit (`close_out`, `close_out_cross_bps`), the opening
-# balance, the order kind (`post_only`), and the two endpoints. The list is deliberately explicit rather than derived from
-# "not in AGENT_KEYS": a key added later is denied until someone decides it is the instrument's.
+# Everything else in `FLAGS` is the operator's, and `--set` refuses it by name: the seat (`symbol`, `strategy`), the two
+# loss limits, the exit (`close_out`, `close_out_cross_bps`), the opening balance, the order kind (`post_only`), and the
+# two endpoints. The list is deliberately explicit rather than derived from "not in AGENT_KEYS": a key added later is
+# denied until someone decides it is the instrument's.
 AGENT_KEYS = {
     "engine.advance_debounce_ms",
     "engine.amend_deadband_ticks",
@@ -131,11 +131,17 @@ OWNER_DELEGATED = {
     "engine.max_orders_per_second",
     "engine.order_burst",
     "link.venue_max_orders",
-    # The clip. The owner's instruction of 2026-11-30 set it at ten contracts for the 12:30-15:30 window, and the handful of
-    # keys a size decision touches is exactly the set `OWNER_DELEGATED` exists for: `engine.inventory_limit` is deliberately
-    # **not** here, because the ceiling is the operator's and it was not changed (the host reads 10 contracts, which is the
-    # registered live ceiling and one clip); the clip alone moved, and undoing it is this line's removal plus one `--set`.
+    # The clip. The owner's instruction of 2026-11-30 set it at ten contracts for the 12:30-15:30 window, and the handful
+    # of keys a size decision touches is exactly the set `OWNER_DELEGATED` exists for.
     "engine.order_size",
+    # The ceiling and the exposure cap, by the owner's **second** instruction of the same day: he added 400 USDT to the
+    # account so the seat could run the `w50b` geometry -- ten contracts a clip into fifty, `--extra-layers=1`, a 160 USD
+    # exposure cap -- instead of the 1x ping-pong the ten-contract clip had made of a ten-contract ceiling. Both keys were
+    # refused by name until this line because a ceiling is the operator's; the instruction is the delegation, and undoing
+    # it is one `--set` and this line's removal. The loss limits stay refused: no size decision needs one, and the 6 USD
+    # switch is the operator's own brake at five times the size.
+    "engine.inventory_limit",
+    "engine.max_exposure_usd",
 }
 
 # What `--set` may change: the instrument's own keys and the ones the owner delegated. Anything else is refused by name.
@@ -282,6 +288,8 @@ engine:
   max_orders_per_second: 8
   order_burst: 1
   order_size: 10000000
+  inventory_limit: 100000000
+  max_exposure_usd: 200
 link:
   market_endpoint: 127.0.0.1:8765
   order_latency_us: 10000
@@ -378,7 +386,7 @@ link:
         assert "was 10000" in message, message
         assert "--order-latency-us=20000" in flags(parse(open(target, encoding="utf-8").read())), "the edit did not land"
         assert any(name.startswith("live.yaml.") for name in __import__("os").listdir(directory)), "no backup"
-        for refused, expect in (("engine.inventory_limit=200000000", "is the operator's"),
+        for refused, expect in (("engine.kill_switch_loss_usd=50", "is the operator's"),
                                 ("engine.not_a_key=1", "not a live setting")):
             try:
                 set_key(target, refused)
@@ -386,13 +394,17 @@ link:
                 assert expect in str(error), (refused, str(error))
             else:
                 raise AssertionError(f"{refused} was accepted")
-        # The clip is the one key the owner delegated on 2026-11-30 (the window's size) and the ceiling beside it is not:
-        # one lands, the other is refused, and the pair is asserted together so a later delegation cannot move the
-        # ceiling by accident as well.
+        # The size pair is the owner's whole decision since his second instruction of 2026-11-30: the clip *and* the
+        # ceiling land together, and what is still refused beside them is the loss limit -- a size decision never needs
+        # one, so the two sets stay apart and a later delegation cannot quietly carry the brake with it.
         assert "order_size: 10000000" in open(target, encoding="utf-8").read()
-        message = set_key(target, "engine.order_size=100000000")
+        message = set_key(target, "engine.order_size=100000000,engine.inventory_limit=500000000")
         assert "was 10000000" in message, message
-        assert "order_size: 100000000" in open(target, encoding="utf-8").read(), "the clip did not land"
+        resized = open(target, encoding="utf-8").read()
+        assert "order_size: 100000000" in resized and "inventory_limit: 500000000" in resized, resized
+        assert "max_exposure_usd: 200" in resized, resized
+        message = set_key(target, "engine.max_exposure_usd=160")
+        assert "was 200" in message, message
         # The order-budget card is one edit or none: the keys the owner delegated land together, in one write and one
         # backup, because half of them is a file that describes a session nobody registered.
         before_backups = [name for name in __import__("os").listdir(directory) if name.startswith("live.yaml.")]
@@ -407,7 +419,7 @@ link:
         with open(target, encoding="utf-8") as handle:
             before_text = handle.read()
         try:
-            set_key(target, "engine.order_burst=8,engine.inventory_limit=200000000")
+            set_key(target, "engine.order_burst=8,engine.kill_switch_loss_usd=50")
         except ValueError as error:
             assert "is the operator's" in str(error), str(error)
         else:

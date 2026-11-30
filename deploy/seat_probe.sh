@@ -10,8 +10,10 @@
 # Four guards, because a probe is a live session for a few seconds:
 #   * never between 13:25 and 15:35 UTC -- the window's own safety margin;
 #   * never beside a running instance of the seat (a second engine on one relay is not a probe);
-#   * only a seat whose clip is one contract and whose ceiling is at most 50 USD -- a probe cannot be aimed at the
-#     main seat by mistake (its ceiling is 60);
+#   * only a seat whose clip is one contract and whose ceiling is at most 50 USD -- a probe is one contract against a
+#     small ceiling, so it cannot be aimed at the main seat by mistake. The main seat's shape is ten contracts against a
+#     160 USD ceiling since the owner funded the `w50b` geometry (2026-11-30); the numeric guard stays where it was,
+#     because its job is to tell a probe's seat from the main one and not to track the main seat's size;
 #   * the config is read as the service user, because the 13:30 failure was an identity failure and a probe run as root
 #     would not reproduce it.
 #
@@ -203,7 +205,8 @@ self_test() {
         *"--starting-cash=venue"*) ;;
         *) echo "self-test: the rewrite dropped --starting-cash=venue" >&2; rm -rf "$scratch"; return 1 ;;
     esac
-    # The ceiling guard is what keeps a probe off the main seat (60 USD) and on a small one (NES at 40, or 10).
+    # The ceiling guard is what keeps a probe off the main seat's shape (ten contracts, a three-figure ceiling) and on a
+    # small one (NES at 40, or 10); the numbers are a discriminator, not the main seat's size.
     guard_flags "--order-size=10000000 --max-exposure-usd=60" > /dev/null 2>&1 \
         && { echo "self-test: a 60 USD ceiling passed the guard" >&2; rm -rf "$scratch"; return 1; }
     guard_flags "--order-size=20000000 --max-exposure-usd=10" > /dev/null 2>&1 \

@@ -265,8 +265,11 @@ compatibility path. Everything below assumes that page.
   of wall clock in a session that a single edit would have covered.
 - **A table row is edited by anchoring on the row *after* it.** Three edits in one session replaced a row's opening text
   and left two rows merged (the `docs/TOOLS.md` table twice, and a studies section whose first sentence went with the
-  heading). A paragraph takes an interior anchor; a table takes the following row; and the region is read back, with
-  `awk -F'|' 'NF!=5'` on the table as the one-second check that every row still has its columns.
+  heading). Measured again **three times on 2026-11-30**, every one of them while *inserting* a row into a change log
+  (`docs/ROADMAP.md` twice, `CHANGELOG.md` once -- where the heading went): an insert's `old_text` is the **first line of
+  the row or section below it**, and quoting only that line's opening is what merges them. A paragraph takes an interior
+  anchor; a table takes the following row; and the region is read back, with `awk -F'|' 'NF!=5'` on the table as the
+  one-second check that every row still has its columns.
 - **Deleting a tool breaks a document, not the program.** Before removing anything, grep the documents and the gate for
   it; if nothing names it, say so in the commit message.
 - **A window's numbers arrive through a tool, never through a paste.** `bash tools/ops/dispatch_deploy.sh window` dispatches
