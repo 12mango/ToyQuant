@@ -1106,6 +1106,8 @@ reader needs for "why is the event a variant?" is a link they can send, and a ro
 | 2026-12-01 | **The next iteration is registered as four blocks, and five of the list's premises do not survive contact with the tree.** The plan is the card above: acceptance (A1 the close's row *and the day's record*, A2 the L4 gate's `ExecCondition=` with a floor taken from a tape, A3 the runner starting itself on `add`, A4 a probe that prints which venue it dialled), NES's calibration (B1 the floor's two tapes, B2 the own-hours sigma pinned, B3 the ceiling from the sigma and the brake, B4 the 28-day DSR measured **inside** the new window, B5 the clip ladder and a reduce-only 04:30 exit, B6 the profile and the timer last), the tree (C1-C4: Cuts 4/2/3/5 and registry slices 1-3) and expansion (D1-D3, the last two behind Cut 4). The five corrections: **the seats share one clock** -- `window-start@.timer` is `13:30` for every `%i` and `window-stop@.timer` is `15:32`, so "NES is already offset to 01:00-04:30Z" is a decision the tree cannot express until a per-seat schedule exists, which is why B6's "enable the timer" is not the last step but the last-but-one; **"the brake" is two things** -- the halt has both rulers (`--pause-ticks-per-second`, `--pause-bps-per-second`, the parser refusing both) while the kill switch is a USD number with no dimensionless form and no start-time refusal, so one is C2 and the other is a cut of its own; **the runner exiting on an empty queue is the design**, which is what keeps the queue in `out/jobs/` rather than in a process, so the fix is "start one when a row is added" and not a keepalive; **50-60 contracts is the edge, not a target** -- `L_noise = 2 * Cap_eff * sigma_p95` against `beta_eq * E` puts a 50-contract ceiling (~100 USD) at the size where `k = 2` meets the survival line, so the number is B3's to compute and B2's to supply; and **`profiles/nes_v1.yaml` does not exist**, so B6 creates it. Closed and therefore not re-proposed: the L4 gate (`797ebf7`) and `check_deploy`'s `gate_condition` rule, the halt's bps form, slice 0's registry and four couplings, the corrected pre-screen criterion (PIEVERSE's `0.96` at three ticks is not a verdict), and NES's own-hours sigma measured once this session (`days=27`; **not pinned**, which is B2's whole content) | `this commit` |
 
 
+| 2026-12-01 | **The skew-half cell lands below both arms, and the registered bar did not name that outcome.** `w50-skew40-1230-1530` -- cap held at 50, `--onesided-inventory-frac=0.4` (the 20-contract ratio a 100-cap arm carries), `--max-exposure-usd=160`, 100 ms, halt 31.6 bps/s, the same 28 days -- reads **closed +11.30, CE +8.67, 82 fills, 24 of 28 positive, leave-one-out +10.80, best day 11.5 percent**, against the bar's two ends: `inv100b-28d-100ms` at **+21.48/+16.79** (which would say the missing +7.6 was the skew) and `w50b-1230-1530` at **+15.62/+10.70** (which would say it was the inventory). It is below **both**, so the 40 percent adding-side limit recovered none of the gap and cost about **2 CE** against the tight-cap row it was meant to improve on. **What closes it, registered before any further cell:** the skew half is closed unless an arm beats `w50b`'s **+15.62 closed and +10.70 CE** on the same 28 days with its fill median within a fifth of 50 and its positive share no worse than 23 of 28 -- a lower threshold, a different ratio or a second window is not a re-test, it is window selection; and the ceiling half stays refused by the arithmetic already in this log (`inv100b` at cap 100 with two layers overruns $261.6 theoretical against the $160 exposure cap, and at $39.0 two-sigma it crosses the $24.96 survival line), so a ceiling move is not the next cell either. The artifact is `out/windows/w50-skew40-1230-1530/f1_control.csv` and the consumer line above re-derives from it | `this commit` |
+
 ### The next iteration (registered 2026-12-01)
 
 **The question.** The NES seat's first live window traded nothing for one named reason -- the venue refused fifteen of
@@ -1143,6 +1145,25 @@ skipped for too few prints); it is in `.handoff.md` and **not pinned**, which is
 | D1 | **The derived density floor.** A pre-screen floor in contracts a second, sized as a **power requirement** from the five symbols' measured capture rather than chosen | the criterion was corrected on 2026-11-30; the five candidates' densities are measured (PIEVERSE 6.8/s, the rest 0.08-1.09) |
 | D2 | **PIEVERSE, 28 days.** Bar: the six admission clauses and CE at its own touch, where it captures 2.45 bps against a 2.00 fee before adverse selection | refused at three ticks (0.96) by a criterion this tree has since corrected; the row is registered |
 | D3 | **The next batch of candidates** | behind Cut 4: a new depth download lands outside the source tree only once `TQ_DATA_DIR` exists |
+
+### B2, pinned: the sigma over NES's own hours (registered 2026-12-01)
+
+B2's bar was "a marked block in this page re-deriving the median, p95 and `L_noise` over `01:00-04:30Z` on the 28 days".
+It is measured once below, on the 27 days the tape can carry, and the one it cannot is named rather than zeroed:
+**2026-11-07** printed 104 times, under half the window's minutes, so the tool reports it and leaves it out of the
+aggregates. The windows are cut on the UTC clock the seat will run.
+
+<!-- toyquant:check
+tool: python3 tools/study/window_sigma.py --dir data/v2/crypto --symbol NES-USDT-SWAP --days 2026-10-30,2026-10-31,2026-11-01,2026-11-02,2026-11-03,2026-11-04,2026-11-05,2026-11-06,2026-11-07,2026-11-08,2026-11-09,2026-11-10,2026-11-11,2026-11-12,2026-11-13,2026-11-14,2026-11-15,2026-11-16,2026-11-17,2026-11-18,2026-11-19,2026-11-20,2026-11-21,2026-11-22,2026-11-23,2026-11-24,2026-11-25,2026-11-26 --start 01:00 --end 04:30 --cap-usd 40 --k 2.0,2.5
+then: [SIGMA] days=27 cap_usd=40 median=3.745% p95=12.145% L_noise(k=2)=9.72 L_noise(k=2.5)=12.14
+-->
+
+What the block says: ordinary movement inside NES's own three and a half hours has a **median** 3.745% and a
+**95th-percentile** 12.145% three-hour sigma, so a fully-loaded 40 USD `Cap_eff` can lose **9.72 USD** to a two-sigma
+move, and 12.14 at k=2.5. Read against the registered **24.9 USD** survival line that is **k ~ 5.1** at this ceiling --
+the band is wide, not tight, and that is the fact B3 computes the ceiling from rather than a number quoted here: B3's
+bar is the largest `Cap_eff` whose `k` at `L_noise = 2 * Cap_eff * sigma_p95` still clears 2, and 40 USD is where the
+seat sits today (`--ops seats`), not where this measurement puts it.
 
 **What the tree contradicts in the list, and what changes with it.**
 

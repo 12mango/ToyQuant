@@ -144,6 +144,9 @@ def main(argv):
     parser.add_argument("--end", default="15:30", help="window end, HH:MM UTC")
     parser.add_argument("--cap-usd", type=float, default=152.6, help="the fully-loaded notional the bound is against")
     parser.add_argument("--k", default="2.0,2.5", help="the multiples of sigma to print the bound at")
+    parser.add_argument("--binary", type=Path, default=None,
+                        help="accepted because tools/gate/check_docs.py appends --binary to a marked block's "
+                             "`tool:` line; the sigma is computed from the tapes and never from a binary")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
     if args.self_test:
