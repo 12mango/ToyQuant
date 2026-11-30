@@ -34,7 +34,11 @@ compatibility path. Everything below assumes that page.
   `--since -24h` therefore mailed nine hours after the close with the window split across two reports, and nothing in the
   tree said which clock it meant. So a timer carries `OnCalendar=... UTC`, a journal read carries
   `--since @<epoch> --until @<epoch> --utc`, and `check_deploy.py`'s thirteenth and fourteenth rules refuse a timer without
-  a zone and a packaged timer the bootstrap never installs.
+  a zone and a packaged timer the bootstrap never installs. **And the clock a reply names is the one measured in that
+  same breath**: measured twice on 2026-11-30, the session read `13:29Z` for "close minus two hours" by adding the local
+  offset from memory, then dispatched the close's ledger at `14:39Z` against a `15:30Z` close -- a full hour early, so
+  the run returned a mid-window snapshot and the reply had already called it a ledger. A reply that names a time, and any
+  dispatch gated on one, runs `date -u` in the same command.
 - **The low-latency line keeps a standing retrospective, and it is not an ADR.** `docs/LOW_LATENCY.md` describes the
   engine line as a whole — what it was for, the order the attempts came in, the condition that stopped it, and what it
   never measured — while the records in `docs/adr/` are one decision each. Neither replaces the other: a new candidate
@@ -86,6 +90,12 @@ compatibility path. Everything below assumes that page.
   "10 ms" arm), and **a seat's quoting rule follows its tick regime** (queue and a BBO-collapse cancel on a large tick; a
   volatility-scaled half-spread on a small one), never one static tick template across both. The shared gateway is an ADR
   at three seats, not a refactor started before the seat count forces it.
+- **A column's meaning is read from its writer, not from the number's size.** `sweep_summary.py` prints `fills=` and the
+  value is `fills_median` -- a per-day median, not a month's total -- so a 28-day row can read "28 fills" and hold some
+  780 of them; reading that column as a total turned NES's 22-of-28-positive month into "one fill a day" on 2026-11-30,
+  and the same session read `pos=` (also a median) as a peak and argued about a cap the run never approached. The check
+  is one line: `grep -n 'median\|sum(' <the tool that printed the line>`. A number whose plausible reading and whose
+  printed name disagree is a defect in the reader, not a finding about the market.
 - **A workflow problem is persisted where the workflow lives, not remembered.** Every failure that cost a session time
   -- a wedged pty, a command that ran against the wrong directory, a file read twice and taken for a loop, a request
   read mid-write -- leaves its form here (`.clinerules`) or in the tool's own header, with the **measured date and the
