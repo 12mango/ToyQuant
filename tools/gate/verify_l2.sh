@@ -622,6 +622,28 @@ tier1() {
   # 2026-11-29 NES start, and neither had a self-test in this list until it was asked for.
   bash deploy/start_seat.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   bash deploy/seat_probe.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # Cut 4's resolver is one definition in two languages, and the gate ran neither half until this line: a shell that
+  # resolved `TQ_DATA_DIR` differently from the Python reader would be a second definition, and the failure it hides is
+  # the one the card's bar tests -- both roots pointed elsewhere. The Python half is its self-test; the shell half is
+  # asserted here because `roots.sh` is sourced rather than executed, and a relative override has to land under the
+  # repository root even when the caller started in `/tmp`.
+  python3 tools/lib/roots.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  bash -c 'root=$1
+    ( cd /tmp && . "$root/tools/lib/roots.sh" &&
+      [ "$TQ_DATA_DIR" = "$root/data" ] && [ "$TQ_OUT_DIR" = "$root/out" ] ) ||
+      { echo "roots.sh: defaults do not resolve under $root from /tmp"; exit 1; }
+    ( cd /tmp && export TQ_DATA_DIR=relative-data && . "$root/tools/lib/roots.sh" &&
+      [ "$TQ_DATA_DIR" = "$root/relative-data" ] ) ||
+      { echo "roots.sh: a relative data override did not land under $root"; exit 1; }
+    ( export TQ_OUT_DIR=/tmp/tq-absolute-out && . "$root/tools/lib/roots.sh" &&
+      [ "$TQ_OUT_DIR" = /tmp/tq-absolute-out ] ) ||
+      { echo "roots.sh: an absolute out override did not win"; exit 1; }' _ "$PWD" \
+    >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The queue's own table: a duplicate name refused, a failed job's exit recorded, the disk guard blocking instead of
+  # filling `/tmp`, the artifact cell, and the status of a table whose last row carries no verdict -- the last one
+  # returned 1 after printing until it was fixed, so the self-test pins it. It runs here because a self-test no tier
+  # invokes is a wish (the record path's own two, 2026-11-30).
+  bash tools/ops/jobq.sh self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The wind-down's real price: the mid from the day's own book archive, the book's price for the quantity, and the
   # record's fill -- the measurement a static `--settle-taker-bps`/`--settle-slippage-ticks` assumption is replaced by.
   python3 tools/live/close_cost.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1

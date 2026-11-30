@@ -15,11 +15,12 @@
 #                                                 # 2026-11-28, five reads of the wrong run before the default was noticed
 #   tools/ops/dispatch_deploy.sh wait             # block until the newest run finishes
 #   tools/ops/dispatch_deploy.sh window           # dispatch `--ops ledger`, wait, and save the series into
-#                                                 # out/runtime/window_ledger.csv, then print it -- the window's
-#                                                 # numbers reaching this tree without a journal pasted by hand
+#                                                 # `$TQ_OUT_DIR/runtime/window_ledger.csv` (default `out/runtime/`),
+#                                                 # then print it -- the window's numbers reaching this tree without a
+#                                                 # journal pasted by hand
 #   tools/ops/dispatch_deploy.sh record --since 2026-11-29T13:30:00Z --until 2026-11-29T15:30:00Z
-#                                                 # dispatch `--ops record`, save the window's rows under
-#                                                 # out/runtime/record-*.csv and print the reader's table
+#                                                 # dispatch `--ops record`, save the window's rows under the same
+#                                                 # root's `runtime/record-*.csv` and print the reader's table
 #
 # The credential is one file, ignored, mode 600: `secrets/gh.token`, a fine-grained token for this repository with
 # **Actions: Read and write** and nothing else. It is not a push token and it cannot be: a token without `Contents: write`
@@ -34,6 +35,9 @@
 set -u
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The two files this tool saves are generated output, so they ask Cut 4's resolver for the out root instead of spelling
+# `out/`: one environment change moves every saved series with the rest of the evidence.
+. "$ROOT/tools/lib/roots.sh"
 TOKEN_FILE="${GH_TOKEN_FILE:-$ROOT/secrets/gh.token}"
 API=${TOYQUANT_API:-https://api.github.com}
 DRY_RUN=0
@@ -365,9 +369,9 @@ cmd_window() {
   # One command from the host's window series to a file in this tree. The host is the only machine that can see the
   # ledger, and until this verb existed the numbers were copied out of a journal by hand -- which is how a window came to
   # be read from two lines pasted into a conversation while its own row carried neither. The file it saves is under
-  # `out/`, which is generated output and stays out of the commit, so the series travels with the tree without becoming a
-  # tracked copy of the host's state.
-  local save=${1:-$ROOT/out/runtime/window_ledger.csv} target=${2:-300} id
+  # the out root, which is generated output and stays out of the commit, so the series travels with the tree without
+  # becoming a tracked copy of the host's state.
+  local save=${1:-$TQ_OUT_DIR/runtime/window_ledger.csv} target=${2:-300} id
   cmd_run --ops ledger || return 1
   cmd_wait ops.yml || return 1
   read -r id _ _ html <<<"$(newest_run ops.yml)"
@@ -383,8 +387,8 @@ cmd_record() {
   # One command from the host's order record to a file in this tree, and its reading in the same pass. The record is what
   # the post-only split and the per-fill edge are read from (Tier 2 #8), and until this verb existed the only way to see
   # its rows was to paste them out of a job log -- which is not a record a gate can re-derive. The file lands under
-  # `out/` (generated output, never committed) and the reader runs on it here, because a saved artifact nothing reads is
-  # a wait rather than a measurement.
+  # the out root (generated output, never committed) and the reader runs on it here, because a saved artifact nothing
+  # reads is a wait rather than a measurement.
   local since=${1:-} until=${2:-} save=${3:-} id
   local args=(--ops record)
   [ -n "$since" ] && args+=(--since "$since")
@@ -394,7 +398,7 @@ cmd_record() {
   read -r id _ _ html <<<"$(newest_run ops.yml)"
   echo "run $id: $html"
   fetch_job_log "$id" || return 1
-  if [ -z "$save" ]; then save="$ROOT/out/runtime/record-$(date -u +%Y%m%dT%H%MZ).csv"; fi
+  if [ -z "$save" ]; then save="$TQ_OUT_DIR/runtime/record-$(date -u +%Y%m%dT%H%MZ).csv"; fi
   python3 "$ROOT/tools/live/record_dump.py" --from-log /tmp/tq/joblog.txt --save "$save" || return 1
   # The saved file is already the window -- the host bounded it with the same two instants -- so the reader is given the
   # file and never a second conversion of the bounds.

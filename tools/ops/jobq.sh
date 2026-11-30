@@ -9,7 +9,7 @@
 # traceback (2026-11-26); and "three fetches and two sweeps running, each with a log, none of them with a named consumer"
 # is the state `.clinerules` was written from. So a job is a file with four cells -- the command, the artifact it writes,
 # the tool that reads that artifact, and the bar that closes it -- the queue runs one at a time, and the state lives in the
-# tree (`out/jobs/`), which survives a reboot, rather than in `/tmp`, which does not.
+# tree (`$TQ_OUT_DIR/jobs`, default `out/jobs/`), which survives a reboot, rather than in `/tmp`, which does not.
 #
 #   tools/ops/jobq.sh add nes28 --artifact /tmp/tq/nes28/f1_control.csv \
 #       --consumer "python3 tools/study/sweep_summary.py --read /tmp/tq/nes28/f1_control.csv" \
@@ -32,9 +32,15 @@
 set -u
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-STATE=${JOBQ_ROOT:-$ROOT/out/jobs}
+# The queue's state is generated output, so it asks Cut 4's resolver for the out root instead of spelling `out/`:
+# `TQ_OUT_DIR` moves the queue with the artifacts it points at, and `JOBQ_ROOT` still overrides one test's scratch.
+. "$ROOT/tools/lib/roots.sh"
+STATE=${JOBQ_ROOT:-$TQ_OUT_DIR/jobs}
 NICE_LEVEL=${JOBQ_NICE:-10}
 DISK_PATH=${JOBQ_DISK:-/tmp}
+# The build tree is the compiler's output, not the evidence root, so it does **not** follow `TQ_OUT_DIR`: the digest a
+# job records has to name the binary `bash .run.sh build` wrote, or `status` would compare two different files.
+BINARY=$ROOT/out/build/linux-debug/toy_quant
 
 usage() { sed -n '2,42p' "$0"; }
 
@@ -102,7 +108,7 @@ cmd_add() {
     # **Which binary and which commit produced the artifact.** Two jobs that ran on different builds write CSVs that look
     # alike; without this cell the difference is a memory. `status` compares the recorded digest with the current build and
     # says `binary=changed` when they part, which is the cheap half of the snapshot copy the two-phase workflow wants.
-    printf '# jobq binary=%s\n' "$(sha256sum "$ROOT/out/build/linux-debug/toy_quant" 2>/dev/null | cut -d' ' -f1)"
+    printf '# jobq binary=%s\n' "$(sha256sum "$BINARY" 2>/dev/null | cut -d' ' -f1)"
     printf '# jobq commit=%s\n' "$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null)"
     printf 'cd %q || exit 1\n' "$ROOT"
     printf 'exec'
@@ -237,7 +243,7 @@ cmd_status() {
   # whose recorded binary differs from the one built now produced a number from another tree. And the verdict is the
   # consumer's own answer: one line a job, printed last so a reader stops here.
   local job name artifact exit_text recorded current
-  current=$(sha256sum "$ROOT/out/build/linux-debug/toy_quant" 2>/dev/null | cut -d' ' -f1)
+  current=$(sha256sum "$BINARY" 2>/dev/null | cut -d' ' -f1)
   for job in "$STATE"/done/*.job; do
     [ -e "$job" ] || continue
     name=$(field_of "$job" name)
@@ -256,6 +262,11 @@ cmd_status() {
     name=$(field_of "$job" name)
     [ -f "$STATE/$name.verdict" ] && echo "verdict $name: $(cat "$STATE/$name.verdict")"
   done
+  # A table that printed is a successful read, whatever the last row happened to be. Without this the status of the
+  # final `[ -f ... ]` was the command's status, so `status` exited 1 on every queue whose last done job carried no
+  # verdict -- a wrapper's exit code read as a failure, which is the "wrapper's exit status is part of the
+  # measurement" rule failing in the one tool that prints the measurements' state.
+  return 0
 }
 
 cmd_tail() {
@@ -296,6 +307,13 @@ cmd_self_test() {
       return 1
     }
   done
+  # The table's own exit status: the last done job here (`two`) carries no verdict, which is exactly the row that made
+  # `status` exit 1 after printing, so this assertion is the defect's reproduction and its fix in one line.
+  JOBQ_ROOT=$scratch bash "$0" status > /dev/null 2>&1 || {
+    echo "jobq self-test: status exited nonzero after printing a table" >&2
+    rm -rf "$scratch"
+    return 1
+  }
   # The artefact cell is the row's second cell and has to say something the state cannot: a job that exits 0 without
   # writing its file is the "artifact present but empty" failure read from the other side.
   printf '%s' "$status" | grep -q 'three *blocked' || {
