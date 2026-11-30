@@ -1017,10 +1017,31 @@ void Application::run_l2_session_mode() const
     // runs when a market event arrives, and a quiet market is exactly the case where a stop must still be acted on --
     // measured 2026-11-27, three times: SIGTERM was recorded, no event came, `TimeoutStopSec=12` expired and systemd
     // SIGKILLed the session with its working orders still at the venue.
+    // `shutdown_flushed` is the stop's own first step: the record goes to disk once, before any cancel is sent.
+    bool shutdown_flushed = false;
     const auto advance_shutdown = [&]
     {
         if (!termination::requested() || shutdown.finished()) return;
         pipeline.stop_submissions();
+        if (!shutdown_flushed)
+        {
+            // The first tick of a graceful stop, and the first thing it does is put the record on disk: the steps below
+            // talk to a venue that may never answer, and the unit's `TimeoutStopSec` is the hard end of the process. A
+            // stop that runs into that deadline takes everything still in the writer's buffer with it -- measured
+            // 2026-11-30, when the NES seat's stop passed 25 s and the SIGKILL left a 0-byte record. The line also gives
+            // a kill a place to be read against, the same way `[START] step=` gives a start one.
+            shutdown_flushed = true;
+            if (order_log)
+            {
+                order_log->recorder().flush();
+                logger.log("[SHUTDOWN] step=record path=", order_log->recorder().path(), " ",
+                           order_log->recorder().summary().to_log_string());
+            }
+            else
+            {
+                logger.log("[SHUTDOWN] step=begin (this run writes no order record)");
+            }
+        }
         const uint64_t now_ms = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now().time_since_epoch())

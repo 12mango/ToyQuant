@@ -443,5 +443,21 @@ int main()
         assert(refused);
     }
 
+    // A record is on disk as it is written, not when the session ends. Measured 2026-11-30: the NES seat wrote about
+    // three dozen rows in its window, the stop ran past `TimeoutStopSec` and systemd SIGKILLed the process, and the file
+    // read back as **0 bytes** -- the header and every row were still in the stream's buffer, so a two-hour window had no
+    // record at all and the reader could not even say which refusal code it held. The assertions below are taken while
+    // the writer is alive and holding the file open, which is the state a kill leaves behind.
+    {
+        const std::string alive_path = (root / "alive").string();
+        OrderRecorder recorder(alive_path);
+        const std::string alive_file = alive_path + "_orders.csv";
+        assert(lines_of(alive_file).size() == 1);  // the header alone, before the session has done anything
+        recorder.record_submission(make_order(900, exchange::Side::Buy, 100.5, 10, 1234));
+        assert(lines_of(alive_file).size() == 2);
+        recorder.record_cancel(900);
+        assert(lines_of(alive_file).size() == 3);
+    }
+
     return 0;
 }

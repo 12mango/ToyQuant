@@ -399,7 +399,12 @@ OrderRecorder::OrderRecorder(std::string prefix) : prefix_(std::move(prefix))
     }
     out_.open(path_, std::ios::out | std::ios::trunc);
     if (!out_) throw std::runtime_error("could not open the order log " + path_);
+    // The header reaches the disk before the first row, so a session that ends without writing one -- stopped before the
+    // feed answered, killed at the unit's deadline, or refused at start -- reads as a record that holds nothing, rather
+    // than as a file whose columns are `[]`. Measured 2026-11-30: the NES seat's record was 0 bytes and the reader could
+    // only say "somebody else's file", when the true answer was that the session had done thirty-odd things and lost them.
     out_ << kHeader << '\n';
+    out_.flush();
 }
 
 void OrderRecorder::require_writable(std::string_view value, const char* what) const
@@ -414,8 +419,15 @@ void OrderRecorder::require_writable(std::string_view value, const char* what) c
 void OrderRecorder::write_row(std::string row)
 {
     out_ << row << '\n';
-    // Flushed as it goes, so a session that is stopped rather than closed loses at most this many rows.
-    if (++sequence_ % 1024 == 0) out_.flush();
+    // Flushed row by row, because the file's claim is about what the session did and a session is not always ended by
+    // its own code. Measured 2026-11-30 (the NES seat): 36 rows and their header were still inside the stream's buffer
+    // when `TimeoutStopSec=25` expired and systemd SIGKILLed the process, so `/var/lib/toyquant/live-nes_orders.csv` read
+    // back as **0 bytes** while the relay had handled sixteen submissions and the venue had answered fifteen refusals --
+    // every price, mid and reason of that window was in that buffer and is gone. The cadence this replaces was one flush
+    // per 1024 rows, and its cost is measured rather than assumed: 1.03 us a row against 0.21 us on this host's own
+    // filesystem, so seat 1's 5,908-row day pays about 4.7 ms for a record that survives a kill.
+    ++sequence_;
+    out_.flush();
 }
 
 void OrderRecorder::record_submission(const exchange::Order& order)

@@ -6,6 +6,34 @@ and when — is in [Roadmap](docs/ROADMAP.md#change-log), and the two are delibe
 The repository is named `ToyQuant`. The `-v1` suffix that older links and a local clone may still carry is a leftover
 from the first frozen tag, `v1.0-demo`, which is a *version* and stays: every reference in `docs/` and on the published
 site now points at `ToyQuant`.
+## A record that a kill takes with it is a record that was never written (2026-11-30 UTC)
+
+The NES seat ran its whole 13:30-15:32 window and left `/var/lib/toyquant/live-nes_orders.csv` reading back as **0
+bytes**; the ops reader's own words were `has columns []`. The relay had handled sixteen submissions and the venue had
+answered fifteen refusals with `sCode=51006 ... max buy price: 0.2156, min sell price: 0.2071`, so the window traded
+nothing and the record that would have said *at what price* was gone.
+
+- **`OrderRecorder` flushes the header at construction, and every row.** It used to flush once per 1024 rows and at the
+  run's end. Measured in the tree: a 36-row write through the same default `std::ofstream` reads **0 bytes on disk while
+  the writer is alive**, so the mechanism is the stream's buffer, and a session that systemd SIGKILLs at `TimeoutStopSec`
+  never reaches the end-of-run flush. The cost is measured rather than assumed: **1.03 us a row against 0.21 us** on this
+  host's filesystem, so seat 1's 5,908-row day pays about **4.7 ms** for a record that survives a kill.
+- **The graceful stop's first tick flushes the record** and logs `[SHUTDOWN] step=record path=... submissions=...` before
+  any cancel is sent, so a kill has a line to be read against the way `[START] step=` gives a start one.
+- **`deploy/seat_probe.sh` prints the record it wrote** (`order_summary.py`'s reason histogram beside the prices) and
+  **caps the probe's own ceiling at `PROBE_CEILING` (50 USD)** instead of refusing a seat above 50: the refusal had locked
+  the probe out of the one seat it was written for, since NES's file carries 100. It also **zeroes the seat's repricing
+  suppression** (`--advance-debounce-ms=0`), because the 40,000 the file carries means a probe of a few seconds never
+  reaches its first order -- the NES engine started at 13:30:02 and its first submission left at 13:30:36 -- and the
+  debounce decides *when* a quote goes out, not how it is priced. The clip guard -- the discriminator that separates a
+  probe's seat from the main seat's ten contracts -- still refuses.
+
+Proved by: `tests/order_recorder_test.cpp` asserts the file is readable **while the writer holds it open** (the header
+alone, then a submission, then a cancel), `deploy/seat_probe.sh --self-test` (the cap and the clip refusal), and `code`
+green. **Not settled**: why the NES quotes were outside the venue's band -- the fifteen refusals name the band and not our
+price, and that price was in the buffer. The next off-window probe or window answers it, because the record now survives a
+kill.
+
 ## A stop is a boundary, not a number (2026-11-30 UTC)
 
 A USD stop line is an opinion with a decimal point: it does not move when the position grows, when the instrument's

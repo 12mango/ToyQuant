@@ -10,10 +10,14 @@
 # Four guards, because a probe is a live session for a few seconds:
 #   * never between 13:25 and 15:35 UTC -- the window's own safety margin;
 #   * never beside a running instance of the seat (a second engine on one relay is not a probe);
-#   * only a seat whose clip is one contract and whose ceiling is at most 50 USD -- a probe is one contract against a
-#     small ceiling, so it cannot be aimed at the main seat by mistake. The main seat's shape is ten contracts against a
-#     160 USD ceiling since the owner funded the `w50b` geometry (2026-11-30); the numeric guard stays where it was,
-#     because its job is to tell a probe's seat from the main one and not to track the main seat's size;
+#   * only a seat whose clip is one contract, and the probe forces the run's ceiling down to `PROBE_CEILING` (50 USD)
+#     whatever the seat's file says -- a probe is one contract against a small ceiling, so it cannot be aimed at the main
+#     seat by mistake. The main seat's shape is ten contracts against a 160 USD ceiling since the owner funded the `w50b`
+#     geometry (2026-11-30); the clip is the discriminator that could not be overridden, and the ceiling is now an
+#     override rather than a refusal **because the refusal locked out the very seat this script was written for**: measured
+#     2026-11-30, `--ops seat-probe nes` answered "this seat's ceiling is '100' USD; a probe runs at most 50" on the seat
+#     whose empty record and 51006 refusals were what the probe exists to explain. Forcing the number keeps the guard's
+#     own constraint (a probe never carries more than 50 USD) and drops only the part that could not be met;
 #   * the config is read as the service user, because the 13:30 failure was an identity failure and a probe run as root
 #     would not reproduce it.
 #
@@ -38,6 +42,12 @@ RUNUSER=${RUNUSER-runuser}
 BINARY=${BINARY:-/opt/toyquant/toy_quant}
 FLAGS_TOOL=${FLAGS_TOOL:-/opt/toyquant/tools/live/live_config.py}
 PROBE_RECORD=${PROBE_RECORD:-/tmp/toyquant-probe}
+# The ceiling the probe's own run carries, whatever the seat's file says. It is a cap, not a copy: a seat at 100 USD and a
+# seat at 40 both run at 50 or below here.
+PROBE_CEILING=${PROBE_CEILING:-50}
+# The reader the probe prints the record with, so the prices and reasons a few seconds of session produced reach the job
+# log instead of a file on a host nobody reads.
+SUMMARY_TOOL=${SUMMARY_TOOL:-/opt/toyquant/deploy/order_summary.py}
 PORT_WAIT_S=${PORT_WAIT_S:-20}
 NOW_UTC=${NOW_UTC:-}
 
@@ -69,21 +79,28 @@ in_window() {
     [ "$minutes" -ge 805 ] && [ "$minutes" -le 935 ]
 }
 
-# The engine's flags, with the two this probe owns: a session of N seconds, and a record prefix that is not the
-# day's. Everything else is the seat's own, including `--live-orders` and `--starting-cash venue`, which are the
-# path under test.
+# The engine's flags, with the four this probe owns: a session of N seconds, a record prefix that is not the day's, the
+# ceiling, and the seat's repricing suppression. Everything else is the seat's own, including `--live-orders` and
+# `--starting-cash venue`, which are the path under test.
+#
+# Why the suppression is zeroed: `--advance-debounce-ms` holds the second advance until that much book time has passed, and
+# the seat's 40,000 means a probe of a few seconds never reaches its first order -- measured 2026-11-30, the NES engine
+# started at 13:30:02 and its first submission left at 13:30:36. A probe whose question is "what price does this seat send"
+# (the question the venue's fifteen `51006` refusals left open) needs the quote, and the debounce changes *when* a quote is
+# sent, not how it is priced: mid plus the seat's spread ticks.
 rewrite_flags() {
     local flags=$1 seconds=$2 out="" token
     for token in $flags; do
         case "$token" in
-            --ws-seconds=*|--ws-seconds|--record-orders=*) continue ;;
+            --ws-seconds=*|--ws-seconds|--record-orders=*|--max-exposure-usd=*|--advance-debounce-ms=*) continue ;;
             *) out="$out $token" ;;
         esac
     done
-    echo "$out --ws-seconds=$seconds --record-orders=$PROBE_RECORD"
+    echo "$out --ws-seconds=$seconds --record-orders=$PROBE_RECORD --max-exposure-usd=$PROBE_CEILING --advance-debounce-ms=0"
 }
 
-# The two flags a probe refuses to run without: one contract a clip, and a ceiling a probe can carry.
+# The one flag a probe refuses to run without: one contract a clip. The ceiling is not refused but capped, in
+# `rewrite_flags`, and the substitution is said out loud here so the log carries both numbers.
 guard_flags() {
     local flags=$1 size ceiling
     size=$(echo "$flags" | tr ' ' '\n' | sed -n 's/^--order-size=//p' | tail -1)
@@ -92,9 +109,10 @@ guard_flags() {
         echo "seat_probe: this seat's clip is '${size:-unset}' units; a probe runs one contract (10000000)" >&2
         return 1
     fi
-    if [ -z "$ceiling" ] || [ "$ceiling" -gt 50 ] 2>/dev/null; then
-        echo "seat_probe: this seat's ceiling is '${ceiling:-unset}' USD; a probe runs at most 50" >&2
-        return 1
+    if [ -z "$ceiling" ]; then
+        echo "seat_probe: the seat names no ceiling; the probe's run carries --max-exposure-usd=$PROBE_CEILING"
+    elif [ "$ceiling" -gt "$PROBE_CEILING" ] 2>/dev/null; then
+        echo "seat_probe: ceiling ${ceiling} USD -> ${PROBE_CEILING} USD for the probe's own run"
     fi
 }
 
@@ -126,7 +144,7 @@ stop_probe_relay() {
 }
 
 probe() {
-    local seat=$1 seconds=$2 yaml envfile flags log status market_port order_port last_step
+    local seat=$1 seconds=$2 yaml envfile flags log status market_port order_port last_step record
     case "$seat" in ''|*[!a-z0-9]*) echo "seat_probe: '$seat' is not a seat name" >&2; return 2 ;; esac
     case "$seconds" in ''|*[!0-9]*) echo "seat_probe: '$seconds' is not a number of seconds" >&2; return 2 ;; esac
     if [ "$seconds" -lt 1 ] || [ "$seconds" -gt 30 ]; then
@@ -174,6 +192,14 @@ probe() {
     status=$?
     echo "seat_probe: the engine exited $status"
     grep -E '^\[(START|Mode|RECON|ORDER-LOG|WS)' "$log" | sed 's/^/  /' || true
+    # The record the probe wrote, read with the tool that was written for its columns: a refusal histogram beside the
+    # prices is the answer to "why did the venue refuse us", and a probe that left that file on a host nobody reads would
+    # be answering the question and then dropping the answer.
+    record="${PROBE_RECORD}_orders.csv"
+    if [ -f "$record" ] && [ -f "$SUMMARY_TOOL" ]; then
+        echo "seat_probe: the record this probe wrote -- $record"
+        python3 "$SUMMARY_TOOL" --file "$record" --tail 5 2>&1 | sed 's/^/  /' || true
+    fi
     last_step=$(grep -oE 'step=[a-z-]+' "$log" | tail -1 || true)
     if ! grep -q '\[RECON\] baseline' "$log"; then
         echo "seat_probe: FAILED -- the start did not reach [RECON] baseline (last step: ${last_step:-none})" >&2
@@ -205,14 +231,34 @@ self_test() {
         *"--starting-cash=venue"*) ;;
         *) echo "self-test: the rewrite dropped --starting-cash=venue" >&2; rm -rf "$scratch"; return 1 ;;
     esac
-    # The ceiling guard is what keeps a probe off the main seat's shape (ten contracts, a three-figure ceiling) and on a
-    # small one (NES at 40, or 10); the numbers are a discriminator, not the main seat's size.
+    # The clip is the discriminator that refuses; the ceiling is capped instead, and the cap is a constraint of its own
+    # (a probe never carries more than `PROBE_CEILING`). Measured 2026-11-30: refusing a seat above 50 USD locked the probe
+    # out of the seat it was written for, so the two assertions below are "the cap is what the run carries" and "the clip
+    # still refuses".
     guard_flags "--order-size=10000000 --max-exposure-usd=60" > /dev/null 2>&1 \
-        && { echo "self-test: a 60 USD ceiling passed the guard" >&2; rm -rf "$scratch"; return 1; }
+        || { echo "self-test: a one-contract seat at 60 USD was refused" >&2; rm -rf "$scratch"; return 1; }
     guard_flags "--order-size=20000000 --max-exposure-usd=10" > /dev/null 2>&1 \
         && { echo "self-test: a two-contract clip passed the guard" >&2; rm -rf "$scratch"; return 1; }
     guard_flags "--order-size=10000000 --max-exposure-usd=40" > /dev/null 2>&1 \
         || { echo "self-test: a one-contract, 40 USD seat was refused" >&2; rm -rf "$scratch"; return 1; }
+    out=$(PROBE_RECORD=/tmp/x PROBE_CEILING=50 rewrite_flags "--live-orders --order-size=10000000 --max-exposure-usd=100" 2)
+    case "$out" in
+        *"--max-exposure-usd=50"*) ;;
+        *) echo "self-test: the rewrite did not cap the ceiling at 50: $out" >&2; rm -rf "$scratch"; return 1 ;;
+    esac
+    case "$out" in
+        *"--max-exposure-usd=100"*) echo "self-test: the rewrite kept the seat's own ceiling" >&2; rm -rf "$scratch"; return 1 ;;
+    esac
+    # The suppression is the reason a short probe used to see no orders at all: the seat carries 40,000 and the probe runs
+    # seconds, so the rewrite zeroes it and the quote the probe is looking for exists.
+    out=$(PROBE_RECORD=/tmp/x PROBE_CEILING=50 rewrite_flags "--order-size=10000000 --advance-debounce-ms=40000" 2)
+    case "$out" in
+        *"--advance-debounce-ms=0"*) ;;
+        *) echo "self-test: the rewrite did not zero the repricing suppression: $out" >&2; rm -rf "$scratch"; return 1 ;;
+    esac
+    case "$out" in
+        *"--advance-debounce-ms=40000"*) echo "self-test: the rewrite kept the seat's own suppression" >&2; rm -rf "$scratch"; return 1 ;;
+    esac
     # The window guard refuses inside 13:25-15:35 and allows outside it, with the clock held still.
     ( NOW_UTC=14:00 in_window ) || { echo "self-test: 14:00 UTC was not refused" >&2; rm -rf "$scratch"; return 1; }
     ( NOW_UTC=16:30 in_window ) && { echo "self-test: 16:30 UTC was refused" >&2; rm -rf "$scratch"; return 1; }
@@ -252,7 +298,7 @@ s=socket.socket(); s.bind(("127.0.0.1",8899)); s.listen(1); time.sleep(3)' &
         PORT_WAIT_S=1 wait_port 8899 && { echo "self-test: a silent port was reported ready" >&2; rm -rf "$scratch"; return 1; }
     fi
     rm -rf "$scratch"
-    echo "seat_probe self-test OK (rewrite owns two tokens, guards refuse 60 USD and a two-contract clip, 14:00 UTC refused by name)"
+    echo "seat_probe self-test OK (rewrite owns four tokens, the ceiling is capped at 50, the suppression is zeroed, the clip still refuses, 14:00 UTC refused by name)"
     return 0
 }
 
