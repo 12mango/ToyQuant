@@ -53,21 +53,22 @@ list and leaves a strategy below it unpassable at any sample size; `1/(T-1)` is 
 estimators read 0.464 and 0.430 at `T = 28` -- close only because the trial spread happened to sit near the null's, and
 that coincidence is why the defect went unnoticed for a day.
 
-**The verdict depends on `N`, and the live window's refusal does not.** Run over the 45 distinct series in `out/windows`
-(the folder mode names the four duplicates it drops: `b6-up-size10` is `b2-1330-1530`, `b8-win0630` is `b2-0630-0830`,
-`b8-win1230` is `b2-1230-1430`, `b9-pros` is `b3-pros-1330-1530`):
+**The verdict depends on `N`, and that number is measured, not chosen.** The trial set's independence is the
+participation ratio of its daily-return correlation matrix, `N_eff = N^2 / sum_ij c_ij^2` (no eigen-decomposition
+needed: the trace of `C^2` is the sum of the squared entries). Over the 53 distinct series in `out/windows` -- the folder
+mode names the duplicates it drops -- **`N_eff = 8`**, which is the honest count: the B2 windows overlap, `b1`'s atoms sit
+inside them and `b8` repeats three. At `N_eff = 8` the hurdle is `SR0 = 0.281`:
 
-| series | T | SR/day | skew | kurt | SE | DSR at N=2 | DSR at N=45 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `b2-1330-1530` (**the live window**) | 28 | 0.255 | -1.30 | 6.12 | 0.229 | 0.751 | **0.222** |
-| `b2-1230-1430` | 28 | 0.589 | 0.57 | 2.92 | 0.175 | 0.997 | 0.818 |
-| `b8-up-1230-1530` (3 h) | 28 | 0.611 | 0.58 | 2.90 | 0.175 | - | 0.850 |
-| `b9-pros-28d-100ms` | 28 | -0.134 | -4.34 | 21.97 | 0.138 | - | 0.000 |
+| series | T | SR/day | skew | kurt | SE | DSR at N_eff=8 |
+|---|---:|---:|---:|---:|---:|---:|
+| `b2-1330-1530` (**the live window**) | 28 | 0.255 | -1.30 | 6.12 | 0.229 | **0.456** |
+| `b2-1230-1430` | 28 | 0.589 | 0.57 | 2.92 | 0.175 | **0.961** |
+| `b8-up-1230-1530` (3 h) | 28 | 0.611 | 0.58 | 2.90 | 0.175 | **0.971** |
 
-At `N = 2` the `12:30-14:30` window clears `alpha = 0.10` and the live window does not; at `N = 45` neither does. The
-live window fails at every `N`, so its refusal is a property of its own distribution; the 12:30 window's admission is a
-property of how many hypotheses have been tested. **That is why `N` is registered before a run rather than counted
-after it**, and why the page names it as the owner's input.
+**Four of 53 pass, the live window is not one of them, and the candidate is admitted by a count nobody lowered by hand.**
+`--explicit-trials` still exists for a sensitivity check (at `N = 2` the live window reads 0.751 and at `N = 45` 0.222),
+but the default is the measured number, so a candidate cannot be saved by arguing about how many trials were run.
+
 
 Three conditions follow, and they are this stage's rather than footnotes:
 

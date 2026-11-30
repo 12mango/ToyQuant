@@ -416,6 +416,9 @@ def main():
                         # The same tool's left-tail report: which days carry the skew, and what the skew is when one is
                         # removed. Named in the methodology page as the way the ranking disagreement is read.
                         "--tails",
+                        # The same tool's sensitivity escape hatch: a trial count forced by hand, so the default (the
+                        # correlation matrix's participation ratio) can be shown not to be doing the deciding.
+                        "--explicit-trials",
                         # `tools/ops/predeploy.sh` is called by that same dispatcher, so its off switch is the
                         # dispatcher's flag too: a deploy that skips the local preflight says so on the command line.
                         "--no-predeploy",

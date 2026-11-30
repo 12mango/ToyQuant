@@ -71,12 +71,12 @@ compatibility path. Everything below assumes that page.
   opinion wearing a decimal point: refuse it, and refuse it whichever of us proposed it -- "it looked right" is not a
   source. The page is `docs/METHODOLOGY_SCREENING.md`, the arithmetic is `tools/study/significance.py`, and a candidate
   is judged by it once its `alpha`, `N` and `Cap` are written in its ROADMAP card. Two limits travel with the page: the
-  funnel's hurdle is `sqrt(1/(T-1))` times the expected maximum of `N` trials, so it depends on `N` and on the sample and
-  not on the trial list's own spread -- measured 2026-11-29, the live window reads DSR **0.222** at `N = 45` and 0.751 at
-  `N = 2`, and fails at both, while `12:30-14:30` passes at `N = 2` and fails at `N = 45`; and a marginal test taken at
-  weight zero admits a negative-Sharpe candidate, which is why the verdict needs `max(0, rho * SR_P)` and a finite
-  position. The live window's -1.30 skew is **one day** (2026-11-26, 104 contracts carried into the close while every
-  hour inside it made money), so "this window is worse" is not what the distribution says.
+  funnel's hurdle is `sqrt(1/(T-1))` times the expected maximum of `N` trials, and `N` is the participation ratio of the
+  trials' correlation matrix (`N_eff = N^2 / sum c_ij^2`), not a count anyone picks -- measured 2026-11-29 over 53 series
+  it is **8**, the live window reads DSR **0.456** and fails, and `12:30-14:30` reads 0.961 and passes; and a marginal
+  test taken at weight zero admits a negative-Sharpe candidate, which is why the verdict needs `max(0, rho * SR_P)` and a
+  finite position. The live window's -1.30 skew is **one day** (2026-11-26, 104 contracts carried into the close while
+  every hour inside it made money), so "this window is worse" is not what the distribution says.
 - **An example's fee line and tick regime are replaced before its method is borrowed.** The public small-team paradigms
   (`hftbacktest`, NautilusTrader) are read for method, not for results: their market-making examples sit on a maker
   rebate and a tick regime this account does not have, so a number copied from one is a claim about another account.

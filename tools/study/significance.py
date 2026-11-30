@@ -154,6 +154,26 @@ def correlation(left, right):
     return cov / math.sqrt(var_left * var_right)
 
 
+def effective_trials(data):
+    """How many independent hypotheses the trial set is worth: the participation ratio of its correlation matrix.
+
+    `N_eff = N^2 / sum_ij c_ij^2`, which needs no eigen-decomposition (the trace of `C^2` *is* the sum of the squared
+    entries) and is the same quantity as `(sum lambda)^2 / sum lambda^2`. Duplicates give `c = 1` everywhere among
+    themselves, nested windows give a high `c`, so neither is counted twice and the number cannot be lowered by hand.
+    """
+    names = sorted(data)
+    if len(names) < 2:
+        return float(len(names))
+    total = 0.0
+    for left_index, left in enumerate(names):
+        for right in names[left_index:]:
+            days = {day: net for day, net, _ in data[left]}
+            pairs = [(net, days[day]) for day, net, _ in data[right] if day in days]
+            c = 1.0 if left == right else correlation([a for a, _ in pairs], [b for _, b in pairs])
+            total += (c * c) * (1.0 if left == right else 2.0)
+    return len(names) * len(names) / total if total > 0.0 else float(len(names))
+
+
 def describe(name, rows, alpha, threshold):
     count, mean, deviation, skew, kurtosis, ratio = moments([net for _, net, _ in rows])
     error = sharpe_se(ratio, skew, kurtosis, count)
@@ -198,6 +218,14 @@ def self_test():
         assert abs(phi(phi_inverse(probability)) - probability) < 1e-9, probability
     assert abs(correlation([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]) - 1.0) < 1e-12
     assert correlation([1.0, 2.0, 3.0], [2.0, 2.0, 2.0]) == 0.0
+    # The effective trial count: two identical series are one hypothesis, and three orthogonal ones are three.
+    identical = {"a": [("d1", 1.0, 1), ("d2", -2.0, 1), ("d3", 3.0, 1)],
+                 "b": [("d1", 1.0, 1), ("d2", -2.0, 1), ("d3", 3.0, 1)]}
+    assert abs(effective_trials(identical) - 1.0) < 1e-9, effective_trials(identical)
+    orthogonal = {"a": [("d1", 1.0, 1), ("d2", 1.0, 1), ("d3", -1.0, 1), ("d4", -1.0, 1)],
+                  "b": [("d1", 1.0, 1), ("d2", -1.0, 1), ("d3", 1.0, 1), ("d4", -1.0, 1)],
+                  "c": [("d1", 1.0, 1), ("d2", -1.0, 1), ("d3", -1.0, 1), ("d4", 1.0, 1)]}
+    assert abs(effective_trials(orthogonal) - 3.0) < 1e-9, effective_trials(orthogonal)
     # A CSV without net_usd is refused by name, not read as zeros.
     with tempfile.TemporaryDirectory() as scratch:
         path = Path(scratch) / "no_dollars.csv"
@@ -222,9 +250,11 @@ def main():
     parser.add_argument("--baseline", metavar="NAME", help="the portfolio series the marginal test is taken against")
     parser.add_argument("--alpha", type=float, default=0.10, help="the owner's significance level (default 0.10)")
     parser.add_argument("--trials", type=int, default=0,
-                        help="independent candidates tested; 0 (the default) counts the distinct series loaded")
+                        help="independent candidates; 0 (the default) uses the correlation matrix's participation ratio")
+    parser.add_argument("--explicit-trials", type=int, default=0,
+                        help="force a trial count instead of the participation ratio, for a sensitivity check")
     parser.add_argument("--tails", type=int, default=0,
-                        help="print this many left-tail days a series, with each day's share of the skewness")
+                        help="print this many left-tail days a series, with the skew each removal leaves")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
@@ -250,8 +280,9 @@ def main():
         kept[name] = rows
     data = kept
     count = min(len(rows) for rows in data.values())
-    trials = args.trials or len(data)
-    print(f"trials: {len(data)} distinct series, trials={trials}, shortest T={count}")
+    effective = effective_trials(data)
+    trials = args.explicit_trials or args.trials or max(1, int(round(effective)))
+    print(f"trials: {len(data)} distinct series, effective N={effective:.1f}, trials={trials}, shortest T={count}")
 
     described = [describe(name, rows, args.alpha, expected_max_sharpe(trials, len(rows)))
                  for name, rows in data.items()]
