@@ -1172,6 +1172,8 @@ reader needs for "why is the event a variant?" is a link they can send, and a ro
 
 | 2026-12-01 | **Cut 4 closes: the roots live outside the checkout and every check is green on them.** `data/` and `out/` moved to the directory the two variables name (the build tree stays inside, as the rule says); the last three literal paths were the sweep fixture's missing `--archives`, `okx_maker_baseline.py`'s trade tape resolved from `ROOT` instead of the resolver, and the shell roots assertion reading an inherited override as the default. On the moved roots `verify_l2.sh code` reads **`code OK`**, `full` reads **`tier2 OK`** against `tests/fixtures/l2_full_ref.sha256`, and the whole docs set reads **`docs OK`**: every recorded row re-derives and the replay hash is unchanged, which is the bar the card wrote | `this commit` |
 
+| 2026-12-01 | **The orphan count is 32, and the definition is the point.** A `tools/` file that no other tracked **code** file (`.py`/`.sh`/`.yml`, `docs/` excluded) names by basename: **32** survivors today against the card's 31, the difference being a tool added since it was measured. The named survivors are the bench and fetch one-offs (`ab_bench.sh`, `count_libc_calls.c`, `fetch_deribit_options.py`, `fetch_funding_rates.py`, `inspect_source.py`), `quiet.sh`, the legacy tick generator and the post-commit installer. The card's bar is that the number stops growing and each survivor names its reader or moves to `archive/studies/YYYY-MM/` by `git mv`; this row records the number, not a migration | `this commit` |
+
 ### The next iteration (registered 2026-12-01)
 
 **The question.** The NES seat's first live window traded nothing for one named reason -- the venue refused fifteen of
