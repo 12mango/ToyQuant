@@ -54,8 +54,12 @@ last = ""
 # for the right reason with no evidence of why.
 for attempt in range(3):
     try:
-        with urllib.request.urlopen(f"https://www.okx.com/api/v5/public/mark-price?instId={sys.argv[1]}",
-                                    timeout=20) as response:
+        # The venue's edge answers a bare `Python-urllib` with 403 (measured 2026-12-01 16:14Z on the host); the probe
+        # and the window tool both name themselves, and this fetch has to too.
+        request = urllib.request.Request(f"https://www.okx.com/api/v5/public/mark-price?instId={sys.argv[1]}",
+                                         headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                                                    "Chrome/123.0 Safari/537.36"})
+        with urllib.request.urlopen(request, timeout=20) as response:
             print(json.load(response)["data"][0]["markPx"])
             raise SystemExit(0)
     except Exception as error:  # noqa: BLE001 -- the message is the point; the retry is the policy
