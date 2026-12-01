@@ -252,10 +252,16 @@ def rule_ops_actions(texts):
 
     The dispatcher passes any action string through to `ops.yml`'s `workflow_dispatch` choices, so a new action that is
     offered in one place and not the other is a dispatch GitHub refuses (or worse, a case that prints nothing and exits
-    0). Two files, one fact, checked here because the failure costs a round trip and reads like a host problem.
+    0). The branches live in `deploy/ops_remote.sh` because a step's script is an expression to GitHub and the inline
+    body passed its 21,000-character limit on 2026-12-01; two files, one fact, checked here because the failure costs a
+    round trip and reads like a host problem.
     """
     problems = []
     ops = texts["ops_workflow"]
+    remote = texts["ops_remote"]
+    if "deploy/ops_remote.sh" not in ops or "toyquant-ops-remote.sh" not in ops:
+        problems.append("ops.yml never sends deploy/ops_remote.sh: the action's body is a tracked script, and a dispatch "
+                        "without it runs `bash` on a file the host does not have")
     # The host-side name is the same file with the runner's prefix and hyphens (`/tmp/toyquant-start-seat.sh`), so the
     # rule accepts either spelling: the point is that the branch runs the script the tree carries, not where it lands.
     for action, script in (("seats", "seat_inventory.sh"), ("seat-start", "start_seat.sh"),
@@ -263,9 +269,44 @@ def rule_ops_actions(texts):
         names = (script, "toyquant-" + script.replace("_", "-"))
         if f"- {action}" not in ops:
             problems.append(f"ops.yml does not offer the '{action}' action in its choices")
-        if f"{action})" not in ops or not any(name in ops for name in names):
-            problems.append(f"ops.yml's '{action}' action does not run {script}: the dispatcher can name an action that "
-                            f"does nothing")
+        if f"{action})" not in remote or not any(name in remote for name in names):
+            problems.append(f"ops_remote.sh's '{action}' action does not run {script}: the dispatcher can name an "
+                            f"action that does nothing")
+    return problems
+
+
+def rule_ops_step_ceiling(texts):
+    """A `run:` script is an expression to GitHub, and 21,000 characters is the limit.
+
+    Measured 2026-12-01: after a branch was added between windows, `ops.yml`'s inline remote script reached 24,901
+    characters and every dispatch answered `422 ... Exceeded max expression length 21000` with nothing run -- the
+    checkpoint that needed the seats and the ledger could not read them. The body is now `deploy/ops_remote.sh`, so
+    this rule refuses the shape returning: any step's `run:` block over 18,000 characters (a 3,000-character margin
+    under the limit) fails here instead of at a dispatch.
+    """
+    lines = texts["ops_workflow"].splitlines()
+    problems = []
+    for index, line in enumerate(lines):
+        match = re.match(r"^(\s*)run:\s*\|\s*$", line)
+        if not match:
+            continue
+        indent = len(match.group(1))
+        end = index + 1
+        while end < len(lines):
+            following = lines[end]
+            if following.strip() and (len(following) - len(following.lstrip())) <= indent:
+                break
+            end += 1
+        body = "\n".join(lines[index + 1:end])
+        if len(body) <= 18000:
+            continue
+        name = next((found.group(1).strip() for found in
+                     (re.match(r"^\s*- name:\s*(.+)$", earlier)
+                      for earlier in reversed(lines[max(0, index - 12):index]))
+                     if found), f"line {index + 1}")
+        problems.append(f"ops.yml's step '{name}' has a {len(body)}-character `run:` script, over the 18,000-character "
+                        f"ceiling that keeps a step under GitHub's 21,000-character expression limit: the dispatch "
+                        f"answers 422 and nothing runs -- keep the body in a tracked script")
     return problems
 
 
@@ -327,26 +368,30 @@ def rule_deploy_order(texts):
         if f"systemctl {verb}" in deploy:
             problems.append(f"deploy.yml runs `systemctl {verb}`: a redeploy must not restart a session that may hold "
                             f"quotes -- the window timer starts the new binary, and a hotfix is `--ops restart`")
-    whole = texts["ops_workflow"]
-    start = whole.find("            restart)")
-    end = whole.find("            ;;", start) if start >= 0 else -1
+    whole = texts["ops_remote"]
+    match = re.search(r"(?m)^\s*restart\)\s*$", whole)
+    start = match.start() if match else -1
+    end = -1
+    if start >= 0:
+        stop = re.search(r"(?m)^\s*;;\s*$", whole[start:])
+        end = start + stop.start() if stop else -1
     if start < 0 or end < 0:
-        problems.append("ops.yml has no `restart)` branch to hold to the order")
+        problems.append("ops_remote.sh has no `restart)` branch to hold to the order")
         return problems
     text = whole[start:end]
     branch = text.find("/opt/toyquant/deploy/preflight.sh")
     if branch < 0:
-        problems.append("ops.yml's `restart)` branch never runs the preflight")
+        problems.append("ops_remote.sh's `restart)` branch never runs the preflight")
         return problems
     relay = text.rfind("systemctl restart toyquant-relay", 0, branch)
     if relay < 0:
-        problems.append("ops.yml's `restart)` branch runs the preflight before restarting the relay: its socket check "
-                        "fails on a host that is stopped")
+        problems.append("ops_remote.sh's `restart)` branch runs the preflight before restarting the relay: its socket "
+                        "check fails on a host that is stopped")
     elif "wait_for_ports.sh" not in text[relay:branch]:
-        problems.append("ops.yml's `restart)` branch restarts the relay and runs the preflight without waiting for the "
-                        "sockets")
+        problems.append("ops_remote.sh's `restart)` branch restarts the relay and runs the preflight without waiting "
+                        "for the sockets")
     if text.find("systemctl restart toyquant-live", branch) < 0:
-        problems.append("ops.yml's `restart)` branch never restarts toyquant-live after the preflight")
+        problems.append("ops_remote.sh's `restart)` branch never restarts toyquant-live after the preflight")
     return problems
 
 
@@ -680,23 +725,23 @@ def rule_record_path(texts):
     (the engine appends `_orders.csv` to it) and the action's `RECORD=` line -- and a pair that drifts is an action reading
     a file nothing writes, whose refusal at run time reads like a window that never traded.
     """
-    ops = texts["ops_workflow"]
+    ops = texts["ops_remote"]
     if "record)" not in ops:
         return []
     record = yaml_pairs(texts["live_yaml"]).get(("engine", "record_orders"), "")
     if not record:
-        return ["ops.yml offers the `record` action and the live template names no `engine.record_orders`: the action "
-                "would read a path no session writes"]
+        return ["ops_remote.sh offers the `record` action and the live template names no `engine.record_orders`: the "
+                "action would read a path no session writes"]
     problems = []
     expected = f"{record}_orders.csv"
     if expected not in ops:
-        problems.append(f"ops.yml's `record` action does not read `{expected}`: that is the template's "
+        problems.append(f"ops_remote.sh's `record` action does not read `{expected}`: that is the template's "
                         f"`engine.record_orders` with the recorder's own suffix, and another path is a file no session "
                         f"writes")
     seat = f"{record.rsplit('/', 1)[0]}/live-${{SEAT}}_orders.csv"
     if seat not in ops:
-        problems.append(f"ops.yml's `record` action does not aim at a seat's record (`{seat}`): a seat writes its own "
-                        f"prefix, so an action without it answers only for seat 1")
+        problems.append(f"ops_remote.sh's `record` action does not aim at a seat's record (`{seat}`): a seat writes its "
+                        f"own prefix, so an action without it answers only for seat 1")
     return problems
 
 
@@ -711,6 +756,7 @@ RULES = (("env_names", rule_env_names), ("template_keys", rule_template_keys), (
          ("seat_template", rule_seat_template),
          ("calendar", rule_calendar),
          ("ops_actions", rule_ops_actions),
+         ("ops_step_ceiling", rule_ops_step_ceiling),
          ("record_path", rule_record_path),
          ("rollback_latch", rule_rollback_latch), ("light_path", rule_light_path),
          ("state_dir", rule_state_dir))
@@ -726,6 +772,7 @@ FILES = {"env": ".env.example",
          "notify_unit": "deploy/toyquant-notify@.service",
          "workflow": ".github/workflows/deploy.yml",
          "ops_workflow": ".github/workflows/ops.yml",
+         "ops_remote": "deploy/ops_remote.sh",
          "bootstrap": "deploy/bootstrap_server.sh",
          "preflight": "deploy/preflight.sh",
          "report_timer": "deploy/toyquant-report.timer",
@@ -821,19 +868,24 @@ CLEAN = {
                 "sudo bash /opt/toyquant/deploy/preflight.sh\n"
                 "if systemctl is-active --quiet toyquant-live; then sudo bash /opt/toyquant/deploy/check_health.sh; fi\n"
                 "ssh host '\nset -euo pipefail\necho hello\n'\n",
-    "ops_workflow": "- seats\n- seat-start\n- orders\n- record\n            restart)\n"
-                    "sudo systemctl restart toyquant-relay\n"
-                    "sudo bash /opt/toyquant/deploy/wait_for_ports.sh 127.0.0.1:8765 127.0.0.1:8766\n"
-                    "sudo bash /opt/toyquant/deploy/preflight.sh\n"
-                    "sudo systemctl restart toyquant-live\n"
-                    "            ;;\n"
-                    "            seats)\n              sudo bash /tmp/toyquant-seat-inventory.sh\n              ;;\n"
-                    "            seat-start)\n              sudo bash /tmp/toyquant-start-seat.sh \"$SEAT\"\n              ;;\n"
-                    "            orders)\n              sudo python3 /tmp/toyquant-order-summary.py --file x\n              ;;\n"
-                    "            record)\n              RECORD=/var/lib/toyquant/live_orders.csv\n"
-                    "              if [ -n \"${SEAT:-}\" ]; then RECORD=\"/var/lib/toyquant/live-${SEAT}_orders.csv\"; fi\n"
-                    "              sudo bash /tmp/toyquant-record-window.sh \"$SEAT\" \"$SINCE\" \"$UNTIL\"\n"
-                    "              ;;\n",
+    "ops_workflow": "- seats\n- seat-start\n- orders\n- record\n"
+                    "      - name: Send\n        run: |\n          scp deploy/ops_remote.sh host:/tmp/toyquant-ops-remote.sh\n"
+                    "      - name: Run the action\n        run: |\n"
+                    "          ssh host 'bash /tmp/toyquant-ops-remote.sh'\n",
+    "ops_remote": "case \"$ACTION\" in\n"
+                  "  restart)\n"
+                  "  sudo systemctl restart toyquant-relay\n"
+                  "  sudo bash /opt/toyquant/deploy/wait_for_ports.sh 127.0.0.1:8765 127.0.0.1:8766\n"
+                  "  sudo bash /opt/toyquant/deploy/preflight.sh\n"
+                  "  sudo systemctl restart toyquant-live\n"
+                  "  ;;\n"
+                  "  seats)\n  sudo bash /tmp/toyquant-seat-inventory.sh\n  ;;\n"
+                  "  seat-start)\n  sudo bash /tmp/toyquant-start-seat.sh \"$SEAT\"\n  ;;\n"
+                  "  orders)\n  sudo python3 /tmp/toyquant-order-summary.py --file x\n  ;;\n"
+                  "  record)\n  RECORD=/var/lib/toyquant/live_orders.csv\n"
+                  "  if [ -n \"${SEAT:-}\" ]; then RECORD=\"/var/lib/toyquant/live-${SEAT}_orders.csv\"; fi\n"
+                  "  sudo bash /tmp/toyquant-record-window.sh \"$SEAT\" \"$SINCE\" \"$UNTIL\"\n"
+                  "  ;;\n",
     "bootstrap": "systemctl daemon-reload\n"
                  "usermod -aG systemd-journal toyquant\n"
                  "install -m 0640 deploy/calendar.yaml /etc/toyquant/calendar.yaml\n"
@@ -910,9 +962,9 @@ def self_test():
         "/var/lib/toyquant/live", "/opt/toyquant/live")), "replaced by the next deploy")
     # `--ops record` reads the file the session writes: a drifted path is an action reading a file nothing produces, and
     # a record action with no seat form answers only for seat 1.
-    check("record_path", lambda t: t.update(ops_workflow=t["ops_workflow"].replace(
+    check("record_path", lambda t: t.update(ops_remote=t["ops_remote"].replace(
         "RECORD=/var/lib/toyquant/live_orders.csv", "RECORD=/var/lib/toyquant/orders.csv")), "does not read")
-    check("record_path", lambda t: t.update(ops_workflow=t["ops_workflow"].replace(
+    check("record_path", lambda t: t.update(ops_remote=t["ops_remote"].replace(
         "if [ -n \"${SEAT:-}\" ]; then RECORD=\"/var/lib/toyquant/live-${SEAT}_orders.csv\"; fi\n", "")),
           "does not aim at a seat")
     check("record_path", lambda t: t.update(live_yaml=t["live_yaml"].replace(
@@ -957,7 +1009,7 @@ def self_test():
                                                                          "run: rsync config toy_quant")),
           "touches")
     # The ops action had the same defect, and it is the way an operator starts a stopped host: the rule reads both.
-    check("deploy_order", lambda t: t.update(ops_workflow=t["ops_workflow"].replace(
+    check("deploy_order", lambda t: t.update(ops_remote=t["ops_remote"].replace(
         "sudo systemctl restart toyquant-relay\n", "", 1)), "runs the preflight before restarting the relay")
     # A reload that is trusted rather than asked: the bootstrap drops its `LoadState` question.
     check("unit_reload", lambda t: t.update(bootstrap=t["bootstrap"].replace(
@@ -1026,8 +1078,12 @@ def self_test():
           "reader accepts")
     # The ops action: an action offered in the choices and a case that runs another script is a dispatch that prints
     # nothing and exits 0 -- the shape a round trip reads as "the host is fine".
-    check("ops_actions", lambda t: t.update(ops_workflow=t["ops_workflow"].replace(
+    check("ops_actions", lambda t: t.update(ops_remote=t["ops_remote"].replace(
         "toyquant-seat-inventory.sh", "nothing.sh")), "does not run seat_inventory.sh")
+    # GitHub's per-step expression limit: the inline body that crossed it on 2026-12-01 made every dispatch a 422.
+    check("ops_step_ceiling", lambda t: t.update(ops_workflow=t["ops_workflow"].replace(
+        "          ssh host 'bash /tmp/toyquant-ops-remote.sh'\n",
+        "          ssh host '" + "x" * 22000 + "'\n")), "expression limit")
     del defects
     print(f"check_deploy self-test OK ({len(RULES)} rule(s), each on a defect and on the clean copy)")
     return 0
