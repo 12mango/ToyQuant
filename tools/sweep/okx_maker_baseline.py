@@ -49,6 +49,7 @@ SLICE_TOOL = ROOT / "tools/fetch/slice.py"
 # The archive and the trade tape live in `<root>/<SYMBOL>/` or in the flat root; one module owns both layouts.
 sys.path.insert(0, str(ROOT / "tools" / "lib"))
 from okx_data import depth_archive, trade_tape  # noqa: E402
+import roots  # noqa: E402
 COLUMNS = ["day", "model", "strategy", "base", "refresh", "latency_us", "profile_hash", "fills", "submitted", "cancels", "fill_rate", "fees_bps", "gross_bps", "closed_bps",
            "closed_per_fill_bps", "net_bps", "net_usd", "notional_usd", "breakeven_bps", "capture_ticks", "markout_ticks", "zero_queue",
            "max_inv", "net_pos", "hold_s", "settle_bps", "settled_bps",
@@ -137,7 +138,7 @@ def trade_source(day_text, symbol, start_ms):
     sixteen = int(day.replace(hour=16).timestamp() * 1000)
     name = day_text if start_ms < sixteen else (day + timedelta(days=1)).strftime("%Y-%m-%d")
     # `<root>/<SYMBOL>/` or the flat root; `tools/lib/okx_data.py` is the one place that knows both.
-    found = trade_tape(ROOT / "data/v2/crypto", symbol, name)
+    found = trade_tape(roots.data("v2/crypto"), symbol, name)
     return found if found is not None else ROOT / f"data/v2/crypto/okx_trades_{name}_{symbol}.csv"
 
 

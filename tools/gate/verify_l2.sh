@@ -637,7 +637,7 @@ tier1() {
   # repository root even when the caller started in `/tmp`.
   python3 tools/lib/roots.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   bash -c 'root=$1
-    ( cd /tmp && . "$root/tools/lib/roots.sh" &&
+    ( cd /tmp && unset TQ_DATA_DIR TQ_OUT_DIR && . "$root/tools/lib/roots.sh" &&
       [ "$TQ_DATA_DIR" = "$root/data" ] && [ "$TQ_OUT_DIR" = "$root/out" ] ) ||
       { echo "roots.sh: defaults do not resolve under $root from /tmp"; exit 1; }
     ( cd /tmp && export TQ_DATA_DIR=relative-data && . "$root/tools/lib/roots.sh" &&
