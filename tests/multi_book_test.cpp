@@ -56,11 +56,19 @@ std::unique_ptr<BookLeg> make_leg(Portfolio& account, std::ofstream& orders, std
     leg->instrument = instrument;
     leg->book = std::make_unique<L2OrderBook>(instrument.tick_size);
     leg->strategy = std::make_unique<L2MarketMakerBase>(
-        L2MarketMakerBaseConfig{.order_size = 10,
-                                .base_spread = 0.5,
-                                .inventory_limit = 1000,
-                                .tick_size = instrument.tick_size,
-                                .signal_mode = L2SignalMode::Baseline});
+        L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 1000,
+            },
+            .quote = {
+                .order_size = 10,
+                .base_spread = 0.5,
+                .tick_size = instrument.tick_size,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Baseline,
+            },
+        });
     leg->venue = std::make_unique<MatchingEngine>(
         instrument.tick_size, FeeSchedule{.maker_rate = instrument.maker_fee_rate,
                                           .taker_rate = instrument.taker_fee_rate,

@@ -112,9 +112,9 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     // the parser accepts one flag and the other threshold stays at its default of 0.
     bool halted_by_speed() const
     {
-        if (config_.pause_after_bps_per_second > 0.0 && last_mid_ > 0.0 && config_.base.tick_size > 0.0)
+        if (config_.pause_after_bps_per_second > 0.0 && last_mid_ > 0.0 && config_.base.quote.tick_size > 0.0)
         {
-            const double speed_bps = volatility_ticks_ * config_.base.tick_size / last_mid_ * 1.0e4;
+            const double speed_bps = volatility_ticks_ * config_.base.quote.tick_size / last_mid_ * 1.0e4;
             return speed_bps >= config_.pause_after_bps_per_second;
         }
         return volatility_ticks_ >= config_.pause_after_ticks_per_second;
@@ -141,7 +141,7 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     {
         if (config_.jump_window_ms == 0 || config_.jump_ticks <= 0.0 || ts == 0)
             return;
-        if (top.bid_price <= 0.0 || top.ask_price <= 0.0 || config_.base.tick_size <= 0.0) return;
+        if (top.bid_price <= 0.0 || top.ask_price <= 0.0 || config_.base.quote.tick_size <= 0.0) return;
         const uint64_t units = clock_units_per_second(ts);
         if (units == 0) return;
         jump_samples_.emplace_back(ts, (top.bid_price + top.ask_price) / 2.0);
@@ -158,7 +158,7 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
             low = std::min(low, sample.second);
             high = std::max(high, sample.second);
         }
-        jump_range_ticks_ = (high - low) / config_.base.tick_size;
+        jump_range_ticks_ = (high - low) / config_.base.quote.tick_size;
         if (jump_range_ticks_ < config_.jump_ticks) return;
         // Without a cooldown the detector is a state rather than a pull: the toxicity switch reads the range and keeps
         // the quotes up, and the pause is what a cooldown asks for.
@@ -195,13 +195,13 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
 
     void update_volatility(const TopOfBook& top, uint64_t ts = 0)
     {
-        if (top.bid_price <= 0.0 || top.ask_price <= 0.0 || config_.base.tick_size <= 0.0)
+        if (top.bid_price <= 0.0 || top.ask_price <= 0.0 || config_.base.quote.tick_size <= 0.0)
             return;
 
         const double mid = (top.bid_price + top.ask_price) / 2.0;
         if (last_mid_ > 0.0)
         {
-            const double move_ticks = std::abs(mid - last_mid_) / config_.base.tick_size;
+            const double move_ticks = std::abs(mid - last_mid_) / config_.base.quote.tick_size;
             double normalized_move_ticks = move_ticks;
             if (ts > 0 && last_ts_ > 0 && ts > last_ts_)
             {

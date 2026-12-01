@@ -33,179 +33,203 @@ enum class L2SignalMode
 
 struct L2MarketMakerBaseConfig
 {
-    uint64_t order_size{1};
-    // The instrument's minimum tradable quantity. A quote scaled down by the weak-flow guard is raised
-    // back to this rather than sent at a size the venue will refuse; 1 leaves the old behaviour.
-    uint64_t min_order_quantity{1};
-    double base_spread{1.0};
-    int64_t inventory_limit{100};
-    // The position the quote skew is normalized against, in engine units. Zero uses `inventory_limit`, which is what
-    // every recorded run carries; naming it lets a seat hold a small risk cap and still quote against the position it
-    // is comfortable holding, instead of treating two contracts as an emergency at a nineteen-contract cap. The risk
-    // rules -- the hard cap, the one-sided retreat -- keep reading `inventory_limit`.
-    int64_t skew_limit{0};
-    double tick_size{0.5};
-    double imbalance_shift{1.0};
-    double trade_imbalance_shift{1.0};
-    L2SignalMode signal_mode{L2SignalMode::Depth};
-    // Turns on the two flow guards. It sits next to the mode because it belongs to the signal choice,
-    // and it used to be implied by `toxicity_flow_threshold <= 1.0`, a comparison that reads like
-    // configuration and is not: the guards were off for every mode whose threshold sits above one, and
-    // no setting of the config made that visible. The factory enables it for the flow strategies,
-    // which is exactly the set that had it, so behaviour is unchanged and the switch is now readable.
-    bool flow_guard{false};
-    uint64_t trade_window{32};
-    uint64_t refresh_price_ticks{1};
-    uint64_t max_quote_age{20};
-    double toxicity_flow_threshold{2.0};
-    double weak_flow_threshold{0.9};
-    double weak_flow_quote_scale{0.5};
-    double weak_flow_spread_shift_ticks{1.0};
-    bool quote_at_best_when_neutral{false};
-    // How many quote cycles a stale quote is held while its own queue is being consumed, and the
-    // inventory ratio the maker treats as neutral when quote_at_best_when_neutral is on.
-    uint64_t max_queue_hold_count{3};
-    double neutral_inventory_band{0.25};
-    // The expected-value gate of the decision layer. A side is quoted only when the edge that fill would
-    // capture, measured from the reference price in ticks, covers the maker fee plus this many extra ticks.
-    // The fee in ticks is rate * price / tick_size, which is the same arithmetic the book's measurements
-    // report: on the Deribit contract at 2020 prices that is 2.55 ticks, and it is the reason a quote at the
-    // touch cannot pay for itself. A zero rate or zero extra ticks leaves the gate off, so every documented
-    // run that does not ask for the gate keeps its numbers.
-    double maker_fee_rate{0.0};
-    // A commission charged for the instrument's own unit, in USD, and the USD value of one price unit in one
-    // quantity unit. Both are here because the gate has to see the whole fee: a US share and a listed future
-    // are billed per share and per contract with a zero rate, so a gate that only knew the rate would treat
-    // those markets as free and quote everything. The tick's USD value is tick_size * multiplier, so the
-    // commission in ticks is fee_per_unit / (tick_size * multiplier), which for a hundred dollar share is a
-    // third of a tick and for a micro E-mini is half of one.
-    double fee_per_unit{0.0};
-    double multiplier{1.0};
-    double edge_cover_ticks{0.0};
-    // The adverse-selection gate: a side is quoted only when the edge that fill would capture also covers what
-    // passive fills at that distance from the midpoint have actually cost in this window, as the pipeline
-    // measures it from the market's own prints. It is the second term of the inequality a maker lives by —
-    // capture >= fee + adverse selection — and unlike the fee it cannot be read off a schedule, so it arrives
-    // as an estimate and it is the reason this gate exists rather than a wider `edge_cover_ticks` setting.
-    // False leaves it off, and a run that does not ask must behave exactly as it did before the gate existed.
-    bool markout_cover{false};
-    // Fills of our own that have to resolve before the measured cover is used. Below it the gate covers the fee
-    // only, which is what lets it learn: a gate that tightened from the first decision, on no evidence, would
-    // refuse everything and never measure anything.
-    uint64_t markout_cover_min_samples{20};
-    // Sides refused by the adverse-selection gate, which is the attribution of the same decision.
-    uint64_t markout_gate_skips{0};
-    // Inventory discipline: above this many units the position is reduced instead of carried, by an order priced
-    // at the touch on the reducing side, which the engine fills as a taker. Zero, the default, leaves it off, so
-    // every run that does not ask keeps the position it used to carry into the final mark.
-    int64_t flatten_band_units{0};
-    uint64_t flatten_orders{0};
-    // Views on which the reduce-only exit sent its order, so an arm can say how much of the wind-down it actually ran.
-    uint64_t reduce_only_exit_orders{0};
-    uint64_t flatten_quantity{0};
-    // A condition rather than a quote parameter: quote only when the top of book is at least this many ticks
-    // wide. The bucketed markout is why. When the spread is one tick, the best a quote can be is the touch,
-    // which sits half a tick from the midpoint, and those are the fills that resolve negative, so the rule
-    // refuses the situation instead of the price. Zero leaves it off, as every recorded run asks.
-    double min_spread_ticks{0.0};
-    // Decision attribution: sides not quoted because the gate refused them.
-    uint64_t edge_gate_skips{0};
-    uint64_t min_spread_skips{0};
-    // The asymmetric refresh: when a requote would move a side *towards* the market -- the bid up or the ask down,
-    // which is the quote that gets filled badly on a slow link -- that side waits until the fair price has been
-    // unchanged for this long, while the retreating side goes out at once. Zero, the default, leaves the symmetric
-    // behaviour every recorded run was measured with.
-    uint64_t advance_debounce_ms{0};
-    // The inventory skew that closes rather than adds: while the position is long the ask may come in to this many
-    // ticks from the reference price, and while it is short the bid may, so the side that reduces the position is the
-    // one that gets filled first. The adding side keeps `base_spread`, and both stay outside the touch. Zero, the
-    // default, leaves the symmetric distance alone.
-    double close_side_ticks{0.0};
-    // Extra passive layers behind the primary quote, each one tick further out. The fill *count* a window carries is
-    // bounded by the number of orders rather than by their size -- measured 2026-11-25, doubling the clip raised the
-    // notional and left the count near twenty-one -- so a second layer at the same size is the only way to quote more
-    // often at the same price. Zero, the default, leaves one layer a side.
-    uint64_t extra_layers{0};
-    // Sides held back by the rule above, so a run can say how often it refused to chase.
-    uint64_t advance_skips{0};
-    // The quote's half width as basis points of the reference price: `max(2, round(bps / tick_bps))` ticks, where one
-    // tick is worth `tick_size / price` of the price. A fixed tick count is a different economic distance on every
-    // instrument -- UP's tick is 5.2 bps and DNA's 7.3 -- which is the whole reason the rule exists. Zero, the default,
-    // leaves `base_spread` alone and every recorded number where it was.
-    double base_spread_bps{0.0};
-    // The adding side stops at this fraction of the inventory cap, so the position is worked down by the closing side
-    // alone instead of being carried into the mark; `inventory_limit` is the same rule at 1.0. Zero, the default,
-    // quotes both sides until the cap.
-    double onesided_inventory_frac{0.0};
-    // The size throttle, which is the *state* version of the rule above: once the carried position is marked against us
-    // by more than `throttle_adverse_bps` (a negative `open_pnl_bps`), the side that would add to it quotes
-    // `throttle_units` -- zero pauses that side -- while the closing side keeps its full size. It removes adverse flow
-    // without moving a price, which is what the wind-down's price skew was refused for. Off at zero.
-    double throttle_adverse_bps{0.0};
-    uint64_t throttle_units{0};
-    // Quotes that took the throttle, so an arm can say the rule fired rather than inferring it from the fills.
-    uint64_t throttled_quotes{0};
-    // The distance between extra layers, in basis points of the reference price, when a fixed tick would collapse them:
-    // at a 0.76 bps tick "one more tick" puts the second layer on almost the same price as the first. Rounded outward to
-    // the tick grid and floored at one tick, so a layer is never closer than the run asked for. Zero, the default,
-    // leaves one tick a layer and every recorded number where it was.
-    double layer_step_bps{0.0};
-    // Move a primary quote in place instead of pulling it and placing again, when the venue can amend. Off by default;
-    // the pipeline sends the cancel an engine without an amend would have taken, so a run that does not ask is unchanged.
-    bool amend_instead_of_cancel{false};
-    // The deadband an amend must clear, in ticks. The measured symmetric version amended on a single tick and put 239 to
-    // 296 quotes at the back of a level that had just been swept, against 21 to 53 for the cancel path; two ticks is the
-    // smallest move that is a decision rather than the book breathing.
-    double amend_deadband_ticks{2.0};
-    // The state switch: instead of amending every refresh, amend only while the book is toxic -- the mid ranging over a
-    // short window, or the flow one-sided -- and keep the cancel path while it is calm. The two arms were measured
-    // separately (26 fills / +9.83 closed with the cancel path, 19 / +14.87 with the two-tick retreat), and what this
-    // switch buys is the fills of the first during calm intervals plus the capture of the second during sweeps. Off by
-    // default, so every recorded number stands.
-    bool amend_on_toxicity{false};
-    // How one-sided the recent flow has to be for that state. The imbalance is `2 * buy / (buy + sell) - 1` over the
-    // trade window, so 0.9 is a book whose last thirty-two prints were 95 per cent one side.
-    double toxicity_imbalance{0.9};
-    // Refreshes taken on each branch, so a run can say how much of its window was toxic rather than only what it did.
-    uint64_t toxicity_amends{0};
-    uint64_t toxicity_refreshes{0};
-    // The wind-down: over the last `wind_down_skew_minutes` before `wind_down_end_minute` (minutes of the UTC day, e.g.
-    // 930 for 15:30), the side that closes the position walks up to `wind_down_skew_ticks` towards the inside and the
-    // adding side stops opening, so the market's own noise works the residual instead of a taker cross at the end. The
-    // end has to be named because the strategy cannot see the session's end: a replay's last event is only known at the
-    // end of the replay. Zero minutes, the default, leaves both sides quoting as they did.
-    uint64_t wind_down_skew_minutes{0};
-    double wind_down_end_minute{0.0};
-    double wind_down_skew_ticks{1.0};
-    // Views the wind-down was active on, so an arm can be told from a window that never reached its last minutes.
-    uint64_t wind_down_views{0};
-    // The wind-down's condition: start the skew only when the carried position is marked **against** us by at least this
-    // many bps of the reference price. Zero, the default, is the unconditional skew every arm before 2026-11-26 ran -- and
-    // on UP at ten contracts that arm cost +11.33 to -5.43 bps of settled median by clearing a tail the week had marked in
-    // our favour. A run that names this keeps the favourable tail and works only the adverse one.
-    double wind_down_adverse_bps{0.0};
-    // Avellaneda-Stoikov's reservation price is `r = s - q*gamma*sigma^2*(T - t)`: the inventory skew is proportional to
-    // the risk left, and the risk left is the time to the close. The two greeks are folded into **one measurable number** --
-    // bps of price shift at full inventory and a full session remaining -- so the lever is one dimension rather than two
-    // that cannot be told apart on a two-hour window, and the clock is the same UTC minute-of-day the wind-down reads.
-    // Zero, the default, adds nothing and leaves every recorded row standing.
-    double as_skew_bps{0.0};
-    // The reduce-only exit: inside the wind-down (`wind_down_end` plus `wind_down_skew_minutes`) the only order is the
-    // closing side at the touch, for what is carried and never more. It replaces the passive walk with a reduce-only
-    // taker, so the last minutes flatten without opening the other side and without the close's cross. Off by default:
-    // every recorded wind-down row was measured on the passive walk.
-    bool reduce_only_exit{false};
-    double session_start_minute{0.0};
-    // --max-depth-ratio: no rung may be larger than this share of the same side's displayed touch size, and a size above
-    // the cap is split into `depth_ladder_max` rungs one tick behind each other. A fixed size on a thin book is adverse
-    // selection by construction -- measured 2026-11-26, BLUR at thirteen ticks reads +31.74 bps closed at one contract and
-    // +9.32 at a hundred -- so the size is what to size to the book, not the price. Zero, the default, leaves every
-    // recorded number where it was.
-    double max_depth_ratio{0.0};
-    uint64_t depth_ladder_max{4};
-    // Rungs placed behind the primary by the cap, and the quantity it refused to send at all, for attribution.
-    uint64_t depth_capped_rungs{0};
-    uint64_t depth_unquoted_quantity{0};
+
+    // The risk block: the position the ladder may reach; the skew's comfort and its retreat; the wind-down and the exit. Anything here bounds or sheds what the quote block places.
+    struct RiskConfig
+    {
+        int64_t inventory_limit{100};
+        // The position the quote skew is normalized against, in engine units. Zero uses `inventory_limit`, which is what
+        // every recorded run carries; naming it lets a seat hold a small risk cap and still quote against the position it
+        // is comfortable holding, instead of treating two contracts as an emergency at a nineteen-contract cap. The risk
+        // rules -- the hard cap, the one-sided retreat -- keep reading `inventory_limit`.
+        int64_t skew_limit{0};
+        // The adding side stops at this fraction of the inventory cap, so the position is worked down by the closing side
+        // alone instead of being carried into the mark; `inventory_limit` is the same rule at 1.0. Zero, the default,
+        // quotes both sides until the cap.
+        double onesided_inventory_frac{0.0};
+        // The size throttle, which is the *state* version of the rule above: once the carried position is marked against us
+        // by more than `throttle_adverse_bps` (a negative `open_pnl_bps`), the side that would add to it quotes
+        // `throttle_units` -- zero pauses that side -- while the closing side keeps its full size. It removes adverse flow
+        // without moving a price, which is what the wind-down's price skew was refused for. Off at zero.
+        double throttle_adverse_bps{0.0};
+        uint64_t throttle_units{0};
+        // Inventory discipline: above this many units the position is reduced instead of carried, by an order priced
+        // at the touch on the reducing side, which the engine fills as a taker. Zero, the default, leaves it off, so
+        // every run that does not ask keeps the position it used to carry into the final mark.
+        int64_t flatten_band_units{0};
+        // The reduce-only exit: inside the wind-down (`wind_down_end` plus `wind_down_skew_minutes`) the only order is the
+        // closing side at the touch, for what is carried and never more. It replaces the passive walk with a reduce-only
+        // taker, so the last minutes flatten without opening the other side and without the close's cross. Off by default:
+        // every recorded wind-down row was measured on the passive walk.
+        bool reduce_only_exit{false};
+        // The wind-down: over the last `wind_down_skew_minutes` before `wind_down_end_minute` (minutes of the UTC day, e.g.
+        // 930 for 15:30), the side that closes the position walks up to `wind_down_skew_ticks` towards the inside and the
+        // adding side stops opening, so the market's own noise works the residual instead of a taker cross at the end. The
+        // end has to be named because the strategy cannot see the session's end: a replay's last event is only known at the
+        // end of the replay. Zero minutes, the default, leaves both sides quoting as they did.
+        uint64_t wind_down_skew_minutes{0};
+        double wind_down_end_minute{0.0};
+        double wind_down_skew_ticks{1.0};
+        // The wind-down's condition: start the skew only when the carried position is marked **against** us by at least this
+        // many bps of the reference price. Zero, the default, is the unconditional skew every arm before 2026-11-26 ran -- and
+        // on UP at ten contracts that arm cost +11.33 to -5.43 bps of settled median by clearing a tail the week had marked in
+        // our favour. A run that names this keeps the favourable tail and works only the adverse one.
+        double wind_down_adverse_bps{0.0};
+        // Avellaneda-Stoikov's reservation price is `r = s - q*gamma*sigma^2*(T - t)`: the inventory skew is proportional to
+        // the risk left, and the risk left is the time to the close. The two greeks are folded into **one measurable number** --
+        // bps of price shift at full inventory and a full session remaining -- so the lever is one dimension rather than two
+        // that cannot be told apart on a two-hour window, and the clock is the same UTC minute-of-day the wind-down reads.
+        // Zero, the default, adds nothing and leaves every recorded row standing.
+        double as_skew_bps{0.0};
+        double session_start_minute{0.0};
+        // The inventory skew that closes rather than adds: while the position is long the ask may come in to this many
+        // ticks from the reference price, and while it is short the bid may, so the side that reduces the position is the
+        // one that gets filled first. The adding side keeps `base_spread`, and both stay outside the touch. Zero, the
+        // default, leaves the symmetric distance alone.
+        double close_side_ticks{0.0};
+    };
+
+    // The quote block: sizes, spreads, the tick, the refresh cadence, the layers and the amend policy -- how a quote is shaped once the signal says where.
+    struct QuoteConfig
+    {
+        uint64_t order_size{1};
+        // The instrument's minimum tradable quantity. A quote scaled down by the weak-flow guard is raised
+        // back to this rather than sent at a size the venue will refuse; 1 leaves the old behaviour.
+        uint64_t min_order_quantity{1};
+        double base_spread{1.0};
+        // The quote's half width as basis points of the reference price: `max(2, round(bps / tick_bps))` ticks, where one
+        // tick is worth `tick_size / price` of the price. A fixed tick count is a different economic distance on every
+        // instrument -- UP's tick is 5.2 bps and DNA's 7.3 -- which is the whole reason the rule exists. Zero, the default,
+        // leaves `base_spread` alone and every recorded number where it was.
+        double base_spread_bps{0.0};
+        double tick_size{0.5};
+        uint64_t refresh_price_ticks{1};
+        uint64_t max_quote_age{20};
+        // How many quote cycles a stale quote is held while its own queue is being consumed, and the
+        // inventory ratio the maker treats as neutral when quote_at_best_when_neutral is on.
+        uint64_t max_queue_hold_count{3};
+        double neutral_inventory_band{0.25};
+        bool quote_at_best_when_neutral{false};
+        // Extra passive layers behind the primary quote, each one tick further out. The fill *count* a window carries is
+        // bounded by the number of orders rather than by their size -- measured 2026-11-25, doubling the clip raised the
+        // notional and left the count near twenty-one -- so a second layer at the same size is the only way to quote more
+        // often at the same price. Zero, the default, leaves one layer a side.
+        uint64_t extra_layers{0};
+        // The distance between extra layers, in basis points of the reference price, when a fixed tick would collapse them:
+        // at a 0.76 bps tick "one more tick" puts the second layer on almost the same price as the first. Rounded outward to
+        // the tick grid and floored at one tick, so a layer is never closer than the run asked for. Zero, the default,
+        // leaves one tick a layer and every recorded number where it was.
+        double layer_step_bps{0.0};
+        // Move a primary quote in place instead of pulling it and placing again, when the venue can amend. Off by default;
+        // the pipeline sends the cancel an engine without an amend would have taken, so a run that does not ask is unchanged.
+        bool amend_instead_of_cancel{false};
+        // The deadband an amend must clear, in ticks. The measured symmetric version amended on a single tick and put 239 to
+        // 296 quotes at the back of a level that had just been swept, against 21 to 53 for the cancel path; two ticks is the
+        // smallest move that is a decision rather than the book breathing.
+        double amend_deadband_ticks{2.0};
+        // The state switch: instead of amending every refresh, amend only while the book is toxic -- the mid ranging over a
+        // short window, or the flow one-sided -- and keep the cancel path while it is calm. The two arms were measured
+        // separately (26 fills / +9.83 closed with the cancel path, 19 / +14.87 with the two-tick retreat), and what this
+        // switch buys is the fills of the first during calm intervals plus the capture of the second during sweeps. Off by
+        // default, so every recorded number stands.
+        bool amend_on_toxicity{false};
+        // How one-sided the recent flow has to be for that state. The imbalance is `2 * buy / (buy + sell) - 1` over the
+        // trade window, so 0.9 is a book whose last thirty-two prints were 95 per cent one side.
+        double toxicity_imbalance{0.9};
+        double edge_cover_ticks{0.0};
+        // A condition rather than a quote parameter: quote only when the top of book is at least this many ticks
+        // wide. The bucketed markout is why. When the spread is one tick, the best a quote can be is the touch,
+        // which sits half a tick from the midpoint, and those are the fills that resolve negative, so the rule
+        // refuses the situation instead of the price. Zero leaves it off, as every recorded run asks.
+        double min_spread_ticks{0.0};
+        // The adverse-selection gate: a side is quoted only when the edge that fill would capture also covers what
+        // passive fills at that distance from the midpoint have actually cost in this window, as the pipeline
+        // measures it from the market's own prints. It is the second term of the inequality a maker lives by —
+        // capture >= fee + adverse selection — and unlike the fee it cannot be read off a schedule, so it arrives
+        // as an estimate and it is the reason this gate exists rather than a wider `edge_cover_ticks` setting.
+        // False leaves it off, and a run that does not ask must behave exactly as it did before the gate existed.
+        bool markout_cover{false};
+        // Fills of our own that have to resolve before the measured cover is used. Below it the gate covers the fee
+        // only, which is what lets it learn: a gate that tightened from the first decision, on no evidence, would
+        // refuse everything and never measure anything.
+        uint64_t markout_cover_min_samples{20};
+        // The asymmetric refresh: when a requote would move a side *towards* the market -- the bid up or the ask down,
+        // which is the quote that gets filled badly on a slow link -- that side waits until the fair price has been
+        // unchanged for this long, while the retreating side goes out at once. Zero, the default, leaves the symmetric
+        // behaviour every recorded run was measured with.
+        uint64_t advance_debounce_ms{0};
+        // --max-depth-ratio: no rung may be larger than this share of the same side's displayed touch size, and a size above
+        // the cap is split into `depth_ladder_max` rungs one tick behind each other. A fixed size on a thin book is adverse
+        // selection by construction -- measured 2026-11-26, BLUR at thirteen ticks reads +31.74 bps closed at one contract and
+        // +9.32 at a hundred -- so the size is what to size to the book, not the price. Zero, the default, leaves every
+        // recorded number where it was.
+        double max_depth_ratio{0.0};
+        uint64_t depth_ladder_max{4};
+        // The expected-value gate of the decision layer. A side is quoted only when the edge that fill would
+        // capture, measured from the reference price in ticks, covers the maker fee plus this many extra ticks.
+        // The fee in ticks is rate * price / tick_size, which is the same arithmetic the book's measurements
+        // report: on the Deribit contract at 2020 prices that is 2.55 ticks, and it is the reason a quote at the
+        // touch cannot pay for itself. A zero rate or zero extra ticks leaves the gate off, so every documented
+        // run that does not ask for the gate keeps its numbers.
+        double maker_fee_rate{0.0};
+        // A commission charged for the instrument's own unit, in USD, and the USD value of one price unit in one
+        // quantity unit. Both are here because the gate has to see the whole fee: a US share and a listed future
+        // are billed per share and per contract with a zero rate, so a gate that only knew the rate would treat
+        // those markets as free and quote everything. The tick's USD value is tick_size * multiplier, so the
+        // commission in ticks is fee_per_unit / (tick_size * multiplier), which for a hundred dollar share is a
+        // third of a tick and for a micro E-mini is half of one.
+        double fee_per_unit{0.0};
+        double multiplier{1.0};
+    };
+
+    // The signal block: which reference price the quote is built on, and the flow guards around it.
+    struct SignalConfig
+    {
+        L2SignalMode signal_mode{L2SignalMode::Depth};
+        double imbalance_shift{1.0};
+        double trade_imbalance_shift{1.0};
+        // Turns on the two flow guards. It sits next to the mode because it belongs to the signal choice,
+        // and it used to be implied by `toxicity_flow_threshold <= 1.0`, a comparison that reads like
+        // configuration and is not: the guards were off for every mode whose threshold sits above one, and
+        // no setting of the config made that visible. The factory enables it for the flow strategies,
+        // which is exactly the set that had it, so behaviour is unchanged and the switch is now readable.
+        bool flow_guard{false};
+        uint64_t trade_window{32};
+        double toxicity_flow_threshold{2.0};
+        double weak_flow_threshold{0.9};
+        double weak_flow_quote_scale{0.5};
+        double weak_flow_spread_shift_ticks{1.0};
+    };
+
+    // The run's own counters: what each gate skipped, how many exits ran, what the wind-down saw. They are the summary's evidence, mutated by the session rather than set by a run.
+    struct CountersConfig
+    {
+        // Sides refused by the adverse-selection gate, which is the attribution of the same decision.
+        uint64_t markout_gate_skips{0};
+        uint64_t flatten_orders{0};
+        // Views on which the reduce-only exit sent its order, so an arm can say how much of the wind-down it actually ran.
+        uint64_t reduce_only_exit_orders{0};
+        uint64_t flatten_quantity{0};
+        // Decision attribution: sides not quoted because the gate refused them.
+        uint64_t edge_gate_skips{0};
+        uint64_t min_spread_skips{0};
+        // Sides held back by the rule above, so a run can say how often it refused to chase.
+        uint64_t advance_skips{0};
+        // Quotes that took the throttle, so an arm can say the rule fired rather than inferring it from the fills.
+        uint64_t throttled_quotes{0};
+        // Refreshes taken on each branch, so a run can say how much of its window was toxic rather than only what it did.
+        uint64_t toxicity_amends{0};
+        uint64_t toxicity_refreshes{0};
+        // Views the wind-down was active on, so an arm can be told from a window that never reached its last minutes.
+        uint64_t wind_down_views{0};
+        // Rungs placed behind the primary by the cap, and the quantity it refused to send at all, for attribution.
+        uint64_t depth_capped_rungs{0};
+        uint64_t depth_unquoted_quantity{0};
+    };
+    RiskConfig risk{};
+    QuoteConfig quote{};
+    SignalConfig signal{};
+    CountersConfig counters{};
 };
 
 // The L2 market maker. Strategies that add behaviour to it derive from it rather than holding one:
@@ -242,7 +266,7 @@ class L2MarketMakerBase : public Strategy
             buy_volume_ += trade.quantity;
         else
             sell_volume_ += trade.quantity;
-        while (recent_trades_.size() > config_.trade_window)
+        while (recent_trades_.size() > config_.signal.trade_window)
         {
             const auto stale_trade = recent_trades_.front();
             recent_trades_.pop_front();
@@ -332,8 +356,8 @@ class L2MarketMakerBase : public Strategy
         auto result = metrics_;
         result.available = true;
         // The switch's two branches, so a run can say how much of its window was toxic rather than only what it did.
-        result.toxicity_amends = config_.toxicity_amends;
-        result.toxicity_refreshes = config_.toxicity_refreshes;
+        result.toxicity_amends = config_.counters.toxicity_amends;
+        result.toxicity_refreshes = config_.counters.toxicity_refreshes;
         return result;
     }
 
@@ -406,8 +430,8 @@ class L2MarketMakerBase : public Strategy
     // this one rather than replacing it, so a run gets both triggers with one flag.
     virtual bool toxicity_state() const
     {
-        return config_.toxicity_imbalance <= 1.0 &&
-               std::abs(trade_imbalance()) >= config_.toxicity_imbalance;
+        return config_.quote.toxicity_imbalance <= 1.0 &&
+               std::abs(trade_imbalance()) >= config_.quote.toxicity_imbalance;
     }
 
     // How far into the wind-down the view is: 0 before it starts, 1 at `wind_down_end_minute`, linear between the two.
@@ -417,21 +441,21 @@ class L2MarketMakerBase : public Strategy
     // forty seconds of book time (measured 2026-11-26).
     double wind_down_progress() const
     {
-        if (config_.wind_down_skew_minutes == 0 || config_.wind_down_end_minute <= 0.0 ||
+        if (config_.risk.wind_down_skew_minutes == 0 || config_.risk.wind_down_end_minute <= 0.0 ||
             last_view_ts_ == 0)
             return 0.0;
         // The condition, before the clock: a tail the market has marked in our favour is left to settle, because closing
         // it gives up that mark -- the difference the ten-contract arm measured (settled +11.33 with no skew, -5.43 with
         // it). Only an adverse tail is worked, and "adverse" is the position's own mark in bps of the mid.
-        if (config_.wind_down_adverse_bps > 0.0 &&
-            open_pnl_bps() > -config_.wind_down_adverse_bps)
+        if (config_.risk.wind_down_adverse_bps > 0.0 &&
+            open_pnl_bps() > -config_.risk.wind_down_adverse_bps)
             return 0.0;
         const uint64_t units = clock_units_per_second(last_view_ts_);
         if (units == 0) return 0.0;
         const double second_of_day =
             static_cast<double>((last_view_ts_ / units) % 86'400ULL);
-        const double end = config_.wind_down_end_minute * 60.0;
-        const double start = end - 60.0 * static_cast<double>(config_.wind_down_skew_minutes);
+        const double end = config_.risk.wind_down_end_minute * 60.0;
+        const double start = end - 60.0 * static_cast<double>(config_.risk.wind_down_skew_minutes);
         if (second_of_day <= start) return 0.0;
         if (second_of_day >= end) return 1.0;
         return (second_of_day - start) / (end - start);
@@ -442,14 +466,14 @@ class L2MarketMakerBase : public Strategy
     // so the conversion goes through `clock_units_per_second` for the reason the wind-down's does.
     double session_remaining_fraction() const
     {
-        if (config_.as_skew_bps == 0.0 || config_.session_start_minute <= 0.0 ||
-            config_.wind_down_end_minute <= 0.0 || last_view_ts_ == 0)
+        if (config_.risk.as_skew_bps == 0.0 || config_.risk.session_start_minute <= 0.0 ||
+            config_.risk.wind_down_end_minute <= 0.0 || last_view_ts_ == 0)
             return 0.0;
         const uint64_t units = clock_units_per_second(last_view_ts_);
         if (units == 0) return 0.0;
         const double second_of_day = static_cast<double>((last_view_ts_ / units) % 86'400ULL);
-        const double end = config_.wind_down_end_minute * 60.0;
-        const double start = config_.session_start_minute * 60.0;
+        const double end = config_.risk.wind_down_end_minute * 60.0;
+        const double start = config_.risk.session_start_minute * 60.0;
         if (end <= start) return 0.0;
         const double fraction = (end - second_of_day) / (end - start);
         return std::min(1.0, std::max(0.0, fraction));
@@ -474,17 +498,17 @@ class L2MarketMakerBase : public Strategy
     {
         const double mid = (view.top.bid_price + view.top.ask_price) / 2.0;
         const double micro_price = view.micro_price > 0.0 ? view.micro_price : mid;
-        switch (config_.signal_mode)
+        switch (config_.signal.signal_mode)
         {
             case L2SignalMode::Baseline:
                 break;
             case L2SignalMode::Depth:
-                return mid + view.depth_imbalance * config_.imbalance_shift;
+                return mid + view.depth_imbalance * config_.signal.imbalance_shift;
             case L2SignalMode::Micro:
                 return micro_price;
             case L2SignalMode::Flow:
-                return micro_price + view.depth_imbalance * config_.imbalance_shift +
-                       trade_imbalance() * config_.trade_imbalance_shift;
+                return micro_price + view.depth_imbalance * config_.signal.imbalance_shift +
+                       trade_imbalance() * config_.signal.trade_imbalance_shift;
         }
         return mid;
     }
@@ -494,7 +518,7 @@ class L2MarketMakerBase : public Strategy
     // (the seat's own shape), which is the difference between shedding at two contracts and making a market.
     double position_ratio() const
     {
-        const int64_t limit = config_.skew_limit > 0 ? config_.skew_limit : config_.inventory_limit;
+        const int64_t limit = config_.risk.skew_limit > 0 ? config_.risk.skew_limit : config_.risk.inventory_limit;
         if (limit <= 0) return 0.0;
         return std::clamp(static_cast<double>(position_) / static_cast<double>(limit), -1.0, 1.0);
     }
@@ -506,24 +530,24 @@ class L2MarketMakerBase : public Strategy
     {
         const double market_mid = (top.bid_price + top.ask_price) / 2.0;
         const bool market_moved = last_market_mid_ <= 0.0 ||
-                                  std::abs(market_mid - last_market_mid_) >= config_.tick_size;
+                                  std::abs(market_mid - last_market_mid_) >= config_.quote.tick_size;
         if (market_moved) ++quote_age_;
         const bool price_changed =
             last_fair_price_ <= 0.0 ||
             std::abs(fair_price - last_fair_price_) >=
-                static_cast<double>(config_.refresh_price_ticks) * config_.tick_size;
+                static_cast<double>(config_.quote.refresh_price_ticks) * config_.quote.tick_size;
         // Holding a stale quote while the queue in front of it is being consumed is deliberate: that
         // consumption is the only mechanism that moves the order towards the front, so pulling the
         // quote to chase the price throws away the position it was accumulated for.
-        if (quote_age_ >= config_.max_quote_age && queue_activity_ > 0 && !price_changed &&
-            queue_hold_count_ < config_.max_queue_hold_count)
+        if (quote_age_ >= config_.quote.max_quote_age && queue_activity_ > 0 && !price_changed &&
+            queue_hold_count_ < config_.quote.max_queue_hold_count)
         {
             ++queue_hold_count_;
             quote_age_ = 0;
             queue_activity_ = 0;
             return false;
         }
-        if (quote_age_ < config_.max_quote_age && !price_changed) return false;
+        if (quote_age_ < config_.quote.max_quote_age && !price_changed) return false;
         if (price_changed)
         {
             ++metrics_.price_refresh_count;
@@ -558,50 +582,50 @@ class L2MarketMakerBase : public Strategy
                                double flow) const
     {
         if (fair_price <= 0.0) fair_price = (top.bid_price + top.ask_price) / 2.0;
-        double half_width = config_.base_spread;
-        if (config_.base_spread_bps > 0.0 && config_.tick_size > 0.0 && fair_price > 0.0)
+        double half_width = config_.quote.base_spread;
+        if (config_.quote.base_spread_bps > 0.0 && config_.quote.tick_size > 0.0 && fair_price > 0.0)
         {
-            const double tick_bps = config_.tick_size / fair_price * 1e4;
-            half_width = std::max(2.0, std::round(config_.base_spread_bps / tick_bps)) * config_.tick_size;
+            const double tick_bps = config_.quote.tick_size / fair_price * 1e4;
+            half_width = std::max(2.0, std::round(config_.quote.base_spread_bps / tick_bps)) * config_.quote.tick_size;
         }
         const double inventory_shift = inventory_ratio * half_width;
         // The time-decaying half of the reservation price: Avellaneda-Stoikov's skew is `q*gamma*sigma^2*(T - t)`, and
         // folding the greeks into one bps figure leaves `inventory_ratio * as_skew_bps * remaining`. It is added to the
         // proportional shift above rather than replacing it, so a run that names neither knob behaves as every recorded row.
         double as_skew_shift = 0.0;
-        if (config_.as_skew_bps > 0.0 && fair_price > 0.0)
-            as_skew_shift = inventory_ratio * (config_.as_skew_bps / 1e4) * fair_price * session_remaining_fraction();
+        if (config_.risk.as_skew_bps > 0.0 && fair_price > 0.0)
+            as_skew_shift = inventory_ratio * (config_.risk.as_skew_bps / 1e4) * fair_price * session_remaining_fraction();
         const double total_shift = inventory_shift + as_skew_shift;
         double weak_flow_spread_shift = 0.0;
-        if (config_.flow_guard && std::abs(flow) > config_.weak_flow_threshold &&
-            std::abs(inventory_ratio) > config_.neutral_inventory_band)
-            weak_flow_spread_shift = config_.weak_flow_spread_shift_ticks * config_.tick_size;
+        if (config_.signal.flow_guard && std::abs(flow) > config_.signal.weak_flow_threshold &&
+            std::abs(inventory_ratio) > config_.quote.neutral_inventory_band)
+            weak_flow_spread_shift = config_.signal.weak_flow_spread_shift_ticks * config_.quote.tick_size;
         const double raw_bid = std::floor((fair_price - half_width - total_shift - weak_flow_spread_shift) /
-                                          config_.tick_size) * config_.tick_size;
+                                          config_.quote.tick_size) * config_.quote.tick_size;
         const double raw_ask = std::ceil((fair_price + half_width - total_shift + weak_flow_spread_shift) /
-                                         config_.tick_size) * config_.tick_size;
-        const double passive_bid = std::floor(top.bid_price / config_.tick_size) * config_.tick_size;
-        const double passive_ask = std::ceil(top.ask_price / config_.tick_size) * config_.tick_size;
+                                         config_.quote.tick_size) * config_.quote.tick_size;
+        const double passive_bid = std::floor(top.bid_price / config_.quote.tick_size) * config_.quote.tick_size;
+        const double passive_ask = std::ceil(top.ask_price / config_.quote.tick_size) * config_.quote.tick_size;
         QuoteTargets targets{std::min(raw_bid, passive_bid), std::max(raw_ask, passive_ask), false};
-        if (config_.quote_at_best_when_neutral && std::abs(inventory_ratio) < 0.25 &&
-            std::abs(flow) < config_.toxicity_flow_threshold)
+        if (config_.quote.quote_at_best_when_neutral && std::abs(inventory_ratio) < 0.25 &&
+            std::abs(flow) < config_.signal.toxicity_flow_threshold)
         {
             targets.bid = passive_bid;
             targets.ask = passive_ask;
         }
-        if (config_.close_side_ticks > 0.0 && config_.tick_size > 0.0 && position_ != 0)
+        if (config_.risk.close_side_ticks > 0.0 && config_.quote.tick_size > 0.0 && position_ != 0)
         {
-            const double close_offset = config_.close_side_ticks * config_.tick_size;
+            const double close_offset = config_.risk.close_side_ticks * config_.quote.tick_size;
             if (position_ > 0)
             {
                 const double closing_ask =
-                    std::ceil((fair_price + close_offset) / config_.tick_size) * config_.tick_size;
+                    std::ceil((fair_price + close_offset) / config_.quote.tick_size) * config_.quote.tick_size;
                 targets.ask = std::max(passive_ask, std::min(targets.ask, closing_ask));
             }
             else
             {
                 const double closing_bid =
-                    std::floor((fair_price - close_offset) / config_.tick_size) * config_.tick_size;
+                    std::floor((fair_price - close_offset) / config_.quote.tick_size) * config_.quote.tick_size;
                 targets.bid = std::min(passive_bid, std::max(targets.bid, closing_bid));
             }
         }
@@ -611,14 +635,14 @@ class L2MarketMakerBase : public Strategy
         // one-tick budget on a three-tick quote the step lands at the halfway point, and a wider budget ramps in more
         // steps. The clamp keeps the quote outside the touch, and zero progress leaves the quote where it was.
         const double wind_down = wind_down_progress();
-        if (wind_down > 0.0 && config_.wind_down_skew_ticks > 0.0 && config_.tick_size > 0.0 &&
+        if (wind_down > 0.0 && config_.risk.wind_down_skew_ticks > 0.0 && config_.quote.tick_size > 0.0 &&
             position_ != 0)
         {
             const auto moved = static_cast<uint64_t>(
-                std::lround(wind_down * config_.wind_down_skew_ticks));
+                std::lround(wind_down * config_.risk.wind_down_skew_ticks));
             if (moved > 0)
             {
-                const double step = static_cast<double>(moved) * config_.tick_size;
+                const double step = static_cast<double>(moved) * config_.quote.tick_size;
                 if (position_ > 0)
                     targets.ask = std::max(passive_ask, targets.ask - step);
                 else
@@ -645,14 +669,14 @@ class L2MarketMakerBase : public Strategy
     {
         const auto targets = target_prices(top, fair_price, position_ratio(), trade_imbalance());
         if (!targets.valid) return;
-        const double deadband = std::max(1.0, config_.amend_deadband_ticks) * config_.tick_size;
+        const double deadband = std::max(1.0, config_.quote.amend_deadband_ticks) * config_.quote.tick_size;
         for (auto& entry : open_orders_)
         {
             StrategyOrder& order = entry.second;
             const bool buy = order.side == Side::Buy;
             const double target = buy ? targets.bid : targets.ask;
             const double primary_price = buy ? last_placed_bid_ : last_placed_ask_;
-            if (std::abs(order.price - primary_price) > 0.5 * config_.tick_size) continue;
+            if (std::abs(order.price - primary_price) > 0.5 * config_.quote.tick_size) continue;
             if ((buy ? order.price - target : target - order.price) < deadband - 1e-12) continue;
             const auto total = order_totals_.find(entry.first);
             amend_requests_.push_back(AmendRequest{entry.first, target,
@@ -676,7 +700,7 @@ class L2MarketMakerBase : public Strategy
     {
         std::vector<StrategyOrder> orders;
         if (top.bid_price <= 0.0 || top.ask_price <= 0.0 || top.bid_price >= top.ask_price ||
-            config_.order_size == 0 || config_.tick_size <= 0.0)
+            config_.quote.order_size == 0 || config_.quote.tick_size <= 0.0)
         {
             cancel_pending_ = !open_orders_.empty();
             return orders;
@@ -686,15 +710,15 @@ class L2MarketMakerBase : public Strategy
         // The order is priced at the touch on the reducing side, which the engine fills as a taker at that price,
         // so the run pays the spread and the taker fee for the risk it is removing instead of keeping both. It is
         // sent even while quotes rest, because the position it is fixing is the one that already exists.
-        if (config_.flatten_band_units > 0 && std::abs(position_) > config_.flatten_band_units)
+        if (config_.risk.flatten_band_units > 0 && std::abs(position_) > config_.risk.flatten_band_units)
         {
-            const int64_t excess = std::abs(position_) - config_.flatten_band_units;
+            const int64_t excess = std::abs(position_) - config_.risk.flatten_band_units;
             const bool buy_to_reduce = position_ < 0;
             orders.emplace_back(buy_to_reduce ? Side::Buy : Side::Sell, symbol,
                                 buy_to_reduce ? top.ask_price : top.bid_price,
                                 static_cast<uint64_t>(excess), 0);
-            ++config_.flatten_orders;
-            config_.flatten_quantity += static_cast<uint64_t>(excess);
+            ++config_.counters.flatten_orders;
+            config_.counters.flatten_quantity += static_cast<uint64_t>(excess);
             last_fair_price_ = (top.bid_price + top.ask_price) / 2.0;
             last_market_mid_ = last_fair_price_;
             quote_age_ = 0;
@@ -709,19 +733,19 @@ class L2MarketMakerBase : public Strategy
             // view, once the cancels have been acknowledged. With amend on, the primary of each side whose price simply
             // moved is moved in place instead, and the cancel list leaves those orders alone.
             const bool refresh = needs_refresh(top, fair_price) ||
-                                 (config_.reduce_only_exit && wind_down_progress() > 0.0);
+                                 (config_.risk.reduce_only_exit && wind_down_progress() > 0.0);
             if (refresh)
             {
                 // The state switch, when the run asked for it: amend only while the book is toxic, and keep the cancel
                 // path while it is calm. The two branches are counted so an arm can say which one it actually ran.
-                const bool amend_now = config_.amend_instead_of_cancel ||
-                                       (config_.amend_on_toxicity && toxicity_state());
-                if (config_.amend_on_toxicity)
+                const bool amend_now = config_.quote.amend_instead_of_cancel ||
+                                       (config_.quote.amend_on_toxicity && toxicity_state());
+                if (config_.quote.amend_on_toxicity)
                 {
                     if (amend_now)
-                        ++config_.toxicity_amends;
+                        ++config_.counters.toxicity_amends;
                     else
-                        ++config_.toxicity_refreshes;
+                        ++config_.counters.toxicity_refreshes;
                 }
                 if (amend_now) amend_resting_quotes(top, fair_price);
             }
@@ -731,10 +755,10 @@ class L2MarketMakerBase : public Strategy
         // for what is carried and never more. The price makes it a taker and the size makes it reduce-only, so the
         // position is flattened rather than crossed and never flipped; `--close-out` stays the fallback for whatever a
         // partial fill leaves. A run that does not name it keeps the passive wind-down every recorded row ran.
-        if (config_.reduce_only_exit && wind_down_progress() > 0.0)
+        if (config_.risk.reduce_only_exit && wind_down_progress() > 0.0)
         {
             const uint64_t carried = static_cast<uint64_t>(position_ < 0 ? -position_ : position_);
-            const uint64_t quantity = std::min(carried, config_.order_size);
+            const uint64_t quantity = std::min(carried, config_.quote.order_size);
             if (position_ > 0 && quantity > 0)
             {
                 orders.emplace_back(Side::Sell, symbol, top.bid_price, quantity, 0);
@@ -752,24 +776,24 @@ class L2MarketMakerBase : public Strategy
                 quote_age_ = 0;
                 queue_activity_ = 0;
                 queue_hold_count_ = 0;
-                ++config_.reduce_only_exit_orders;
+                ++config_.counters.reduce_only_exit_orders;
             }
             return orders;
         }
         if (fair_price <= 0.0) fair_price = (top.bid_price + top.ask_price) / 2.0;
 
         const double inventory_ratio = position_ratio();
-        uint64_t buy_quantity = config_.order_size;
-        uint64_t sell_quantity = config_.order_size;
-        if (position_ >= config_.inventory_limit) buy_quantity = 0;
-        if (position_ <= -config_.inventory_limit) sell_quantity = 0;
+        uint64_t buy_quantity = config_.quote.order_size;
+        uint64_t sell_quantity = config_.quote.order_size;
+        if (position_ >= config_.risk.inventory_limit) buy_quantity = 0;
+        if (position_ <= -config_.risk.inventory_limit) sell_quantity = 0;
         // The one-sided retreat: from a fraction of the cap the adding side stops opening, so the inventory is worked
         // down by the closing side alone instead of being carried into the mark. The hard cap above is this rule at
         // 1.0 and the fraction acts earlier; it is off at zero, which is what every recorded run asks for.
-        if (config_.onesided_inventory_frac > 0.0 && config_.inventory_limit > 0)
+        if (config_.risk.onesided_inventory_frac > 0.0 && config_.risk.inventory_limit > 0)
         {
             const double opening_at =
-                config_.onesided_inventory_frac * static_cast<double>(config_.inventory_limit);
+                config_.risk.onesided_inventory_frac * static_cast<double>(config_.risk.inventory_limit);
             if (static_cast<double>(position_) >= opening_at)
                 buy_quantity = 0;
             else if (static_cast<double>(position_) <= -opening_at)
@@ -779,14 +803,14 @@ class L2MarketMakerBase : public Strategy
         // side that would ADD to it quotes `throttle_units` -- zero pauses that side entirely -- and the closing side
         // keeps its full size. It is the non-price answer to the question the wind-down's skew was refused for: remove
         // adverse flow without walking the exit into the book. Off at zero, so every recorded run stands.
-        if (config_.throttle_adverse_bps > 0.0 && position_ != 0 &&
-            -open_pnl_bps() >= config_.throttle_adverse_bps)
+        if (config_.risk.throttle_adverse_bps > 0.0 && position_ != 0 &&
+            -open_pnl_bps() >= config_.risk.throttle_adverse_bps)
         {
             if (position_ > 0)
-                buy_quantity = std::min(buy_quantity, config_.throttle_units);
+                buy_quantity = std::min(buy_quantity, config_.risk.throttle_units);
             else
-                sell_quantity = std::min(sell_quantity, config_.throttle_units);
-            ++config_.throttled_quotes;
+                sell_quantity = std::min(sell_quantity, config_.risk.throttle_units);
+            ++config_.counters.throttled_quotes;
         }
         // The wind-down, before the other quantity rules so nothing further down can re-open the side it closes: in the
         // last minutes before the named end the position is worked by the closing side alone. Zero progress -- the
@@ -794,21 +818,21 @@ class L2MarketMakerBase : public Strategy
         const double wind_down = wind_down_progress();
         if (wind_down > 0.0)
         {
-            ++config_.wind_down_views;
+            ++config_.counters.wind_down_views;
             if (position_ > 0)
                 buy_quantity = 0;
             else if (position_ < 0)
                 sell_quantity = 0;
         }
-        if (config_.flow_guard)
+        if (config_.signal.flow_guard)
         {
             const double flow = trade_imbalance();
-            if (flow > config_.toxicity_flow_threshold) sell_quantity = 0;
-            if (flow < -config_.toxicity_flow_threshold) buy_quantity = 0;
-            if (std::abs(flow) > config_.weak_flow_threshold &&
-                std::abs(inventory_ratio) > config_.neutral_inventory_band)
+            if (flow > config_.signal.toxicity_flow_threshold) sell_quantity = 0;
+            if (flow < -config_.signal.toxicity_flow_threshold) buy_quantity = 0;
+            if (std::abs(flow) > config_.signal.weak_flow_threshold &&
+                std::abs(inventory_ratio) > config_.quote.neutral_inventory_band)
             {
-                const double weak_scale = std::max(0.0, config_.weak_flow_quote_scale);
+                const double weak_scale = std::max(0.0, config_.signal.weak_flow_quote_scale);
                 buy_quantity = static_cast<uint64_t>(std::max(
                     0.0, static_cast<double>(buy_quantity) * weak_scale));
                 sell_quantity = static_cast<uint64_t>(std::max(
@@ -819,7 +843,7 @@ class L2MarketMakerBase : public Strategy
         // deliberately paused, not shrunk.
         const auto at_least_minimum = [this](uint64_t quantity)
         {
-            return quantity == 0 ? uint64_t{0} : std::max(quantity, config_.min_order_quantity);
+            return quantity == 0 ? uint64_t{0} : std::max(quantity, config_.quote.min_order_quantity);
         };
         buy_quantity = at_least_minimum(buy_quantity);
         sell_quantity = at_least_minimum(sell_quantity);
@@ -833,10 +857,10 @@ class L2MarketMakerBase : public Strategy
         // The conditional rule, applied before the price gate because it is about the situation rather than
         // about the quote: a one tick book cannot offer anything but the touch, and the touch is the fill that
         // resolves negative. Refusing it is a decision, and it is counted so the refusal can be attributed.
-        if (config_.min_spread_ticks > 0.0 &&
-            (top.ask_price - top.bid_price) / config_.tick_size < config_.min_spread_ticks)
+        if (config_.quote.min_spread_ticks > 0.0 &&
+            (top.ask_price - top.bid_price) / config_.quote.tick_size < config_.quote.min_spread_ticks)
         {
-            if (buy_quantity > 0 || sell_quantity > 0) ++config_.min_spread_skips;
+            if (buy_quantity > 0 || sell_quantity > 0) ++config_.counters.min_spread_skips;
             buy_quantity = 0;
             sell_quantity = 0;
         }
@@ -851,10 +875,10 @@ class L2MarketMakerBase : public Strategy
         // puts it in the same units as the edge. An instrument with no commission leaves the second term
         // exactly zero, so no recorded run moves.
         const double tick_usd =
-            config_.tick_size * (config_.multiplier > 0.0 ? config_.multiplier : 1.0);
-        const double fee_ticks = reference_price > 0.0 && config_.tick_size > 0.0
-                                     ? config_.maker_fee_rate * reference_price / config_.tick_size +
-                                           (tick_usd > 0.0 ? config_.fee_per_unit / tick_usd : 0.0)
+            config_.quote.tick_size * (config_.quote.multiplier > 0.0 ? config_.quote.multiplier : 1.0);
+        const double fee_ticks = reference_price > 0.0 && config_.quote.tick_size > 0.0
+                                     ? config_.quote.maker_fee_rate * reference_price / config_.quote.tick_size +
+                                           (tick_usd > 0.0 ? config_.quote.fee_per_unit / tick_usd : 0.0)
                                      : 0.0;
         // A measured markout is a signed number, and the gate only cares about the cost: a distance whose
         // passive fills have been profitable so far needs no cover beyond the fee, and one whose fills have
@@ -869,31 +893,31 @@ class L2MarketMakerBase : public Strategy
             return std::max(0.0, -measured);
         };
         const double buy_adverse_ticks =
-            config_.markout_cover && markout_estimate_.samples >= config_.markout_cover_min_samples
-                ? adverse_ticks_at((reference_price - bid_price) / config_.tick_size, true)
+            config_.quote.markout_cover && markout_estimate_.samples >= config_.quote.markout_cover_min_samples
+                ? adverse_ticks_at((reference_price - bid_price) / config_.quote.tick_size, true)
                 : 0.0;
         const double sell_adverse_ticks =
-            config_.markout_cover && markout_estimate_.samples >= config_.markout_cover_min_samples
-                ? adverse_ticks_at((ask_price - reference_price) / config_.tick_size, false)
+            config_.quote.markout_cover && markout_estimate_.samples >= config_.quote.markout_cover_min_samples
+                ? adverse_ticks_at((ask_price - reference_price) / config_.quote.tick_size, false)
                 : 0.0;
         const double required_buy_edge_ticks =
-            fee_ticks + config_.edge_cover_ticks + buy_adverse_ticks;
+            fee_ticks + config_.quote.edge_cover_ticks + buy_adverse_ticks;
         const double required_sell_edge_ticks =
-            fee_ticks + config_.edge_cover_ticks + sell_adverse_ticks;
+            fee_ticks + config_.quote.edge_cover_ticks + sell_adverse_ticks;
         // Either setting turns the gate on; both at zero leave it off, which is what every recorded run asks
         // for, so the documented numbers do not move.
-        if (config_.edge_cover_ticks > 0.0 || config_.markout_cover)
+        if (config_.quote.edge_cover_ticks > 0.0 || config_.quote.markout_cover)
         {
-            if ((reference_price - bid_price) / config_.tick_size < required_buy_edge_ticks)
+            if ((reference_price - bid_price) / config_.quote.tick_size < required_buy_edge_ticks)
             {
-                if (buy_quantity > 0) ++config_.edge_gate_skips;
-                if (buy_quantity > 0 && buy_adverse_ticks > 0.0) ++config_.markout_gate_skips;
+                if (buy_quantity > 0) ++config_.counters.edge_gate_skips;
+                if (buy_quantity > 0 && buy_adverse_ticks > 0.0) ++config_.counters.markout_gate_skips;
                 buy_quantity = 0;
             }
-            if ((ask_price - reference_price) / config_.tick_size < required_sell_edge_ticks)
+            if ((ask_price - reference_price) / config_.quote.tick_size < required_sell_edge_ticks)
             {
-                if (sell_quantity > 0) ++config_.edge_gate_skips;
-                if (sell_quantity > 0 && sell_adverse_ticks > 0.0) ++config_.markout_gate_skips;
+                if (sell_quantity > 0) ++config_.counters.edge_gate_skips;
+                if (sell_quantity > 0 && sell_adverse_ticks > 0.0) ++config_.counters.markout_gate_skips;
                 sell_quantity = 0;
             }
         }
@@ -902,7 +926,7 @@ class L2MarketMakerBase : public Strategy
         // rather than about whether to quote: a side that would move towards the market is held back until the fair
         // price has been still for the debounce, and a side that retreats is sent at once. Zero leaves the symmetric
         // behaviour every recorded run was measured with.
-        if (config_.advance_debounce_ms > 0 && last_view_ts_ > 0 &&
+        if (config_.quote.advance_debounce_ms > 0 && last_view_ts_ > 0 &&
             (buy_quantity > 0 || sell_quantity > 0))
         {
             // The debounce is milliseconds of *book* time: the view clock is milliseconds on an OKX cut and
@@ -910,10 +934,10 @@ class L2MarketMakerBase : public Strategy
             // this, a `--advance-debounce-ms=40` on the OKX cuts waited forty *seconds* for the fair price to settle,
             // which is the whole frozen cell's asymmetric-refresh arm reading a rule it was not labelled with.
             const uint64_t debounce_ts =
-                config_.advance_debounce_ms * clock_units_per_second(last_view_ts_) / 1'000ULL;
+                config_.quote.advance_debounce_ms * clock_units_per_second(last_view_ts_) / 1'000ULL;
             const bool settled =
                 fair_change_ts_ == 0 || last_view_ts_ - fair_change_ts_ >= debounce_ts;
-            const double half_tick = 0.5 * config_.tick_size;
+            const double half_tick = 0.5 * config_.quote.tick_size;
             // The wind-down's closing side is exempt: its move towards the touch is not a chase, it is a deadline, and the
             // debounce would otherwise hold the skew back for as long as the fair price keeps moving -- which on a
             // two-hour book is most of the last fifteen minutes. Only a run that asked for the wind-down is affected, so
@@ -925,13 +949,13 @@ class L2MarketMakerBase : public Strategy
                 if (!closing_buy && buy_quantity > 0 && last_placed_bid_ > 0.0 &&
                     bid_price > last_placed_bid_ + half_tick)
                 {
-                    ++config_.advance_skips;
+                    ++config_.counters.advance_skips;
                     buy_quantity = 0;
                 }
                 if (!closing_sell && sell_quantity > 0 && last_placed_ask_ > 0.0 &&
                     ask_price < last_placed_ask_ - half_tick)
                 {
-                    ++config_.advance_skips;
+                    ++config_.counters.advance_skips;
                     sell_quantity = 0;
                 }
             }
@@ -943,30 +967,30 @@ class L2MarketMakerBase : public Strategy
         // not ask reads exactly what it did.
         const auto depth_cap = [&](uint64_t want, bool buy) -> uint64_t
         {
-            if (config_.max_depth_ratio <= 0.0) return want;
+            if (config_.quote.max_depth_ratio <= 0.0) return want;
             const uint64_t displayed = buy ? top.bid_size : top.ask_size;
             const auto share =
-                static_cast<uint64_t>(config_.max_depth_ratio * static_cast<double>(displayed));
-            return std::max(config_.min_order_quantity, share);
+                static_cast<uint64_t>(config_.quote.max_depth_ratio * static_cast<double>(displayed));
+            return std::max(config_.quote.min_order_quantity, share);
         };
         const auto rungs_for = [&](uint64_t want, uint64_t cap) -> std::pair<uint64_t, uint64_t>
         {
             if (cap == 0 || want <= cap) return {1, want};
             const uint64_t needed = (want + cap - 1) / cap;
-            const uint64_t rungs = std::min(std::max<uint64_t>(1, config_.depth_ladder_max), needed);
+            const uint64_t rungs = std::min(std::max<uint64_t>(1, config_.quote.depth_ladder_max), needed);
             return {rungs, cap};
         };
         const auto [buy_rungs, buy_rung_quantity] = rungs_for(buy_quantity, depth_cap(buy_quantity, true));
         const auto [sell_rungs, sell_rung_quantity] = rungs_for(sell_quantity, depth_cap(sell_quantity, false));
-        if (config_.max_depth_ratio > 0.0)
+        if (config_.quote.max_depth_ratio > 0.0)
         {
             const uint64_t buy_placed = buy_quantity == 0 ? 0 : std::min(buy_quantity, buy_rungs * buy_rung_quantity);
             const uint64_t sell_placed =
                 sell_quantity == 0 ? 0 : std::min(sell_quantity, sell_rungs * sell_rung_quantity);
-            config_.depth_capped_rungs += (buy_quantity > 0 ? buy_rungs : 0) + (sell_quantity > 0 ? sell_rungs : 0);
-            config_.depth_unquoted_quantity += (buy_quantity - buy_placed) + (sell_quantity - sell_placed);
+            config_.counters.depth_capped_rungs += (buy_quantity > 0 ? buy_rungs : 0) + (sell_quantity > 0 ? sell_rungs : 0);
+            config_.counters.depth_unquoted_quantity += (buy_quantity - buy_placed) + (sell_quantity - sell_placed);
         }
-        const double depth_step = config_.tick_size;
+        const double depth_step = config_.quote.tick_size;
 
         if (buy_quantity > 0)
         {
@@ -996,16 +1020,16 @@ class L2MarketMakerBase : public Strategy
             }
             last_placed_ask_ = ask_price;
         }
-        for (uint64_t layer = 1; layer <= config_.extra_layers; ++layer)
+        for (uint64_t layer = 1; layer <= config_.quote.extra_layers; ++layer)
         {
             // The layer's own step: one tick by default, or a basis-point distance when the run asks for one. The tick
             // form is the collapse the fine-tick instruments show -- a 0.76 bps tick puts "one more tick" almost on the
             // first layer's price -- so the basis-point form is rounded outward to the grid and floored at one tick.
-            double step = static_cast<double>(layer) * config_.tick_size;
-            if (config_.layer_step_bps > 0.0 && config_.tick_size > 0.0 && fair_price > 0.0)
+            double step = static_cast<double>(layer) * config_.quote.tick_size;
+            if (config_.quote.layer_step_bps > 0.0 && config_.quote.tick_size > 0.0 && fair_price > 0.0)
             {
-                const double asked = static_cast<double>(layer) * config_.layer_step_bps / 1e4 * fair_price;
-                step = std::max(1.0, std::ceil(asked / config_.tick_size)) * config_.tick_size;
+                const double asked = static_cast<double>(layer) * config_.quote.layer_step_bps / 1e4 * fair_price;
+                step = std::max(1.0, std::ceil(asked / config_.quote.tick_size)) * config_.quote.tick_size;
             }
             if (buy_quantity > 0 && bid_price - step > 0.0)
                 orders.emplace_back(Side::Buy, symbol, bid_price - step, buy_quantity, 0);
@@ -1063,12 +1087,12 @@ class L2MarketMakerBase : public Strategy
    public:
     // How often the decision layer refused to quote, so a run can report what it declined to do rather than only
     // what it did. Exposed through accessors because the counters themselves live in the configuration.
-    [[nodiscard]] uint64_t edge_gate_skips() const { return config_.edge_gate_skips; }
-    [[nodiscard]] uint64_t min_spread_skips() const { return config_.min_spread_skips; }
-    [[nodiscard]] uint64_t advance_skips() const { return config_.advance_skips; }
-    [[nodiscard]] uint64_t markout_gate_skips() const override { return config_.markout_gate_skips; }
-    [[nodiscard]] uint64_t depth_capped_rungs() const { return config_.depth_capped_rungs; }
-    [[nodiscard]] uint64_t depth_unquoted_quantity() const { return config_.depth_unquoted_quantity; }
-    [[nodiscard]] uint64_t flatten_orders() const override { return config_.flatten_orders; }
-    [[nodiscard]] uint64_t flatten_quantity() const override { return config_.flatten_quantity; }
+    [[nodiscard]] uint64_t edge_gate_skips() const { return config_.counters.edge_gate_skips; }
+    [[nodiscard]] uint64_t min_spread_skips() const { return config_.counters.min_spread_skips; }
+    [[nodiscard]] uint64_t advance_skips() const { return config_.counters.advance_skips; }
+    [[nodiscard]] uint64_t markout_gate_skips() const override { return config_.counters.markout_gate_skips; }
+    [[nodiscard]] uint64_t depth_capped_rungs() const { return config_.counters.depth_capped_rungs; }
+    [[nodiscard]] uint64_t depth_unquoted_quantity() const { return config_.counters.depth_unquoted_quantity; }
+    [[nodiscard]] uint64_t flatten_orders() const override { return config_.counters.flatten_orders; }
+    [[nodiscard]] uint64_t flatten_quantity() const override { return config_.counters.flatten_quantity; }
 };

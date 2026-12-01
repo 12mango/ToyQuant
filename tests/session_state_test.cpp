@@ -36,11 +36,19 @@ InstrumentSpec instrument()
 
 std::unique_ptr<L2MarketMakerBase> make_strategy()
 {
-    return std::make_unique<L2MarketMakerBase>(L2MarketMakerBaseConfig{.order_size = 1,
-                                                                      .base_spread = 0.5,
-                                                                      .inventory_limit = 100,
-                                                                      .tick_size = kTick,
-                                                                      .signal_mode = L2SignalMode::Baseline});
+    return std::make_unique<L2MarketMakerBase>(L2MarketMakerBaseConfig{
+        .risk = {
+            .inventory_limit = 100,
+        },
+        .quote = {
+            .order_size = 1,
+            .base_spread = 0.5,
+            .tick_size = kTick,
+        },
+        .signal = {
+            .signal_mode = L2SignalMode::Baseline,
+        },
+    });
 }
 
 FeeSchedule fee_schedule()

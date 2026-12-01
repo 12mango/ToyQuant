@@ -49,7 +49,7 @@ class InventoryAwareL2MarketMaker final : public L2MarketMakerBase
                                                   static_cast<double>(config_.inventory_limit),
                                               0.0, 1.0)
                                  : 0.0;
-        const double price_shift = ratio * config_.max_inventory_shift_ticks * config_.base.tick_size;
+        const double price_shift = ratio * config_.max_inventory_shift_ticks * config_.base.quote.tick_size;
         for (auto& order : orders)
         {
             const bool reduces_inventory =

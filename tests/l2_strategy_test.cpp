@@ -23,43 +23,73 @@ int main()
     assert(view.depth_imbalance > 0.0);
     assert(view.micro_price > view.top.bid_price);
 
-    L2MarketMakerBase strategy(L2MarketMakerBaseConfig{.order_size = 1,
-                                                .base_spread = 1.0,
-                                                .inventory_limit = 100,
-                                                .tick_size = 0.5,
-                                                .imbalance_shift = 1.0});
+    L2MarketMakerBase strategy(L2MarketMakerBaseConfig{
+        .risk = {
+            .inventory_limit = 100,
+        },
+        .quote = {
+            .order_size = 1,
+            .base_spread = 1.0,
+            .tick_size = 0.5,
+        },
+        .signal = {
+            .imbalance_shift = 1.0,
+        },
+    });
     const auto orders = strategy.on_l2_market_view(view);
     assert(orders.size() == 2);
     assert(orders[0].side == Side::Buy);
     assert(orders[1].side == Side::Sell);
     assert(orders[0].price < orders[1].price);
 
-    L2MarketMakerBase baseline(L2MarketMakerBaseConfig{.order_size = 1,
-                                                .base_spread = 1.0,
-                                                .inventory_limit = 100,
-                                                .tick_size = 0.5,
-                                                .signal_mode = L2SignalMode::Baseline});
+    L2MarketMakerBase baseline(L2MarketMakerBaseConfig{
+        .risk = {
+            .inventory_limit = 100,
+        },
+        .quote = {
+            .order_size = 1,
+            .base_spread = 1.0,
+            .tick_size = 0.5,
+        },
+        .signal = {
+            .signal_mode = L2SignalMode::Baseline,
+        },
+    });
     const auto baseline_orders = baseline.on_l2_market_view(view);
     assert(baseline_orders.size() == 2);
     assert(baseline_orders[0].price < orders[0].price);
 
-    L2MarketMakerBase passive_guard(L2MarketMakerBaseConfig{.order_size = 1,
-                                                     .base_spread = 0.5,
-                                                     .inventory_limit = 100,
-                                                     .tick_size = 0.5,
-                                                     .imbalance_shift = 10.0,
-                                                     .signal_mode = L2SignalMode::Depth});
+    L2MarketMakerBase passive_guard(L2MarketMakerBaseConfig{
+        .risk = {
+            .inventory_limit = 100,
+        },
+        .quote = {
+            .order_size = 1,
+            .base_spread = 0.5,
+            .tick_size = 0.5,
+        },
+        .signal = {
+            .signal_mode = L2SignalMode::Depth,
+            .imbalance_shift = 10.0,
+        },
+    });
     const auto guarded_orders = passive_guard.on_l2_market_view(view);
     assert(guarded_orders.size() == 2);
     assert(guarded_orders[0].price <= view.top.bid_price);
     assert(guarded_orders[1].price >= view.top.ask_price);
 
-    L2MarketMakerBase refreshable(L2MarketMakerBaseConfig{.order_size = 1,
-                                                   .base_spread = 1.0,
-                                                   .inventory_limit = 100,
-                                                   .tick_size = 0.5,
-                                                   .refresh_price_ticks = 2,
-                                                   .max_quote_age = 10});
+    L2MarketMakerBase refreshable(L2MarketMakerBaseConfig{
+        .risk = {
+            .inventory_limit = 100,
+        },
+        .quote = {
+            .order_size = 1,
+            .base_spread = 1.0,
+            .tick_size = 0.5,
+            .refresh_price_ticks = 2,
+            .max_quote_age = 10,
+        },
+    });
     const auto initial_orders = refreshable.on_l2_market_view(view);
     assert(initial_orders.size() == 2);
     refreshable.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), initial_orders[0].price, 1,
@@ -75,12 +105,20 @@ int main()
     assert(refreshable.on_l2_market_view(moved_view).empty());
     assert(refreshable.cancel_requests().size() == 2);
 
-    L2MarketMakerBase depth_only_updates(L2MarketMakerBaseConfig{.order_size = 1,
-                                                         .base_spread = 1.0,
-                                                         .inventory_limit = 100,
-                                                         .tick_size = 0.5,
-                                                         .signal_mode = L2SignalMode::Baseline,
-                                                         .max_quote_age = 2});
+    L2MarketMakerBase depth_only_updates(L2MarketMakerBaseConfig{
+        .risk = {
+            .inventory_limit = 100,
+        },
+        .quote = {
+            .order_size = 1,
+            .base_spread = 1.0,
+            .tick_size = 0.5,
+            .max_quote_age = 2,
+        },
+        .signal = {
+            .signal_mode = L2SignalMode::Baseline,
+        },
+    });
     const auto depth_only_orders = depth_only_updates.on_l2_market_view(view);
     assert(depth_only_orders.size() == 2);
     depth_only_updates.on_order_submitted(
@@ -92,13 +130,21 @@ int main()
     assert(depth_only_updates.on_l2_market_view(same_top).empty());
     assert(depth_only_updates.cancel_requests().empty());
 
-    L2MarketMakerBase queue_patient(L2MarketMakerBaseConfig{.order_size = 1,
-                                                     .base_spread = 1.0,
-                                                     .inventory_limit = 100,
-                                                     .tick_size = 0.5,
-                                                     .signal_mode = L2SignalMode::Baseline,
-                                                     .refresh_price_ticks = 2,
-                                                     .max_quote_age = 1});
+    L2MarketMakerBase queue_patient(L2MarketMakerBaseConfig{
+        .risk = {
+            .inventory_limit = 100,
+        },
+        .quote = {
+            .order_size = 1,
+            .base_spread = 1.0,
+            .tick_size = 0.5,
+            .refresh_price_ticks = 2,
+            .max_quote_age = 1,
+        },
+        .signal = {
+            .signal_mode = L2SignalMode::Baseline,
+        },
+    });
     const auto queue_orders = queue_patient.on_l2_market_view(view);
     assert(queue_orders.size() == 2);
     queue_patient.on_order_submitted(
@@ -126,17 +172,33 @@ int main()
     // its cap and sheds hard, while the comfort one is 0.225 of the way and keeps its quotes near the fair price. This
     // is the knob the (19,70) seat experiment turns -- the cap bounds the position, the skew decides the rhythm.
     {
-        L2MarketMakerBase coupled(L2MarketMakerBaseConfig{.order_size = 10,
-                                                          .base_spread = 2.0,
-                                                          .inventory_limit = 100,
-                                                          .tick_size = 0.5,
-                                                          .imbalance_shift = 1.0});
-        L2MarketMakerBase comfort(L2MarketMakerBaseConfig{.order_size = 10,
-                                                          .base_spread = 2.0,
-                                                          .inventory_limit = 100,
-                                                          .skew_limit = 400,
-                                                          .tick_size = 0.5,
-                                                          .imbalance_shift = 1.0});
+        L2MarketMakerBase coupled(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 10,
+                .base_spread = 2.0,
+                .tick_size = 0.5,
+            },
+            .signal = {
+                .imbalance_shift = 1.0,
+            },
+        });
+        L2MarketMakerBase comfort(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+                .skew_limit = 400,
+            },
+            .quote = {
+                .order_size = 10,
+                .base_spread = 2.0,
+                .tick_size = 0.5,
+            },
+            .signal = {
+                .imbalance_shift = 1.0,
+            },
+        });
         const auto seed = [&view](L2MarketMakerBase& strategy)
         {
             strategy.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.0, 90, 10});
@@ -176,19 +238,31 @@ int main()
                                                      .quantity = position,
                                                      .owner = "MarketMaker"});
         };
-        L2MarketMakerBase exit(L2MarketMakerBaseConfig{.order_size = 10,
-                                                       .base_spread = 1.0,
-                                                       .inventory_limit = 100,
-                                                       .tick_size = 0.5,
-                                                       .wind_down_skew_minutes = 45,
-                                                       .wind_down_end_minute = 270.0,
-                                                       .reduce_only_exit = true});
-        L2MarketMakerBase passive(L2MarketMakerBaseConfig{.order_size = 10,
-                                                          .base_spread = 1.0,
-                                                          .inventory_limit = 100,
-                                                          .tick_size = 0.5,
-                                                          .wind_down_skew_minutes = 45,
-                                                          .wind_down_end_minute = 270.0});
+        L2MarketMakerBase exit(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+                .reduce_only_exit = true,
+                .wind_down_skew_minutes = 45,
+                .wind_down_end_minute = 270.0,
+            },
+            .quote = {
+                .order_size = 10,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+            },
+        });
+        L2MarketMakerBase passive(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+                .wind_down_skew_minutes = 45,
+                .wind_down_end_minute = 270.0,
+            },
+            .quote = {
+                .order_size = 10,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+            },
+        });
         seed_long(exit, 6);
         seed_long(passive, 6);
         const auto exit_orders = exit.on_l2_market_view(exit_view);
@@ -203,40 +277,64 @@ int main()
         assert(passive_orders[0].quantity == 10);
     }
 
-    L2MarketMakerBase guarded_buy_flow(L2MarketMakerBaseConfig{.order_size = 1,
-                                                        .base_spread = 1.0,
-                                                        .inventory_limit = 100,
-                                                        .tick_size = 0.5,
-                                                        .signal_mode = L2SignalMode::Flow,
-                                                        .flow_guard = true,
-                                                        .toxicity_flow_threshold = 0.5});
+    L2MarketMakerBase guarded_buy_flow(L2MarketMakerBaseConfig{
+        .risk = {
+            .inventory_limit = 100,
+        },
+        .quote = {
+            .order_size = 1,
+            .base_spread = 1.0,
+            .tick_size = 0.5,
+        },
+        .signal = {
+            .signal_mode = L2SignalMode::Flow,
+            .flow_guard = true,
+            .toxicity_flow_threshold = 0.5,
+        },
+    });
     guarded_buy_flow.on_market_trade(MarketTrade{99, view.symbol.str(), 6421.5, 100, Side::Buy, 1,
                                                  "deribit"});
     const auto buy_flow_orders = guarded_buy_flow.on_l2_market_view(view);
     assert(buy_flow_orders.size() == 1);
     assert(buy_flow_orders[0].side == Side::Buy);
 
-    L2MarketMakerBase guarded_sell_flow(L2MarketMakerBaseConfig{.order_size = 1,
-                                                         .base_spread = 1.0,
-                                                         .inventory_limit = 100,
-                                                         .tick_size = 0.5,
-                                                         .signal_mode = L2SignalMode::Flow,
-                                                        .flow_guard = true,
-                                                         .toxicity_flow_threshold = 0.5});
+    L2MarketMakerBase guarded_sell_flow(L2MarketMakerBaseConfig{
+        .risk = {
+            .inventory_limit = 100,
+        },
+        .quote = {
+            .order_size = 1,
+            .base_spread = 1.0,
+            .tick_size = 0.5,
+        },
+        .signal = {
+            .signal_mode = L2SignalMode::Flow,
+            .flow_guard = true,
+            .toxicity_flow_threshold = 0.5,
+        },
+    });
     guarded_sell_flow.on_market_trade(MarketTrade{99, view.symbol.str(), 6421.0, 100, Side::Sell, 1,
                                                   "deribit"});
     const auto sell_flow_orders = guarded_sell_flow.on_l2_market_view(view);
     assert(sell_flow_orders.size() == 1);
     assert(sell_flow_orders[0].side == Side::Sell);
 
-    L2MarketMakerBase short_flow(L2MarketMakerBaseConfig{.order_size = 1,
-                                                  .base_spread = 1.0,
-                                                  .inventory_limit = 100,
-                                                  .tick_size = 0.5,
-                                                  .signal_mode = L2SignalMode::Flow,
-                                                        .flow_guard = true,
-                                                  .trade_window = 1,
-                                                  .toxicity_flow_threshold = 0.5});
+    L2MarketMakerBase short_flow(L2MarketMakerBaseConfig{
+        .risk = {
+            .inventory_limit = 100,
+        },
+        .quote = {
+            .order_size = 1,
+            .base_spread = 1.0,
+            .tick_size = 0.5,
+        },
+        .signal = {
+            .signal_mode = L2SignalMode::Flow,
+            .flow_guard = true,
+            .trade_window = 1,
+            .toxicity_flow_threshold = 0.5,
+        },
+    });
     short_flow.on_market_trade(MarketTrade{99, view.symbol.str(), 6421.5, 100, Side::Buy, 1,
                                            "deribit"});
     short_flow.on_market_trade(MarketTrade{100, view.symbol.str(), 6421.0, 100, Side::Sell, 2,
@@ -247,13 +345,21 @@ int main()
 
     InventoryAwareL2MarketMaker inventory_strategy(
         InventoryAwareL2MarketMakerConfig{
-            .base = L2MarketMakerBaseConfig{.order_size = 2,
-                                         .base_spread = 1.0,
-                                         .inventory_limit = 2,
-                                         .tick_size = 0.5,
-                                         .signal_mode = L2SignalMode::Flow,
-                                                        .flow_guard = true,
-                                         .toxicity_flow_threshold = 0.65},
+            .base = L2MarketMakerBaseConfig{
+                .risk = {
+                    .inventory_limit = 2,
+                },
+                .quote = {
+                    .order_size = 2,
+                    .base_spread = 1.0,
+                    .tick_size = 0.5,
+                },
+                .signal = {
+                    .signal_mode = L2SignalMode::Flow,
+                    .flow_guard = true,
+                    .toxicity_flow_threshold = 0.65,
+                },
+            },
             .inventory_limit = 2,
             .max_inventory_shift_ticks = 2.0});
     const auto initial_inventory_orders = inventory_strategy.on_l2_market_view(view);
@@ -272,13 +378,21 @@ int main()
     assert(long_inventory_orders[0].side == Side::Sell);
 
     ActiveL2MarketMaker active(ActiveL2MarketMakerConfig{
-        .base = L2MarketMakerBaseConfig{.order_size = 2,
-                                     .base_spread = 1.0,
-                                     .inventory_limit = 100,
-                                     .tick_size = 0.5,
-                                     .signal_mode = L2SignalMode::Flow,
-                                                        .flow_guard = true,
-                                     .toxicity_flow_threshold = 0.65},
+        .base = L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 2,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Flow,
+                .flow_guard = true,
+                .toxicity_flow_threshold = 0.65,
+            },
+        },
         .volatility_alpha = 0.5,
         .pause_after_ticks_per_second = 8.0});
     assert(active.on_l2_market_view(view).size() == 2);
@@ -300,10 +414,16 @@ int main()
     // the first one, which is the defect of 2026-11-29 and the reason a threshold anywhere from 1.0 to 50.0 landed in the
     // same place on every OKX cut.
     ActiveL2MarketMaker millisecond_clock(ActiveL2MarketMakerConfig{
-        .base = L2MarketMakerBaseConfig{.order_size = 2,
-                                        .base_spread = 1.0,
-                                        .inventory_limit = 100,
-                                        .tick_size = 0.5},
+        .base = L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 2,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+            },
+        },
         .volatility_alpha = 0.5,
         .pause_after_ticks_per_second = 8.0});
     L2MarketView clock_view = view;
@@ -332,10 +452,16 @@ int main()
     auto bps_halt = [&](double tick, double threshold)
     {
         ActiveL2MarketMaker strategy(ActiveL2MarketMakerConfig{
-            .base = L2MarketMakerBaseConfig{.order_size = 2,
-                                            .base_spread = 1.0,
-                                            .inventory_limit = 100,
-                                            .tick_size = tick},
+            .base = L2MarketMakerBaseConfig{
+                .risk = {
+                    .inventory_limit = 100,
+                },
+                .quote = {
+                    .order_size = 2,
+                    .base_spread = 1.0,
+                    .tick_size = tick,
+                },
+            },
             .volatility_alpha = 1.0,
             .pause_after_ticks_per_second = 1.0e9,
             .pause_after_bps_per_second = threshold});
@@ -360,13 +486,21 @@ int main()
     assert(bps_halt(0.5, 3.0).paused);                         // the same market, a lower bps threshold, fires
 
     ActiveL2MarketMaker warming(ActiveL2MarketMakerConfig{
-        .base = L2MarketMakerBaseConfig{.order_size = 1,
-                                     .base_spread = 1.0,
-                                     .inventory_limit = 100,
-                                     .tick_size = 0.5,
-                                     .signal_mode = L2SignalMode::Flow,
-                                                        .flow_guard = true,
-                                     .toxicity_flow_threshold = 0.65},
+        .base = L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 1,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Flow,
+                .flow_guard = true,
+                .toxicity_flow_threshold = 0.65,
+            },
+        },
         .warmup_trades = 2,
         .warmup_views = 2});
     assert(warming.on_l2_market_view(view).empty());
@@ -375,13 +509,21 @@ int main()
     assert(warming.on_l2_market_view(view).size() == 2);
 
     ActiveL2MarketMaker time_aware(ActiveL2MarketMakerConfig{
-        .base = L2MarketMakerBaseConfig{.order_size = 2,
-                                     .base_spread = 1.0,
-                                     .inventory_limit = 100,
-                                     .tick_size = 0.5,
-                                     .signal_mode = L2SignalMode::Flow,
-                                                        .flow_guard = true,
-                                     .toxicity_flow_threshold = 0.65},
+        .base = L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 2,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Flow,
+                .flow_guard = true,
+                .toxicity_flow_threshold = 0.65,
+            },
+        },
         .volatility_alpha = 0.5,
                         .pause_after_ticks_per_second = 8.0});
     L2MarketView base_time_view = view;
@@ -395,13 +537,21 @@ int main()
     const double slow_volatility = time_aware.volatility_ticks();
 
     ActiveL2MarketMaker fast_time_aware(ActiveL2MarketMakerConfig{
-        .base = L2MarketMakerBaseConfig{.order_size = 2,
-                                     .base_spread = 1.0,
-                                     .inventory_limit = 100,
-                                     .tick_size = 0.5,
-                                     .signal_mode = L2SignalMode::Flow,
-                                                        .flow_guard = true,
-                                     .toxicity_flow_threshold = 0.65},
+        .base = L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 2,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Flow,
+                .flow_guard = true,
+                .toxicity_flow_threshold = 0.65,
+            },
+        },
         .volatility_alpha = 0.5,
                         .pause_after_ticks_per_second = 8.0});
     fast_time_aware.on_l2_market_view(base_time_view);
@@ -415,13 +565,21 @@ int main()
     assert(fast_volatility > slow_volatility);
 
     ActiveL2MarketMaker pausing(ActiveL2MarketMakerConfig{
-        .base = L2MarketMakerBaseConfig{.order_size = 2,
-                                     .base_spread = 1.0,
-                                     .inventory_limit = 100,
-                                     .tick_size = 0.5,
-                                     .signal_mode = L2SignalMode::Flow,
-                                                        .flow_guard = true,
-                                     .toxicity_flow_threshold = 0.65},
+        .base = L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 2,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Flow,
+                .flow_guard = true,
+                .toxicity_flow_threshold = 0.65,
+            },
+        },
         .volatility_alpha = 1.0,
                         .pause_after_ticks_per_second = 5.0});
     L2MarketView calm_view = view;
@@ -442,13 +600,21 @@ int main()
     // The forced-flow cooldown: a mid that moves two ticks inside 40 ms pulls the quotes and holds them off for
     // 75 ms. The speed gate is pushed out of reach, so only the cooldown can be responsible for a pause.
     ActiveL2MarketMaker cooldown(ActiveL2MarketMakerConfig{
-        .base = L2MarketMakerBaseConfig{.order_size = 2,
-                                     .base_spread = 1.0,
-                                     .inventory_limit = 100,
-                                     .tick_size = 0.5,
-                                     .signal_mode = L2SignalMode::Flow,
-                                     .flow_guard = true,
-                                     .toxicity_flow_threshold = 0.65},
+        .base = L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 2,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Flow,
+                .flow_guard = true,
+                .toxicity_flow_threshold = 0.65,
+            },
+        },
         .volatility_alpha = 0.0,
         .pause_after_ticks_per_second = 1.0e9,
         .jump_window_ms = 40,
@@ -483,13 +649,21 @@ int main()
 
     // One tick inside the same window is a drift, not a jump, so quoting continues.
     ActiveL2MarketMaker drift(ActiveL2MarketMakerConfig{
-        .base = L2MarketMakerBaseConfig{.order_size = 2,
-                                     .base_spread = 1.0,
-                                     .inventory_limit = 100,
-                                     .tick_size = 0.5,
-                                     .signal_mode = L2SignalMode::Flow,
-                                     .flow_guard = true,
-                                     .toxicity_flow_threshold = 0.65},
+        .base = L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 2,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Flow,
+                .flow_guard = true,
+                .toxicity_flow_threshold = 0.65,
+            },
+        },
         .volatility_alpha = 0.0,
         .pause_after_ticks_per_second = 1.0e9,
         .jump_window_ms = 40,
@@ -504,11 +678,17 @@ int main()
 
     // The asymmetric refresh: a requote that would move the bid *up* while the fair is still moving is held back,
     // and the ask that retreats goes out at once; once the fair has been still for the debounce, the bid follows.
-    L2MarketMakerBase asymmetric(L2MarketMakerBaseConfig{.order_size = 1,
-                                                        .base_spread = 1.0,
-                                                        .inventory_limit = 100,
-                                                        .tick_size = 0.5,
-                                                        .advance_debounce_ms = 40});
+    L2MarketMakerBase asymmetric(L2MarketMakerBaseConfig{
+        .risk = {
+            .inventory_limit = 100,
+        },
+        .quote = {
+            .order_size = 1,
+            .base_spread = 1.0,
+            .tick_size = 0.5,
+            .advance_debounce_ms = 40,
+        },
+    });
     L2MarketView symmetric_start = view;
     symmetric_start.ts = 2000000;
     const auto asymmetric_orders = asymmetric.on_l2_market_view(symmetric_start);
@@ -546,11 +726,17 @@ int main()
     // units on a microsecond one. On the OKX cuts it used to mean forty seconds -- the whole frozen cell's
     // asymmetric-refresh arm was reading a rule it was not labelled with (measured 2026-11-26).
     {
-        L2MarketMakerBase on_ms(L2MarketMakerBaseConfig{.order_size = 1,
-                                                       .base_spread = 1.0,
-                                                       .inventory_limit = 100,
-                                                       .tick_size = 0.5,
-                                                       .advance_debounce_ms = 40});
+        L2MarketMakerBase on_ms(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 1,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+                .advance_debounce_ms = 40,
+            },
+        });
         const uint64_t start_ms = 1'794'834'900'007ULL;
         L2MarketView first = view;
         first.ts = start_ms;
@@ -578,11 +764,17 @@ int main()
     // is quoted closer to the fair while the bid keeps its own distance.
     // The limit is huge so the existing inventory shift is negligible: this test is about the closing side's distance,
     // not about the shift, which moves both quotes and would confound the comparison.
-    L2MarketMakerBase closing(L2MarketMakerBaseConfig{.order_size = 1,
-                                                      .base_spread = 1.5,
-                                                      .inventory_limit = 1000000000,
-                                                      .tick_size = 0.5,
-                                                      .close_side_ticks = 1.0});
+    L2MarketMakerBase closing(L2MarketMakerBaseConfig{
+        .risk = {
+            .inventory_limit = 1000000000,
+            .close_side_ticks = 1.0,
+        },
+        .quote = {
+            .order_size = 1,
+            .base_spread = 1.5,
+            .tick_size = 0.5,
+        },
+    });
     L2MarketView flat_view = view;
     flat_view.ts = 3000000;
     const auto flat_orders = closing.on_l2_market_view(flat_view);
@@ -603,11 +795,17 @@ int main()
 
     // Extra layers quote behind the primary one at the same size: the fill count a window carries is bounded by the
     // number of orders, so a second layer a side is what raises it without moving the first layer's price.
-    L2MarketMakerBase layered(L2MarketMakerBaseConfig{.order_size = 1,
-                                                      .base_spread = 1.0,
-                                                      .inventory_limit = 100,
-                                                      .tick_size = 0.5,
-                                                      .extra_layers = 1});
+    L2MarketMakerBase layered(L2MarketMakerBaseConfig{
+        .risk = {
+            .inventory_limit = 100,
+        },
+        .quote = {
+            .order_size = 1,
+            .base_spread = 1.0,
+            .tick_size = 0.5,
+            .extra_layers = 1,
+        },
+    });
     L2MarketView layered_view = view;
     layered_view.ts = 4000000;
     const auto layered_orders = layered.on_l2_market_view(layered_view);
@@ -631,15 +829,27 @@ int main()
     };
     const auto drive_refresh = [&](bool amend, double shift) -> Refresh
     {
-        L2MarketMakerBase strategy(amend ? L2MarketMakerBaseConfig{.order_size = 1,
-                                                                  .base_spread = 1.0,
-                                                                  .inventory_limit = 100,
-                                                                  .tick_size = 0.5,
-                                                                  .amend_instead_of_cancel = true}
-                                        : L2MarketMakerBaseConfig{.order_size = 1,
-                                                                  .base_spread = 1.0,
-                                                                  .inventory_limit = 100,
-                                                                  .tick_size = 0.5});
+        L2MarketMakerBase strategy(amend ? L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 1,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+                .amend_instead_of_cancel = true,
+            },
+        }
+                                        : L2MarketMakerBaseConfig{
+                                            .risk = {
+                                                .inventory_limit = 100,
+                                            },
+                                            .quote = {
+                                                .order_size = 1,
+                                                .base_spread = 1.0,
+                                                .tick_size = 0.5,
+                                            },
+                                        });
         Refresh out;
         out.placed = strategy.on_l2_market_view(view);
         assert(out.placed.size() == 2);
@@ -682,12 +892,18 @@ int main()
     // A layer's step in basis points: the default is one tick, which on a fine tick puts the second layer on almost the
     // first layer's price. At ten bps a layer the step here -- fair 6421.25, tick 0.5 -- is 6.42 of price, 12.8 ticks,
     // rounded outward to thirteen, so the second layer sits 6.5 behind the first instead of 0.5.
-    L2MarketMakerBase bps_layered(L2MarketMakerBaseConfig{.order_size = 1,
-                                                          .base_spread = 1.0,
-                                                          .inventory_limit = 100,
-                                                          .tick_size = 0.5,
-                                                          .extra_layers = 1,
-                                                          .layer_step_bps = 10.0});
+    L2MarketMakerBase bps_layered(L2MarketMakerBaseConfig{
+        .risk = {
+            .inventory_limit = 100,
+        },
+        .quote = {
+            .order_size = 1,
+            .base_spread = 1.0,
+            .tick_size = 0.5,
+            .extra_layers = 1,
+            .layer_step_bps = 10.0,
+        },
+    });
     L2MarketView bps_layered_view = view;
     bps_layered_view.ts = 4500000;
     const auto bps_layered_orders = bps_layered.on_l2_market_view(bps_layered_view);
@@ -700,11 +916,19 @@ int main()
     // count is not (UP's tick is 5.2 bps and DNA's 7.3). The floor is two ticks, so a target worth less than one
     // tick is the tick-count form's two-tick quote exactly.
     {
-        L2MarketMakerBase floored(L2MarketMakerBaseConfig{.order_size = 1,
-                                                          .inventory_limit = 100,
-                                                          .tick_size = 0.5,
-                                                          .signal_mode = L2SignalMode::Baseline,
-                                                          .base_spread_bps = 0.0001});
+        L2MarketMakerBase floored(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 1,
+                .base_spread_bps = 0.0001,
+                .tick_size = 0.5,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Baseline,
+            },
+        });
         const auto floored_orders = floored.on_l2_market_view(view);
         assert(floored_orders.size() == 2);
         assert(std::abs(floored_orders[0].price - baseline_orders[0].price) < 1e-9);
@@ -712,11 +936,19 @@ int main()
 
         // 300 bps on a 6421.25 reference with a 0.5 tick is 385 ticks a side, and the two sides round outward from
         // the same fair price, so the width is 770 or 771 ticks.
-        L2MarketMakerBase wide(L2MarketMakerBaseConfig{.order_size = 1,
-                                                       .inventory_limit = 100,
-                                                       .tick_size = 0.5,
-                                                       .signal_mode = L2SignalMode::Baseline,
-                                                       .base_spread_bps = 300.0});
+        L2MarketMakerBase wide(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 1,
+                .base_spread_bps = 300.0,
+                .tick_size = 0.5,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Baseline,
+            },
+        });
         const auto wide_orders = wide.on_l2_market_view(view);
         assert(wide_orders.size() == 2);
         const double width_ticks = (wide_orders[1].price - wide_orders[0].price) / 0.5;
@@ -742,16 +974,28 @@ int main()
                                                               .owner = "MarketMaker"});
             return strategy_with_flag.on_l2_market_view(view);
         };
-        const auto control = drive(L2MarketMakerBaseConfig{.order_size = 1,
-                                                           .base_spread = 1.0,
-                                                           .inventory_limit = 4,
-                                                           .tick_size = 0.5});
+        const auto control = drive(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 4,
+            },
+            .quote = {
+                .order_size = 1,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+            },
+        });
         assert(control.size() == 2);
-        const auto retreat = drive(L2MarketMakerBaseConfig{.order_size = 1,
-                                                           .base_spread = 1.0,
-                                                           .inventory_limit = 4,
-                                                           .tick_size = 0.5,
-                                                           .onesided_inventory_frac = 0.5});
+        const auto retreat = drive(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 4,
+                .onesided_inventory_frac = 0.5,
+            },
+            .quote = {
+                .order_size = 1,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+            },
+        });
         assert(retreat.size() == 1);
         assert(retreat[0].side == Side::Sell);
     }
@@ -762,11 +1006,17 @@ int main()
     // is the difference between this control and the wind-down's price skew -- nothing moves, one side shrinks.
     {
         const auto drive = [&](double threshold) {
-            L2MarketMakerBase strategy_with_flag(L2MarketMakerBaseConfig{.order_size = 1,
-                                                                        .base_spread = 1.0,
-                                                                        .inventory_limit = 100,
-                                                                        .tick_size = 0.5,
-                                                                        .throttle_adverse_bps = threshold});
+            L2MarketMakerBase strategy_with_flag(L2MarketMakerBaseConfig{
+                .risk = {
+                    .inventory_limit = 100,
+                    .throttle_adverse_bps = threshold,
+                },
+                .quote = {
+                    .order_size = 1,
+                    .base_spread = 1.0,
+                    .tick_size = 0.5,
+                },
+            });
             const auto both = strategy_with_flag.on_l2_market_view(view);
             assert(both.size() == 2);
             strategy_with_flag.on_order_submitted(
@@ -793,12 +1043,18 @@ int main()
     // which is the only component that sees the midpoint after a fill, and the gate waits for samples before it
     // tightens, because a gate that tightened from its first decision would refuse everything and never learn.
     {
-        L2MarketMakerBase gated(L2MarketMakerBaseConfig{.order_size = 1,
-                                                .base_spread = 1.0,
-                                                .inventory_limit = 100,
-                                                .tick_size = 0.5,
-                                                .markout_cover = true,
-                                                .markout_cover_min_samples = 2});
+        L2MarketMakerBase gated(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 1,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+                .markout_cover = true,
+                .markout_cover_min_samples = 2,
+            },
+        });
         // No samples: the gate covers the fee only, which is zero here, so both sides quote and nothing is
         // attributed to the measured cost.
         assert(gated.on_l2_market_view(view).size() == 2);
@@ -824,12 +1080,18 @@ int main()
 
         // A distance whose fills have been profitable needs no cover beyond the fee, which is the asymmetry the
         // gate is built on: it refuses a cost, it does not demand a premium.
-        L2MarketMakerBase profitable(L2MarketMakerBaseConfig{.order_size = 1,
-                                                     .base_spread = 1.0,
-                                                     .inventory_limit = 100,
-                                                     .tick_size = 0.5,
-                                                     .markout_cover = true,
-                                                     .markout_cover_min_samples = 2});
+        L2MarketMakerBase profitable(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 1,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+                .markout_cover = true,
+                .markout_cover_min_samples = 2,
+            },
+        });
         profitable.on_markout_estimate(MarkoutEstimate{.buy_near_ticks = 5.0,
                                                        .buy_far_ticks = 5.0,
                                                        .sell_near_ticks = 5.0,
@@ -847,14 +1109,20 @@ int main()
     {
         const auto gated_with = [&](double fee_per_unit, double multiplier)
         {
-            L2MarketMakerBase maker(L2MarketMakerBaseConfig{.order_size = 1,
-                                                    .base_spread = 1.0,
-                                                    .inventory_limit = 100,
-                                                    .tick_size = 0.5,
-                                                    .fee_per_unit = fee_per_unit,
-                                                    .multiplier = multiplier,
-                                                    .markout_cover = true,
-                                                    .markout_cover_min_samples = 2});
+            L2MarketMakerBase maker(L2MarketMakerBaseConfig{
+                .risk = {
+                    .inventory_limit = 100,
+                },
+                .quote = {
+                    .order_size = 1,
+                    .base_spread = 1.0,
+                    .tick_size = 0.5,
+                    .markout_cover = true,
+                    .markout_cover_min_samples = 2,
+                    .fee_per_unit = fee_per_unit,
+                    .multiplier = multiplier,
+                },
+            });
             return maker;
         };
         // No commission: the gate covers nothing and both sides quote, which is the behaviour every schedule
@@ -882,11 +1150,17 @@ int main()
     // Inventory discipline: above the band the position is reduced instead of carried, by one order priced at
     // the touch on the reducing side, which the engine fills as a taker at that price.
     {
-        L2MarketMakerBase flattening(L2MarketMakerBaseConfig{.order_size = 5,
-                                                     .base_spread = 1.0,
-                                                     .inventory_limit = 100,
-                                                     .tick_size = 0.5,
-                                                     .flatten_band_units = 4});
+        L2MarketMakerBase flattening(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+                .flatten_band_units = 4,
+            },
+            .quote = {
+                .order_size = 5,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+            },
+        });
         const auto resting = flattening.on_l2_market_view(view);
         assert(resting.size() == 2);
         flattening.on_order_submitted(
@@ -909,10 +1183,16 @@ int main()
 
         // With the band off the same position is quoted around instead, which is what every run before the band
         // did, and nothing is attributed to flattening.
-        L2MarketMakerBase carried(L2MarketMakerBaseConfig{.order_size = 5,
-                                                  .base_spread = 1.0,
-                                                  .inventory_limit = 100,
-                                                  .tick_size = 0.5});
+        L2MarketMakerBase carried(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 5,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+            },
+        });
         const auto carried_open = carried.on_l2_market_view(view);
         carried.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), carried_open[0].price, 5, 41});
         carried.on_order_update(ExecutionReport{.order_id = 41,
@@ -934,10 +1214,16 @@ int main()
     // every other number was right. An id the process never submitted is still ignored -- a resumed session holds
     // orders it did not place, and that is the case `strategy_position_mismatches` exists for.
     {
-        L2MarketMakerBase late_fill(L2MarketMakerBaseConfig{.order_size = 10,
-                                                     .base_spread = 1.0,
-                                                     .inventory_limit = 100,
-                                                     .tick_size = 0.5});
+        L2MarketMakerBase late_fill(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 10,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+            },
+        });
         late_fill.on_order_submitted(StrategyOrder{Side::Sell, view.symbol.str(), 6421.0, 10, 51});
         late_fill.on_order_update(ExecutionReport{.order_id = 51,
                                                   .side = exchange::Side::Sell,
@@ -1003,11 +1289,17 @@ int main()
         };
         const auto drive_toxicity = [&](bool one_sided) -> Refresh
         {
-            L2MarketMakerBase strategy(L2MarketMakerBaseConfig{.order_size = 1,
-                                                              .base_spread = 1.0,
-                                                              .inventory_limit = 100,
-                                                              .tick_size = 0.5,
-                                                              .amend_on_toxicity = true});
+            L2MarketMakerBase strategy(L2MarketMakerBaseConfig{
+                .risk = {
+                    .inventory_limit = 100,
+                },
+                .quote = {
+                    .order_size = 1,
+                    .base_spread = 1.0,
+                    .tick_size = 0.5,
+                    .amend_on_toxicity = true,
+                },
+            });
             const auto placed = strategy.on_l2_market_view(view);
             assert(placed.size() == 2);
             strategy.on_order_submitted(StrategyOrder{placed[0].side, view.symbol.str(), placed[0].price, 1, 71});
@@ -1044,11 +1336,17 @@ int main()
     // more than half the order has filled the venue declines the amend -- and a refusal is a terminal report, so the
     // strategy would forget an order that is still resting. Unreachable at one contract a layer, reachable at any size.
     {
-        L2MarketMakerBase strategy(L2MarketMakerBaseConfig{.order_size = 4,
-                                                          .base_spread = 1.0,
-                                                          .inventory_limit = 100,
-                                                          .tick_size = 0.5,
-                                                          .amend_instead_of_cancel = true});
+        L2MarketMakerBase strategy(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 4,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+                .amend_instead_of_cancel = true,
+            },
+        });
         const auto placed = strategy.on_l2_market_view(view);
         assert(placed.size() == 2);
         strategy.on_order_submitted(StrategyOrder{placed[0].side, view.symbol.str(), placed[0].price, 4, 75});
@@ -1082,10 +1380,10 @@ int main()
         const auto drive_jump = [&](uint64_t gap_ms) -> bool
         {
             ActiveL2MarketMakerConfig config{};
-            config.base.order_size = 1;
-            config.base.base_spread = 1.0;
-            config.base.inventory_limit = 100;
-            config.base.tick_size = 0.5;
+            config.base.quote.order_size = 1;
+            config.base.quote.base_spread = 1.0;
+            config.base.risk.inventory_limit = 100;
+            config.base.quote.tick_size = 0.5;
             config.jump_window_ms = 40;
             config.jump_ticks = 2.0;
             config.jump_cooldown_ms = 0;                // the detector as a state, not as a pull
@@ -1117,14 +1415,24 @@ int main()
         const uint64_t day_ms = (1'794'834'900'007ULL / 86'400'000ULL) * 86'400'000ULL;
         const auto quote_at = [&](int minute_of_day)
         {
-            L2MarketMakerBase maker(L2MarketMakerBaseConfig{.order_size = 1,
-                                                            .base_spread = 1.5,  // three ticks at 0.5
-                                                            .inventory_limit = 100,
-                                                            .tick_size = 0.5,
-                                                            .signal_mode = L2SignalMode::Baseline,
-                                                            .wind_down_skew_minutes = 15,
-                                                            .wind_down_end_minute = 930.0,  // 15:30 UTC
-                                                            .wind_down_skew_ticks = 1.0});
+            L2MarketMakerBase maker(L2MarketMakerBaseConfig{
+                .risk = {
+                    // three ticks at 0.5
+                    .inventory_limit = 100,
+                    .wind_down_skew_minutes = 15,
+                    .wind_down_end_minute = 930.0,
+                    // 15:30 UTC
+                    .wind_down_skew_ticks = 1.0,
+                },
+                .quote = {
+                    .order_size = 1,
+                    .base_spread = 1.5,
+                    .tick_size = 0.5,
+                },
+                .signal = {
+                    .signal_mode = L2SignalMode::Baseline,
+                },
+            });
             L2MarketView at;
             at.symbol = view.symbol;
             at.ts = day_ms + static_cast<uint64_t>(minute_of_day) * 60ULL * 1'000ULL;
@@ -1167,14 +1475,23 @@ int main()
         // the pure form the frontier note asked for and the engine refused until 2026-11-28. Past the halfway point the
         // one-tick arm above is a tick in; this one must not move.
         {
-            L2MarketMakerBase maker(L2MarketMakerBaseConfig{.order_size = 1,
-                                                            .base_spread = 1.5,
-                                                            .inventory_limit = 100,
-                                                            .tick_size = 0.5,
-                                                            .signal_mode = L2SignalMode::Baseline,
-                                                            .wind_down_skew_minutes = 15,
-                                                            .wind_down_end_minute = 930.0,  // 15:30 UTC
-                                                            .wind_down_skew_ticks = 0.0});
+            L2MarketMakerBase maker(L2MarketMakerBaseConfig{
+                .risk = {
+                    .inventory_limit = 100,
+                    .wind_down_skew_minutes = 15,
+                    .wind_down_end_minute = 930.0,
+                    // 15:30 UTC
+                    .wind_down_skew_ticks = 0.0,
+                },
+                .quote = {
+                    .order_size = 1,
+                    .base_spread = 1.5,
+                    .tick_size = 0.5,
+                },
+                .signal = {
+                    .signal_mode = L2SignalMode::Baseline,
+                },
+            });
             L2MarketView at;
             at.symbol = view.symbol;
             at.ts = day_ms + static_cast<uint64_t>(15 * 60 + 23) * 60ULL * 1'000ULL;
@@ -1200,15 +1517,23 @@ int main()
         // what cost +11.33 to -5.43 bps of settled median at ten contracts (measured 2026-11-26).
         const auto conditional = [&](double mid, double threshold)
         {
-            L2MarketMakerBase maker(L2MarketMakerBaseConfig{.order_size = 1,
-                                                            .base_spread = 1.5,
-                                                            .inventory_limit = 100,
-                                                            .tick_size = 0.5,
-                                                            .signal_mode = L2SignalMode::Baseline,
-                                                            .wind_down_skew_minutes = 15,
-                                                            .wind_down_end_minute = 930.0,
-                                                            .wind_down_skew_ticks = 1.0,
-                                                            .wind_down_adverse_bps = threshold});
+            L2MarketMakerBase maker(L2MarketMakerBaseConfig{
+                .risk = {
+                    .inventory_limit = 100,
+                    .wind_down_skew_minutes = 15,
+                    .wind_down_end_minute = 930.0,
+                    .wind_down_skew_ticks = 1.0,
+                    .wind_down_adverse_bps = threshold,
+                },
+                .quote = {
+                    .order_size = 1,
+                    .base_spread = 1.5,
+                    .tick_size = 0.5,
+                },
+                .signal = {
+                    .signal_mode = L2SignalMode::Baseline,
+                },
+            });
             L2MarketView at;
             at.symbol = view.symbol;
             at.ts = day_ms + (15 * 60 + 10) * 60ULL * 1'000ULL;
@@ -1245,13 +1570,21 @@ int main()
         thin.top.bid_size = 1000;
         thin.top.ask_size = 1000;
         thin.depth_imbalance = 0.0;
-        L2MarketMakerBase capped(L2MarketMakerBaseConfig{.order_size = 500,
-                                                        .base_spread = 1.0,
-                                                        .inventory_limit = 5000,
-                                                        .tick_size = 0.5,
-                                                        .signal_mode = L2SignalMode::Baseline,
-                                                        .max_depth_ratio = 0.10,
-                                                        .depth_ladder_max = 4});
+        L2MarketMakerBase capped(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 5000,
+            },
+            .quote = {
+                .order_size = 500,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+                .max_depth_ratio = 0.10,
+                .depth_ladder_max = 4,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Baseline,
+            },
+        });
         const auto orders = capped.on_l2_market_view(thin);
         // A tenth of a thousand is a hundred, five rungs are wanted and four are allowed: four a side, one tick apart.
         uint64_t bids = 0;
@@ -1269,11 +1602,19 @@ int main()
         assert(capped.depth_capped_rungs() == 8);
 
         // Off, the same quote is one order of the whole size: the recorded behaviour.
-        L2MarketMakerBase uncapped(L2MarketMakerBaseConfig{.order_size = 500,
-                                                           .base_spread = 1.0,
-                                                           .inventory_limit = 5000,
-                                                           .tick_size = 0.5,
-                                                           .signal_mode = L2SignalMode::Baseline});
+        L2MarketMakerBase uncapped(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 5000,
+            },
+            .quote = {
+                .order_size = 500,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Baseline,
+            },
+        });
         const auto plain = uncapped.on_l2_market_view(thin);
         assert(plain.size() == 2);
         assert(plain[0].quantity == 500);
@@ -1335,14 +1676,24 @@ int main()
         const uint64_t day_ms = (1'794'834'900'007ULL / 86'400'000ULL) * 86'400'000ULL;
         const auto ask_at = [&](int minute_of_day, double as_skew)
         {
-            L2MarketMakerBase maker(L2MarketMakerBaseConfig{.order_size = 1,
-                                                            .base_spread = 1.5,  // three ticks at 0.5
-                                                            .inventory_limit = 100,
-                                                            .tick_size = 0.5,
-                                                            .signal_mode = L2SignalMode::Baseline,
-                                                            .wind_down_end_minute = 930.0,    // 15:30 UTC
-                                                            .as_skew_bps = as_skew,
-                                                            .session_start_minute = 810.0});  // 13:30 UTC
+            L2MarketMakerBase maker(L2MarketMakerBaseConfig{
+                .risk = {
+                    // three ticks at 0.5
+                    .inventory_limit = 100,
+                    .wind_down_end_minute = 930.0,
+                    // 15:30 UTC
+                    .as_skew_bps = as_skew,
+                    .session_start_minute = 810.0,
+                },
+                .quote = {
+                    .order_size = 1,
+                    .base_spread = 1.5,
+                    .tick_size = 0.5,
+                },
+                .signal = {
+                    .signal_mode = L2SignalMode::Baseline,
+                },
+            });  // 13:30 UTC
             L2MarketView at;
             at.symbol = view.symbol;
             at.ts = day_ms + static_cast<uint64_t>(minute_of_day) * 60ULL * 1'000ULL;

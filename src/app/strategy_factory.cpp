@@ -20,20 +20,28 @@ L2MarketMakerBaseConfig make_flow_l2_config(uint64_t order_size, double tick_siz
                                         int64_t inventory_limit, double base_spread,
                                         uint64_t refresh_price_ticks)
 {
-    return L2MarketMakerBaseConfig{.order_size = order_size,
-                               .base_spread = base_spread,
-                               .inventory_limit = inventory_limit,
-                               .tick_size = tick_size,
-                               .imbalance_shift = 2.0 * tick_size,
-                               .trade_imbalance_shift = tick_size,
-                               .signal_mode = L2SignalMode::Flow,
-                               // These are the strategies that had the flow guards before the switch
-                               // was made explicit, so this sets exactly the old set.
-                               .flow_guard = true,
-                               .trade_window = 16ULL,
-                               .refresh_price_ticks = refresh_price_ticks,
-                               .max_quote_age = 50,
-                               .toxicity_flow_threshold = 0.65};
+    return L2MarketMakerBaseConfig{
+        .risk = {
+            .inventory_limit = inventory_limit,
+        },
+        .quote = {
+            .order_size = order_size,
+            .base_spread = base_spread,
+            .tick_size = tick_size,
+            .refresh_price_ticks = refresh_price_ticks,
+            .max_quote_age = 50,
+        },
+        .signal = {
+            .signal_mode = L2SignalMode::Flow,
+            .imbalance_shift = 2.0 * tick_size,
+            .trade_imbalance_shift = tick_size,
+            // These are the strategies that had the flow guards before the switch
+            // was made explicit, so this sets exactly the old set.
+            .flow_guard = true,
+            .trade_window = 16ULL,
+            .toxicity_flow_threshold = 0.65,
+        },
+    };
 }
 
 ActiveL2MarketMakerConfig make_active_l2_config(const L2MarketMakerBaseConfig& base)
@@ -111,43 +119,43 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
             make_flow_l2_config(order_size, tick_size, inventory_limit, spread,
                                 refresh_price_ticks_override > 0 ? refresh_price_ticks_override
                                                                 : 2);
-        base_config.min_order_quantity = instrument ? instrument->min_order_quantity : 1;
-        base_config.flatten_band_units = config.flatten_band_units;
+        base_config.quote.min_order_quantity = instrument ? instrument->min_order_quantity : 1;
+        base_config.risk.flatten_band_units = config.flatten_band_units;
         // The same fee terms the active strategy is given, so a comparison of the two is a comparison of the
         // inventory shift rather than of the shift plus a gate one of them has and the other does not.
-        base_config.maker_fee_rate = instrument ? instrument->maker_fee_rate : 0.0;
-        base_config.fee_per_unit = instrument ? instrument->fee_per_share : 0.0;
-        base_config.multiplier = instrument ? instrument->multiplier : 1.0;
-        base_config.edge_cover_ticks = config.edge_cover_ticks_override;
-        base_config.min_spread_ticks = config.min_spread_ticks_override;
-        base_config.markout_cover = config.markout_cover;
-        base_config.advance_debounce_ms = config.advance_debounce_ms;
-        base_config.close_side_ticks = config.close_side_ticks_override;
-        base_config.extra_layers = config.extra_layers;
-        base_config.base_spread_bps = config.base_spread_bps;
-        base_config.onesided_inventory_frac = config.onesided_inventory_frac;
-        base_config.throttle_adverse_bps = config.throttle_adverse_bps;
-        base_config.throttle_units = config.throttle_units;
-        base_config.layer_step_bps = config.layer_step_bps;
-        base_config.amend_instead_of_cancel = config.amend_instead_of_cancel;
+        base_config.quote.maker_fee_rate = instrument ? instrument->maker_fee_rate : 0.0;
+        base_config.quote.fee_per_unit = instrument ? instrument->fee_per_share : 0.0;
+        base_config.quote.multiplier = instrument ? instrument->multiplier : 1.0;
+        base_config.quote.edge_cover_ticks = config.edge_cover_ticks_override;
+        base_config.quote.min_spread_ticks = config.min_spread_ticks_override;
+        base_config.quote.markout_cover = config.markout_cover;
+        base_config.quote.advance_debounce_ms = config.advance_debounce_ms;
+        base_config.risk.close_side_ticks = config.close_side_ticks_override;
+        base_config.quote.extra_layers = config.extra_layers;
+        base_config.quote.base_spread_bps = config.base_spread_bps;
+        base_config.risk.onesided_inventory_frac = config.onesided_inventory_frac;
+        base_config.risk.throttle_adverse_bps = config.throttle_adverse_bps;
+        base_config.risk.throttle_units = config.throttle_units;
+        base_config.quote.layer_step_bps = config.layer_step_bps;
+        base_config.quote.amend_instead_of_cancel = config.amend_instead_of_cancel;
         if (config.amend_deadband_ticks > 0.0)
-            base_config.amend_deadband_ticks = config.amend_deadband_ticks;
-        base_config.amend_on_toxicity = config.amend_on_toxicity;
-        if (config.toxicity_imbalance > 0.0) base_config.toxicity_imbalance = config.toxicity_imbalance;
+            base_config.quote.amend_deadband_ticks = config.amend_deadband_ticks;
+        base_config.quote.amend_on_toxicity = config.amend_on_toxicity;
+        if (config.toxicity_imbalance > 0.0) base_config.quote.toxicity_imbalance = config.toxicity_imbalance;
         // The wind-down reads a named session end, so a run that does not name one keeps both sides quoting: the strategy
         // has no way to infer the end of a replay it is inside.
-        base_config.wind_down_skew_minutes = config.wind_down_skew_minutes;
-        base_config.wind_down_end_minute = config.wind_down_end_minute;
+        base_config.risk.wind_down_skew_minutes = config.wind_down_skew_minutes;
+        base_config.risk.wind_down_end_minute = config.wind_down_end_minute;
         if (config.wind_down_skew_ticks > 0.0)
-            base_config.wind_down_skew_ticks = config.wind_down_skew_ticks;
+            base_config.risk.wind_down_skew_ticks = config.wind_down_skew_ticks;
         // The condition: a tail marked in our favour is left to settle, so the skew only starts when it is against us.
-        base_config.wind_down_adverse_bps = config.wind_down_adverse_bps;
+        base_config.risk.wind_down_adverse_bps = config.wind_down_adverse_bps;
         // The time-decaying skew: its size and the clock it counts down from, zero when the run names neither.
-        base_config.as_skew_bps = config.as_skew_bps;
-        base_config.session_start_minute = config.session_start_minute;
+        base_config.risk.as_skew_bps = config.as_skew_bps;
+        base_config.risk.session_start_minute = config.session_start_minute;
         // The depth cap: a size the book can absorb, and its rungs.
-        base_config.max_depth_ratio = config.max_depth_ratio;
-        if (config.depth_ladder_max > 0) base_config.depth_ladder_max = config.depth_ladder_max;
+        base_config.quote.max_depth_ratio = config.max_depth_ratio;
+        if (config.depth_ladder_max > 0) base_config.quote.depth_ladder_max = config.depth_ladder_max;
         return std::make_unique<InventoryAwareL2MarketMaker>(
             InventoryAwareL2MarketMakerConfig{.base = base_config,
                                                .inventory_limit = inventory_limit,
@@ -162,50 +170,50 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
             make_flow_l2_config(order_size, tick_size, inventory_limit, spread,
                                 refresh_price_ticks_override > 0 ? refresh_price_ticks_override
                                                                 : 2);
-        base_config.min_order_quantity = instrument ? instrument->min_order_quantity : 1;
-        base_config.skew_limit = config.skew_limit;
-        base_config.reduce_only_exit = config.reduce_only_exit;
+        base_config.quote.min_order_quantity = instrument ? instrument->min_order_quantity : 1;
+        base_config.risk.skew_limit = config.skew_limit;
+        base_config.risk.reduce_only_exit = config.reduce_only_exit;
         // The decision layer's expected-value gate lives on the strategy, so it is set here where the
         // instrument's fee schedule is in scope. A zero override leaves it off.
-        base_config.maker_fee_rate = instrument ? instrument->maker_fee_rate : 0.0;
+        base_config.quote.maker_fee_rate = instrument ? instrument->maker_fee_rate : 0.0;
         // The commission and the multiplier travel with the fee rate, because the gate has to see the whole
         // fee: a market billed per share or per contract has a zero rate, and a gate that only knew the rate
         // would treat it as free. Both default to the values that leave the arithmetic unchanged.
-        base_config.fee_per_unit = instrument ? instrument->fee_per_share : 0.0;
-        base_config.multiplier = instrument ? instrument->multiplier : 1.0;
-        base_config.edge_cover_ticks = config.edge_cover_ticks_override;
-        base_config.min_spread_ticks = config.min_spread_ticks_override;
-        base_config.markout_cover = config.markout_cover;
-        base_config.advance_debounce_ms = config.advance_debounce_ms;
-        base_config.close_side_ticks = config.close_side_ticks_override;
-        base_config.extra_layers = config.extra_layers;
-        base_config.base_spread_bps = config.base_spread_bps;
-        base_config.onesided_inventory_frac = config.onesided_inventory_frac;
-        base_config.throttle_adverse_bps = config.throttle_adverse_bps;
-        base_config.throttle_units = config.throttle_units;
-        base_config.layer_step_bps = config.layer_step_bps;
-        base_config.amend_instead_of_cancel = config.amend_instead_of_cancel;
+        base_config.quote.fee_per_unit = instrument ? instrument->fee_per_share : 0.0;
+        base_config.quote.multiplier = instrument ? instrument->multiplier : 1.0;
+        base_config.quote.edge_cover_ticks = config.edge_cover_ticks_override;
+        base_config.quote.min_spread_ticks = config.min_spread_ticks_override;
+        base_config.quote.markout_cover = config.markout_cover;
+        base_config.quote.advance_debounce_ms = config.advance_debounce_ms;
+        base_config.risk.close_side_ticks = config.close_side_ticks_override;
+        base_config.quote.extra_layers = config.extra_layers;
+        base_config.quote.base_spread_bps = config.base_spread_bps;
+        base_config.risk.onesided_inventory_frac = config.onesided_inventory_frac;
+        base_config.risk.throttle_adverse_bps = config.throttle_adverse_bps;
+        base_config.risk.throttle_units = config.throttle_units;
+        base_config.quote.layer_step_bps = config.layer_step_bps;
+        base_config.quote.amend_instead_of_cancel = config.amend_instead_of_cancel;
         // A zero leaves the strategy's own 2.0, so a run that does not ask for a deadband reads exactly what it did
         // before the flag existed.
         if (config.amend_deadband_ticks > 0.0)
-            base_config.amend_deadband_ticks = config.amend_deadband_ticks;
+            base_config.quote.amend_deadband_ticks = config.amend_deadband_ticks;
         // The state switch and the wind-down: both off unless the run names them, and both refused on a strategy that
         // does not carry their decision layer (app_config's own validation).
-        base_config.amend_on_toxicity = config.amend_on_toxicity;
-        if (config.toxicity_imbalance > 0.0) base_config.toxicity_imbalance = config.toxicity_imbalance;
-        base_config.wind_down_skew_minutes = config.wind_down_skew_minutes;
-        base_config.wind_down_end_minute = config.wind_down_end_minute;
+        base_config.quote.amend_on_toxicity = config.amend_on_toxicity;
+        if (config.toxicity_imbalance > 0.0) base_config.quote.toxicity_imbalance = config.toxicity_imbalance;
+        base_config.risk.wind_down_skew_minutes = config.wind_down_skew_minutes;
+        base_config.risk.wind_down_end_minute = config.wind_down_end_minute;
         if (config.wind_down_skew_ticks > 0.0)
-            base_config.wind_down_skew_ticks = config.wind_down_skew_ticks;
+            base_config.risk.wind_down_skew_ticks = config.wind_down_skew_ticks;
         // The condition: a tail marked in our favour is left to settle, so the skew only starts when it is against us.
-        base_config.wind_down_adverse_bps = config.wind_down_adverse_bps;
+        base_config.risk.wind_down_adverse_bps = config.wind_down_adverse_bps;
         // The time-decaying skew: its size and the clock it counts down from, zero when the run names neither.
-        base_config.as_skew_bps = config.as_skew_bps;
-        base_config.session_start_minute = config.session_start_minute;
+        base_config.risk.as_skew_bps = config.as_skew_bps;
+        base_config.risk.session_start_minute = config.session_start_minute;
         // The depth cap: no rung larger than a share of the displayed touch size, and a ladder for a larger quote.
-        base_config.max_depth_ratio = config.max_depth_ratio;
-        if (config.depth_ladder_max > 0) base_config.depth_ladder_max = config.depth_ladder_max;
-        base_config.flatten_band_units = config.flatten_band_units;
+        base_config.quote.max_depth_ratio = config.max_depth_ratio;
+        if (config.depth_ladder_max > 0) base_config.quote.depth_ladder_max = config.depth_ladder_max;
+        base_config.risk.flatten_band_units = config.flatten_band_units;
         auto active_config = make_active_l2_config(base_config);
         // A zero leaves the strategy's own threshold, so a run that does not ask for the halt to move is unchanged.
         if (config.pause_ticks_per_second > 0.0)
@@ -288,34 +296,41 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
                 make_flow_l2_config(order_size, tick_size, inventory_limit, spread,
                                     refresh_price_ticks_override > 0 ? refresh_price_ticks_override
                                                                     : 2);
-            base_config.min_order_quantity = instrument ? instrument->min_order_quantity : 1;
-            base_config.skew_limit = config.skew_limit;
-            base_config.reduce_only_exit = config.reduce_only_exit;
+            base_config.quote.min_order_quantity = instrument ? instrument->min_order_quantity : 1;
+            base_config.risk.skew_limit = config.skew_limit;
+            base_config.risk.reduce_only_exit = config.reduce_only_exit;
             return std::make_unique<L2MarketMakerBase>(base_config);
         }
         // The flow strategies returned above through make_flow_l2_config, so the ternaries that used to
         // sit on these values could never take their flow branch. They are spelled out now, which is
         // also what makes the difference between the two configurations readable.
         return std::make_unique<L2MarketMakerBase>(L2MarketMakerBaseConfig{
-            .order_size = order_size,
-            .min_order_quantity = instrument ? instrument->min_order_quantity : 1,
-            .base_spread = spread,
-            .inventory_limit = inventory_limit,
-            .skew_limit = config.skew_limit,
-            .tick_size = tick_size,
-            .imbalance_shift = 2.0 * tick_size,
-            .trade_imbalance_shift = tick_size,
-            .signal_mode = signal_mode,
-            .trade_window = 32,
-            .refresh_price_ticks = refresh_price_ticks_override > 0 ? refresh_price_ticks_override
+            .risk = {
+                .inventory_limit = inventory_limit,
+                .skew_limit = config.skew_limit,
+                .flatten_band_units = config.flatten_band_units,
+                .reduce_only_exit = config.reduce_only_exit,
+            },
+            .quote = {
+                .order_size = order_size,
+                .min_order_quantity = instrument ? instrument->min_order_quantity : 1,
+                .base_spread = spread,
+                .tick_size = tick_size,
+                .refresh_price_ticks = refresh_price_ticks_override > 0 ? refresh_price_ticks_override
                                                                    : 1,
-            .max_quote_age = 20,
-            .toxicity_flow_threshold = 2.0,
-            .weak_flow_threshold = 0.9,
-            .weak_flow_quote_scale = 0.5,
-            .weak_flow_spread_shift_ticks = 1.0,
-            .flatten_band_units = config.flatten_band_units,
-            .reduce_only_exit = config.reduce_only_exit});
+                .max_quote_age = 20,
+            },
+            .signal = {
+                .signal_mode = signal_mode,
+                .imbalance_shift = 2.0 * tick_size,
+                .trade_imbalance_shift = tick_size,
+                .trade_window = 32,
+                .toxicity_flow_threshold = 2.0,
+                .weak_flow_threshold = 0.9,
+                .weak_flow_quote_scale = 0.5,
+                .weak_flow_spread_shift_ticks = 1.0,
+            },
+        });
     }
 #ifdef TOYQUANT_LEGACY_L1
     if (strategy_name == "l1")

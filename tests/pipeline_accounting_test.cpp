@@ -187,11 +187,19 @@ int main()
     test_support::TempFile l2_trades_file("pipeline_l2_queue_trades.csv");
     std::ofstream l2_orders = l2_orders_file.open();
     std::ofstream l2_trades = l2_trades_file.open();
-    L2MarketMakerBase l2_strategy(L2MarketMakerBaseConfig{.order_size = 10,
-                                                   .base_spread = 0.5,
-                                                   .inventory_limit = 100,
-                                                   .tick_size = 1.0,
-                                                   .signal_mode = L2SignalMode::Baseline});
+    L2MarketMakerBase l2_strategy(L2MarketMakerBaseConfig{
+        .risk = {
+            .inventory_limit = 100,
+        },
+        .quote = {
+            .order_size = 10,
+            .base_spread = 0.5,
+            .tick_size = 1.0,
+        },
+        .signal = {
+            .signal_mode = L2SignalMode::Baseline,
+        },
+    });
     MatchingEngine l2_engine(1.0);
     Portfolio l2_portfolio;
     Pipeline l2_pipeline(l2_orders, l2_trades, l2_strategy, l2_engine, l2_portfolio);
@@ -332,10 +340,16 @@ int main()
         test_support::TempFile print_trades_file("pipeline_print_trades.csv");
         std::ofstream print_orders = print_orders_file.open();
         std::ofstream print_trades = print_trades_file.open();
-        L2MarketMakerBase print_strategy(L2MarketMakerBaseConfig{.order_size = 1,
-                                                         .base_spread = 1.0,
-                                                         .inventory_limit = 10,
-                                                         .tick_size = 1.0});
+        L2MarketMakerBase print_strategy(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 10,
+            },
+            .quote = {
+                .order_size = 1,
+                .base_spread = 1.0,
+                .tick_size = 1.0,
+            },
+        });
         MatchingEngine print_engine(1.0);
         Portfolio print_portfolio;
         Pipeline print_pipeline(print_orders, print_trades, print_strategy, print_engine,
@@ -586,11 +600,19 @@ int main()
         test_support::TempFile end_trades_file("pipeline_close_out_trades.csv");
         std::ofstream end_orders = end_orders_file.open();
         std::ofstream end_trades = end_trades_file.open();
-        L2MarketMakerBase end_strategy(L2MarketMakerBaseConfig{.order_size = 10,
-                                                               .base_spread = 0.5,
-                                                               .inventory_limit = 100,
-                                                               .tick_size = 1.0,
-                                                               .signal_mode = L2SignalMode::Baseline});
+        L2MarketMakerBase end_strategy(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 10,
+                .base_spread = 0.5,
+                .tick_size = 1.0,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Baseline,
+            },
+        });
         MatchingEngine end_engine(1.0, FeeSchedule{.maker_rate = 0.0002,
                                                    .taker_rate = 0.0005,
                                                    .quantity_scale = 1,
@@ -651,11 +673,19 @@ int main()
         test_support::TempFile band_trades_file("pipeline_close_out_band_trades.csv");
         std::ofstream band_orders = band_orders_file.open();
         std::ofstream band_trades = band_trades_file.open();
-        L2MarketMakerBase band_strategy(L2MarketMakerBaseConfig{.order_size = 10,
-                                                                .base_spread = 0.5,
-                                                                .inventory_limit = 100,
-                                                                .tick_size = 1.0,
-                                                                .signal_mode = L2SignalMode::Baseline});
+        L2MarketMakerBase band_strategy(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 10,
+                .base_spread = 0.5,
+                .tick_size = 1.0,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Baseline,
+            },
+        });
         MatchingEngine band_engine(1.0, FeeSchedule{.maker_rate = 0.0002,
                                                     .taker_rate = 0.0005,
                                                     .quantity_scale = 1,
@@ -691,11 +721,19 @@ int main()
         test_support::TempFile thin_trades_file("pipeline_close_out_thin_trades.csv");
         std::ofstream thin_orders = thin_orders_file.open();
         std::ofstream thin_trades = thin_trades_file.open();
-        L2MarketMakerBase thin_strategy(L2MarketMakerBaseConfig{.order_size = 10,
-                                                                .base_spread = 0.5,
-                                                                .inventory_limit = 100,
-                                                                .tick_size = 1.0,
-                                                                .signal_mode = L2SignalMode::Baseline});
+        L2MarketMakerBase thin_strategy(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 10,
+                .base_spread = 0.5,
+                .tick_size = 1.0,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Baseline,
+            },
+        });
         MatchingEngine thin_engine(1.0, FeeSchedule{.maker_rate = 0.0002,
                                                     .taker_rate = 0.0005,
                                                     .quantity_scale = 1,
@@ -731,11 +769,19 @@ int main()
         test_support::TempFile settle_trades_file("pipeline_settle_trades.csv");
         std::ofstream settle_orders = settle_orders_file.open();
         std::ofstream settle_trades = settle_trades_file.open();
-        L2MarketMakerBase settle_strategy(L2MarketMakerBaseConfig{.order_size = 10,
-                                                                   .base_spread = 0.5,
-                                                                   .inventory_limit = 100,
-                                                                   .tick_size = 1.0,
-                                                                   .signal_mode = L2SignalMode::Baseline});
+        L2MarketMakerBase settle_strategy(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 10,
+                .base_spread = 0.5,
+                .tick_size = 1.0,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Baseline,
+            },
+        });
         MatchingEngine settle_engine(1.0, FeeSchedule{.maker_rate = 0.0002,
                                                       .taker_rate = 0.0005,
                                                       .quantity_scale = 1,
@@ -786,11 +832,19 @@ int main()
         test_support::TempFile band_trades_file("pipeline_inv_above_trades.csv");
         std::ofstream band_orders = band_orders_file.open();
         std::ofstream band_trades = band_trades_file.open();
-        L2MarketMakerBase band_strategy(L2MarketMakerBaseConfig{.order_size = 10,
-                                                                .base_spread = 0.5,
-                                                                .inventory_limit = 20,
-                                                                .tick_size = 1.0,
-                                                                .signal_mode = L2SignalMode::Baseline});
+        L2MarketMakerBase band_strategy(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 20,
+            },
+            .quote = {
+                .order_size = 10,
+                .base_spread = 0.5,
+                .tick_size = 1.0,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Baseline,
+            },
+        });
         MatchingEngine band_engine(1.0, FeeSchedule{.maker_rate = 0.0002,
                                                     .taker_rate = 0.0005,
                                                     .quantity_scale = 1,
@@ -834,11 +888,19 @@ int main()
         test_support::TempFile wait_trades_file("pipeline_close_out_wait_trades.csv");
         std::ofstream wait_orders = wait_orders_file.open();
         std::ofstream wait_trades = wait_trades_file.open();
-        L2MarketMakerBase wait_strategy(L2MarketMakerBaseConfig{.order_size = 10,
-                                                                .base_spread = 0.5,
-                                                                .inventory_limit = 100,
-                                                                .tick_size = 1.0,
-                                                                .signal_mode = L2SignalMode::Baseline});
+        L2MarketMakerBase wait_strategy(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 10,
+                .base_spread = 0.5,
+                .tick_size = 1.0,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Baseline,
+            },
+        });
         MatchingEngine wait_engine(1.0, FeeSchedule{.maker_rate = 0.0002,
                                                     .taker_rate = 0.0005,
                                                     .quantity_scale = 1,
@@ -882,11 +944,19 @@ int main()
         test_support::TempFile pull_trades_file("pipeline_close_out_pull_trades.csv");
         std::ofstream pull_orders = pull_orders_file.open();
         std::ofstream pull_trades = pull_trades_file.open();
-        L2MarketMakerBase pull_strategy(L2MarketMakerBaseConfig{.order_size = 10,
-                                                                .base_spread = 0.5,
-                                                                .inventory_limit = 100,
-                                                                .tick_size = 1.0,
-                                                                .signal_mode = L2SignalMode::Baseline});
+        L2MarketMakerBase pull_strategy(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 10,
+                .base_spread = 0.5,
+                .tick_size = 1.0,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Baseline,
+            },
+        });
         MatchingEngine pull_engine(1.0, FeeSchedule{.maker_rate = 0.0002,
                                                     .taker_rate = 0.0005,
                                                     .quantity_scale = 1,
@@ -936,11 +1006,19 @@ int main()
         test_support::TempFile halt_trades_file("pipeline_halt_trades.csv");
         std::ofstream halt_orders = halt_orders_file.open();
         std::ofstream halt_trades = halt_trades_file.open();
-        L2MarketMakerBase halt_strategy(L2MarketMakerBaseConfig{.order_size = 10,
-                                                                .base_spread = 0.5,
-                                                                .inventory_limit = 100,
-                                                                .tick_size = 1.0,
-                                                                .signal_mode = L2SignalMode::Baseline});
+        L2MarketMakerBase halt_strategy(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 10,
+                .base_spread = 0.5,
+                .tick_size = 1.0,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Baseline,
+            },
+        });
         MatchingEngine halt_engine(1.0, FeeSchedule{.maker_rate = 0.0002,
                                                     .taker_rate = 0.0005,
                                                     .quantity_scale = 1,
@@ -993,11 +1071,19 @@ int main()
         test_support::TempFile ref_trades_file("pipeline_trade_reference_trades.csv");
         std::ofstream ref_orders = ref_orders_file.open();
         std::ofstream ref_trades = ref_trades_file.open();
-        L2MarketMakerBase ref_strategy(L2MarketMakerBaseConfig{.order_size = 10,
-                                                               .base_spread = 0.5,
-                                                               .inventory_limit = 100,
-                                                               .tick_size = 0.01,
-                                                               .signal_mode = L2SignalMode::Baseline});
+        L2MarketMakerBase ref_strategy(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 10,
+                .base_spread = 0.5,
+                .tick_size = 0.01,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Baseline,
+            },
+        });
         MatchingEngine ref_engine(0.01);
         Portfolio ref_portfolio;
         Pipeline ref_pipeline(ref_orders, ref_trades, ref_strategy, ref_engine, ref_portfolio, 0.01);
@@ -1052,11 +1138,19 @@ int main()
         test_support::TempFile late_trades_file("pipeline_late_fill_trades.csv");
         std::ofstream late_orders = late_orders_file.open();
         std::ofstream late_trades = late_trades_file.open();
-        L2MarketMakerBase late_strategy(L2MarketMakerBaseConfig{.order_size = 10,
-                                                                .base_spread = 1.0,
-                                                                .inventory_limit = 100,
-                                                                .tick_size = 0.5,
-                                                                .signal_mode = L2SignalMode::Baseline});
+        L2MarketMakerBase late_strategy(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 10,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Baseline,
+            },
+        });
         LateFillVenue late_venue;
         Portfolio late_portfolio(1, 1000.0);
         Pipeline late_pipeline(late_orders, late_trades, late_strategy, late_venue, late_portfolio, 0.5);
@@ -1113,11 +1207,19 @@ int main()
         test_support::TempFile refuse_trades_file("pipeline_close_refused_trades.csv");
         std::ofstream refuse_orders = refuse_orders_file.open();
         std::ofstream refuse_trades = refuse_trades_file.open();
-        L2MarketMakerBase refuse_strategy(L2MarketMakerBaseConfig{.order_size = 10,
-                                                                  .base_spread = 1.0,
-                                                                  .inventory_limit = 100,
-                                                                  .tick_size = 0.5,
-                                                                  .signal_mode = L2SignalMode::Baseline});
+        L2MarketMakerBase refuse_strategy(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 10,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Baseline,
+            },
+        });
         LateFillVenue refuse_venue;
         Portfolio refuse_portfolio(1, 1000.0);
         Pipeline refuse_pipeline(refuse_orders, refuse_trades, refuse_strategy, refuse_venue, refuse_portfolio, 0.5);
