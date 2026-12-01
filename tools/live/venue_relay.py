@@ -1208,6 +1208,18 @@ def query_answers(query, placer, translator):
 
 BAND_BPS = 200.0
 
+MAX_SILENT = 10
+ACK_TIMEOUT_S = 5.0
+
+
+def latch_tripped(pending, silent_for, max_silent=MAX_SILENT, timeout=ACK_TIMEOUT_S):
+    """Whether the venue has gone quiet: enough orders outstanding and none answered for long enough.
+
+    Measured 2026-12-01: the venue answered the first twenty placements and then stopped answering at all, and the
+    relay kept submitting for seventeen minutes (3,069 orders, 20 reports). This is the condition that stops it.
+    """
+    return pending >= max_silent and silent_for > timeout
+
 
 def band_gap_bps(mark, price):
     """How far a price sits from the venue's own mark, in bps; the venue's band is about two hundred of them."""
@@ -1270,10 +1282,17 @@ def serve_venue_orders(listen, url, credentials, instrument, capture=None, dump=
     dump_sink = FrameDump(open(dump, "a", encoding="utf-8") if dump else None)
     stop = threading.Event()
     orders = cancels = replies = refused = queries = query_failures = 0
+    pending = silent_dropped = 0
+    last_answer = time.monotonic()
+    latched = False
 
     def deliver(lines):
-        nonlocal replies
+        nonlocal replies, pending, last_answer
         for line in lines:
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].isdigit():
+                pending = max(0, pending - 1)
+                last_answer = time.monotonic()
             try:
                 conn.sendall(line.encode() + b"\n")
             except OSError:
@@ -1353,6 +1372,16 @@ def serve_venue_orders(listen, url, credentials, instrument, capture=None, dump=
                                       f"refused {band_refused} order(s) instead of sending them", flush=True)
                             refused += 1
                             continue
+                    if latched or latch_tripped(pending, time.monotonic() - last_answer):
+                        if not latched:
+                            latched = True
+                            print(f"no-ack latch: {pending} order(s) outstanding and none answered in "
+                                  f"{time.monotonic() - last_answer:.0f}s; stopping new orders", flush=True)
+                        token = text.split()[1] if len(text.split()) > 1 else "0"
+                        deliver([f"REJECT {token} venue"])
+                        refused += 1
+                        silent_dropped += 1
+                        continue
                 else:
                     cancels += 1
                 if sink is not None:
@@ -1361,6 +1390,7 @@ def serve_venue_orders(listen, url, credentials, instrument, capture=None, dump=
                 if placer is not None:
                     deliver(placer.send(request))
                 else:
+                    pending += 1
                     client.submit(request)
     finally:
         stop.set()
@@ -2455,6 +2485,7 @@ def self_test():
     assert env_default("TOYQUANT_SURELY_ABSENT", "fallback") == "fallback"
     assert abs(band_gap_bps(0.3434, 0.35) - 192.2) < 1.0 and band_gap_bps(0.3434, 0.2385) > 3000
     assert band_gap_bps(0.0, 1.0) == 0.0 and band_gap_bps(1.0, 0.0) == 0.0
+    assert latch_tripped(10, 6.0) and not latch_tripped(9, 60.0) and not latch_tripped(10, 4.0)
     assert live_named({}, False) is False and live_named({"RELAY_ORDER_LIVE": "0"}, False) is True and live_named({}, True) is True
     os.environ["TOYQUANT_SURELY_ABSENT"] = "7"
     try:
