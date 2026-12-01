@@ -89,7 +89,10 @@ bash tools/ops/dispatch_deploy.sh run --ops tail-logs --lines 2000 ${seat_args[@
 bash tools/ops/dispatch_deploy.sh wait ops.yml || { echo "FAIL: the tail-logs run did not finish"; exit 1; }
 for attempt in 1 2 3 4 5; do
     TAIL_LINES=2000 bash tools/ops/dispatch_deploy.sh logs ops.yml > "$OUT/journal.log" 2>/dev/null || true
-    if grep -q '\[RECON\] at=end' "$OUT/journal.log"; then break; fi
+    # The equity line specifically: the seats table a previous dispatch prints also says `[RECON] at=end`, so the old
+    # check accepted the wrong run's log (measured 2026-12-01 15:45Z). The equity line exists only in the engine's own
+    # close, and the sleep is why the fetch is retried rather than trusted.
+    if grep -q '\[RECON\] at=end venue_equity_usd=' "$OUT/journal.log"; then break; fi
     echo "  the log is not readable yet (attempt $attempt); waiting 20s"
     sleep 20
 done

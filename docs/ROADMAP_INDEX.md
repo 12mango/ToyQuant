@@ -189,3 +189,4 @@
 | 2026-12-01 | Change log | **Batch 1 complete: one command enables a seat through the read-only half and refuses a demo leg.** | 1213 |
 | 2026-12-01 | Change log | **Batch 2 item: the frozen L1 line is out of the default build.** | 1215 |
 | 2026-12-01 | Change log | **The day's live review: the window lost ninety minutes to the relay's crash and still closed up +1.35 USD; the close-out ** | 1217 |
+| 2026-12-01 | Change log | **The close-out's three defects are fixed, each with its own clause.** | 1219 |

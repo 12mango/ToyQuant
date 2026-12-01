@@ -28,8 +28,9 @@ import record_stats  # noqa: E402  (the record's own reader and classifier, one 
 PASS, FAIL, UNKNOWN = 0, 1, 2
 # The ledger row prints six decimals, so a decomposition can be half a unit of the last place off on each of
 # the numbers it subtracts, and the record's fee column carries the venue's own precision.
-ROW_TOLERANCE = 3e-6
-FEE_TOLERANCE = 3e-6
+# The ledger writes five decimals; a difference of two rounded numbers can therefore be 5e-6 before any real break.
+ROW_TOLERANCE = 1e-5
+FEE_TOLERANCE = 1e-5
 
 
 def number(text):
@@ -113,7 +114,16 @@ def clauses(row, facts, recon, start, end, date):
         expected_end = f"{end}Z"
         ok = stated_end == expected_end or stated_end.endswith(f"T{end}Z") or stated_end == end
         out.append(("label_end", "pass" if ok else "fail", f"stated={stated_end or 'n/a'} expected={expected_end}"))
-    out.append(compare("sessions", number(row.get("sessions")), 1))
+    stated_sessions = number(row.get("sessions"))
+    if stated_sessions is None:
+        out.append(("sessions", "unknown", "the row names no session count"))
+    elif stated_sessions > 1:
+        # The recorder truncates its file at a restart, so a multi-session window's record is a suffix: the per-session
+        # clauses below reconcile the recorded session, and the restart itself is the finding this clause reports.
+        out.append(("sessions", "fail", f"stated={stated_sessions:g}: the window restarted {stated_sessions - 1:g} "
+                                        f"time(s), and the record covers the last session only"))
+    else:
+        out.append(("sessions", "pass", "stated=1: one session"))
     out.append(compare("submitted_orders", number(row.get("submitted_orders")), facts["submits"]))
     out.append(compare("cancel_requests", number(row.get("cancel_requests")), facts["cancels"]))
     out.append(compare("post_only_cancels", number(row.get("post_only_cancels")), facts["post_only"]))
@@ -256,6 +266,10 @@ def self_test():
             failed = [item[0] for item in broken if item[1] == "fail"]
             assert failed == list(expected), (expected, failed)
             assert verdict(broken)[1] == FAIL, (expected, broken)
+        # A restarted window is caught by name: the ledger's session count is the window's, the record's is a suffix.
+        restarted = run({"sessions": "2"})
+        assert [item[0] for item in restarted if item[1] == "fail"] == ["sessions"], restarted
+        assert verdict(restarted)[1] == FAIL, restarted
         # The lock trigger: a carried residual is the one clause that also prints LOCK.
         carried = run({"residual_units": "3"})
         assert [item[0] for item in carried if item[1] == "fail"] == ["residual"], carried

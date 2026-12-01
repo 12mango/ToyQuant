@@ -215,7 +215,7 @@ endif()
 set_target_properties(venue_relay PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # ==================== Tests ====================
-# A build that only needs the program can leave the forty test executables out: `cmake --preset linux-deploy` is the
+# A build that only needs the program can leave the tests out (38 by default; the two L1 tests need BUILD_LEGACY_L1): `cmake --preset linux-deploy` is the
 # shipped binary and its layers, which is far fewer build edges than the gate's build -- measured 2026-11-27 with
 # `ninja -n` on the same tree. It is an option rather than a second source list, because a target that exists in one
 # build and not another is how a test stops being compiled by the gate.
@@ -245,7 +245,11 @@ function(add_toy_test name)
     add_test(NAME ${name} COMMAND ${name})
 endfunction()
 
-add_toy_test(strategy_state_test)
+# The frozen L1 line's two tests travel with the line: the strategies they exercise are not built by default, so a
+# default build registers 38 of the forty and a -DBUILD_LEGACY_L1=ON build all forty.
+if(BUILD_LEGACY_L1)
+    add_toy_test(strategy_state_test)
+endif()
 add_toy_test(orderbook_state_test)
 add_toy_test(tick_ladder_test)
 add_toy_test(l2_orderbook_test)
@@ -290,5 +294,7 @@ add_toy_test(pipeline_accounting_test)
 add_toy_test(multi_book_test)
 add_toy_test(session_state_test)
 add_toy_test(session_shutdown_test)
-add_toy_test(strategy_benchmark_test)
+if(BUILD_LEGACY_L1)
+    add_toy_test(strategy_benchmark_test)
+endif()
 endif()  # TOYQUANT_BUILD_TESTS
