@@ -11,6 +11,10 @@ which wraps them in a comment block carrying the exact command and the values it
     then: submitted_orders=406 trade_reports=1 captured_edge_per_unit_ticks=2.5
     -->
 
+`--render` is the block's only writer: it runs each `run:` and rewrites that block's `then:` from what the run prints
+now, leaving a block alone (and naming it) when the run cannot produce a field the `then:` names. A hand edit is what
+`--check` exists to catch.
+
 This runs each `run:` and fails when any `then:` value has moved. Only marked blocks are checked, so
 historical prose is left alone and a table is checked exactly when someone decided it should be.
 
@@ -98,7 +102,7 @@ def check_blocks(text):
         while cursor < len(lines) and lines[cursor].strip() != END:
             body.append(lines[cursor])
             cursor += 1
-        yield index + 1, parse_block(body)
+        yield index + 1, parse_block(body), body
         index = cursor + 1
 
 
@@ -222,13 +226,95 @@ def expand(documents):
     return expanded
 
 
+def observe_run(kind, command, binary, main_binary):
+    """One block's run, as the field dict the check compares; None when it cannot run.
+
+    The same launch the check makes, without the cache: a render has to read what the tree prints *now*, and a cached
+    reading is exactly what a stale `then:` already carries.
+    """
+    if kind == "tool":
+        argv = [_mapped(token) for token in shlex.split(command)]
+        if argv and argv[0] in ("python3", "python"):
+            argv = argv[1:]
+        if not argv or not Path(argv[0]).exists():
+            return None
+        argv = [sys.executable] + argv
+        if "--binary" not in argv:
+            argv += ["--binary", str(main_binary)]
+        completed = subprocess.run(argv, capture_output=True, text=True)
+    else:
+        executable = main_binary if binary is None else main_binary.parent / binary
+        if not executable.exists():
+            return None
+        completed = subprocess.run([str(executable)] + [_mapped(token) for token in shlex.split(command)],
+                                   capture_output=True, text=True)
+    if completed.returncode != 0:
+        return None
+    return dict_of(completed.stdout + completed.stderr)
+
+
+def render(documents, main_binary):
+    """Rewrite each block's `then:` from what its run prints now; a block that cannot run is left and named.
+
+    A hand edit is what the check exists to catch, so this is the only writer: it never invents a field the `then:`
+    does not name, and a run that produced no value for a named field leaves the block alone rather than blanking it.
+    """
+    changed = 0
+    refused = 0
+    for document in documents:
+        lines = document.read_text().splitlines()
+        for marker_line, runs, body in check_blocks("\n".join(lines)):
+            pairs = []
+            for kind, command, expected, binary, _inputs in runs:
+                if not expected:
+                    continue
+                observed = observe_run(kind, command, binary, main_binary)
+                if observed is None:
+                    print(f"render: {document}:{marker_line}: {command} did not run; block left alone", file=sys.stderr)
+                    refused += 1
+                    pairs = []
+                    break
+                missing = [field for field in expected if field not in observed]
+                if missing:
+                    print(f"render: {document}:{marker_line}: the run printed no {', '.join(missing)}; block left alone",
+                          file=sys.stderr)
+                    refused += 1
+                    pairs = []
+                    break
+                pairs.append((expected, observed))
+            if not pairs:
+                continue
+            then_positions = [index for index, line in enumerate(body) if line.strip().startswith("then:")]
+            if len(then_positions) != len(pairs):
+                print(f"render: {document}:{marker_line}: {len(then_positions)} then: line(s) for {len(pairs)} run(s)",
+                      file=sys.stderr)
+                refused += 1
+                continue
+            for (expected, observed), body_index in zip(pairs, then_positions):
+                value = " ".join(f"{field}={observed[field]}" for field in expected)
+                original = body[body_index]
+                indent = original[: len(original) - len(original.lstrip())]
+                rewritten = f"{indent}then: {value}"
+                absolute = marker_line + body_index  # the marker is lines[marker_line-1]; the body starts after it
+                if lines[absolute] != rewritten:
+                    lines[absolute] = rewritten
+                    changed += 1
+        document.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"render: {changed} then: line(s) rewritten, {refused} block(s) left alone")
+    return 1 if refused else 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("documents", type=Path, nargs="+",
                         help="documents, or directories of them, which are walked for *.md")
     parser.add_argument("--binary", default="out/build/linux-debug/toy_quant")
+    parser.add_argument("--render", action="store_true",
+                        help="rewrite every block's then: from what its run prints now, the only writer of a block")
     args = parser.parse_args()
     args.documents = expand(args.documents)
+    if args.render:
+        return render(args.documents, Path(args.binary))
 
     checked = 0
     cache_hits = 0
@@ -238,7 +324,7 @@ def main():
     main_binary = Path(args.binary)
     for document in args.documents:
         text = document.read_text()
-        for line_number, runs in check_blocks(text):
+        for line_number, runs, _body in check_blocks(text):
             for kind, command, expected, binary, inputs in runs:
                 checked += 1
                 observed = None
