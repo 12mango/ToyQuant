@@ -291,6 +291,7 @@ The registry's keys, their units and who may change them. `python3 tools/gate/ch
 | engine.quote_distance_bps | bps | AGENT_TUNABLE |
 | engine.record_orders | path_prefix | AGENT_TUNABLE |
 | engine.refresh_price_ticks | ticks | AGENT_TUNABLE |
+| engine.reduce_only_exit | switch | AGENT_TUNABLE |
 | engine.settle_residual | switch | AGENT_TUNABLE |
 | engine.skew_limit | contracts | AGENT_TUNABLE |
 | engine.starting_cash | venue_or_usd | OWNER_ONLY |

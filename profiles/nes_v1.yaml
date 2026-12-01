@@ -33,6 +33,7 @@ engine:
   max_exposure_usd: 70
   kill_switch_loss_usd: 24.9
   settle_residual: true
+  reduce_only_exit: true
   close_out: true
   close_out_cross_bps: 20
   ws_seconds: 10800

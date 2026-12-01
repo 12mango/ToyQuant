@@ -66,6 +66,9 @@ FLAGS = {
     ("engine", "wind_down_skew_ticks"): "--wind-down-skew-ticks",
     ("engine", "wind_down_adverse_bps"): "--wind-down-adverse-bps",
     ("engine", "settle_residual"): "--settle-residual",
+    # The wind-down's closing leg as a reduce-only taker: the exit policy, not a size. The seat that measured it is NES's
+    # (2026-12-01: +3.07 bps on the settled line against the passive walk), and the live page carries its key.
+    ("engine", "reduce_only_exit"): "--reduce-only-exit",
     # The per-order record: every submission, cancel and report with one timestamp each, which is the only way a live window
     # can be decomposed after the fact -- a submission's `ts` and its ack's `ts` are the round trip, and without them a window
     # leaves one summary line and no distribution (Tier 1 #8, 2026-11-28). The value is an absolute path prefix; the engine
@@ -119,6 +122,7 @@ AGENT_KEYS = {
     "engine.refresh_price_ticks",
     "engine.record_orders",
     "engine.skew_limit",
+    "engine.reduce_only_exit",
     "engine.settle_residual",
     "engine.ws_seconds",
     "link.cancel_latency_us",
@@ -161,6 +165,7 @@ SETTABLE = AGENT_KEYS | OWNER_DELEGATED
 # Keys whose value is a switch rather than an argument: written as a bare flag when true and left out when false.
 SWITCHES = {
     ("engine", "post_only"),
+    ("engine", "reduce_only_exit"),
     ("engine", "settle_residual"),
     ("engine", "live_orders"),
     ("engine", "close_out"),

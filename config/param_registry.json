@@ -29,6 +29,7 @@
   "engine.quote_distance_bps": {"quadrant": "efficacy", "kind": "independent", "authority": "AGENT_TUNABLE", "unit": "bps", "evidence_ref": "RETROSPECTIVE fine-tick branch"},
   "engine.record_orders": {"quadrant": "physical", "kind": "independent", "authority": "AGENT_TUNABLE", "unit": "path_prefix", "evidence_ref": "ROADMAP 2026-11-30 record dump"},
   "engine.refresh_price_ticks": {"quadrant": "efficacy", "kind": "independent", "authority": "AGENT_TUNABLE", "unit": "ticks", "evidence_ref": "none"},
+  "engine.reduce_only_exit": {"quadrant": "boundary", "kind": "independent", "authority": "AGENT_TUNABLE", "unit": "switch", "evidence_ref": "ROADMAP 2026-12-01 (the exit's settled line)"},
   "engine.settle_residual": {"quadrant": "boundary", "kind": "independent", "authority": "AGENT_TUNABLE", "unit": "switch", "evidence_ref": "ROADMAP 2026-11-30 settle calibration"},
   "engine.skew_limit": {"quadrant": "efficacy", "kind": "independent", "authority": "AGENT_TUNABLE", "unit": "contracts", "evidence_ref": "ROADMAP 2026-12-01 (the skew decoupling)"},
   "engine.starting_cash": {"quadrant": "boundary", "kind": "independent", "authority": "OWNER_ONLY", "unit": "venue_or_usd", "evidence_ref": "CHANGELOG starting-cash=venue"},
