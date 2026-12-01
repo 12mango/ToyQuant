@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 #
-# Tiered behaviour check for the L2 replay path.
+# Tiered behaviour check for the L2 replay path. Run this bare: a pipe (`| grep`, `2>&1 | tail`) returns the filter's
+# status, not this script's, and a red tier read as green was committed three times on 2026-12-01. The exit code here is
+# the answer.
 #
 # The full-file comparison is the strong check, but it reads 1.5 GB, so it is not worth running on
 # every edit. This splits the checks into what a change has to pass immediately and what it has to

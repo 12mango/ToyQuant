@@ -119,6 +119,10 @@ rule, that page the case.
 - **A table row is edited by anchoring on the row after it.** An insert's old text is the row below;
   `awk -F'|' 'NF!=5'` checks the columns.
 - **A red gate is not a prompt to retry it.** Return to `smoke` or `code`, reproduce the failure on the smallest input, fix it there, then `fast`.
+- **A quality gate is run bare, and its exit status is read from the command itself.** Never chain `verify_l2.sh` into
+  `| grep`, `2>&1 | tail`, `;`, or `&&`: measured three times on 2026-12-01, the pipeline returned the filter's status
+  and a red size-table check was committed twice; a gate that has been piped has not run. Record the status, then read
+  the tail in a second command. The permanent fix is the rule, not a note to remember.
 - **A wrapper's exit status is part of the measurement.** Record the child's status and exit with it; the tell is a
   header-only CSV.
 - **A key added to the row is added to the writer's column list in the same edit.** A key missing from `COLUMNS`
