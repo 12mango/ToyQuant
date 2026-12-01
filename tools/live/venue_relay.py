@@ -59,6 +59,7 @@ import io
 import json
 import math
 import os
+import traceback
 import queue
 import signal
 import socket
@@ -2701,9 +2702,25 @@ def main():
         argument == "--listen" or argument.startswith("--listen=") for argument in sys.argv[1:])
     order_channel = None
     if args.order_listen:
+        def die_with_the_channel():
+            """A dead order channel must not leave a relay that looks healthy.
+
+            Measured 2026-12-01: an exception in the delivery loop ended the thread, the process kept the market leg
+            and the unit read `active`, and the engine wrote 43,826 submissions into a socket nobody served with no
+            line anywhere saying so. The process exits non-zero instead; the unit's restart policy and `OnFailure=`
+            are what make the failure audible.
+            """
+            traceback.print_exc()
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(1)
+
         if args.simulate_orders:
             def serve_order_channel():
-                return serve_orders(args.order_listen, args.instrument, args.order_cap, args.order_capture, mapping)
+                try:
+                    return serve_orders(args.order_listen, args.instrument, args.order_cap, args.order_capture, mapping)
+                except BaseException:
+                    die_with_the_channel()
         else:
             # The credentials are read here rather than inside the thread: a refused start must stop the process, and
             # `parser.error` inside a thread would end the thread and leave a relay that looks healthy and cannot place.
@@ -2714,10 +2731,13 @@ def main():
                              f"{error}")
 
             def serve_order_channel():
-                return serve_venue_orders(args.order_listen, args.order_venue, credentials, args.instrument,
-                                          args.order_capture, args.order_dump, args.order_inst_type,
-                                          not args.order_no_subscribe, args.order_inst_code, args.order_rest, mapping,
-                                          simulated_placement=not args.order_live)
+                try:
+                    return serve_venue_orders(args.order_listen, args.order_venue, credentials, args.instrument,
+                                              args.order_capture, args.order_dump, args.order_inst_type,
+                                              not args.order_no_subscribe, args.order_inst_code, args.order_rest, mapping,
+                                              simulated_placement=not args.order_live)
+                except BaseException:
+                    die_with_the_channel()
         if not (args.listen and market_named):
             return serve_order_channel()
         order_channel = threading.Thread(target=serve_order_channel, name="order-channel", daemon=True)
