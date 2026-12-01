@@ -528,9 +528,11 @@ tier1() {
     sweep_work=$(mktemp -d)
     SWEEP_GATE_CUTS=/tmp/tq/gate_sweep
     python3 tools/sweep/okx_maker_baseline.py --symbol "$sweep_symbol" --days 2026-11-22 \
+      --archives "$TQ_DATA_DIR/v2/crypto" \
       --start 14:59 --end 15:00 --cuts "$SWEEP_GATE_CUTS" --models prorata --base-spread-grid 3 \
       --refresh-grid 1 --out "$sweep_work/maker.csv" > "$sweep_work/maker.log" 2>&1
     python3 tools/sweep/okx_maker_baseline.py --symbol "$sweep_symbol" --days 2026-11-22 \
+      --archives "$TQ_DATA_DIR/v2/crypto" \
       --start 14:59 --end 15:00 --strategy execution_l2 --cuts "$SWEEP_GATE_CUTS" --models prorata \
       --base-spread-grid "" --refresh-grid "" \
       --extra="--parent=sell:10000000:60 --algo=market --algo-entry=cross" \
