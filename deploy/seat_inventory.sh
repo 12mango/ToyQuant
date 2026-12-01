@@ -231,6 +231,19 @@ else
 fi
 summary
 
+# **The table is for a reader; the facts are for a tool.** `seat_activate` checks a seat's effective order leg before
+# enabling it, and it asked this action for `seat=<name>` / `venue=` / `live=` lines the table never carried: the live
+# pass refused a seat whose own run printed the production venue and `live=1` (measured 2026-12-02 03:49Z). The facts
+# mode already answers them; printing it here keeps one source and one format.
+echo
+echo "-- seat facts"
+bash "$0" --facts 1
+if [ -f "$ETC_DIR/seats" ]; then
+  for seat in $(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$ETC_DIR/seats" | grep -v '^$'); do
+    bash "$0" --facts "$seat"
+  done
+fi
+
 if [ "$problems" -ne 0 ]; then
   echo "seat_inventory: $problems problem(s)" >&2
   exit 1
