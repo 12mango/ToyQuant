@@ -34,6 +34,7 @@ and `--extra` rather than a single fixed shape.
 import argparse
 import atexit
 import csv
+import hashlib
 import os
 import shutil
 import subprocess
@@ -48,7 +49,7 @@ SLICE_TOOL = ROOT / "tools/fetch/slice.py"
 # The archive and the trade tape live in `<root>/<SYMBOL>/` or in the flat root; one module owns both layouts.
 sys.path.insert(0, str(ROOT / "tools" / "lib"))
 from okx_data import depth_archive, trade_tape  # noqa: E402
-COLUMNS = ["day", "model", "strategy", "base", "refresh", "latency_us", "fills", "submitted", "cancels", "fill_rate", "fees_bps", "gross_bps", "closed_bps",
+COLUMNS = ["day", "model", "strategy", "base", "refresh", "latency_us", "profile_hash", "fills", "submitted", "cancels", "fill_rate", "fees_bps", "gross_bps", "closed_bps",
            "closed_per_fill_bps", "net_bps", "net_usd", "notional_usd", "breakeven_bps", "capture_ticks", "markout_ticks", "zero_queue",
            "max_inv", "net_pos", "hold_s", "settle_bps", "settled_bps",
            "inv_above_frac", "seconds_above_inv_frac", "pnl_bps_above_cap",
@@ -184,6 +185,11 @@ def require_free_space(cuts, threshold_gb=2.0):
                          f"previous symbol's cuts or point --cuts at a larger filesystem")
 
 
+def profile_hash(flags):
+    """The configuration a row ran, as twelve hex characters: one hash per shape, so a trial book is one grep."""
+    return hashlib.sha256(",".join(flags).encode("utf-8")).hexdigest()[:12]
+
+
 def self_test():
     """Everything this tool can check without a 1.5 GB archive: the two guards, and the shape arithmetic.
 
@@ -219,6 +225,13 @@ def self_test():
             continue
         if abs(cap / clip - want) > 1e-9:
             problems.append(f"{clip_text}/{cap_text} read {cap / clip:g} clips to the cap, wanted {want}")
+    # The profile hash names a configuration: one shape, one hash; one changed flag, another.
+    if profile_hash(["--latency-us=100000", "--inv-limit=500000000"]) != profile_hash(["--latency-us=100000", "--inv-limit=500000000"]):
+        problems.append("the profile hash is not stable for one shape")
+    if len(profile_hash(["--a=1"])) != 12:
+        problems.append("the profile hash is not twelve hex characters")
+    if profile_hash(["--a=1"]) == profile_hash(["--a=2"]):
+        problems.append("the profile hash ignores a changed flag")
     for problem in problems:
         print(f"  {problem}")
     print(f"okx_maker_baseline self-test: {'ok' if not problems else f'{len(problems)} problem(s)'}")
@@ -351,7 +364,7 @@ def main():
                     row = {"day": day_text, "model": model, "strategy": args.strategy,
                            "base": "" if base is None else f"{base:g}",
                            "refresh": "" if refresh is None else f"{refresh:g}",
-                           "latency_us": str(args.latency_us),
+                           "latency_us": str(args.latency_us), "profile_hash": profile_hash(shape),
                            "fills": fields.get("trade_reports", "?"),
                            # What the session spent to get those fills. Latency and churn are one problem: a quote that
                            # arrives too late to be filled still costs a submission and a cancel, and on 2026-11-28 the live
