@@ -820,7 +820,9 @@ smoke() {
 case "${1:-fast}" in
   smoke) require_fresh_binary || exit 1; smoke ;;
   code) require_fresh_binary || exit 1; ensure_slices; rc=0; tier0 || rc=1; tier1 code || rc=1; exit $rc ;;
-  docs) shift; ensure_slices; BIN="${GATE_BIN:-$DEFAULT_BIN}"; require_fresh_binary || exit 1; tier1 docs "$@" ;;
+  docs) shift; ensure_slices; BIN="${GATE_BIN:-$DEFAULT_BIN}"; require_fresh_binary || exit 1
+        python3 tools/study/roadmap_index.py --check >/dev/null || { echo "  docs FAIL: docs/ROADMAP_INDEX.md is stale (tools/study/roadmap_index.py --write)" >&2; exit 1; }
+        tier1 docs "$@" ;;
   fast) require_fresh_binary || exit 1; ensure_slices; rc=0; tier0 || rc=1; tier1 || rc=1; exit $rc ;;
   ref)  require_fresh_binary || exit 1; ensure_slices; full_hash > "$REF_HASH"; echo "reference stored: $(cat "$REF_HASH")" ;;
   full) require_fresh_binary || exit 1; ensure_slices; tier2 ;;

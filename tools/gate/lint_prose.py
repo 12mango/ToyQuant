@@ -453,6 +453,8 @@ def main():
                         "--facts",
                         # `tools/fetch/data_inventory.py` owns this one: the manifest writer the TOOLS row names.
                         "--write-manifest",
+                        # `tools/study/roadmap_index.py` owns this one: the index's regenerator, named in its TOOLS row.
+                        "--write",
                         # The same cell's suppression, as the knob a ladder varies (`--debounce 40000 5000 1000 250`).
                         # It is the script's flag and not the engine's -- the engine's own form is
                         # `--advance-debounce-ms` -- and it is named in the frontier map as an arm a reopen can move.

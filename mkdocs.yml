@@ -93,6 +93,7 @@ nav:
       - Workflow history: archive/workflow-history.md
   - Project meta:
       - Roadmap: ROADMAP.md
+      - The roadmap, indexed: ROADMAP_INDEX.md
       - Design Review: DESIGN_REVIEW.md
       - Document map: MAP.md
 
