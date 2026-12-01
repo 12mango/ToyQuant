@@ -152,7 +152,7 @@ cmd_run() {
     # are read from, and an action that cannot be aimed at a seat answers only for seat 1 (measured 2026-11-29:
     # `--ops tail-logs --seat nes` was refused here, and the diagnosis of a seat with an empty record waited a round trip).
     case "$workflow:${action:-}" in
-      ops.yml:seat|ops.yml:seat-start|ops.yml:profile|ops.yml:orders|ops.yml:record|ops.yml:report|ops.yml:tail-logs|ops.yml:journal|ops.yml:ledger|ops.yml:status|ops.yml:seats-check|ops.yml:seat-probe) ;;
+      ops.yml:seat|ops.yml:seat-start|ops.yml:profile|ops.yml:stop|ops.yml:orders|ops.yml:record|ops.yml:report|ops.yml:tail-logs|ops.yml:journal|ops.yml:ledger|ops.yml:status|ops.yml:seats-check|ops.yml:seat-probe) ;;
       *) echo "dispatch_deploy: --seat is '--ops seat'/'--ops seat-start'/'--ops orders'/'--ops record' and the seat journal's input, not $workflow's (action '${action:-none}')" >&2
          return 2 ;;
     esac
