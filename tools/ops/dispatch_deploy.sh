@@ -297,6 +297,10 @@ cmd_logs() {
   local workflow=${1:-deploy.yml} lines=${TAIL_LINES:-40} id jobs job
   read -r id _ _ html <<<"$(newest_run "$workflow")"
   echo "run $id: $html"
+  # The harness gives every shell call a fresh `/tmp`, so the directory the download names has to exist before curl
+  # writes into it: without this, `-o /tmp/tq/joblog.zip` fails silently and the reader reports an absent log for a
+  # run that has one (measured 2026-12-01, the first failed ops dispatch after the body moved to a tracked script).
+  mkdir -p /tmp/tq
   jobs=$(api GET "/repos/$SLUG/actions/runs/$id/jobs")
   printf '%s' "$jobs" | python3 "$ROOT/tools/ops/jobs.py" list
   # A failed job first; with none, the **last** job, because an ops action reports its result in a job that succeeds and
