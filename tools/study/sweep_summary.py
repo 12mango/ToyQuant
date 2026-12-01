@@ -28,7 +28,7 @@ def number(row, field):
         return None
 
 
-def filter_by_gate(rows, turnover, floor):
+def filter_by_gate(rows, turnover, floor, ceiling=0.0):
     """The rows whose day the L4 gate would open: `turnover[day] >= floor`.
 
     A day the gate could not see is not an open day -- the gate skips when its series is unmeasurable -- so a
@@ -37,7 +37,9 @@ def filter_by_gate(rows, turnover, floor):
     days it would have stayed asleep.
     """
     return [row for row in rows
-            if turnover.get(row.get("day")) is not None and turnover[row["day"]] >= floor]
+            if turnover.get(row.get("day")) is not None
+            and turnover[row["day"]] >= floor
+            and (ceiling <= 0.0 or turnover[row["day"]] < ceiling)]
 
 
 def summarise(rows, worst_multiple=3.0, gamma=0.0, cap_units=0.0):
@@ -207,6 +209,9 @@ def self_test():
     kept = filter_by_gate([{"day": "2026-10-30"}, {"day": "2026-10-31"}, {"day": "2026-11-01"}],
                           {"2026-10-30": 140000.0, "2026-10-31": 22460.0}, 50000.0)
     assert [row["day"] for row in kept] == ["2026-10-30"], kept
+    band = filter_by_gate([{"day": "a"}, {"day": "b"}, {"day": "c"}],
+                          {"a": 140000.0, "b": 600000.0, "c": 2000000.0}, 50000.0, 1000000.0)
+    assert [row["day"] for row in band] == ["a", "b"], band
     print("self-test OK")
     return 0
 
@@ -219,6 +224,9 @@ def main():
                         help="a day,prints,notional_usd series (tools/study/trade_turnover.py's) to condition on")
     parser.add_argument("--floor-usd", type=float, default=0.0,
                         help="the L4 floor; with --turnover, only days at or above it are summarised")
+    parser.add_argument("--ceiling-usd", type=float, default=0.0,
+                        help="an upper bound on the turnover, so a band ([floor, ceiling)) can be read on its own; 0 "
+                             "leaves it open")
     parser.add_argument("--gate", action="store_true",
                         help="print the dispersion verdict per cell: the median with its best day removed must stay "
                              "positive, and the worst day may not exceed --worst-multiple times the median")
@@ -261,8 +269,10 @@ def main():
             except (OSError, ValueError) as error:
                 print(f"Error: {error}", file=sys.stderr)
                 return 1
-            rows = filter_by_gate(rows, tape, arguments.floor_usd)
-            print(f"{path} -- L4 gate: {len(rows)} of {before} days at or above {arguments.floor_usd:.0f} USD")
+            rows = filter_by_gate(rows, tape, arguments.floor_usd, arguments.ceiling_usd)
+            print(f"{path} -- L4 gate: {len(rows)} of {before} days in "
+                  + (f"[{arguments.floor_usd:.0f}, {arguments.ceiling_usd:.0f}) USD"
+                     if arguments.ceiling_usd > 0.0 else f"[{arguments.floor_usd:.0f}, inf) USD"))
         else:
             print(path)
         for summary in summarise(rows, worst_multiple=arguments.worst_multiple, gamma=arguments.gamma,
