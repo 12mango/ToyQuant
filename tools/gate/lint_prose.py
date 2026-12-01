@@ -440,6 +440,10 @@ def main():
                         # and that instrument's tick. They are in `docs/TOOLS.md` because the seat rule ranks two
                         # instruments on one cell, and the recorded defaults are UP's.
                         "--symbol", "--tick",
+                        # `tools/sweep/okx_maker_baseline.py` owns this one: the inventory cap the cell's `CAP` env
+                        # becomes. A ROADMAP row names the arm's cap with it, and it is the sweep's flag, not the
+                        # engine's (the engine's own form is `--inventory-limit`).
+                        "--inv-limit",
                         # The same cell's suppression, as the knob a ladder varies (`--debounce 40000 5000 1000 250`).
                         # It is the script's flag and not the engine's -- the engine's own form is
                         # `--advance-debounce-ms` -- and it is named in the frontier map as an arm a reopen can move.
