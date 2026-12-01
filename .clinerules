@@ -516,6 +516,13 @@ a fresh `/tmp`**, so a summary written there is gone before the next call can re
   directory, second-level syntax and unit checks inside, then **one** `verify_l2.sh code` at the end of the batch and
   one commit, push and sync -- the batch's claim is the batch. Documentation and the ROADMAP row for a change ride
   with its batch or with the handoff that closes the round, never in a pipeline of their own.
+- **A document-only change runs the docs tier and nothing else.** When the change touches only `docs/` pages, the gate
+  is `verify_l2.sh docs <the pages touched>` -- seconds -- and `code` and `fast` are not run, because they re-derive
+  the instrument and no prose can move that. A change to `.clinerules` or `.handoff.md` runs no tier at all: neither
+  is a page the gate reads. Measured 2026-12-01: a two-line planning row paid a full `code` tier (~40 s) in two
+  consecutive rounds, which is the waste this line removes. A planning or rules update that arrives with a code batch
+  is committed **inside** that batch -- never as a round of its own -- and a round that lands only documents exists
+  for a rule the owner asked for, not for a status row.
 - **A reply is differences and the ledger.** What moved and by how much, which of measured / quoted / arithmetic /
   assumption each line is, and the closing list of what is done, what is open and who owns it (section 4). Zero fluff
   is not zero structure: the four kinds and the ledger are the structure.
