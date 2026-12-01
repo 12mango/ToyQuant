@@ -152,11 +152,21 @@ def main():
         start_ms, end_ms = window_bounds(day_text, args.start, args.end)
         emit_path = None
         if emit_dir is not None:
-            # The name carries the instrument: a cuts directory serves every symbol, and a cut keyed by day alone made a
-            # second instrument's run replay the first one's book (measured 2026-11-25 on DNA, whose run read the UP cut).
+            # The name carries the instrument, the day and **both bounds**: a cuts directory serves every symbol, and a
+            # cut keyed by day alone made a second instrument's run replay the first one's book (measured 2026-11-25 on
+            # DNA, whose run read the UP cut). The end is in the name because a 12:30 cut made for a two-hour window
+            # was silently reusable by a three-hour one; the meta file beside it states the span the writer used.
             symbol = Path(path).name.split("-L2orderbook")[0]
-            emit_path = str(emit_dir / f"okx_{symbol}_{day_text}_{args.start.replace(':', '')}.jsonl")
+            emit_path = str(emit_dir / f"okx_{symbol}_{day_text}_{args.start.replace(':', '')}_{args.end.replace(':', '')}.jsonl")
         records, snapshots, pairs, emitted = measure(path, start_ms, end_ms, emit_path)
+        if emit_path:
+            import json as _json
+            archive = Path(path).stat()
+            meta = {"symbol": Path(path).name.split("-L2orderbook")[0], "day": day_text,
+                    "start_utc": args.start, "end_utc": args.end, "tick": args.tick,
+                    "archive": Path(path).name, "archive_bytes": archive.st_size,
+                    "archive_mtime": int(archive.st_mtime), "rows": emitted}
+            Path(emit_path + ".meta.json").write_text(_json.dumps(meta, sort_keys=True) + "\n", encoding="utf-8")
         median, median_ticks, covered, crossed = weighted_medians(pairs, args.tick)
         if median is None:
             print(f"| {day_text} | 0 | {records} | {snapshots} | n/a | n/a | n/a | n/a |")

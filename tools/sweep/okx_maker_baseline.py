@@ -35,6 +35,7 @@ import argparse
 import atexit
 import csv
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -102,6 +103,14 @@ def summary_fields(text):
     return fields
 
 
+def cut_meta(cut):
+    """The window tool's declared span for a cut, or None for a legacy cut written before the meta existed."""
+    try:
+        return json.loads(Path(str(cut) + ".meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
 def ensure_cut(archive, cuts, start, end, tick):
     """The day's depth cut, made by the window tool when it is absent; returns its path or None.
 
@@ -111,8 +120,24 @@ def ensure_cut(archive, cuts, start, end, tick):
     """
     day_text = archive.name.split("-400lv-")[-1].split(".tar.gz")[0]
     symbol = archive.name.split("-L2orderbook")[0]
-    cut = Path(cuts) / f"okx_{symbol}_{day_text}_{start.replace(':', '')}.jsonl"
+    base = Path(cuts)
+    stamped = start.replace(":", "")
+    stamped_end = end.replace(":", "")
+    # Both bounds in the name: the end is what a reused cache got wrong (a 12:30 cut made for two hours, replayed by
+    # a three-hour window). The old name is still read so a warm cache is not thrown away; it carries no end, so it is
+    # announced as legacy and its meta, when the window tool wrote one, is still enforced.
+    new = base / f"okx_{symbol}_{day_text}_{stamped}_{stamped_end}.jsonl"
+    legacy = base / f"okx_{symbol}_{day_text}_{stamped}.jsonl"
+    cut = new if (new.exists() or not legacy.exists()) else legacy
+    if cut == legacy:
+        print(f"# {day_text}: legacy cut {legacy.name} (no end in the name, no meta) -- the writer's span is not "
+              f"declared; re-cut with the current tool to stop reading it")
     if cut.exists() and first_timestamp(cut) is not None:
+        meta = cut_meta(cut)
+        if meta and (meta.get("start_utc") != start or meta.get("end_utc") != end):
+            # A cut whose declared span is another window: refuse rather than replay a book the cut does not cover.
+            raise SystemExit(f"{cut}: the cut's meta declares {meta.get('start_utc')}-{meta.get('end_utc')}, and this "
+                             f"run asks for {start}-{end}; refusing to reuse it")
         return cut
     if cut.exists():
         # A cut without a readable first line is a partial write from another run; re-cutting is the only way to
@@ -120,10 +145,10 @@ def ensure_cut(archive, cuts, start, end, tick):
         cut.unlink()
     made = subprocess.run([sys.executable, str(WINDOW_TOOL), str(archive), "--start", start, "--end", end,
                            "--tick", str(tick), "--emit", str(cuts)], cwd=ROOT, capture_output=True, text=True)
-    if made.returncode != 0 or first_timestamp(cut) is None:
+    if made.returncode != 0 or first_timestamp(new) is None:
         print(f"# {day_text}: no usable cut ({made.stderr.strip()[:160]})")
         return None
-    return cut
+    return new
 
 
 def trade_source(day_text, symbol, start_ms):
@@ -201,6 +226,16 @@ def self_test():
     import tempfile
 
     problems = []
+    # The cut's meta: a legacy cut has none, a current one declares both bounds, and a meta for another window is what
+    # the run refuses (the reused-cache defect the end in the name exists for).
+    with tempfile.TemporaryDirectory() as name:
+        cut = Path(name) / "okx_X_2026-01-01_1230_1530.jsonl"
+        cut.write_text("x\n", encoding="utf-8")
+        assert cut_meta(cut) is None, cut_meta(cut)
+        Path(str(cut) + ".meta.json").write_text(json.dumps({"start_utc": "12:30", "end_utc": "15:30"}),
+                                                encoding="utf-8")
+        meta = cut_meta(cut)
+        assert meta and meta["start_utc"] == "12:30" and meta["end_utc"] == "15:30", meta
     with tempfile.TemporaryDirectory() as name:
         cuts = Path(name) / "cuts"
         take_lock(cuts)
