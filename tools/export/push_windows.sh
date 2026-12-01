@@ -108,7 +108,14 @@ done
 
 # The one line the whole sync exists for: the manifest a reviewer opens has to name the commit this tree is on.
 commit=$(git rev-parse HEAD)
-remote_commit=$(timeout 60 rclone cat "$DEST/manifest.txt" 2>/dev/null | sed -n '1s/^commit //p')
+# A read immediately after the upload can come back empty on a Drive remote (measured 2026-12-01: the copy was
+# there and `rclone cat` returned nothing, so a landed sync logged FAIL). Retry before believing the silence.
+remote_commit=""
+for attempt in 1 2 3 4 5; do
+    remote_commit=$(timeout 60 rclone cat "$DEST/manifest.txt" 2>/dev/null | sed -n '1s/^commit //p')
+    [ -n "$remote_commit" ] && break
+    sleep 5
+done
 if [ "$remote_commit" != "$commit" ]; then
     echo "FAIL manifest: remote names ${remote_commit:-nothing}, HEAD is $commit" >&2
     status=1
