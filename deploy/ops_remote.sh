@@ -67,6 +67,11 @@ case "$ACTION" in
     # nobody holds. All of it is one tracked script so this branch is a line and `bash -n` can check it.
     sudo bash /tmp/toyquant-seat-inventory.sh
     ;;
+  timers)
+    # Read-only: the window timers with their OnCalendar lines, each seat's env switch (credentials masked), and the
+    # relays' recent login answers. One answer for "which windows will open tonight".
+    sudo bash /tmp/toyquant-seat-timers.sh
+    ;;
   profile)
     # One seat's config from a profile the tree carries: the installer validates with the reader the unit's
     # ExecStartPre runs, keeps the replaced file as <name>.bak-profile and installs 0640.

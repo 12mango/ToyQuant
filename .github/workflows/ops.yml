@@ -19,6 +19,7 @@ on:
           - diagnose    # why systemd and this repository disagree: the units it knows, and what is on disk
           - preflight   # would tonight's session start? the config, the binary and the sockets, without starting it
           - set-key     # change one instrument-owned setting in live.yaml, with a backup and the flags re-read
+          - timers      # read-only: the window timers, their OnCalendar lines, the seats' env switches and relay logins
           - unset-key   # remove a key's line from a seat's env file (its fallback becomes the shared file), with a backup
           - seat        # write or replace a second seat's two files (live-<seat>.yaml and live-<seat>.env), with a backup
           - seat-start  # repair one seat's file identity and start its pair (the unit's ExecStartPre does the config check)
@@ -122,6 +123,9 @@ jobs:
           scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             deploy/seat_inventory.sh \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-seat-inventory.sh"
+          scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
+            deploy/seat_timers.sh \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-seat-timers.sh"
           # The profile action: the installer always, and the profile the dispatch names when it names one (a path
           # under profiles/, refused by shape here so a dispatch cannot ship an arbitrary file to the host).
           scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
