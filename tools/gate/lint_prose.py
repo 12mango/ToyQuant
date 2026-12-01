@@ -429,6 +429,8 @@ def main():
                         # scans instead, and the trial book whose rows name the series it reads. They are named in the
                         # ROADMAP change log because the funnel now takes N from the book.
                         "--series", "--folder", "--ledger",
+                        # `significance.py` also owns this one: the file the trial book is written to.
+                        "--book-out",
                         # `tools/sweep/up_ten_contract_cell.sh` owns these two: which seat the ten-contract cell runs on
                         # and that instrument's tick. They are in `docs/TOOLS.md` because the seat rule ranks two
                         # instruments on one cell, and the recorded defaults are UP's.

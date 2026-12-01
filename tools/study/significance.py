@@ -258,6 +258,27 @@ def self_test():
             assert "names no series" in str(refused), refused
         else:
             raise AssertionError("a trial row with no series was accepted")
+    # The book: one row per configuration, a duplicate hash counted once, a file without one refused by name.
+    with tempfile.TemporaryDirectory() as scratch:
+        def cell(name, digest):
+            path = Path(scratch) / name
+            path.write_text(f"day,net_usd,fills,profile_hash\n2026-11-01,1.0,3,{digest}\n", encoding="utf-8")
+            return path
+        a, b, c = cell("a.csv", "aaa"), cell("b.csv", "bbb"), cell("c.csv", "aaa")
+        rows, missing = book_rows([str(a), str(b), str(c)])
+        assert [r["profile_hash"] for r in rows] == ["aaa", "bbb"], rows
+        assert not missing
+        old = Path(scratch) / "old.csv"
+        old.write_text("day,net_usd,fills\n2026-11-01,1.0,3\n", encoding="utf-8")
+        _, missing = book_rows([str(old)])
+        assert missing == [str(old)], missing
+    # Two series in one directory are two trials: the label falls back to the file's stem instead of collapsing.
+    with tempfile.TemporaryDirectory() as scratch:
+        first = Path(scratch) / "one.csv"
+        second = Path(scratch) / "two.csv"
+        first.write_text("day,net_usd,fills\n2026-11-01,1.0,3\n", encoding="utf-8")
+        second.write_text("day,net_usd,fills\n2026-11-01,-1.0,3\n", encoding="utf-8")
+        assert len(series_data([str(first), str(second)])) == 2, series_data([str(first), str(second)])
     print("self-test OK")
     return 0
 
@@ -284,12 +305,55 @@ def ledger_paths(book):
     return paths
 
 
+def book_rows(paths):
+    """One row per distinct configuration, from the profile_hash the sweep writes.
+
+    A cell file is one configuration, so the book is one line a file; two files that share a hash are one trial and the
+    duplicate is printed rather than counted. A file without the column is named rather than guessed: a book assembled
+    from rows that cannot say what they ran is a trial count about nothing.
+    """
+    rows, missing, seen = [], [], {}
+    for path in paths:
+        with open(path, newline="", encoding="utf-8") as handle:
+            first = next(csv.DictReader(handle), None)
+        if first is None:
+            raise SystemExit(f"{path}: no rows, so it names no configuration")
+        digest = (first.get("profile_hash") or "").strip()
+        if not digest:
+            missing.append(path)
+            continue
+        if digest in seen:
+            print(f"book: {path} shares profile {digest} with {seen[digest]}; one trial, not two")
+            continue
+        seen[digest] = path
+        rows.append({"series": path, "profile_hash": digest})
+    return rows, missing
+
+
+def series_data(paths):
+    """The series a run is judged on, labelled by the directory a cell writes.
+
+    The directory is unique for a folder sweep. Two series in the same directory -- the `--series` and `--ledger` shapes
+    -- would otherwise share a label and collapse to one trial, which lowers N and raises every DSR: measured
+    2026-12-01 on a two-row book in one directory, the funnel read "1 distinct series" for two files.
+    """
+    data = {}
+    for path in paths:
+        label = Path(path).parent.name
+        if label in data:
+            label = f"{label}/{Path(path).stem}"
+        data[label] = load(path)
+    return data
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--series", action="append", default=[], metavar="CSV", help="a sweep CSV; repeat for a set")
     parser.add_argument("--folder", metavar="DIR", help="every */f1_control.csv under DIR")
     parser.add_argument("--ledger", metavar="JSONL",
                         help="a trial book: one JSON object a line naming the series it ran")
+    parser.add_argument("--book-out", metavar="JSONL",
+                        help="write the trial book: one row per distinct profile_hash across the files given")
     parser.add_argument("--baseline", metavar="NAME", help="the portfolio series the marginal test is taken against")
     parser.add_argument("--alpha", type=float, default=0.10, help="the owner's significance level (default 0.10)")
     parser.add_argument("--trials", type=int, default=0,
@@ -312,7 +376,20 @@ def main():
     if args.trials < 0:
         parser.error("--trials is a count of independent candidates and cannot be negative")
 
-    data = {Path(path).parent.name: load(path) for path in paths}
+    if args.book_out:
+        rows, missing = book_rows(paths)
+        if missing:
+            raise SystemExit(f"{args.book_out}: no profile_hash in {missing[0]}"
+                             + (f" (+{len(missing) - 1} more)" if len(missing) > 1 else ""))
+        if len(rows) < 2:
+            raise SystemExit(f"{args.book_out}: {len(rows)} configuration(s), and a trial book needs at least two")
+        with open(args.book_out, "w", encoding="utf-8") as handle:
+            for row in rows:
+                handle.write(json.dumps(row, sort_keys=True) + "\n")
+        print(f"book: {len(rows)} configuration(s) -> {args.book_out}")
+        return 0
+
+    data = series_data(paths)
     # A duplicate is the same series twice (a re-run, a copy); nesting is a window inside another and cannot be read off
     # the series, so it stays the caller's to count. Printing the duplicates is the point: N is a claim about hypotheses.
     seen, kept = {}, {}
