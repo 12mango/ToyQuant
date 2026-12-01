@@ -191,7 +191,7 @@ case "$ACTION" in
     # The read-only half of the enablement: what the key may do, the account level and position mode, the USDT cushion
     # and the instrument's cross leverage. It places nothing, so it is safe to ask before a seat is switched on.
     seat=${SEAT:-1}
-    if [ "$seat" = "1" ]; then envfile="$ETC_DIR/live.env"; else envfile="$ETC_DIR/live-$seat.env"; fi
+    if [ "$seat" = "1" ]; then envfile="/etc/toyquant/live.env"; else envfile="/etc/toyquant/live-$seat.env"; fi
     instrument=$(sed -n 's/^RELAY_INSTRUMENT=//p' "$envfile" 2>/dev/null | tail -1)
     sudo python3 /tmp/toyquant-probe.py config "$instrument"
     ;;
