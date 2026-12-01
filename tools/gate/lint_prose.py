@@ -444,6 +444,10 @@ def main():
                         # becomes. A ROADMAP row names the arm's cap with it, and it is the sweep's flag, not the
                         # engine's (the engine's own form is `--inventory-limit`).
                         "--inv-limit",
+                        # `tools/study/sweep_summary.py` and `significance.py` own these two: the L4 gate's
+                        # turnover tape and its floor, which condition a summary and a DSR on the days the gate
+                        # opens. The engine has no such flag; the names are the tools'.
+                        "--turnover", "--floor-usd",
                         # The same cell's suppression, as the knob a ladder varies (`--debounce 40000 5000 1000 250`).
                         # It is the script's flag and not the engine's -- the engine's own form is
                         # `--advance-debounce-ms` -- and it is named in the frontier map as an arm a reopen can move.
