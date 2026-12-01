@@ -51,7 +51,7 @@ SLICE_TOOL = ROOT / "tools/fetch/slice.py"
 sys.path.insert(0, str(ROOT / "tools" / "lib"))
 from okx_data import depth_archive, trade_tape  # noqa: E402
 import roots  # noqa: E402
-COLUMNS = ["day", "model", "strategy", "base", "refresh", "latency_us", "profile_hash", "fills", "submitted", "cancels", "fill_rate", "fees_bps", "gross_bps", "closed_bps",
+COLUMNS = ["day", "model", "strategy", "base", "refresh", "latency_us", "profile_hash", "data_sha", "fills", "submitted", "cancels", "fill_rate", "fees_bps", "gross_bps", "closed_bps",
            "closed_per_fill_bps", "net_bps", "net_usd", "notional_usd", "breakeven_bps", "capture_ticks", "markout_ticks", "zero_queue",
            "max_inv", "net_pos", "hold_s", "settle_bps", "settled_bps",
            "inv_above_frac", "seconds_above_inv_frac", "pnl_bps_above_cap",
@@ -211,6 +211,28 @@ def require_free_space(cuts, threshold_gb=2.0):
                          f"previous symbol's cuts or point --cuts at a larger filesystem")
 
 
+def data_sha(symbol, day, manifest=None):
+    """The manifest's twelve-character hash for the files this row read: the symbol's and day's entries, sorted.
+
+    `data_inventory.py --write-manifest` names every file with its fast hash; a row that carries the same twelve
+    characters can be traced to the bytes it replayed. A tree without a manifest writes `n/a` -- the row says it cannot
+    name its input rather than pretending to.
+    """
+    path = Path(manifest) if manifest else roots.out("study", "data_manifest.jsonl")
+    try:
+        pairs = []
+        with open(path, encoding="utf-8") as handle:
+            for line in handle:
+                item = json.loads(line)
+                if item.get("symbol") == symbol and item.get("day") == day:
+                    pairs.append(f"{Path(item['file']).name}:{item['fast_sha256']}")
+    except (OSError, ValueError, KeyError):
+        return "n/a"
+    if not pairs:
+        return "n/a"
+    return hashlib.sha256(",".join(sorted(pairs)).encode("utf-8")).hexdigest()[:12]
+
+
 def profile_hash(flags):
     """The configuration a row ran, as twelve hex characters: one hash per shape, so a trial book is one grep."""
     return hashlib.sha256(",".join(flags).encode("utf-8")).hexdigest()[:12]
@@ -236,6 +258,14 @@ def self_test():
                                                 encoding="utf-8")
         meta = cut_meta(cut)
         assert meta and meta["start_utc"] == "12:30" and meta["end_utc"] == "15:30", meta
+        manifest = Path(name) / "m.jsonl"
+        manifest.write_text(json.dumps({"symbol": "X", "day": "2026-01-01", "file": "a.tar.gz",
+                                        "fast_sha256": "abc"}) + "\n"
+                            + json.dumps({"symbol": "X", "day": "2026-01-02", "file": "b.tar.gz",
+                                          "fast_sha256": "def"}) + "\n", encoding="utf-8")
+        assert data_sha("X", "2026-01-01", manifest) != "n/a" and data_sha("X", "2026-01-02", manifest) != "n/a"
+        assert data_sha("X", "2026-01-01", manifest) != data_sha("X", "2026-01-02", manifest)
+        assert data_sha("Y", "2026-01-01", manifest) == "n/a" and data_sha("X", "2026-01-01", Path(name) / "none") == "n/a"
     with tempfile.TemporaryDirectory() as name:
         cuts = Path(name) / "cuts"
         take_lock(cuts)
@@ -401,6 +431,7 @@ def main():
                            "base": "" if base is None else f"{base:g}",
                            "refresh": "" if refresh is None else f"{refresh:g}",
                            "latency_us": str(args.latency_us), "profile_hash": profile_hash(shape),
+                           "data_sha": data_sha(args.symbol, day_text),
                            "fills": fields.get("trade_reports", "?"),
                            # What the session spent to get those fills. Latency and churn are one problem: a quote that
                            # arrives too late to be filled still costs a submission and a cancel, and on 2026-11-28 the live
