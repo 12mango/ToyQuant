@@ -20,6 +20,19 @@ if [ -z "$DEST" ]; then
     exit 1
 fi
 if ! command -v powershell.exe >/dev/null 2>&1; then
+    # The Windows-copy half needs powershell; the POSIX half does not. `wslpath -u` turns the drive path into the mount
+    # the client syncs, and bundle.py does the same size-and-sha256 comparison the loop below does with Get-FileHash --
+    # so a host with the drive mounted and no powershell.exe is a copy, not a skip (measured 2026-12-01: the hook had
+    # been exiting here since the drive was remounted, and every sync in that stretch had to be run by hand).
+    if POSIX=$(wslpath -u "$DEST" 2>/dev/null) && [ -n "$POSIX" ]; then
+        mkdir -p "$POSIX" || exit 1
+        if [ -n "${TOYQUANT_SINCE:-}" ]; then
+            python3 tools/export/bundle.py --sync --out "$POSIX" --since "$TOYQUANT_SINCE" || exit 1
+        else
+            python3 tools/export/bundle.py --sync --out "$POSIX" || exit 1
+        fi
+        exit 0
+    fi
     echo "$DEST is a Windows path and this host has no powershell.exe; on a POSIX host set TOYQUANT_DRIVE_DIR to a" \
          "directory the client syncs and run: python3 tools/export/bundle.py --sync --out \$TOYQUANT_DRIVE_DIR" >&2
     exit 1
