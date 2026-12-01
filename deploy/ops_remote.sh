@@ -197,11 +197,15 @@ case "$ACTION" in
     # and the instrument's cross leverage. It places nothing, so it is safe to ask before a seat is switched on.
     seat=${SEAT:-1}
     if [ "$seat" = "1" ]; then envfile="/etc/toyquant/live.env"; else envfile="/etc/toyquant/live-$seat.env"; fi
-    instrument=$(sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}RELAY_INSTRUMENT=//p' "$envfile" 2>/dev/null | tail -1)
+    # These reads are `sudo`, for the same reason the sourcing below is: `/etc/toyquant` is 0750 root:toyquant and the
+    # files are 0640, so the ssh user's own `sed` saw an empty line and the probe was told LIVE=0. Measured 2026-12-01
+    # 18:32Z: `--ops account --seat nes` sent the production key with the demo header and answered 50105 (the
+    # passphrase does not match the key), which reads as the operator's credential and was this branch's own read.
+    instrument=$(sudo sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}RELAY_INSTRUMENT=//p' "$envfile" 2>/dev/null | tail -1)
     # The probe asks the account the seat will actually reach: the seat's own LIVE flag, falling back to the shared
     # file's. A demo key against the live flag answers 401 -- which is the answer the enablement wants, not a pass.
-    live=$(sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}RELAY_ORDER_LIVE=//p' "$envfile" 2>/dev/null | tail -1)
-    [ -n "$live" ] || live=$(sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}RELAY_ORDER_LIVE=//p' /etc/toyquant/live.env 2>/dev/null | tail -1)
+    live=$(sudo sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}RELAY_ORDER_LIVE=//p' "$envfile" 2>/dev/null | tail -1)
+    [ -n "$live" ] || live=$(sudo sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}RELAY_ORDER_LIVE=//p' /etc/toyquant/live.env 2>/dev/null | tail -1)
     # The keys the seat's relay will actually load, in the unit's own order (the shared file first, the seat's second).
     # The probe used to run with only the LIVE flag, so it carried no key and fell back to its demo pair: the answer was
     # the demo account, or 401 once the seat's own flag said live -- an artifact of the probe, not of the seat. The
