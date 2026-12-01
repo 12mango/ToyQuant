@@ -41,12 +41,14 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools" / "lib"))
+import roots  # noqa: E402
 DAY = "2020-04-01"
 
 
 def load(symbol, day):
     """(timestamp, side, price, amount) in file order, which is the venue's own order."""
-    path = ROOT / "data/v2/crypto" / f"deribit_trades_{day}_{symbol}.csv.gz"
+    path = roots.data("v2/crypto") / f"deribit_trades_{day}_{symbol}.csv.gz"
     if not path.exists():
         raise SystemExit(f"missing input: {path}")
     trades = []
@@ -62,7 +64,7 @@ def load(symbol, day):
 def depth_file(symbol, day):
     """The incremental book for the same day, plain or gzipped, or an error naming the path."""
     for suffix in (".csv", ".csv.gz"):
-        path = ROOT / "data/v2/crypto" / f"deribit_incremental_book_L2_{day}_{symbol}{suffix}"
+        path = roots.data("v2/crypto") / f"deribit_incremental_book_L2_{day}_{symbol}{suffix}"
         if path.exists():
             return path
     raise SystemExit(f"missing input: data/v2/crypto/deribit_incremental_book_L2_{day}_{symbol}.csv[.gz]")

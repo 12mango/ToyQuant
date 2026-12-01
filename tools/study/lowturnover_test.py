@@ -29,6 +29,9 @@ import glob
 import gzip
 import statistics
 import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "lib"))
+import roots  # noqa: E402
 
 TICK = 0.01
 NANOS_PER_MINUTE = 60_000_000_000
@@ -108,7 +111,7 @@ def run(minutes):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--glob", default="data/v2/screen/*.csv",
+    parser.add_argument("--glob", default=str(roots.data("v2/screen/*.csv")),
                         help="data/v2/screen/*.csv for top of book, or a symbol's depth files for its several windows")
     args = parser.parse_args()
     rows = []

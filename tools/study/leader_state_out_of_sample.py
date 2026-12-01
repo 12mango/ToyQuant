@@ -29,9 +29,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sweep"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import okx_maker_baseline as ob  # noqa: E402  (the lock, the free-space refusal and the two cutters, one implementation)
 import book_lead_lag as bl  # noqa: E402  (the window's two bounds, one implementation)
+import roots  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CUTS = ROOT / "out/cuts"
+CUTS = roots.out("cuts")
 FOLLOWER = "UP-USDT-SWAP"
 SEEN_ON = ("2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19", "2026-11-20", "2026-11-21", "2026-11-22")
 DEFAULT_FROM, DEFAULT_TO = "2026-10-30", "2026-11-26"
@@ -66,7 +67,7 @@ def main(argv=None):
     ob.require_free_space(CUTS)
     prepared = []
     for day in days:
-        archive = ROOT / "data/v2/crypto" / FOLLOWER / f"{FOLLOWER}-L2orderbook-400lv-{day}.tar.gz"
+        archive = roots.data("v2/crypto") / FOLLOWER / f"{FOLLOWER}-L2orderbook-400lv-{day}.tar.gz"
         if not archive.exists():
             print(f"# {day}: no archive at {archive.relative_to(ROOT)} -- skipped, not counted", flush=True)
             continue

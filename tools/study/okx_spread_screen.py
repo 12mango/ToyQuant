@@ -56,7 +56,10 @@ TICKERS = "https://www.okx.com/api/v5/market/tickers?instType=SWAP"
 INSTRUMENTS = "https://www.okx.com/api/v5/public/instruments?instType=SWAP"
 # The venue answers a bare urllib agent with Cloudflare 1010, which reads as a venue outage rather than a header.
 AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-DATA_DIR = Path(__file__).resolve().parents[2] / "data/v2/crypto"
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "lib"))
+import roots  # noqa: E402
+
+DATA_DIR = roots.data("v2/crypto")
 
 
 def get_json(url, timeout=20.0):

@@ -28,10 +28,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fill_markout_by_state as fm  # noqa: E402  (the mid reader and its helper, one implementation)
+import roots  # noqa: E402
 
 ROOT = fm.ROOT
-CUTS = Path("out/cuts")
-INDEX_DIR = ROOT / "data/v2/crypto/index"
+CUTS = roots.out("cuts")
+INDEX_DIR = roots.data("v2/crypto/index")
 DECILES = 10
 
 

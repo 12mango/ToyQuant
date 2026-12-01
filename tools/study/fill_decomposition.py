@@ -35,6 +35,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fill_markout_by_state as fm  # noqa: E402  (the mid reader and its helpers, one implementation)
+import roots  # noqa: E402
 
 CONTRACT_COINS = 10.0  # one UP contract is ten coins; `qty / 1e6` already lands in coins, so this is a note, not a factor
 QUANTITY_SCALE = 1e6  # engine units per coin, the same figure every recorded cell uses
@@ -136,7 +137,7 @@ def window_end_mid(mids):
 
 def decompose(day, follower, records):
     record = Path(records) / f"rec_{day}_orders.csv"
-    cut = Path("out/cuts") / f"okx_{follower}_{day}_1330.jsonl"
+    cut = roots.out("cuts") / f"okx_{follower}_{day}_1330.jsonl"
     if not record.exists() or not cut.exists():
         return None, "no record or no cut"
     start_ms, end_ms = fm.bl.window_bounds(day, "13:30", "15:30")
@@ -211,7 +212,7 @@ def average_cost(day, follower, records, roles="maker"):
         remaining = coins - closing
         if remaining > 1e-12:
             position, average = sign * remaining, price
-    cut = Path("out/cuts") / f"okx_{follower}_{day}_1330.jsonl"
+    cut = roots.out("cuts") / f"okx_{follower}_{day}_1330.jsonl"
     end_mid = None
     if cut.exists():
         start_ms, end_ms = fm.bl.window_bounds(day, "13:30", "15:30")

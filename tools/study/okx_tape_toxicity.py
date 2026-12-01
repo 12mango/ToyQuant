@@ -30,6 +30,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "lib"))
 from okx_data import depth_archive, trade_tape  # noqa: E402
+import roots  # noqa: E402
 BUCKETS_PER_DAY = 48
 
 
@@ -167,8 +168,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--days", required=True, help="comma separated UTC days, as the archive names them")
     parser.add_argument("--symbol", default="UP-USDT-SWAP")
-    parser.add_argument("--archives", default="data/v2/crypto")
-    parser.add_argument("--trades", default="data/v2/crypto")
+    parser.add_argument("--archives", default=str(roots.data("v2/crypto")))
+    parser.add_argument("--trades", default=str(roots.data("v2/crypto")))
     parser.add_argument("--horizon-ms", type=int, default=1000)
     parser.add_argument("--sample-ms", type=int, default=100)
     parser.add_argument("--bucket-minutes", type=int, default=30)

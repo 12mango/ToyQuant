@@ -26,6 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "lib"))
 from okx_data import depth_archive, trade_tape  # noqa: E402
+import roots  # noqa: E402
 
 QUANTITY_SCALE = 10_000_000  # engine units of one contract
 CONTRACT_TOKENS = 10.0       # ctVal: one contract carries ten tokens
@@ -145,7 +146,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--days", required=True, help="comma separated UTC days, as the archive names them")
     parser.add_argument("--symbol", default="UP-USDT-SWAP")
-    parser.add_argument("--root", default="data/v2/crypto")
+    parser.add_argument("--root", default=str(roots.data("v2/crypto")))
     parser.add_argument("--start", default="13:30")
     parser.add_argument("--end", default="15:30")
     parser.add_argument("--quote-ticks", type=float, default=3.0, help="how far behind the touch the quote rests")

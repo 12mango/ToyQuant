@@ -416,11 +416,12 @@ def main():
                         # The release-path classifier's diff base, carried by the same dispatcher: a dispatch has no
                         # `before`, so the base is named on the command line or the classifier answers `full`.
                         "--base-sha",
-                        # The study readers `book_lead_lag.py`, `okx_fill_profile.py` and `okx_halfhour_profile.py` own
-                        # these two: the archive directory and the trade tape a cell reads. They are named in the
-                        # ROADMAP change log because their defaults moved onto the data-root resolver, and they are
-                        # the tools' flags rather than the engine's.
-                        "--archives", "--trades",
+                        # The study readers `book_lead_lag.py`, `okx_fill_profile.py`, `okx_halfhour_profile.py`,
+                        # `okx_tape_toxicity.py` and `okx_quote_share.py` own these three: the archive directory, the
+                        # trade tape and the reader's own root. They are named in the ROADMAP change log because their
+                        # defaults moved onto the data-root resolver, and they are the tools' flags rather than the
+                        # engine's.
+                        "--archives", "--trades", "--root",
                         # `tools/sweep/up_ten_contract_cell.sh` owns these two: which seat the ten-contract cell runs on
                         # and that instrument's tick. They are in `docs/TOOLS.md` because the seat rule ranks two
                         # instruments on one cell, and the recorded defaults are UP's.

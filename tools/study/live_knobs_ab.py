@@ -21,8 +21,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sweep"))
 import okx_maker_baseline as sweep  # noqa: E402  (the cut and the trade slice, kept in one place)
+import roots  # noqa: E402
 
 
 def main():
@@ -46,7 +48,7 @@ def main():
     args = parser.parse_args()
 
     for day in [part.strip() for part in args.days.split(",") if part.strip()]:
-        archive = sweep.depth_archive(sweep.ROOT / "data/v2/crypto", args.symbol, day)
+        archive = sweep.depth_archive(roots.data("v2/crypto"), args.symbol, day)
         if archive is None:
             raise SystemExit(f"no {args.symbol}-L2orderbook-400lv-{day}.tar.gz on disk")
         cut = sweep.ensure_cut(archive, args.cuts, args.start, args.end, args.tick)
