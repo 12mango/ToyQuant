@@ -195,3 +195,4 @@
 | 2026-12-01 | Change log | **Batch 2 item: a live page may not state a count the tree produces.** | 1225 |
 | 2026-12-01 | Change log | **Batch 2 item: the strategy config is split into Risk / Quote / Signal / counters.** | 1227 |
 | 2026-12-01 | Change log | **Batch 2's app-split prelude: the strategy mapping is one function, and the replay path stops ignoring four settings.** | 1229 |
+| 2026-12-01 | Change log | **The NES "401" was the probe, not the key, and the NES needs no key of its own.** | 1231 |

@@ -197,7 +197,18 @@ case "$ACTION" in
     # file's. A demo key against the live flag answers 401 -- which is the answer the enablement wants, not a pass.
     live=$(sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}RELAY_ORDER_LIVE=//p' "$envfile" 2>/dev/null | tail -1)
     [ -n "$live" ] || live=$(sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}RELAY_ORDER_LIVE=//p' /etc/toyquant/live.env 2>/dev/null | tail -1)
-    sudo env RELAY_ORDER_LIVE="${live:-0}" python3 /tmp/toyquant-probe.py config "$instrument"
+    # The keys the seat's relay will actually load, in the unit's own order (the shared file first, the seat's second).
+    # The probe used to run with only the LIVE flag, so it carried no key and fell back to its demo pair: the answer was
+    # the demo account, or 401 once the seat's own flag said live -- an artifact of the probe, not of the seat. The
+    # account the relay will reach is the account this reads only if the probe gets the same environment the unit does.
+    set -a
+    . /etc/toyquant/live.env 2>/dev/null || true
+    . "$envfile" 2>/dev/null || true
+    set +a
+    sudo env RELAY_ORDER_LIVE="${live:-0}" \
+        TOYQUANT_API_KEY="${TOYQUANT_API_KEY:-}" TOYQUANT_API_SECRET="${TOYQUANT_API_SECRET:-}" \
+        TOYQUANT_PASSPHRASE="${TOYQUANT_PASSPHRASE:-}" \
+        python3 /tmp/toyquant-probe.py config "$instrument"
     ;;
   lock)
     # The close-out's dirty lock: the seat's next window skips itself until a human removes this file (the gate reads
