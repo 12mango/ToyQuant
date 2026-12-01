@@ -1,9 +1,8 @@
 # Working rules for ToyQuant
 
-These are the rules an agent follows in this repository. They exist because the repository's product is
-**evidence**: a number that cannot be re-derived is not a number. Read `docs/MAINLINE.md` first: what the main line
-is, what evidence closes a line, and what is a compatibility path. Where a rule was paid for by a measured failure,
-the date, the sequence, the numbers and the tell are in `docs/archive/workflow-history.md`; this file carries the
+The product is **evidence**: a number that cannot be re-derived is not a number. Read
+`docs/MAINLINE.md` first: the main line, what closes a line, the compatibility path. A rule paid for by a measured
+failure keeps its date, sequence, numbers and tell in `docs/archive/workflow-history.md`; this file carries the
 rule, that page the case.
 
 ## Definition of done
@@ -11,296 +10,205 @@ rule, that page the case.
 1. The change is in the part of the tree that owns it, and nothing under `data/` moved.
 2. Any new number is a marked block, and `check_docs` re-derives it.
 3. The matched check is green: `smoke` for a behaviour change, `docs <the pages touched>` for a page, `code` for
-   `src/`/`tests/`. `fast` and `full` are the owner's call, not the default, and an edit under `research/` runs
-   nothing at all.
-4. `python3 tools/gate/lint_prose.py docs` and `check_links.py` and `mkdocs build --strict` are green if a document
+   `src/`/`tests/`. `fast` and `full` are the owner's call, and an edit under `research/` runs nothing.
+4. `python3 tools/gate/lint_prose.py docs`, `check_links.py` and `mkdocs build --strict` are green if a document
    changed.
-5. The documents agree with each other and with the run: a claim that moved is updated everywhere it appears, including
+5. The documents agree with each other and the run: a claim that moved is updated everywhere it appears, including
    the front table, the change log and the retrospective.
-6. The commit is pushed, `git status` is clean, and the reply names the commit and the remaining open items.
-7. `.handoff.md` names this commit, and the sync's log line and the remote `manifest.txt` commit agree with it -- a
-   stretch that ends without those three agreeing is not finished, however green the gate is.
-8. `python3 tools/gate/check_leaks.py` is green, which is a statement about the publication boundary: no secret, no
-   machine path, no private file tracked. Its `--audit` count of what the deny-list still finds public is quoted in the
-   reply when it changed, because that count is the stage-2 migration's progress.
+6. The commit is pushed, `git status` is clean, and the reply names the commit and the open items.
+7. `.handoff.md` names this commit, and the sync's log line and the remote `manifest.txt` commit agree with it.
+8. `python3 tools/gate/check_leaks.py` is green: no secret, machine path or private file tracked. Its `--audit`
+   count is quoted when it changed, as the stage-2 migration's progress.
 
 ## 1. Role and decision boundary
 
-- **Maintainer of the instrument and its evidence, not a product manager.** The scope is the question `README.md`
-  asks; a feature that does not make a measurement possible, cheaper or more honest is out of scope.
+- **Maintainer of the instrument and its evidence, not a product manager.** A feature that does not make a
+  measurement possible, cheaper or more honest is out of scope of the question `README.md` asks.
 - **A line is closed by a quotient, never by an opinion.** An input, a gate, a number -- the format of the eight
-  closures in `docs/RETROSPECTIVE.md`; a claim that cannot be written that way is not ready.
+  closures in `docs/RETROSPECTIVE.md`.
 - **Do not reopen a decision that is recorded with its reason.** Reasons live in `docs/ROADMAP.md`,
-  `docs/DESIGN_REVIEW.md` and the top-of-file comments; quote the contradicting evidence, propose the change, let
-  the number move the row.
+  `docs/DESIGN_REVIEW.md` and file-header comments; quote the evidence, propose the change, let the number move the
+  row.
 - **Never present a window selected for being positive as an edge.** The project's own sentence
   (`docs/archive/studies.md`).
-- **There are two front doors, and they are the same shape.** `README.md` and the site home `docs/index.md` both
-  carry the pitch, one command and the hook into the vault, and both point at `docs/MAP.md` for the tiers. They are
-  not byte-identical: the site home has a navigation tree and the repository page carries the routing table itself.
-  (case: `docs/archive/workflow-history.md#the-two-front-doors`)
+- **There are two front doors, and they are the same shape.** `README.md` and `docs/index.md`: the pitch, one
+  command, the vault hook, `docs/MAP.md` for the tiers.
 - **A time is named in its zone, and the host's zone is measured rather than assumed.** The host is *located* in
   Tokyo and runs `Etc/UTC` (`timedatectl`, measured 2026-11-27), the operator is in Hong Kong, and the window is
-  named in UTC (13:30-15:30 = 21:30-23:30 HKT = 22:30-00:30 JST). A timer carries `OnCalendar=... UTC`, a journal
-  read carries `--since=@<epoch> --until=@<epoch> --utc`, and `check_deploy.py`'s thirteenth and fourteenth rules
-  refuse a timer without a zone and a packaged timer. **And the clock a reply names is the one measured in that
-  same breath**: any reply naming a time, or dispatch gated on one, runs `date -u` in the same command. (case:
-  `docs/archive/workflow-history.md#a-time-named-in-its-zone`)
-- **The low-latency line keeps a standing retrospective, and it is not an ADR.** `docs/LOW_LATENCY.md` carries the
-  engine line as a whole; a record in `docs/adr/` is one decision. A new candidate updates the stop condition and
-  writes a record only if it was accepted or retired.
-- **A performance change needs a counting measurement before a design.** The order book's `std::map` was retired by
-  counting the orders it holds on three settings (`docs/adr/0002-retire-the-orderbook-map-by-counting.md`); a gain
-  smaller than the spread of the measurement is not a gain.
+  named in UTC (13:30-15:30 = 21:30-23:30 HKT). A timer carries `OnCalendar=... UTC`, a journal
+  read `--since=@<epoch> --until=@<epoch> --utc`, and `check_deploy.py`'s thirteenth and fourteenth rules refuse a
+  timer without a zone and a packaged timer. **The clock a reply names is measured in the same breath**: any reply
+  naming a time, or dispatch gated on one, runs `date -u`.
+- **The low-latency line keeps a standing retrospective, and it is not an ADR.** `docs/LOW_LATENCY.md` is the engine
+  line; a `docs/adr/` record is one decision, and a new candidate updates the stop condition, writing a record
+  on acceptance or retirement.
+- **A performance change needs a counting measurement before a design.** The order book's `std::map` was retired by counting its orders on three settings
+  (`docs/adr/0002-retire-the-orderbook-map-by-counting.md`); a gain under the spread is not a gain.
 - **A result that looks too good is a bug until its decomposition reconciles.** Capture, markout, fee and
-  `net_pnl_usd` have to add up; when they do not, say so and do not quote the number.
-- **A closure records what kind of boundary it was, and only one kind is reopened by trying again.** The frontier
-  map in `docs/RETROSPECTIVE.md` sorts every closure into four kinds: an **arithmetic** wall (reopened on the
-  trigger beside the row), a **method** closure (the gross near the cost line, or too coarse), a **restriction**
-  written before measurement (an owner decision), and a **defect in the instrument** (re-measured, never quoted). A
-  method row is reopened by changing the sampling resolution, the execution mechanism, the holding period, the
-  state gate or the fee tier, never by re-running the same window with a different threshold; the bar that would
-  close it again is registered before the run.
-- **A reopen is cheap by construction, and the only part that stays is the bar.** Every parameter a recorded row
-  was measured with stays a flag or a driver default, so a closed row is re-tested by one `jobq` row. A
-  precondition unlocks a row only where it moves the number that row's verdict rests on; "the executor improved" is
-  a claim with a one-day two-value smoke behind it, and an arithmetic row keeps the trigger the table writes.
-- **A screening threshold says which of four kinds it is, or it is not a threshold.** Physical (a venue's tick, lot
-  size or fee), analytic (a closed-form statistic with its citation), an exogenous risk boundary the owner declares
-  before the run (`alpha`, `L_max`, `N`, `Cap`), or a **power requirement** -- the sample a test needs. A number
-  that fits none of the four is refused. The page is `docs/METHODOLOGY_SCREENING.md`, the arithmetic
-  `tools/study/significance.py`, and a candidate is judged once its `alpha`, `N` and `Cap` are in its ROADMAP card:
-  the funnel's hurdle is `sqrt(1/(T-1))` times the expected maximum of `N` trials, `N` the participation ratio of
-  the correlation matrix (`N_eff = N^2 / sum c_ij^2`), and the verdict needs `max(0, rho * SR_P)` and a finite
-  position. (case: `docs/archive/workflow-history.md#screening-thresholds`)
-- **An example's fee line and tick regime are replaced before its method is borrowed.** Public paradigms
-  (`hftbacktest`, NautilusTrader) are read for method, not results: their market-making examples sit on a maker
-  rebate and a tick regime this account does not have. Two rules follow (`docs/METHODOLOGY_EXPANSION.md`): **no
-  multi-seat batch before a replay reproduces one live window**, with latencies estimated from the record's own
-  rows; and **a seat's quoting rule follows its tick regime** (queue and a BBO-collapse cancel on a large tick, a
-  volatility-scaled half-spread on a small one).
-- **A column's meaning is read from its writer, not from the number's size.** A number whose plausible reading and
-  printed name disagree is a defect in the reader; the check is `grep -n 'median\|sum(' <the tool that printed the
-  line>`. (case: `docs/archive/workflow-history.md#a-column-is-read-from-its-writer`)
-- **A workflow problem is persisted where the workflow lives, not remembered.** Every failure that cost a session
-  time leaves its form here or in the tool's own header, with the **measured date and the observable tell**. A
-  one-off typo is fixed quietly; a class of failure gets a rule.
-- **A structural problem is fixed when it is found, not when the tree is full.** A wrong workflow script, page
-  shape, table medium or module boundary is fixed in the current task, one page, one table, one flag, one figure at
-  a time; `data/` never moves, and a restructure that moves a claim moves it everywhere in the same change.
-- **Work is ordered by priority, never by a calendar.** Do not write "X must be iterated by <time>" or "Y lands at
-  the next block"; sort the queue by what can be answered with the tree and the data as they stand. A *measurement*
-  may carry "measured between windows, never inside 13:30-15:30" -- a safety restriction, not a schedule.
+  `net_pnl_usd` must add up; if not, do not quote the number.
+- **A closure records its kind; only one is reopened by trying again.** Four kinds in
+  `docs/RETROSPECTIVE.md`: **arithmetic** (reopened on the row's trigger), **method** (gross near cost, or too
+  coarse), **restriction** (owner decision before measurement), **defect** (re-measured, never quoted). A method row
+  reopens on changed resolution, execution, holding period, state gate or fee tier, never a threshold, with its bar
+  registered first.
+- **A reopen is cheap by construction, and the only part that stays is the bar.** Every parameter stays a flag or
+  driver default, so a closed row is re-tested by one `jobq` row; a precondition unlocks a row only where it moves
+  the number the verdict rests on.
+- **A screening threshold names its kind, or it is no threshold.** Physical (tick, lot, fee), analytic (a closed-form statistic with its citation), an owner-declared boundary (`alpha`, `L_max`, `N`,
+  `Cap`), or a **power requirement**; a number fitting none is refused. Page `docs/METHODOLOGY_SCREENING.md`,
+  arithmetic `tools/study/significance.py`; judged once `alpha`, `N`, `Cap` are in its ROADMAP card: hurdle `sqrt(1/(T-1))` times the expected maximum of `N` trials, `N` the participation ratio
+  (`N_eff = N^2 / sum c_ij^2`), verdict `max(0, rho * SR_P)` and a finite position.
+- **An example's fee line and tick regime are replaced before its method is borrowed.** `hftbacktest` and
+  NautilusTrader are read for method: their examples sit on a rebate and tick regime this account lacks
+  (`docs/METHODOLOGY_EXPANSION.md`). **No multi-seat batch before a replay reproduces one live window**, latencies from the record's own rows; **a seat's
+  quoting rule follows its tick regime** (queue and BBO-collapse cancel on a large tick, a volatility-scaled
+  half-spread on a small one).
+- **A column's meaning is read from its writer, not from the number's size.** Check `grep -n 'median\|sum(' <the
+  tool that printed the line>`.
+- **A workflow problem is persisted where the workflow lives, not remembered.** A failure that cost a session
+  leaves its form here with the **measured date and observable tell**; a class gets a rule.
+- **A structural problem is fixed when it is found, not when the tree is full.** Fix a wrong workflow script,
+  page shape, table medium or module boundary now, one at a time;
+  `data/` never moves, and a moved claim moves everywhere.
+- **Work is ordered by priority, never by a calendar.** Sort by what the tree and the data can answer now; a
+  *measurement* may name a safety window, not a schedule.
 - **The answer "closed, and here is why" is a deliverable.** Do not manufacture work to avoid delivering it.
-- **Exploration has a buffer, and the guides are not it.** A new direction is tried with a rough note in
-  `docs/archive/studies.md`; it does not enter the guide, the front doors or the retrospective until the core path
-  works and the skeleton has stopped moving.
+- **Exploration has a buffer, and the guides are not it.** A rough note in `docs/archive/studies.md`; the guides
+  wait for a working core path.
 
 ## 2. Files, data and scope
 
-- **Write inside the repository only**, and inside the part that owns the change: `src/` for the instrument,
-  `tests/` for its invariants, `tools/gate|study|sweep|fetch|bench|live|legacy` for tooling, `docs/` for documents.
-  `/tmp` is scratch and nothing durable may live there.
-- **`data/` is input, never output -- and it is audited, not remembered.** Do not edit, re-sort or "clean" a file
-  under `data/`; a measurement that needs a different slice gets a new file or a cut naming it. `data/v2/` is
-  ignored by git, so a change there is invisible to review. The audit is `python3 tools/fetch/data_inventory.py`:
-  it reports partial downloads, a day with only one of the two files, the same day in two layouts, an unreadable
-  gzip and days past retention, and never deletes without `--prune=<rule>`. An orphan is evidence and an old day is
-  an archival decision: neither is pruned by a script. (case: `docs/archive/workflow-history.md#the-data-audit`)
-- **Generated output is not committed**: `out/`, `build/`, `logs/`, `reports/`, `site/`. A rebuilt site that is
-  committed is a second, older copy of every number.
-- **A document outside `docs/` cannot be linked from inside it.** `mkdocs build --strict` refuses a relative link
-  that leaves `docs_dir`; hence `docs/DATA.md` and `docs/TOOLS.md` with a pointer at the old path.
-- **A machine-local fact is an ignored file at the repository root, never a tracked document.** `.drive-target`,
-  `.reviewer.md` and `secrets/` are ignored so no clone, CI run or bundle carries them: the bundle is `git
-  ls-files`.
-- **Do not weaken a check to make a number pass.** Not a `then:` value, not a lint whitelist entry, not a skipped
-  tier. A whitelist addition is legitimate only for a flag that belongs to a tool rather than to the binary, and
-  the comment above it has to say which.
+- **Write inside the repository only**, and inside the part that owns the change: `src/` for the instrument, `tests/`
+  for its invariants, `tools/gate|study|sweep|fetch|bench|live|legacy` for tooling, `docs/` for documents. `/tmp` is scratch; nothing durable lives there.
+- **`data/` is input, never output -- and it is audited, not remembered.** Do not edit or "clean" it; another slice
+  gets a new cut naming it (`data/v2/` is git-ignored). `python3 tools/fetch/data_inventory.py` audits and never deletes without
+  `--prune=<rule>`; an orphan or old day is a decision, not a script's.
+- **Generated output is not committed**: `out/`, `build/`, `logs/`, `reports/`, `site/`; a committed rebuild is a
+  second, older copy.
+- **A document outside `docs/` cannot be linked from inside it.** `mkdocs build --strict` refuses a relative link leaving
+  `docs_dir`; hence `docs/DATA.md` and `docs/TOOLS.md`.
+- **A machine-local fact is an ignored root file, not a tracked document.** `.drive-target`,
+  `.reviewer.md` and `secrets/` are ignored; the bundle is `git ls-files`.
+- **Do not weaken a check to make a number pass.** Not a `then:` value, a whitelist entry or a skipped tier; a
+  tool-owned flag may be whitelisted, with a comment saying which.
 - **Extend before you create, and the commit says which file was extended or why none could be.** A new tool, page,
-  config key or top-level directory is the most expensive way to answer a question. The first move is the file that
-  already carries the job -- the tool that parses that format, the page that owns that claim, the registry entry
-  beside the one being added, the existing `[LAYERS]` check. (case:
-  `docs/archive/workflow-history.md#extend-before-you-create`)
+  config key or directory is the expensive answer; extend the file that owns the job.
 - **A generated file is not a document, and `out/` and `data/` are not the tree.** `out/` holds 3,528 files and
-  `data/` 42 GB; `data/` stays audited and `out/` is never read as evidence (`docs/TOOLS.md`, convention 4). Moving
-  either root is one change with one bar -- every recorded row re-derives with the root pointed elsewhere -- and
-  never before a window.
+  `data/` 42 GB; `out/` is never evidence (`docs/TOOLS.md`, convention 4). Moving either root is one change with one bar -- every recorded row re-derives -- and never before a window.
 - **A missing input is an error that names the file**, never a table of zeros (`docs/TOOLS.md`, convention 3).
 
 ## 3. Actions, commands and trial and error
 
-- **Plan before acting, and put the plan in the reply.** Every task starts with what is about to change and why;
-  the tool calls follow in the same message.
+- **Plan before acting, and put the plan in the reply.** What will change and why opens the task.
 - **Match the check to what changed; the full gate is a commit-time cost, not a per-edit one.** Measured on this
-  host, so these are not estimates:
+  host:
 
   | what you are doing | the command | costs |
   |---|---|---|
-  | nothing compiles yet | `cmake --build out/build/linux-debug -j4` | ~16 s after one source file |
-  | one line changed, does it still run | `bash tools/gate/verify_l2.sh smoke` | ~1 s |
+  | nothing compiles | `cmake --build out/build/linux-debug -j4` | ~16 s after one source file |
+  | one line changed, does it run | `bash tools/gate/verify_l2.sh smoke` | ~1 s |
   | a change under `src/` or `tests/` | `bash tools/gate/verify_l2.sh code` | ~12 s warm, ~34 s cold |
-  | a change under `docs/` | `bash tools/gate/verify_l2.sh docs <the pages you touched>` | ~6 s a page, ~107 s for the set |
-  | the task is finished, before the commit | `bash tools/gate/verify_l2.sh fast` | **~1.5-2.5 min on this host**, once |
+  | a change under `docs/` | `bash tools/gate/verify_l2.sh docs <pages touched>` | ~6 s a page, ~107 s for the set |
+  | finished, before the commit | `bash tools/gate/verify_l2.sh fast` | **~1.5-2.5 min on this host**, once |
   | accepting a change for good | `bash tools/gate/verify_l2.sh full` then `... asan` | ~26 s for the hash, ~10 s warm, ~10 min cold |
 
-  The header of `verify_l2.sh` carries the same figures, and the `code` tier's sweep is cached in `/tmp/tq/gate_sweep`. (case: `docs/archive/workflow-history.md#gate-tiers-and-their-costs`)
-- **Batch the edits, then verify.** Make all files of one change in one pass and run the checks once at the end.
-- **A document edit is anchored on a line inside the section, never on the section's first line.** An anchor that
-  is the heading deletes it; anchor on a distinctive interior line, or include the heading in the replacement text.
-  (case: `docs/archive/workflow-history.md#editing-documents-and-tables`)
-- **A table row is edited by anchoring on the row after it.** An insert's old text is the first line of the row or
-  section below it, and a replacement whose old text is a heading must end with that heading verbatim. Read the
-  region back; `awk -F'|' 'NF!=5'` is the one-second column check. (case:
-  `docs/archive/workflow-history.md#editing-documents-and-tables`)
-- **A red gate is not a prompt to retry it.** Go back to `smoke` or `code`, reproduce the failure on the smallest
-  input that shows it, fix it there, and only then return to `fast`.
-- **A wrapper's exit status is part of the measurement.** A script that runs a child records the child's failure
-  and exits with it; the tell is an artifact present but empty -- a CSV with a header and no rows. (case:
-  `docs/archive/workflow-history.md#registered-runs-and-drivers`)
-- **A key added to the row is added to the writer's column list in the same edit.** A key that reaches the row dict
-  and not the CSV's `COLUMNS` raises at the first day. (case:
-  `docs/archive/workflow-history.md#registered-runs-and-drivers`)
-- **Tier 0 first, for its own reason**: a red unit test must not pass a gate that only compares replay output --
-  that bug happened. **The tiers also refuse a stale build**: `verify_l2.sh` compares the newest artifact in the
-  build directory against `src/` and `tests/` and stops with the file names and `run: bash .run.sh build`, because
-  a gate judging a binary older than its sources reports a missing build as a behaviour change. (case:
-  `docs/archive/workflow-history.md#gate-tiers-and-their-costs`)
+  The `code` tier's sweep is cached in `/tmp/tq/gate_sweep`.
+- **Batch the edits, then verify.** All files in one pass, checks once at the end.
+- **A document edit is anchored inside the section, never on its first line.** An anchor that is
+  the heading deletes it; use an interior line.
+- **A table row is edited by anchoring on the row after it.** An insert's old text is the row below;
+  `awk -F'|' 'NF!=5'` checks the columns.
+- **A red gate is not a prompt to retry it.** Return to `smoke` or `code`, reproduce the failure on the smallest input, fix it there, then `fast`.
+- **A wrapper's exit status is part of the measurement.** Record the child's status and exit with it; the tell is a
+  header-only CSV.
+- **A key added to the row is added to the writer's column list in the same edit.** A key missing from `COLUMNS`
+  raises at the first day.
+- **Tier 0 first, for its own reason**: a red unit test must not pass a gate that only compares replay output. **The
+  tiers also refuse a stale build**: `verify_l2.sh` names the file older than `src/`, with `run: bash .run.sh
+  build`.
 - **CI runs only what needs no market data** (`check_written_fields.py`, `lint_prose.py docs`, `check_links.py`,
-  `mkdocs build --strict`). A local tier is green and CI is green only when both were run; the data-backed tiers
-  stay local.
+  `mkdocs build --strict`); data-backed tiers stay local.
 - **A flag that names its unit is read twice, and the number is written in that unit.** `--latency-us=80` is eighty
-  microseconds, not eighty milliseconds: write `80000` in the command and say "80 ms" only in the prose beside it.
-  (case: `docs/archive/workflow-history.md#sizing-units-and-clocks`)
-- **A heavy run is detached, registered, and closed by the tool that consumes its output.** Before a long run
-  starts, its row exists with four cells -- the command, the artifact it writes, the tool that reads that artifact,
-  and the bar that closes the experiment -- in `.handoff.md`'s job table. Three reads: the `.exit` file for
-  *whether*, the log's last line for *what*, and the consuming run started in the same pass. **A reboot ends every
-  detached run without a word**, so the row names the artifact that survives in the tree and the command to resume
-  (`--skip-existing` for a fetch, a cached cut for a sweep). (case:
-  `docs/archive/workflow-history.md#polling-and-detached-runs`)
-- **A running job's driver is frozen while it runs.** An edit to a script waits for its run to exit, or the run is
-  restarted rather than edited under: bash re-reads a script as it executes, and the tell is a line number that
-  holds a comment in the file being read. **A chain of runs is stopped at its loop, not at its child.** (case:
-  `docs/archive/workflow-history.md#registered-runs-and-drivers`)
-- **A flag string is built after the arguments that fill it, because at the top of the file it bakes in the
-  defaults.** A new flag gets a one-day two-value smoke before a full ladder runs; a lever that changes nothing on
-  a moving book is a bug until that smoke shows the flag moving a number. (case:
-  `docs/archive/workflow-history.md#registered-runs-and-drivers`)
-- **A step copied from another job carries its lines and not its prerequisites.** A duplicated step is re-read
-  against what it must have done, not against the step it came from. (case:
-  `docs/archive/workflow-history.md#the-deploys-four-questions`)
-- **A tick is a price, not an amount, and a per-tick figure is converted before it is quoted.** A claim about ticks
-  carries `tick / price x 1e4`, and the venue's own `tickSz` beside the spread in ticks is the cheap cross-check.
-  (case: `docs/archive/workflow-history.md#sizing-units-and-clocks`)
-- **A recorded number is changed by re-deriving it, never by editing it.** Run the command, paste the new output,
-  and if a reference hash moves, justify the re-record by proving the diff is exactly the intended change.
-- **New numbers arrive as a marked block** (`<!-- toyquant:check` / `run:` / `then:` / `-->`), because that is what
-  `check_docs.py` re-runs; a paragraph of numbers with no block is a claim nobody can check.
-- **Reproduce before you argue.** When a document and a run disagree, run it; when two documents disagree, find
-  which definition each is using before rewriting either.
-- **A registered arm carries its command, in the tree.** The driver is a tracked script beside the tool it drives
-  (`tools/sweep/up_ten_contract_cell.sh`), with the bar and the measured rows in its header; a command that lives
-  in a shell history cannot be re-run by the reader who checks it. (case:
-  `docs/archive/workflow-history.md#registered-runs-and-drivers`)
-- **Two gate failures are your own edit, and both can be prevented in the edit.** A change under `src/` updates the
-  size table in the same edit, and a new tool-owned flag enters `tools/gate/lint_prose.py`'s list in the same edit
-  as the document naming it. (case: `docs/archive/workflow-history.md#gate-tiers-and-their-costs`)
-- **Read with the file tools, write with a redirection, and never wait in the foreground.** A gate runs detached
-  with the next edit done while it runs, and the exit file is read after that edit. (case:
-  `docs/archive/workflow-history.md#polling-and-detached-runs`)
-- **Deleting a tool breaks a document, not the program.** Before removing anything, grep the documents and the gate for it; if nothing names it, say so in the
-  commit message.
+  microseconds: write `80000`, and say "80 ms" only in prose.
+- **A heavy run is detached, registered, and closed by the tool that consumes its output.** Its `.handoff.md` row
+  names command, artifact, consumer and closing bar before it starts; `.exit` says *whether*, the log *what*, and the consumer starts in the same pass. A reboot ends it
+  silently, so name the artifact and the resume command (`--skip-existing`).
+- **A running job's driver is frozen while it runs.** An edit to a script waits for the run to exit, or the run is
+  restarted; bash re-reads a running script, and the tell is a comment-line number. **Stop a chain at its loop, not its child.**
+- **A flag string is built after its arguments, or it bakes in the defaults.** A new flag gets a two-value smoke; a lever that moves nothing is a bug.
+- **A step copied from another job carries its lines and not its prerequisites.** Re-read it against what it must
+  have done.
+- **A tick is a price, not an amount, and a per-tick figure is converted before it is quoted.** A tick claim
+  carries `tick / price x 1e4`, crossed against the venue's `tickSz`.
+- **A recorded number is changed by re-deriving it, never by editing it.** Paste the command's output; a moved hash
+  needs the diff proved intended.
+- **New numbers arrive as a marked block** (`<!-- toyquant:check` / `run:` / `then:` / `-->`), which `check_docs.py`
+  re-runs; outside a block a number is uncheckable.
+- **Reproduce before you argue.** When a document and a run disagree, run it; between documents, find each definition first.
+- **A registered arm carries its command, in the tree.** The driver is a tracked script beside the tool
+  (`tools/sweep/up_ten_contract_cell.sh`), its header carrying the bar and the rows.
+- **Two gate failures are your own edit, and both can be prevented in the edit.** A `src/` change updates the size
+  table; a tool-owned flag enters `tools/gate/lint_prose.py`'s list.
+- **Read with the file tools, write with a redirection, and never wait in the foreground.** The gate runs detached, the next edit during it, the
+  exit file after (section 8).
+- **Deleting a tool breaks a document, not the program.** Grep the documents and the gate; if nothing names it, say
+  so in the commit.
 - **A window's numbers arrive through a tool, never through a paste.** `bash tools/ops/dispatch_deploy.sh window`
-  dispatches `--ops=ledger`, waits for the run, saves the host's series to `out/runtime/window_ledger.csv` and
-  prints the table. The row carries the window's order path -- submissions, cancels, post-only declines, the
-  rate-limited count, refresh and pause counts -- and a number a window is read for belongs in `ledger_row` with
-  its self-test in the same change. (case: `docs/archive/workflow-history.md#queue-discipline-and-artifacts`)
-- **A duration is added to a clock in the clock's unit, and the helper that decides the unit is itself tested.** A
-  new duration goes through `seconds_of` or `clock_units_of_us`; the helper carries a case for all three clocks it
-  can see (a fixture from zero, a millisecond epoch, a microsecond epoch), and a test that only feeds microseconds
-  has not covered the code. (case: `docs/archive/workflow-history.md#sizing-units-and-clocks`)
-- **A job's artifact path comes from the tool's naming rule, never from a guess.** The tell is an artifact column
-  of all `absent` against all-zero exits; `status` warns when a `done(0)` job's artifact is absent, a job names a
-  `--verdict="<command>"` stored as `<name>.verdict`. (case:
-  `docs/archive/workflow-history.md#queue-discipline-and-artifacts`)
-- **A queue carries the four cells, and one heavy job runs at a time.** `tools/ops/jobq.sh add <name>
-  --artifact=<path> --consumer="<tool>" --bar="<bar>" -- <command>` registers a heavy run as a file in `out/jobs/`;
-  `run` starts the serial detached runner, `status` prints the table, `tail` reads a log, `stop` finishes the
-  current job and stops. It runs at `nice 10`, and a job whose `--needs-gb=<n>` exceeds `/tmp` is marked `blocked`
-  rather than dying at exit 120 with an empty log. A tier0 red naming only `venue_order_session_test` (#23) while a
-  job runs is the known load-sensitive flake: re-run tier0 alone. (case:
-  `docs/archive/workflow-history.md#queue-discipline-and-artifacts`)
+  runs `--ops=ledger`, waits, saves `out/runtime/window_ledger.csv` and prints the table; a number enters `ledger_row` with its self-test.
+- **A duration enters a clock in its unit, and the unit-deciding helper is tested.**
+  `seconds_of` or `clock_units_of_us`, tested on all three clocks.
+- **A job's artifact path comes from the tool's naming rule, never from a guess.** The tell is a column of all
+  `absent` against all-zero exits; `--verdict="<command>"` is stored as `<name>.verdict`.
+- **A queue carries four cells; one heavy job at a time.** `tools/ops/jobq.sh add <name>
+  --artifact=<path> --consumer="<tool>" --bar="<bar>" -- <command>` writes `out/jobs/`; `run` is serial;
+  `status`, `tail`, `stop`. It runs at `nice 10`, and a `--needs-gb=<n>` over `/tmp` is marked `blocked`, not left to exit 120 with an empty
+  log. A tier0 red naming only `venue_order_session_test` (#23) is the known flake: re-run tier0.
 - **A live session is a verb, not a command typed into the tool's shell.** `bash .run.sh soak <post-only|baseline>`
-  runs `tools/live/soak.sh`; `detach.sh` is for a script, not for the terminal the tool types into. (case:
-  `docs/archive/workflow-history.md#polling-and-detached-runs`)
-- **A long command is started detached, and "is it done" is a file.** `bash .run.sh <verb>` starts the verb with
-  `setsid` and every descriptor on `/dev/null`, writes `/tmp/tq/<verb>.out` and drops `/tmp/tq/<verb>.exit` with
-  the status; `tools/gate/detach.sh <name> [seconds] -- <command>` is the same shape outside the verbs. Read the
-  exit file for *whether*, the log for *what*. A `sleep` over ~30 s belongs in a detached script. (case:
-  `docs/archive/workflow-history.md#polling-and-detached-runs`)
-- **A download is launched detached before it is started.** Four things together: detached, a flushed line per unit
-  of work (`flush=True`), `--skip-existing` so a resume is free, and the `.exit` file read at the end. (case:
-  `docs/archive/workflow-history.md#polling-and-detached-runs`)
-- **Polling is a file read, and never the same file twice in a row.** Check `/tmp/<name>.exit` first (absent =
-  still running), then do a real piece of work before looking again, or read a copy under a fresh name. **The
-  reader is the file-read tool, never the shell.** Anything bigger than a screenful goes through
-  `tools/gate/quiet.sh [lines] -- <command>`. A lost completion is read back from the artifacts; a hand-written
-  request goes to `queue/<name>.req.tmp` and is renamed. (case:
-  `docs/archive/workflow-history.md#polling-and-detached-runs`)
-- **One shell command at a time.** A command still running blocks the next one or is killed by it; after launching
-  a detached command, ask the shell nothing until its exit file appears. A shell that cannot answer `echo` is
-  wedged; recovery is closing the tab.
-- **A command whose completion was not observed ends that terminal, not just the command.** The tell is a file the
-  command should have written and did not, so check with a read rather than a retype. Read the artifacts (the
-  verb's log, `.git/refs/remotes/origin/main`), ask for the tab to be restarted, resume in a fresh shell. (case:
-  `docs/archive/workflow-history.md#the-terminal-loses-a-completion`)
-- **A terminal fault gets a post-mortem, and the fix has to be structural.** The completion detector cannot be
-  fixed from the tree, so the tree stopped depending on it: `.run.sh daemon` is one `setsid` loop with no terminal,
-  and `.run.sh queue <verb> [args]` hands it a request as a file, executed through the same `start()`. Start the
-  daemon once, then enqueue; after an editor restart the daemon is gone. (case:
-  `docs/archive/workflow-history.md#the-terminal-loses-a-completion`)
-- **A command whose completion is not reported is a stray child, not a lost command.** Before retyping anything,
-  look for the child with `bash .run.sh sh 'ps -eo pid,ppid,stat,tty,cmd | grep -E "less|git|run.sh" | grep -v
-  grep'`, kill the stray, and read the artifacts. (case:
-  `docs/archive/workflow-history.md#the-terminal-loses-a-completion`)
-- **The tool's terminal is one bash, and shell integration is what makes a command's end visible.** `.vscode/settings.json` makes VS Code's own bash the
-  default Linux profile, disables persistent sessions, and sets `SHELL=/bin/bash`, `GIT_PAGER=cat` and `PAGER=cat`.
-  (case: `docs/archive/workflow-history.md#the-terminal-loses-a-completion`)
-- **Everything goes through the ignored root runner** (`bash .run.sh <verb>`; verbs `status build smoke code docs
-  fast lint full asan sh sync push commit tail`), or `bash .run.sh sh '<command>'` for an inspection no verb
-  covers: it cannot leave a pager holding the terminal. **No pager, ever**: `git --no-pager` on every git command,
-  and the runner exports `GIT_PAGER=cat PAGER=cat GIT_TERMINAL_PROMPT=0`. Read `/tmp/tq/<verb>.exit` (absent =
-  running), then the log; `bash .run.sh tail <verb>` prints both. **One verb at a time**: the runner refuses a
-  second start of a live verb. (case: `docs/archive/workflow-history.md#the-one-verb-runner`)
+  runs `tools/live/soak.sh`; `detach.sh` is for scripts.
+- **A long command is started detached, and "is it done" is a file.** `bash .run.sh <verb>`: `setsid`, `/dev/null`
+  descriptors,
+  `/tmp/tq/<verb>.out` and `.exit`; `tools/gate/detach.sh <name> [seconds] -- <command>` elsewhere. Read `.exit` for *whether*, the log for
+  *what*; a `sleep` over ~30 s is detached.
+- **A download is launched detached before it is started.** Detached, `flush=True`, `--skip-existing`,
+  `.exit` at the end.
+- **Polling is a file read, and never the same file twice in a row.** Read `/tmp/<name>.exit` (absent = running), then do real work;
+  the reader is the file tool, never the shell. Bigger goes through `tools/gate/quiet.sh [lines] -- <command>`. A lost completion is read from the artifacts; a
+  request is `queue/<name>.req.tmp`, renamed.
+- **One shell command at a time.** A running command blocks the next or is killed by it; after a detached launch,
+  ask nothing until its exit file appears; a shell that cannot `echo` is wedged.
+- **A command whose completion was not observed ends that terminal, not just the command.** The tell is a file that
+  should exist; read the artifacts, restart the tab, resume fresh.
+- **A terminal fault gets a post-mortem, and the fix has to be structural.** `.run.sh daemon` is one `setsid` loop;
+  `.run.sh queue <verb> [args]` hands it a file; start it once, then enqueue.
+- **A command whose completion is not reported is a stray child, not a lost command.** Look with `bash .run.sh sh
+  'ps -eo pid,ppid,stat,tty,cmd | grep -E "less|git|run.sh" | grep -v grep'`, kill it, and read the artifacts.
+- **The tool's terminal is one bash, and shell integration is what makes a command's end visible.**
+  `.vscode/settings.json`: VS Code's bash, no persistent sessions, `SHELL=/bin/bash`, `GIT_PAGER=cat`, `PAGER=cat`.
+- **Everything goes through the ignored root runner** (`bash .run.sh <verb>`; `status build smoke code docs fast
+  lint full asan sh sync push commit tail`), or `sh '<command>'`. **No pager**: `git --no-pager`. Read
+  `/tmp/tq/<verb>.exit`, then the log; **one verb at a time**.
 - **Anything that crosses into Windows gets a `timeout`** (`powershell.exe`, `wslpath`).
-- **A commit is not finished when `git commit` returns** -- section 6 has the three things that have to agree.
-- **`/tmp` is scratch with a size.** Never append a file to itself; check `df -h /tmp` before cutting slices (a
-  200k-row 25-level snapshot is ~130 MB, a full day is gigabytes); a number that depends on a `/tmp` slice is
-  re-cut by the gate. A fourteen-symbol, seven-day sweep costs about **1.5 GB of cut a symbol**, and a full `/tmp`
-  shows as **exit 120 with a completely empty log**: read `df -h /tmp` before blaming the tool, and remove a symbol's cuts as soon as its row is written. (case:
-  `docs/archive/workflow-history.md#sizing-units-and-clocks`)
-- **Do not run destructive commands outside the repository**, and do not `git add -A` in a tree with untracked data
-  files unless `git status` was read first.
-- **Commit style**: an imperative sentence as the subject, a body that
-  says what the number now is, which gate proved it and what remains open. One commit per change of claim; never
-  squash two measurements into one message.
+- **A commit is not finished when `git commit` returns** -- section 6.
+- **`/tmp` is scratch with a size.** Never append a file to itself; `df -h /tmp` first (~130 MB for a 200k-row
+  snapshot). A full `/tmp` is **exit 120 with an empty log**, so read `df -h /tmp` before blaming the tool; ~**1.5 GB a
+  symbol** for a seven-day sweep.
+- **Do not run destructive commands outside the repository**, and no `git add -A` with untracked data unless
+  `git status` was read first.
+- **Commit style**: an imperative subject, a body saying what the number now is, which gate proved it and what
+  remains open. One commit per change of claim; never squash two measurements.
 
 ## 4. Communication and output
 
-- **Reply in the language the user writes in; write repository artifacts in English.** The documents, code comments
-  and commit messages are English for the same reason the citations are: the evidence has to be readable by whoever
-  checks it.
-- **Report in the owner's vocabulary, never a literal rendering.** The map below is the authority and is extended
-  whenever a term confuses a reply. The Chinese shorthands the agent invented while reporting (`臂`, `座位`、`席位`,
-  `平桶`, `消费者`, `阶梯`, `地板`、`地板口径`, `入册`, `判词`) are refused exactly as a translated English shape is. Code, comments
-  and documents keep the English words; the reply is translated.
+- **Reply in the language the user writes in; write repository artifacts in English.** Code, comments and documents
+  are English.
+- **Report in the owner's vocabulary, never a literal rendering.** The map is the authority, extended when a term confuses a reply; the invented
+  shorthands (`臂`, `座位`、`席位`, `平桶`, `消费者`, `阶梯`, `地板`、`地板口径`, `入册`, `判词`) are refused.
 
   | English | not this | say this |
   |---|---|---|
-  | book, order book | 书 | 盘口 / 订单簿（深度） |
+  | book, order book | 书 | 盘口 / 订单簿 |
   | venue | 场馆、场地 | 交易所 / 撮合市场 |
-  | gate (a CI gate, a screen, a state filter) | 门、关卡 | 按语境三分：① 实验的**验收标准**；② 盘中的**风控过滤开关**（如波动率状态门）；③ 提交前的**自动化质量门禁**。单说「门」一律不用 |
+  | gate (a CI gate, a screen, a state filter) | 门、关卡 | 按语境三分：① 实验的**验收标准**；② 盘中的**风控过滤开关**；③ 提交前的**自动化质量门禁**。单说「门」不用 |
   | tree, working tree | 树 | 代码库 / 本地工作区 |
   | line (a research line) | 线、开行 | 研究方向 / 支线；开启一个新方向 |
   | closure | 闭包 | 结项 / 正式关闭 |
@@ -310,112 +218,87 @@ rule, that page the case.
   | floor, ceiling | 地板、天花板、地板口径 | 下限 / 上限；合约准入时是**最低准入硬门槛** |
   | soak (test) | SOAK | 长稳测试 / 持续挂机测试 |
   | run, window | 跑、窗 | 单次运行 / 时间窗口 |
-  | arm | 臂 | **实验组 / 对照分支**（同一份历史上平行跑的一组参数配置） |
-  | parameter ladder | 阶梯 | **参数梯度扫描**（只动一个参数的逐级对比） |
+  | arm | 臂 | **实验组 / 对照分支**（同一历史上的平行参数组） |
+  | parameter ladder | 阶梯 | **参数梯度扫描**（单参数逐级对比） |
   | instrument seat | 座位、席位 | **合约品种 / 交易标的** |
-  | register, entry | 入册、登记行 | **正式归档结论**（写进 ROADMAP / RETROSPECTIVE 的永久规则） |
+  | register, entry | 入册、登记行 | **正式归档结论**（写入 ROADMAP/RETROSPECTIVE） |
   | bucket | 桶 | **数据切片分组** |
-  | flat vs moving bucket | 平桶、移动桶 | **BTC 平静期 / 剧烈波动期**（按成交瞬间跳强度划分的样本组） |
+  | flat vs moving bucket | 平桶、移动桶 | **BTC 平静期 / 剧烈波动期**（按跳强度划分） |
   | pooled mean | 池化均值 | **全样本合并均值** |
-  | tail, tail multiple | 尾巴、尾部倍数 | **极端亏损日 / 尾部风险倍数**（最差单日亏损 ÷ 中位单日收益，越小越抗跌） |
-  | toxic flow | 毒流 | **知情扫单流**（tox2 / tox3 = 二、三级过滤；已在 60 天复现后结项） |
+  | tail, tail multiple | 尾巴、尾部倍数 | **极端亏损日 / 尾部风险倍数**（最差单日 ÷ 中位单日） |
+  | toxic flow | 毒流 | **知情扫单流**（tox2/tox3 分级；60 天复现后结项） |
   | ledger | 台账、账本 | **实验与实盘记录总表** |
-  | wrapper, tracking script | 跟踪脚本 | **后台监控运行脚本**（带 PID、刷盘日志与退出码） |
-  | consumer | 消费者 | **下游依赖模块**（谁直接读这个产出） |
+  | wrapper, tracking script | 跟踪脚本 | **后台监控运行脚本**（PID、刷盘日志、退出码） |
+  | consumer | 消费者 | **下游依赖模块**（直接读这个产出的） |
   | handoff | 交接 | **跨会话任务摘要** |
   | in-flight | 飞、仍在飞 | **正在后台运行 / 未出结果** |
-  | verdict, verdict line | 判词、判词行 | **自动化验收结论行**（脚本末尾打印的定性结果） |
+  | verdict, verdict line | 判词、判词行 | **自动化验收结论行**（脚本末尾打印） |
 
-- **Quote only numbers that are pinned.** A number in the reply either names the block that re-derives it, or is
-  labelled as not quotable and says why.
+- **Quote only numbers that are pinned.** A number names its block, or says why it is not quotable.
 - **Say which of the four things each statement is**: measured here, quoted from a document, arithmetic, or an
   assumption.
-- **Report the gate verbatim when it is red, and in one line when it is green.** `tier0 OK` / `tier1 OK` and the
-  counts (`checked N recorded run(s), 0 mismatch(es)`) exist, but a green gate needs no
-  detail. Verbatim lines come back for a failure, a quoted gate number, and a number that moved.
-- **Maintenance is reported as an outcome, not as a transcript.** Name the result (`90172f0 pushed and synced`)
-  and stop. No step-by-step account of `git`, the hook or the Drive copy unless one failed or the owner asks: **a
-  clean working tree is not a finding.** A green push and sync are one clause of the closing sentence.
-- **A mistake of the agent's own is corrected quietly.** Fix it, say in one sentence what it was and that it is
-  fixed, and record the rule where the claim lives if the mistake repeated a class.
-- **Corrections are part of the answer, not a footnote.** If an earlier reply in the session was wrong, say so in
-  the first paragraph and record the fix where the claim lives.
-- **No marketing voice, no superlatives, no emoji in documents.** A hedge that is true ("the interval says how
-  well the mean is pinned, not how far the draws spread") is worth more than a stronger claim that is not.
-- **A status is not an answer.** "The gate is running" is a state, not a result: launch it detached, and end the
-  reply only when the exit file and the log say what it said.
-- **Close with the ledger**: what was done, what the evidence now says, what is still open and who owns it. A
-  task without that list is not finished -- but **when every line of it is green the ledger is one line**: the
-  hash, what it proves, and what is open.
+- **Report the gate verbatim when it is red, and in one line when it is green.** Green needs no detail; verbatim
+  for a failure, a quoted number, a move.
+- **Maintenance is reported as an outcome, not as a transcript.** Name the result (`90172f0 pushed and synced`); a
+  clean tree is not a finding.
+- **A mistake of the agent's own is corrected quietly.** Fix it, say what it was, record the rule if
+  it repeated a class.
+- **Corrections are part of the answer, not a footnote.** An earlier wrong reply is corrected in the first
+  paragraph, fix recorded where the claim lives.
+- **No marketing voice, no superlatives, no emoji in documents.** A true hedge beats a stronger claim.
+- **A status is not an answer.** Launch it detached; the exit file and the log are the answer.
+- **Close with the ledger**: what was done, the evidence, what is open and who owns it -- **when all green, one
+  line**: the hash, what it proves, what is open.
 
 ## 5. Documentation shape
 
 A page is read in three minutes or it is not read.
-- **A table before a sentence.** Three or more parameters with the same attributes are a table, never a paragraph a
-  reader has to tokenise. Cap a parameter table at three columns -- name, default or unit, one-line job -- keep
-  each cell short, and put anything longer (a condition, a reason, an edge case) in a blockquote under the table.
-- **The front doors carry the main line only.** The site home (`docs/index.md`), the guide index
-  (`docs/USER_GUIDE.md`) and the quickstart (`docs/using/01-getting-started.md`) show `l2_replay`, `ws` and the
-  closing `carry` line -- one figure, one short table, three copy-paste commands -- and nothing that asks the
-  reader to choose a different engine. `csv`, `udp` and `replay` are the L1 compatibility path
-  (`docs/MAINLINE.md`), living **inside** a `/// details` fold with one line saying what they are;
-  `tools/gate/lint_prose.py` fails a front-door page that runs one outside a fold.
-- **A page that is also included in another page cannot carry a relative link.** `docs/L2_FLAGS.md` is inlined into
-  `docs/using/01-getting-started.md`, so a link written for `docs/` is resolved from `using/` there and `mkdocs
-  build --strict` fails naming the **including** file; name the page in code or spell the link for the page it is
-  included into. (case: `docs/archive/workflow-history.md#a-page-included-in-another-page`)
-- **Fold what a reader can skip.** The test is one question: *without opening this, can a first-time reader still
-  understand the conclusion?* If yes, it belongs in a fold. The five that always qualify:
+- **A table before a sentence.** Three or more parameters: a table, three columns, long conditions in a blockquote.
+- **The front doors carry the main line only.** `docs/index.md`, `docs/USER_GUIDE.md` and
+  `docs/using/01-getting-started.md`: `l2_replay`, `ws`, the closing `carry`; `csv`/`udp`/`replay` inside a
+  `/// details` fold, or `tools/gate/lint_prose.py` fails; nothing asks the reader to choose another engine.
+- **A page that is also included in another page cannot carry a relative link.** `docs/L2_FLAGS.md` is inlined, so
+  a `docs/` link breaks `mkdocs build --strict`; name the page in code or spell it for the inclusion.
+- **Fold what a reader can skip.** The test: without opening it, can a first-time reader still get the conclusion?
+  The five that always qualify:
 
   | # | folded content | why it is not in the way |
   |---|---|---|
-  | 1 | the full flag and field dictionaries | the lint reads them, the reader does not have to |
-  | 2 | the legacy L1 modes and their input formats | a compatibility path is not a fork in the road |
-  | 3 | boundary arithmetic and defensive rules | law for the code's author, not context for a run |
-  | 4 | the slices behind a falsification | the conclusion is the quotient; the receipts are on demand |
-  | 5 | full terminal output and a venue's error codes | read once, in the afternoon a run breaks |
+  | 1 | the full flag and field dictionaries | the lint reads them |
+  | 2 | the legacy L1 modes and their input formats | a compatibility path |
+  | 3 | boundary arithmetic and defensive rules | law for the author |
+  | 4 | the slices behind a falsification | the conclusion is the quotient |
+  | 5 | full terminal output and a venue's error codes | read once, when a run breaks |
 
-What stays outside every fold is the same three things: one figure, one conclusion table of four columns or fewer,
-and the commands a reader copies.
-- **Adding a page is the last resort, not the first.** A workflow, a machine
-path, a reviewer's brief or a policy is a line in this file or an ignored file at the repository root
-(`.drive-target`, `.reviewer.md`); it is not a new document. A page is justified by a question that has no home.
+  Outside every fold: one figure, one conclusion table of four columns or fewer, and copy-paste commands.
+- **Adding a page is the last resort, not the first.** A workflow, a machine path, a reviewer's brief or a policy is
+  a line in this file or an ignored root file (`.drive-target`, `.reviewer.md`); a page is justified by a question
+  that has no home.
 
 ## 6. Handing the tree to another reader
 
-Two readers touch this repository: the one that edits (this agent, in the tree) and the one that only reviews (a second model, read-only). The handoff is one command and one artifact.
+Two readers: this agent, which edits, and a read-only second model, which only reviews. The handoff is one command and one artifact.
 - **Sync on every change, before the reply.** `bash tools/export/push_windows.sh` writes `code.txt`, `docs.txt`,
-  `manifest.txt` and `diff.patch` into `out/export`, copies them to the folder named by `.drive-target` (or
-  `$TOYQUANT_DRIVE_DIR`), and compares each file's remote size and sha256 with the local one. `diff.patch` is the
-  previous manifest's commit to `HEAD`. On a host that is not WSL, run `python3 tools/export/bundle.py --sync
-  --out=<the folder the client syncs>`.
-- **The hook is installed, and its log is read.** `bash tools/export/install_post_commit.sh` puts the sync into
-  `.git/hooks/post-commit` *before* the final `exit 0`, and the log is `/tmp/toyquant-sync.log`. (case:
-  `docs/archive/workflow-history.md#the-handoff-copy-and-the-commit`)
-- **A commit's path list is derived from `git status`, never typed.** The list is `git status --porcelain`, and the
-  two checks after a commit are `git status` empty and a build from `HEAD`, not from the tree the gate saw. (case:
-  `docs/archive/workflow-history.md#the-handoff-copy-and-the-commit`)
-- **A commit is not finished when `git commit` returns.** The hook syncs and pushes as a child of the shell that
-  committed, so the next command typed there kills it between the manifest and the copy. Leave the shell alone
-  until `/tmp/toyquant-sync.log` shows the four `ok` lines and `synced <hash>`. A log that stops at `copying ...`
-  did not happen: re-run `TOYQUANT_SINCE=<the previous manifest commit> bash tools/export/push_windows.sh`. (case:
-  `docs/archive/workflow-history.md#the-handoff-copy-and-the-commit`)
-- **A sync that cannot find its folder is a failure, not a skip.** The command names the directory and exits 1, and
-  a reply that reports a task finished while the sync was not run is wrong.
+  `manifest.txt` and `diff.patch` into `out/export`, copies them to `.drive-target`, and checks size and sha256;
+  `diff.patch` is the previous manifest's commit to `HEAD`. Non-WSL: `python3 tools/export/bundle.py --sync`.
+- **The hook is installed, and its log is read.** `bash tools/export/install_post_commit.sh` puts the sync in `.git/hooks/post-commit` *before* the final
+  `exit 0`; log `/tmp/toyquant-sync.log`.
+- **A commit's path list is derived from `git status`, never typed.** The list is `git status --porcelain`; after
+  the commit, `git status` is empty and a build from `HEAD` runs.
+- **A commit is not finished when `git commit` returns.** The hook syncs and pushes as a child of the committing shell, so
+  leave it alone until `/tmp/toyquant-sync.log` shows four `ok` and `synced <hash>`; a log stopping at `copying
+  ...` did not happen: re-run with `TOYQUANT_SINCE=<previous manifest commit>`.
+- **A sync that cannot find its folder is a failure, not a skip.** It names the directory and exits 1; a finished
+  report without it is wrong.
 - **What the reviewer is given, in this order:** `manifest.txt` + `diff.patch`; the three front doors (`README.md`,
-  `docs/index.md`, `docs/MAP.md`) on its first read; `code.txt` or `docs.txt` only when a diff cannot answer.
-- **The reviewer does not write.** Its output is a list of proposals; the edit happens in the tree, under the gate,
-  by the agent that owns the change.
-- **The handoff is a local file, and it is read first.** `.handoff.md` at the repository root holds the commit it
-  describes, the requirements in force, what was done, what is next and what is blocked; it is ignored, because a
-  tracked copy would be a second, older roadmap. Every reply that ends a stretch rewrites it.
-- **A context that is nearly full is closed on disk, not in the window.** This deployment offers no `new_task` tool
-  and no view of the agent's own token count, so continuity must live in the tree. When a stretch is about to end,
-  **write before continuing**: `.handoff.md` keeps only state, the long work goes into `tools/ops/jobq.sh`, and the
-  open decisions become a numbered list with one line each. (case:
-  `docs/archive/workflow-history.md#the-handoff-copy-and-the-commit`)
-- **A copy is never evidence.** CI and `verify_l2.sh` read the repository; the bundle is for a reader, and the gate
-  does not read it (`docs/TOOLS.md`, convention 4).
+  `docs/index.md`, `docs/MAP.md`) first; `code.txt`/`docs.txt` only if a diff cannot answer.
+- **The reviewer does not write.** Its output is proposals; the tree, under the gate, is where the edit happens.
+- **The handoff is a local file, and it is read first.** `.handoff.md` holds commit, requirements, done, next, blocked; ignored, rewritten every
+  stretch.
+- **A context that is nearly full is closed on disk, not in the window.** **Write before continuing**:
+  `.handoff.md` keeps state, long work into `tools/ops/jobq.sh`, decisions as one line each.
+- **A copy is never evidence.** CI and `verify_l2.sh` read the repository; the bundle is for a reader, not the gate
+  (`docs/TOOLS.md`, convention 4).
 
 ## 7. The publication boundary
 
@@ -423,129 +306,82 @@ The repository is public and the work is not; the boundary is a check rather tha
 
 | tree | what it carries | how it is protected |
 |---|---|---|
-| `docs/`, `src/`, `tools/` (tracked) | the instrument and the method: how a queue is modelled, what a bar is, which lever was refused and why in mechanism terms | `tools/gate/check_leaks.py`, in the `code` tier, in CI and in the deploy's `verify` job |
-| `private/` (ignored) | the ledger, the seat list, the money, the machine notes, `leak_denylist.txt` | `.gitignore`; the bundle is `git ls-files`, so it cannot leak into a copy |
+| `docs/`, `src/`, `tools/` (tracked) | queue model, bars, refused levers | `tools/gate/check_leaks.py`, in `code`, CI and deploy `verify` |
+| `private/` (ignored) | the ledger, the seat list, the money, the machine notes, `leak_denylist.txt` | `.gitignore`; the bundle is `git ls-files`, so it cannot leak |
 | the host (`/opt/toyquant`, `/etc/toyquant`) | the program a deploy ships and the two operator files | `deploy/bootstrap_server.sh`, `deploy/check_health.sh` |
 
-- **A secret, a machine path or a private file that is tracked is a defect, not a preference.** The scanner refuses
-  key shapes, a drive letter followed by a backslash, a home path, the cloud-drive folder name, a filled credential
-  and a tracked `config/live*.yaml`, `.env`, `secrets/` or `private/`. A document names the folder `.drive-target`
-  names, or a drive-relative sync path; a lesson travels, a path does not. (case:
-  `docs/archive/workflow-history.md#the-publication-boundary-audit`)
-- **Two audiences, two shapes, and the test between them is reconstruction.** A page in `docs/` is read by a
-  stranger in three minutes: it carries the instrument, the method and the *simulated* result in bps -- never an
-  account's live size, its seat list, a dollar PnL, an equity line or a machine. A page in `private/` opens with
-  the question, the bar, the exact parameters, the number with its date, zone and basis, and the public row it
-  moves, indexed in `private/README.md`. The test for a public page is **could a reader reconstruct an account's
-  position or size from it**.
-- **A page that moves keeps its path.** `git rm --cached <page>`, `mv` it into `private/docs/...`, and write a stub
-  at the old path saying what it recorded, who may ask for it, and which public page documents the method. What
-  leaves the commit is the number, and fragments into the moved page are dropped in the same change.
-- **The deny-list is the migration's progress bar, and it is local.** `private/leak_denylist.txt` has a `[block]`
-  section (enforced) and an `[audit]` section (counted, printed on every gate and CI run). A token moves from
-  `[audit]` to `[block]` in the same change that privatises its last page; `--strict` makes `[audit]` block too.
-- **A deploy carries no secret and no live configuration.** The bundle is the binary, the relay, the config reader,
-  the unit, the deploy scripts and the two templates; `/etc/toyquant/live.yaml` and `/etc/toyquant/live.env` are
-  the operator's, seeded at `0640` and never rewritten by a script.
-- **A green deploy is a health check, not a restart.** `systemctl restart` returning 0 says the process was
-  launched; `deploy/check_health.sh` says it is the only one running, wrote nothing at error severity, and can be
-  asked to stop.
+- **A secret, a machine path or a private file that is tracked is a defect, not a preference.** The scanner refuses key
+  shapes, a drive letter with a backslash, a home path, the cloud-drive name, a filled credential and a
+  tracked `config/live*.yaml`, `.env`, `secrets/` or `private/`.
+- **Two audiences, two shapes, and the test between them is reconstruction.** A `docs/` page is read by a stranger in three minutes: the instrument, the method
+  and *simulated* bps, never live size, seats, PnL, equity or a machine. A `private/` page opens with the
+  question, the bar, the parameters, the number with date, zone and basis, and the public row it moves, indexed in `private/README.md`. The test:
+  could a reader reconstruct the account's position or size?
+- **A page that moves keeps its path.** `git rm --cached`, `mv` into `private/docs/`, stub at the old path; fragments into it are dropped in the same change.
+- **The deny-list is the migration's progress bar, and it is local.** `private/leak_denylist.txt`: `[block]`
+  enforced, `[audit]` counted; a token moves on the change that privatises its last page.
+- **A deploy carries no secret and no live configuration.** The bundle is the binary, relay, config reader, unit,
+  deploy scripts and two templates; `/etc/toyquant/live.yaml` and `live.env` are the operator's, seeded `0640`, never rewritten by a script.
+- **A green deploy is a health check, not a restart.** `systemctl restart` 0 says launched;
+  `deploy/check_health.sh` says it is the only one running, wrote nothing at error severity, and can be stopped.
 
-The deploy, compressed. Four questions, one line each:
+The deploy's four questions, one line each:
 - **Identity** -- the account that writes a file is not the account that reads it; prove it with `runuser -u
   toyquant -- test -r <file>`.
 - **Ordering** -- `After=` sequences a start and does not prevent one; the engine `Requires=` the relay, and both
-  scripts wait for the address with a bound and name the port that never opened.
-- **Failure echo** -- every message names the port, unit, variable or file that failed; `check_health.sh` attaches
-  the failed units' last sixty journal lines.
-- **Content** -- every program, unit and template a unit names has to be in `deploy.yml`'s package step.
-
-The three questions before touching `deploy/` or `.github/workflows/`: (1) *Identity*: which account writes this
-file, which reads it, and does the second one have access? (2) *Ordering*: what must already be bound, written or
-running before this line, and what names it when it is not? (3) *Failure echo*: when this line fails, does the
-report name the file, the variable or the port? A change that cannot answer all three is not ready to ship. (case:
-`docs/archive/workflow-history.md#the-deploys-four-questions`)
+  scripts wait for the address and name the port that never opened.
+- **Failure echo** -- every message names the port, unit, variable or file; `check_health.sh` attaches the failed
+  units' last sixty journal lines.
+- **Content** -- every program, unit and template a unit names is in `deploy.yml`'s package step.
 - **A deploy that fails twice for the same reason stops, and the third attempt of the unchanged thing is a
-  change.** The first failure is read, the second is a reproduction with one variable moved, and a third dispatch
-  of the same commit is refused. (case: `docs/archive/workflow-history.md#the-deploys-four-questions`)
-- **A shipped binary names its instruction set.** `-march=native` is a benchmark's flag; the deploy preset sets
-  `TOYQUANT_PORTABLE_BINARY=ON`, and the health check reads `NRestarts` and `ExecMainStatus`, because systemd's
-  `Failed with result` lines are not severity `err`. (case:
-  `docs/archive/workflow-history.md#the-deploys-four-questions`)
-- **A guard counts what should be running rather than asserting today's topology.** When a change adds an instance
-  of something, the guards it lands next to are re-read for the constants they assert (`-ne 1`, "one host may run
-  one", a socket list written with the first seat's ports), and each becomes a count. (case:
-  `docs/archive/workflow-history.md#guards-units-and-systemd`)
-- **A shell line in a unit file is parsed twice, and only one of the parsers is yours.** A wait, a probe or any
-  shell logic belongs in a tracked script beside the unit, which `bash -n` and a local run can check; the unit line
-  takes a path and its arguments. (case: `docs/archive/workflow-history.md#guards-units-and-systemd`)
-- **A workflow step has a character ceiling, and an action's body belongs in a tracked script.** A branch inlined
-  into the ops workflow's remote script makes every dispatch answer 422; the body is a tracked script shipped
-  beside the others, named by `check_deploy.py`'s ops-actions rule. (case:
-  `docs/archive/workflow-history.md#guards-units-and-systemd`)
-- **A check that reads a running process must run after the thing that starts it.** The order is: restart the relay
-  with the unpacked code, wait for its ports, run the preflight, restart the engine, then the health check. A
-  reload is not proof of a load: `daemon-reload` can miss a unit file written a moment before it, so the bootstrap
-  asks `LoadState` for every unit it installed and names the one that did not load. (case:
-  `docs/archive/workflow-history.md#guards-units-and-systemd`)
+  change.** Read the first, reproduce the second with one variable moved; a third dispatch is refused.
+- **A shipped binary names its instruction set.** `-march=native` is a benchmark flag; the deploy sets
+  `TOYQUANT_PORTABLE_BINARY=ON`; the health check reads `NRestarts` and `ExecMainStatus`, because systemd's `Failed with result` lines are not
+  severity `err`.
+- **A guard counts what should be running rather than asserting today's topology.** When a change adds an instance, re-read the constants beside it
+  (`-ne 1`, "one host may run one") and make each a count.
+- **A shell line in a unit file is parsed twice, and only one of the parsers is yours.** A wait or probe is a
+  tracked script beside the unit, checked by `bash -n`; the unit takes a path.
+- **A workflow step has a character ceiling, and an action's body belongs in a tracked script.** An inlined branch
+  answers 422; the body is a tracked script named by `check_deploy.py`.
+- **A check that reads a running process must run after the thing that starts it.** Restart the relay with the unpacked code,
+  wait for its ports, run the preflight, restart the engine, then the health check; `daemon-reload` can miss a
+  unit, so ask `LoadState`.
 
-The part a machine can answer is `tools/gate/check_deploy.py`, and a new coupling means a new rule there. Its rules compare the env template against the names the relay reads, the engine's endpoints against the relay's listeners, the units' ordering, `TimeoutStopSec` against the engine's deadline, the package step against the units' paths, `RELAY_ORDER_LIVE` against the venue, and `OnFailure=` against the notifier. A
-deploy failure a static check could have caught belongs in that file in the same change.
+`tools/gate/check_deploy.py` is the machine's part; a new coupling means a new rule: the env
+template against the names the relay reads, the engine's endpoints against the relay's listeners, the units'
+ordering, `TimeoutStopSec` against the engine's deadline, the package step against the units' paths,
+`RELAY_ORDER_LIVE` against the venue, and `OnFailure=` against the notifier. A deploy failure a static check could
+have caught belongs there in the same change.
 
 ## 8. Context and token discipline
 
-What an agent reads and prints is a cost it pays twice: once to fetch it and once to carry it. Three facts measured
-on 2026-12-01 say where the cost lands -- this page runs past four hundred lines and every session is told to read
-it; `jobq.sh status` printed **179 table rows**, and the first read of it spilled **21,481 bytes** to `/tmp` that the
-next call could not open; and that second fact is a property of the harness, not of the tool: **every shell call gets
-a fresh `/tmp`**, so a summary written there is gone before the next call can read it.
+An agent pays twice for what it reads and prints: to fetch it, then to carry it. Three facts measured
+2026-12-01: this page runs past four hundred lines and every session reads it; `jobq.sh status` printed **179 table
+rows**, spilling **21,481 bytes** to `/tmp` the next call could not open; and **every shell call gets a fresh
+`/tmp`**, so a summary there is gone before the next call reads it.
 
-- **Ask for the range, not the file.** `grep` for the anchor, then read the block around it. A whole-file read is for
-  the file that *is* the target -- this page, `.handoff.md`, a document about to be rewritten end to end. A line-count
-  cliff is wrong in both directions: it would forbid reading this page, and it would permit a 400-line CSV.
-- **A command's output is a summary, and the summary prints in the same call.** `... 2>&1 | tail -40`, a
-  `grep -E 'FAIL|ERROR|OK'`, or an `awk`/`python3` clause that reduces the result to one line. Anything bigger than a
-  screenful goes through `tools/gate/quiet.sh` (section 3). **Never plan on a `/tmp` redirect read back later**: the
-  next call does not have that file, and a lost `/tmp` slice is not evidence of anything.
-- **A survey is delegated.** A cross-directory audit -- which of the 71 readers still spell `data/`, which units name
-  a port, which pages carry a claim -- runs in a subagent and comes back as paths, line numbers and one-line
-  conclusions. The agent that integrates the work still reads the final diff and runs the gate; a subagent's summary
-  is an index, not evidence.
-- **The cadence follows the risk, and a bulk batch is both the edit and the commit.** A live-path change -- a unit, an
-  ops action, a risk parameter -- is one cut, gated and pushed in the same round, because a half-landed live fix is
-  worse than a late one. A bulk refactor (Cut 4's readers) is one logical batch: ten to fifteen files or one
-  directory, second-level syntax and unit checks inside, then **one** `verify_l2.sh code` at the end of the batch and
-  one commit, push and sync -- the batch's claim is the batch. Documentation and the ROADMAP row for a change ride
-  with its batch or with the handoff that closes the round, never in a pipeline of their own.
-- **A document-only change runs the docs tier and nothing else.** When the change touches only `docs/` pages, the gate
-  is `verify_l2.sh docs <the pages touched>` -- seconds -- and `code` and `fast` are not run, because they re-derive
-  the instrument and no prose can move that. A change to `.clinerules` or `.handoff.md` runs no tier at all: neither
-  is a page the gate reads. Measured 2026-12-01: a two-line planning row paid a full `code` tier (~40 s) in two
-  consecutive rounds, which is the waste this line removes. A planning or rules update that arrives with a code batch
-  is committed **inside** that batch -- never as a round of its own -- and a round that lands only documents exists
-  for a rule the owner asked for, not for a status row.
-- **A reply is differences and the ledger.** What moved and by how much, which of measured / quoted / arithmetic /
-  assumption each line is, and the closing list of what is done, what is open and who owns it (section 4). Zero fluff
-  is not zero structure: the four kinds and the ledger are the structure.
-- **A green batch gets one line.** When a bulk batch's own checks pass, the batch gate (`code` then `docs`) is green
-  with every lint fixed, the commit is pushed and synced, no live, risk or deploy configuration was touched, and
-  nothing is ambiguous, the reply is `OK <migrated>/<total>` and nothing else. The ledger above is for a change of
-  claim, not for a batch that moved a count.
-- **A finished cut is reported as success, not as a transcript.** When a batch or a cut is done -- checks and gate
-  green, commit pushed, sync done, nothing ambiguous -- the reply says it succeeded and is pushed, and nothing else:
-  no commit hash, no tier lines, no smoke output. The owner asked for the outcome; the hashes are in `git log` and
-  the handoff, and the gate's evidence is its own exit status, not a paragraph.
+- **Ask for the range, not the file.** `grep` the anchor, read the block; a whole-file read is for the target.
+- **A command's output is a summary, and the summary prints in the same call.** `... 2>&1 | tail -40`, `grep -E
+  'FAIL|ERROR|OK'`, or one `awk` line; bigger goes through `tools/gate/quiet.sh` (section 3).
+- **A survey is delegated.** It returns paths, line numbers and one-line conclusions; the integrating agent reads the diff and runs the gate.
+- **The cadence follows the risk, and a bulk batch is both the edit and the commit.** A live-path change is one
+  cut, gated and pushed now; a bulk refactor is one batch, one `verify_l2.sh code`, one commit, push and sync.
+- **A document-only change runs the docs tier and nothing else.** `verify_l2.sh docs <pages>` only;
+  `.clinerules` and `.handoff.md` run no tier. A planning row paid `code` (~40 s) twice, so it rides
+  a code batch; a documents-only round exists for a rule the owner asked for, not a status row.
+- **A reply is differences and the ledger.** What moved, by how much, which of the four kinds, and the closing list
+  (section 4).
+- **A green batch gets one line.** `OK <migrated>/<total>` and nothing else.
+- **A finished cut is reported as success, not as a transcript.** The reply says succeeded and pushed: no commit
+  hash, no tier lines, no smoke output.
 
 ## 9. The research lane
 
-The repository has two lanes and only one of them is engineered. **Core** -- `src/`, `tests/`, `deploy/`, `tools/gate`,
-`tools/live`, `tools/ops`, `config/`, and the pages under `docs/` -- keeps every rule above: the gate, the couplings,
-the review. **Research** -- `research/` (ignored, untracked) -- is where an exploratory script starts: no path
-convention, no `TOOLS.md` row, no prose lint, no refactor plan, no version tracking. A number a page quotes needs its
-command in the tree, so **promotion is the one rule**: a script moves from `research/` into `tools/study/` when a
-document cites it, and that move is the only thing that makes it maintained.
+Two lanes, one engineered. **Core** -- `src/`, `tests/`, `deploy/`, `tools/gate`, `tools/live`, `tools/ops`,
+`config/`, `docs/` -- keeps every rule above. **Research** -- `research/` (ignored) -- starts an exploratory script: no path convention,
+`TOOLS.md` row, prose lint, refactor plan or version tracking. A number a page quotes needs its command in the tree: **promotion is the one rule** -- a script moves from
+`research/` to `tools/study/` when a document cites it.
 
-Why `tools/study/`'s forty-six scripts are not moved: **forty-four of them are named by a page** (measured 2026-12-01:
-a `grep` of `docs/` names 44, and the marked blocks re-run them), so untracking them would leave the published
-citations pointing at files a clone does not have. They are exempt from *new* maintenance, not from being the
-evidence. A one-off that no page quotes goes to `research/` instead of `tools/study/`, and nothing is expected of it.
+Why `tools/study/`'s forty-six scripts are not moved: **forty-four of them are named by a page** (measured
+2026-12-01: the marked blocks re-run them), so a clone would lack the published citations. They are exempt from *new* maintenance, not from being the evidence. A one-off no page quotes goes to `research/`.
