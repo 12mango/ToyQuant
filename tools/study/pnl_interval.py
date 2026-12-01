@@ -51,6 +51,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "lib"))
+import roots  # noqa: E402
 
 # The rule this tool enforces, written once. It is the document's own rule -- "a fill count below thirty is not a
 # conclusion" -- and it is a flag on the line rather than a refusal, because a thin sample is still evidence and a
@@ -161,38 +163,38 @@ class Window:
 # instrument. A window that does not exist is not invented: `--list` prints what does.
 WINDOWS = (
     Window("BTC-PERPETUAL", "2020-04-01", "incremental", 200001,
-           "data/v2/crypto/deribit_incremental_book_L2_2020-04-01_BTC-PERPETUAL.csv"),
+           str(roots.data("v2/crypto/deribit_incremental_book_L2_2020-04-01_BTC-PERPETUAL.csv"))),
     Window("BTC-PERPETUAL", "2020-04-01", "incremental", 2000001,
-           "data/v2/crypto/deribit_incremental_book_L2_2020-04-01_BTC-PERPETUAL.csv"),
+           str(roots.data("v2/crypto/deribit_incremental_book_L2_2020-04-01_BTC-PERPETUAL.csv"))),
     Window("BTC-PERPETUAL", "2020-04-01", "snapshot", 200001,
-           "data/v2/crypto/deribit_book_snapshot_25_2020-04-01_BTC-PERPETUAL.csv"),
+           str(roots.data("v2/crypto/deribit_book_snapshot_25_2020-04-01_BTC-PERPETUAL.csv"))),
     Window("BTC-PERPETUAL", "2020-05-01", "snapshot", 200001,
-           "data/v2/crypto/deribit_book_snapshot_25_2020-05-01_BTC-PERPETUAL.csv.gz"),
+           str(roots.data("v2/crypto/deribit_book_snapshot_25_2020-05-01_BTC-PERPETUAL.csv.gz"))),
     Window("BTC-PERPETUAL", "2020-06-01", "snapshot", 200001,
-           "data/v2/crypto/deribit_book_snapshot_25_2020-06-01_BTC-PERPETUAL.csv.gz"),
+           str(roots.data("v2/crypto/deribit_book_snapshot_25_2020-06-01_BTC-PERPETUAL.csv.gz"))),
     Window("BTC-PERPETUAL", "2020-07-01", "snapshot", 200001,
-           "data/v2/crypto/deribit_book_snapshot_25_2020-07-01_BTC-PERPETUAL.csv.gz"),
+           str(roots.data("v2/crypto/deribit_book_snapshot_25_2020-07-01_BTC-PERPETUAL.csv.gz"))),
     Window("BTC-PERPETUAL", "2020-08-01", "snapshot", 200001,
-           "data/v2/crypto/deribit_book_snapshot_25_2020-08-01_BTC-PERPETUAL.csv.gz"),
+           str(roots.data("v2/crypto/deribit_book_snapshot_25_2020-08-01_BTC-PERPETUAL.csv.gz"))),
     Window("ETH-PERPETUAL", "2020-04-01", "incremental", 200001,
-           "data/v2/crypto/deribit_incremental_book_L2_2020-04-01_ETH-PERPETUAL.csv.gz"),
+           str(roots.data("v2/crypto/deribit_incremental_book_L2_2020-04-01_ETH-PERPETUAL.csv.gz"))),
     Window("ETH-PERPETUAL", "2020-04-01", "incremental", 2000001,
-           "data/v2/crypto/deribit_incremental_book_L2_2020-04-01_ETH-PERPETUAL.csv.gz"),
+           str(roots.data("v2/crypto/deribit_incremental_book_L2_2020-04-01_ETH-PERPETUAL.csv.gz"))),
     # The same five BTC days cut by the clock instead of by the row count: the first half hour of each. Thirty minutes
     # is the closest round span to what the largest slice above already covers -- April's 200k rows are 0.49 h -- so
     # April hardly moves and the other four are cut down to meet it, which is the direction a confound has to be
     # removed in. `rows` is zero because a span window has no row count to identity: what it has is a clock, and
     # `slice_path` turns that into the file name.
     Window("BTC-PERPETUAL", "2020-04-01", "snapshot", 0,
-           "data/v2/crypto/deribit_book_snapshot_25_2020-04-01_BTC-PERPETUAL.csv", span=1800),
+           str(roots.data("v2/crypto/deribit_book_snapshot_25_2020-04-01_BTC-PERPETUAL.csv")), span=1800),
     Window("BTC-PERPETUAL", "2020-05-01", "snapshot", 0,
-           "data/v2/crypto/deribit_book_snapshot_25_2020-05-01_BTC-PERPETUAL.csv.gz", span=1800),
+           str(roots.data("v2/crypto/deribit_book_snapshot_25_2020-05-01_BTC-PERPETUAL.csv.gz")), span=1800),
     Window("BTC-PERPETUAL", "2020-06-01", "snapshot", 0,
-           "data/v2/crypto/deribit_book_snapshot_25_2020-06-01_BTC-PERPETUAL.csv.gz", span=1800),
+           str(roots.data("v2/crypto/deribit_book_snapshot_25_2020-06-01_BTC-PERPETUAL.csv.gz")), span=1800),
     Window("BTC-PERPETUAL", "2020-07-01", "snapshot", 0,
-           "data/v2/crypto/deribit_book_snapshot_25_2020-07-01_BTC-PERPETUAL.csv.gz", span=1800),
+           str(roots.data("v2/crypto/deribit_book_snapshot_25_2020-07-01_BTC-PERPETUAL.csv.gz")), span=1800),
     Window("BTC-PERPETUAL", "2020-08-01", "snapshot", 0,
-           "data/v2/crypto/deribit_book_snapshot_25_2020-08-01_BTC-PERPETUAL.csv.gz", span=1800),
+           str(roots.data("v2/crypto/deribit_book_snapshot_25_2020-08-01_BTC-PERPETUAL.csv.gz")), span=1800),
 )
 
 # The trade file names follow the archive's own pattern rather than being listed twice: the day and the symbol are
@@ -203,7 +205,7 @@ WINDOWS = (
 # depended on the caller's cwd would work in the gate and fail in the shell, which is the failure that reads as "the
 # data is missing" when it is the path that is.
 ROOT = Path(__file__).resolve().parents[2]
-TRADES = str(ROOT / "data/v2/crypto/deribit_trades_{day}_{symbol}.csv.gz")
+TRADES = str(roots.data("v2/crypto/deribit_trades_{day}_{symbol}.csv.gz"))
 
 
 def percentile(sorted_values, quantile):
