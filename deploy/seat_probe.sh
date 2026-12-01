@@ -200,6 +200,29 @@ probe() {
                return 1 ;;
         esac
     fi
+    # A4's half: the seat env and the shared env are two writers of one fact, and a probe that dials one while the
+    # account's file names the other is the mixed-venue defect with a reading attached (2026-12-01). Refuse by name.
+    shared_venue=$(sed -n 's/^RELAY_ORDER_VENUE=//p' "$ETC_DIR/live.env" 2>/dev/null | tail -1)
+    seat_venue=$(sed -n 's/^RELAY_ORDER_VENUE=//p' "$envfile" 2>/dev/null | tail -1)
+    if [ -n "$seat_venue" ] && [ -n "$shared_venue" ] && [ "$seat_venue" != "$shared_venue" ]; then
+        echo "seat_probe: refused -- $envfile names $seat_venue while live.env names $shared_venue; the order venue is" \
+             "the account's, in live.env, and a seat that overrides it dials one market while it is priced on another" >&2
+        return 1
+    fi
+    # And the venue's environment must be the one the live flag names: the live host takes real orders and the demo host
+    # refuses them, so a pair that disagrees answers 401 (or places a demo order that never reaches the market).
+    venue_host=$(printf '%s' "$venue" | sed 's|^wss\{0,1\}://\([^/:]*\).*|\1|')
+    case "$venue_host" in
+        *wspap.okx.com*|*wssap.okx.com*) venue_is_live=0 ;;
+        *ws.okx.com*) venue_is_live=1 ;;
+        *) venue_is_live=? ;;
+    esac
+    env_live=$(sed -n 's/^RELAY_ORDER_LIVE=//p' "$ETC_DIR/live.env" "$envfile" 2>/dev/null | tail -1)
+    if [ -n "$env_live" ] && [ "$venue_is_live" != "?" ] && [ "${env_live,,}" != "$venue_is_live" ]; then
+        echo "seat_probe: refused -- RELAY_ORDER_VENUE is $venue (live=$venue_is_live) while RELAY_ORDER_LIVE=$env_live;" \
+             "the two names describe different environments" >&2
+        return 1
+    fi
     echo "seat_probe: seat=$seat seconds=$seconds (off-window, one contract, record=$PROBE_RECORD)"
     "$SYSTEMCTL" start "$RELAY_PREFIX@$seat" || { echo "seat_probe: the relay did not start" >&2; return 1; }
     # The trap must not read a `local`: it runs after `probe` has returned, when `seat` no longer exists.
