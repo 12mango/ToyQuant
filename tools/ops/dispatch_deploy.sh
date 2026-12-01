@@ -87,6 +87,17 @@ d = json.loads(raw); r=(d.get("workflow_runs") or [{}])[0];
 print(r.get("id",0), r.get("status","none"), r.get("conclusion") or "-", r.get("html_url",""))'
 }
 
+run_state() {  # run_state <id>: "state conclusion url" for one run, so a wait cannot land on a previous one
+  api GET "/repos/$SLUG/actions/runs/$1" |
+    python3 -c 'import json,sys
+raw = sys.stdin.read().strip()
+if not raw:
+    print("unknown", "-", "")
+    raise SystemExit
+d = json.loads(raw)
+print(d.get("status","none"), d.get("conclusion") or "-", d.get("html_url",""))'
+}
+
 require_clean_tree() {
   local dirty
   dirty=$(git -C "$ROOT" status --porcelain)
@@ -261,7 +272,26 @@ cmd_run() {
     -H 'X-GitHub-Api-Version: 2022-11-28' -d "$body" \
     "$API/repos/$SLUG/actions/workflows/$workflow/dispatches")
   case "$status" in
-    204) echo "dispatched $workflow; run it with: $0 wait" ;;
+    204)
+      # The run id is not in the 204: it is the newest this workflow has once GitHub has listed it, and the *previous*
+      # newest is the trap. Measured 2026-12-01 16:00Z: two waits read an hour-old run, the profile ran against the code
+      # before the deploy that was still building, and the sequence's order was fiction. The id is recorded here and the
+      # wait follows that run, not "the newest".
+      local before new id=""
+      before=$(newest_run "$workflow" | cut -d' ' -f1)
+      for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+        new=$(newest_run "$workflow" | cut -d' ' -f1)
+        if [ -n "$new" ] && [ "$new" != "0" ] && [ "$new" != "$before" ]; then id=$new; break; fi
+        sleep 5
+      done
+      if [ -n "$id" ]; then
+        mkdir -p /tmp/tq
+        printf '%s\n' "$id" > "/tmp/tq/dispatch-$workflow.id"
+        echo "dispatched $workflow run $id; run it with: $0 wait"
+      else
+        echo "dispatched $workflow; its id was not visible within 60s -- $0 wait will follow the newest"
+      fi
+      ;;
     401|403) echo "dispatch_deploy: the token was refused ($status) -- it needs Actions: Read and write on $SLUG" >&2; return 1 ;;
     *) echo "dispatch_deploy: dispatch answered $status" >&2; return 1 ;;
   esac
@@ -277,6 +307,29 @@ cmd_status() {
 
 cmd_wait() {
   local workflow=${1:-deploy.yml} id="" state="" new timeout=${WAIT_SECONDS:-1800} waited=0
+  local expected="" conclusion="" url="" last=""
+  [ -f "/tmp/tq/dispatch-$workflow.id" ] && expected=$(cat "/tmp/tq/dispatch-$workflow.id" 2>/dev/null || true)
+  if [ -n "$expected" ]; then
+    # The run this shell dispatched, by id: a wait that reads "the newest" can answer with a previous run, and on a
+    # morning of back-to-back actions it does (measured 2026-12-01).
+    id=$expected
+    while [ "$waited" -lt "$timeout" ]; do
+      read -r state conclusion url <<<"$(run_state "$id")"
+      if [ "$state $conclusion" != "$last" ]; then
+        echo "$workflow run $id: $state ${conclusion:-(no conclusion yet)} ${url}"
+        last="$state $conclusion"
+      fi
+      if [ "$state" = completed ]; then
+        [ "$conclusion" = success ] && return 0
+        echo "dispatch_deploy: run $id finished $conclusion" >&2
+        return 1
+      fi
+      sleep 5
+      waited=$((waited + 5))
+    done
+    echo "dispatch_deploy: gave up after ${timeout}s with run $id in $state" >&2
+    return 1
+  fi
   while [ "$waited" -lt "$timeout" ]; do
     new=$(newest_run "$workflow")
     set -- $new
