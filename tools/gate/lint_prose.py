@@ -220,6 +220,37 @@ def main():
     text = "\n".join(path.read_text() for path in args.documents)
     problems = []
 
+    # A live page may not state a count the tree produces: a file count, a line count, the keys, the tests, the
+    # milestones. Those numbers drift (the size table moved three times in one day), so the rule is that they arrive in a
+    # checked block or the checked size row, and the ROADMAP and the archive -- the log, whose numbers are history --
+    # keep theirs. The tables here are prose too: `docs/TOOLS.md`'s "50 live keys" was one of these until it was
+    # rephrased to point at the tool that prints the number.
+    dynamic = re.compile(r"\b(\d[\d,]{0,6})\s+(files|lines|live keys|keys|test binaries|test executables|"
+                         r"milestones|documents)\b")
+    for document in args.documents:
+        if document.name in ("ROADMAP.md", "ROADMAP_INDEX.md") or "archive" in document.parts:
+            continue
+        in_block = False
+        in_fence = False
+        for number, line in enumerate(document.read_text().splitlines(), 1):
+            stripped = line.strip()
+            if stripped.startswith("<!-- toyquant:check"):
+                in_block = True
+                continue
+            if in_block:
+                if stripped.startswith("-->"):
+                    in_block = False
+                continue
+            if stripped.startswith("```"):
+                in_fence = not in_fence
+                continue
+            if in_fence or "**Size**" in line:
+                continue
+            match = dynamic.search(line)
+            if match:
+                problems.append(f"{document}:{number}: '{match.group(0)}' is a count the tree produces; put it in a "
+                                f"checked block, or name the tool that prints it")
+
     for flag in sorted(declared - {"--help"}):
         if f"`{flag}" not in text:
             problems.append(f"{flag} is accepted by the code and not mentioned in any document")

@@ -532,7 +532,7 @@ behind fails tier 1 and names itself.
 
 | family | files | size | what it is | regenerable |
 |---|---:|---:|---|---|
-| `crypto/` | 42 | 16 GB | the 2020 perpetual snapshots, incremental books and trades the L2 path is measured on, plus the Binance and OKX archives of a closed line, the two OKX instruments the later screens ranked and a 28-day UP trade window -- one folder per instrument since 2026-11-25, 249 files in the folders | yes, from the Tardis samples and the venue archives |
+| `crypto/` | 42 | 16 GB | the 2020 perpetual snapshots, incremental books and trades the L2 path is measured on, plus the Binance and OKX archives of a closed line, the two OKX instruments the later screens ranked and a 28-day UP trade window -- one folder per instrument since 2026-11-25, every day's files in the folders | yes, from the Tardis samples and the venue archives |
 | `equities/` | 29 | 1.8 GB | the US equity windows: depth and trades per symbol and session | yes, from Databento, about two dollars a session |
 | `futures/` | 3 | 2.0 GB | the micro E-mini session, raw and converted | yes, from Databento |
 | `funding/` | 25 | 152 KB | both venues' funding histories for 2024, which closed the carry line | yes, and they are free |

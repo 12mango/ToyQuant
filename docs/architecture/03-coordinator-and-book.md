@@ -181,7 +181,7 @@ Inside `format`, the fold expression `(stream << ... << args)` expands the pack 
 
 ### 3.4 Three owners where there was one class
 
-`Pipeline` was one class of 1,261 lines holding the counters, the risk gates, the account, the order
+`Pipeline` was one class holding the counters (the design review's `app` figure), the risk gates, the account, the order
 records and the PnL formula. It is now the coordinator plus three owners, and the line between them is
 **which data a piece of state belongs to** rather than how many lines each piece took:
 
