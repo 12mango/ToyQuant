@@ -305,6 +305,20 @@ case "$ACTION" in
     sudo python3 /tmp/toyquant-live-config.py --flags /etc/toyquant/live.yaml 2>&1 | head -30
     exit "$SET_STATUS"
     ;;
+  unset-key)
+    # The seat's own env file may name a key the shared file already carries, and the later EnvironmentFile wins:
+    # the NES seat's demo pair overrode the shared production key, so the relay and every probe answered 401 while
+    # the UP seat (which reads only the shared file) filled through the same account. Removing the line restores the
+    # fallback; the backup is kept and nothing else in the file is touched.
+    seat=${SEAT:-1}
+    if [ "$seat" = "1" ]; then envfile="/etc/toyquant/live.env"; else envfile="/etc/toyquant/live-$seat.env"; fi
+    [ -f "$envfile" ] || { echo "unset-key: $envfile is absent" >&2; exit 1; }
+    pattern=${KEY:-TOYQUANT_}
+    removed=$(sudo grep -c "^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}${pattern}" "$envfile" 2>/dev/null || true)
+    sudo cp -a "$envfile" "$envfile.bak-unset-key"
+    sudo sed -i "/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}${pattern}/d" "$envfile"
+    echo "unset-key seat=$seat file=$envfile pattern=$pattern removed=${removed:-0} backup=$envfile.bak-unset-key"
+    ;;
   seat)
     # A second seat's two files, written on the host rather than by hand. The writer is
     # `/opt/toyquant/deploy/seat_files.py`: it renders `live-<seat>.yaml` from the **shipped** template (so a seat

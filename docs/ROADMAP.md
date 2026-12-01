@@ -1230,6 +1230,8 @@ reader needs for "why is the event a variant?" is a link they can send, and a ro
 
 | 2026-12-01 | **The NES "401" was the probe, not the key, and the NES needs no key of its own.** The `--ops account` probe ran `sudo env RELAY_ORDER_LIVE=... probe` without the seat's key: it carried none, fell back to its demo pair, and answered the demo account (or 401 once the seat's flag said live). The relay units load `/etc/toyquant/live.env` then `/etc/toyquant/live-%i.env` (a later file wins), and the shared file already holds the **production** key -- the UP seat filled 71 orders through it today. The remote's `account` branch now sources the same two files in the unit's order and passes the three `TOYQUANT_*` variables to the probe, so the account it reads is the account the relay reaches. | pending |
 
+| 2026-12-01 | **The NES's 401 was the seat's own demo key, and an `unset-key` action now removes it.** The seat's `live-nes.env` named the demo pair; the units load `/etc/toyquant/live.env` then the seat's file, and a later file wins, so the seat's demo key overrode the shared **production** key -- which is why the UP seat filled 71 orders through that account while the NES's relay and every probe answered 401. `--ops unset-key --seat nes` (with a backup, `TOYQUANT_*` lines only) restores the fallback, so the seat uses the same key the UP does. Then `--ops account --seat nes` should read the production account instead of 401. | pending |
+
 ### The next iteration (registered 2026-12-01)
 
 **The question.** The NES seat's first live window traded nothing for one named reason -- the venue refused fifteen of
