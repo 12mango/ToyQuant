@@ -279,8 +279,10 @@ A page is read in three minutes or it is not read.
 
 Two readers: this agent, which edits, and a read-only second model, which only reviews. The handoff is one command and one artifact.
 - **Sync on every change, before the reply.** `bash tools/export/push_windows.sh` writes `code.txt`, `docs.txt`,
-  `manifest.txt` and `diff.patch` into `out/export`, copies them to `.drive-target`, and checks size and sha256;
-  `diff.patch` is the previous manifest's commit to `HEAD`. Non-WSL: `python3 tools/export/bundle.py --sync`.
+  `manifest.txt` and `diff.patch` into `out/export` and uploads them with `rclone` to the remote `.drive-target` names
+  (`gdrive:AI_Code_Sync`; a local directory there takes `bundle.py --sync`'s own copy), then checks rclone's hash
+  comparison, each remote size and the remote `manifest.txt`'s commit against `HEAD`; `diff.patch` is the **remote**
+  manifest's commit to `HEAD`, so two checkouts cannot make it the wrong change. Non-WSL: `python3 tools/export/bundle.py --sync`.
 - **The hook is installed, and its log is read.** `bash tools/export/install_post_commit.sh` puts the sync in `.git/hooks/post-commit` *before* the final
   `exit 0`; log `/tmp/toyquant-sync.log`.
 - **A commit's path list is derived from `git status`, never typed.** The list is `git status --porcelain`; after

@@ -22,7 +22,7 @@ import sys
 hook = pathlib.Path(sys.argv[1])
 marker = "# toyquant drive sync"
 block = """
-# toyquant drive sync -- writes the bundle and copies it to the folder a Drive client uploads from.
+# toyquant drive sync -- writes the bundle and uploads it with rclone to the remote the reviewer reads.
 # Never blocks the commit: a post-commit hook cannot undo one, and a failed sync is reported in the log.
 {
     echo "=== $(date -Is) $(git rev-parse --short HEAD)"
