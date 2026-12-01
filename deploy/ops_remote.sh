@@ -201,14 +201,11 @@ case "$ACTION" in
     # The probe used to run with only the LIVE flag, so it carried no key and fell back to its demo pair: the answer was
     # the demo account, or 401 once the seat's own flag said live -- an artifact of the probe, not of the seat. The
     # account the relay will reach is the account this reads only if the probe gets the same environment the unit does.
-    set -a
-    . /etc/toyquant/live.env 2>/dev/null || true
-    . "$envfile" 2>/dev/null || true
-    set +a
-    sudo env RELAY_ORDER_LIVE="${live:-0}" \
-        TOYQUANT_API_KEY="${TOYQUANT_API_KEY:-}" TOYQUANT_API_SECRET="${TOYQUANT_API_SECRET:-}" \
-        TOYQUANT_PASSPHRASE="${TOYQUANT_PASSPHRASE:-}" \
-        python3 /tmp/toyquant-probe.py config "$instrument"
+    # The files are 0640 root:toyquant, so the sourcing has to happen under the sudo, not in the ssh user's shell (the
+    # first attempt sourced them there, the reads failed silently, and the probe answered "no credentials"). The
+    # arguments travel as $1..$3 so the quoting stays in one place.
+    sudo bash -c 'set -a; . /etc/toyquant/live.env 2>/dev/null || true; . "$1" 2>/dev/null || true; set +a; \
+        RELAY_ORDER_LIVE="$2" exec python3 /tmp/toyquant-probe.py config "$3"' _ "$envfile" "${live:-0}" "$instrument"
     ;;
   lock)
     # The close-out's dirty lock: the seat's next window skips itself until a human removes this file (the gate reads
