@@ -154,12 +154,14 @@ jobs:
           # The instrument is the relay's, read from the operator's file: the tool's own default is BTC, and a status
           # that reports another instrument's position is a report about nothing. An empty answer is said out loud
           # rather than silently defaulted.
-          INST=$(sudo sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}RELAY_INSTRUMENT=//p' \
-                   /etc/toyquant/live.env 2>/dev/null | head -1 | tr -d '"\r')
+          # The instrument is the **seat's** when one is named, and seat 1's otherwise: the shared file names seat 1's,
+          # and reading it for every seat probed UP-USDT-SWAP while the NES seat ran (measured 2026-12-01). One tracked
+          # script answers, so a second seat is a name rather than a file edit.
+          FACTS=$(sudo bash /tmp/toyquant-seat-inventory.sh --facts "${SEAT:-1}" 2>&1) || true
+          INST=$(printf '%s\n' "$FACTS" | sed -n 's/^instrument=//p')
+          printf '%s\n' "$FACTS" | sed 's/^/  /'
           if [ -z "$INST" ]; then
-            echo "no RELAY_INSTRUMENT in /etc/toyquant/live.env: the tool's default instrument is used"
-          else
-            echo "instrument=$INST (RELAY_INSTRUMENT)"
+            echo "no RELAY_INSTRUMENT for ${SEAT:-seat 1}: the tool's default instrument is used"
           fi
           probe() { sudo env INST_ID="${INST:-BTC-USDT-SWAP}" python3 "$TOOL" "$1" 2>&1 | tail -10 || true; }
           # The seat instances too: the list the bootstrap reads is the only place their names are written down, and a

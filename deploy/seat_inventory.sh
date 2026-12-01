@@ -150,10 +150,58 @@ self_test() {
   if [ "$status2" -eq 0 ]; then
     echo "self-test: a missing seat file exited 0" >&2; rm -rf "$scratch"; return 1
   fi
+  # --facts answers the seat's own instrument: the shared file names seat 1's, which is the defect this mode exists
+  # for (measured 2026-12-01: `--ops status` probed UP-USDT-SWAP while the NES seat was the one running).
+  scratch2=$(mktemp -d)
+  printf 'RELAY_INSTRUMENT=UP-USDT-SWAP\nRELAY_ORDER_VENUE=wss://ws.okx.com:8443/ws/v5/private\nRELAY_ORDER_LIVE=1\n' > "$scratch2/live.env"
+  printf 'RELAY_INSTRUMENT=NES-USDT-SWAP\nRELAY_MARKET_LISTEN=127.0.0.1:8767\nRELAY_ORDER_LISTEN=127.0.0.1:8768\n' > "$scratch2/live-nes.env"
+  facts=$(ETC_DIR=$scratch2 bash "$0" --facts nes 2>&1)
+  case "$facts" in
+    *"instrument=NES-USDT-SWAP"*) ;;
+    *) echo "self-test: --facts nes did not read the seat's instrument" >&2; rm -rf "$scratch" "$scratch2"; return 1 ;;
+  esac
+  case "$facts" in
+    *"venue=wss://ws.okx.com:8443/ws/v5/private"*) ;;
+    *) echo "self-test: --facts did not inherit the account's venue" >&2; rm -rf "$scratch" "$scratch2"; return 1 ;;
+  esac
+  seat1=$(ETC_DIR=$scratch2 bash "$0" --facts 1 2>&1)
+  case "$seat1" in
+    *"instrument=UP-USDT-SWAP"*) ;;
+    *) echo "self-test: --facts 1 did not read seat 1's file" >&2; rm -rf "$scratch" "$scratch2"; return 1 ;;
+  esac
+  rm -rf "$scratch2"
   rm -rf "$scratch"
-  echo "seat_inventory self-test OK (clean pair status $status, missing file status $status2)"
+  echo "seat_inventory self-test OK (clean pair status $status, missing file status $status2, --facts reads the seat's own instrument)"
   return 0
 }
+
+if [ "${1:-}" = "--facts" ]; then
+  # One seat's facts, so a per-seat action asks the seat rather than the shared file: `RELAY_INSTRUMENT` lives in
+  # `live-<seat>.env`, while `live.env` names seat 1's. The venue is the account's, so it is inherited unless the seat
+  # names it. `1` selects the plain pair, the same convention `print_seat` uses.
+  seat=${2:-}
+  [ -n "$seat" ] || { echo "seat_inventory: --facts needs a seat (1 for seat 1)" >&2; exit 2; }
+  if [ "$seat" = "1" ]; then
+    envfile="$ETC_DIR/live.env"
+    unit="$UNIT_PREFIX"
+  else
+    envfile="$ETC_DIR/live-$seat.env"
+    unit="$UNIT_PREFIX@$seat"
+  fi
+  [ -f "$envfile" ] || { echo "seat_inventory: $envfile is missing" >&2; exit 1; }
+  echo "seat=$seat"
+  echo "instrument=$(env_value "$envfile" RELAY_INSTRUMENT)"
+  echo "market_port=$(env_value "$envfile" RELAY_MARKET_LISTEN)"
+  echo "order_port=$(env_value "$envfile" RELAY_ORDER_LISTEN)"
+  venue=$(env_value "$envfile" RELAY_ORDER_VENUE)
+  [ -n "$venue" ] || venue=$(env_value "$ETC_DIR/live.env" RELAY_ORDER_VENUE)
+  live=$(env_value "$envfile" RELAY_ORDER_LIVE)
+  [ -n "$live" ] || live=$(env_value "$ETC_DIR/live.env" RELAY_ORDER_LIVE)
+  echo "venue=$venue"
+  echo "live=$live"
+  echo "unit=$unit"
+  exit 0
+fi
 
 if [ "${1:-}" = "--self-test" ]; then self_test; exit $?; fi
 
