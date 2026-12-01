@@ -64,7 +64,7 @@ echo "seat_activate: $symbol mark=$mark ctVal=$ct_val cap=$cap layers=$layers cl
 step "account probe"
 $D run --ops account --seat "$SEAT" || { echo "seat_activate: the account probe did not dispatch" >&2; exit 1; }
 $D wait ops.yml >/dev/null || { echo "seat_activate: the account probe did not finish" >&2; exit 1; }
-$D logs ops.yml 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | grep -o '{"balance".*\|{"cmd": "config".*' | tail -1 > "$WORK/probe.json"
+$D logs ops.yml 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | grep '"cmd": "config"' | sed 's/^[^{]*//' | tail -1 > "$WORK/probe.json"
 if [ ! -s "$WORK/probe.json" ]; then
     echo "seat_activate: the account probe printed no JSON -- refusing (a probe that cannot answer is not a pass)" >&2
     exit 1
