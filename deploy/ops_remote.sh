@@ -67,6 +67,15 @@ case "$ACTION" in
     # nobody holds. All of it is one tracked script so this branch is a line and `bash -n` can check it.
     sudo bash /tmp/toyquant-seat-inventory.sh
     ;;
+  profile)
+    # One seat's config from a profile the tree carries: the installer validates with the reader the unit's
+    # ExecStartPre runs, keeps the replaced file as <name>.bak-profile and installs 0640.
+    if [ -z "${SEAT:-}" ] || [ -z "${PROFILE:-}" ]; then
+      echo "profile needs a seat and a profile" >&2
+      exit 2
+    fi
+    sudo bash /tmp/toyquant-install-profile.sh "$SEAT" /tmp/toyquant-profile.yaml
+    ;;
   seat-start)
     # One seat's pair, after the identity of its two files is repaired: `root:root 0640` is a window that
     # never opens, and the unit's own `ExecStartPre` is what discovers it at 13:30. The script is the tree's,

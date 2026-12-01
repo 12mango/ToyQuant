@@ -116,6 +116,7 @@ cmd_run() {
       # `--ops seat`'s name. The spec travels in `--key`/`--value` like `set-key`'s, so one input pair serves both actions
       # and the seat's name is the only new one.
       --seat) seat=${2:-}; shift 2 ;;
+      --profile) profile=${2:-}; shift 2 ;;
       --add) add=1; shift ;;
       # Cut 2: the release-path classifier diffs this commit against the one being deployed. A dispatch has no `before`,
       # so the base is named here or the classifier answers `full` -- which is the safe default.
@@ -151,7 +152,7 @@ cmd_run() {
     # are read from, and an action that cannot be aimed at a seat answers only for seat 1 (measured 2026-11-29:
     # `--ops tail-logs --seat nes` was refused here, and the diagnosis of a seat with an empty record waited a round trip).
     case "$workflow:${action:-}" in
-      ops.yml:seat|ops.yml:seat-start|ops.yml:orders|ops.yml:record|ops.yml:report|ops.yml:tail-logs|ops.yml:journal|ops.yml:ledger|ops.yml:status|ops.yml:seats-check|ops.yml:seat-probe) ;;
+      ops.yml:seat|ops.yml:seat-start|ops.yml:profile|ops.yml:orders|ops.yml:record|ops.yml:report|ops.yml:tail-logs|ops.yml:journal|ops.yml:ledger|ops.yml:status|ops.yml:seats-check|ops.yml:seat-probe) ;;
       *) echo "dispatch_deploy: --seat is '--ops seat'/'--ops seat-start'/'--ops orders'/'--ops record' and the seat journal's input, not $workflow's (action '${action:-none}')" >&2
          return 2 ;;
     esac
@@ -230,6 +231,10 @@ cmd_run() {
     if [ -n "$since" ]; then body="$body,\"since\":\"$since\""; fi
     if [ -n "$until" ]; then body="$body,\"until\":\"$until\""; fi
     if [ -n "$key" ]; then body="$body,\"key\":\"$key\",\"value\":\"$value\""; fi
+    if [ -n "${profile:-}" ]; then
+      case "$profile" in profiles/*.yaml) ;; *) echo "dispatch_deploy: --profile is a path under profiles/, not '$profile'" >&2; return 2 ;; esac
+      body="$body,\"profile\":\"$profile\""
+    fi
     if [ -n "$seat" ]; then
       case "$seat" in *[!a-z0-9]*) echo "dispatch_deploy: --seat takes lower-case letters and digits, not '$seat'" >&2; return 2 ;; esac
       body="$body,\"seat\":\"$seat\""

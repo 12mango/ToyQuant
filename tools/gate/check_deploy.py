@@ -272,6 +272,7 @@ def rule_ops_actions(texts):
     # The host-side name is the same file with the runner's prefix and hyphens (`/tmp/toyquant-start-seat.sh`), so the
     # rule accepts either spelling: the point is that the branch runs the script the tree carries, not where it lands.
     for action, script in (("seats", "seat_inventory.sh"), ("seat-start", "start_seat.sh"),
+                           ("profile", "install_profile.sh"),
                            ("orders", "order_summary.py"), ("record", "record_window.sh")):
         names = (script, "toyquant-" + script.replace("_", "-"))
         if f"- {action}" not in ops:
@@ -875,7 +876,7 @@ CLEAN = {
                 "sudo bash /opt/toyquant/deploy/preflight.sh\n"
                 "if systemctl is-active --quiet toyquant-live; then sudo bash /opt/toyquant/deploy/check_health.sh; fi\n"
                 "ssh host '\nset -euo pipefail\necho hello\n'\n",
-    "ops_workflow": "- seats\n- seat-start\n- orders\n- record\n"
+    "ops_workflow": "- seats\n- seat-start\n- orders\n- record\n- profile\n"
                     "      - name: Send\n        run: |\n          scp deploy/ops_remote.sh host:/tmp/toyquant-ops-remote.sh\n"
                     "      - name: Run the action\n        run: |\n"
                     "          ssh host 'bash /tmp/toyquant-ops-remote.sh'\n",
@@ -887,6 +888,7 @@ CLEAN = {
                   "  sudo systemctl restart toyquant-live\n"
                   "  ;;\n"
                   "  seats)\n  sudo bash /tmp/toyquant-seat-inventory.sh\n  ;;\n"
+                  "  profile)\n  sudo bash /tmp/toyquant-install-profile.sh \"$SEAT\" /tmp/toyquant-profile.yaml\n  ;;\n"
                   "  seat-start)\n  sudo bash /tmp/toyquant-start-seat.sh \"$SEAT\"\n  ;;\n"
                   "  orders)\n  sudo python3 /tmp/toyquant-order-summary.py --file x\n  ;;\n"
                   "  record)\n  RECORD=/var/lib/toyquant/live_orders.csv\n"

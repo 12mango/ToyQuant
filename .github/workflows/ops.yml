@@ -28,6 +28,7 @@ on:
           - report      # run the report now for the window `at` names: writes the ledger row, mails nothing
           - probe-venue # the host's path to the venue: DNS, TCP, TLS and one GET per name, read-only
           - seat-probe  # start one seat's pair off-window for a few seconds and say which startup step it stopped on
+          - profile     # write a profiles/*.yaml onto the seat's live file, validated by the unit's own reader and backed up
         default: status
       lines:
         description: journal lines for tail-logs
@@ -56,6 +57,9 @@ on:
         default: false
       seat:
         description: seat only -- the seat's name, lower-case letters and digits (it becomes a unit name)
+        default: ""
+      profile:
+        description: profile only -- a path under profiles/, e.g. profiles/nes_v1.yaml
         default: ""
 
 concurrency:
@@ -114,6 +118,20 @@ jobs:
           scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             deploy/seat_inventory.sh \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-seat-inventory.sh"
+          # The profile action: the installer always, and the profile the dispatch names when it names one (a path
+          # under profiles/, refused by shape here so a dispatch cannot ship an arbitrary file to the host).
+          scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
+            deploy/install_profile.sh \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-install-profile.sh"
+          if [ -n "${{ inputs.profile }}" ]; then
+            case "${{ inputs.profile }}" in
+              profiles/*.yaml) ;;
+              *) echo "ops: profile must be a path under profiles/, not ${{ inputs.profile }}" >&2; exit 2 ;;
+            esac
+            scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
+              "${{ inputs.profile }}" \
+              "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-profile.yaml"
+          fi
           scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             deploy/order_summary.py \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-order-summary.py"
@@ -151,4 +169,4 @@ jobs:
           set -euo pipefail
           ssh -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
-            "ACTION=$ACTION LINES=$LINES KEY=$KEY VALUE=$VALUE ADD=$ADD AT=$AT SINCE=$SINCE UNTIL=$UNTIL SEAT=$SEAT PROBE_SECONDS=$PROBE_SECONDS bash /tmp/toyquant-ops-remote.sh"
+            "ACTION=$ACTION LINES=$LINES KEY=$KEY VALUE=$VALUE ADD=$ADD AT=$AT SINCE=$SINCE UNTIL=$UNTIL SEAT=$SEAT PROFILE=${{ inputs.profile }} PROBE_SECONDS=$PROBE_SECONDS bash /tmp/toyquant-ops-remote.sh"
