@@ -288,7 +288,10 @@ cmd_run() {
       # wait follows that run, not "the newest".
       for _ in $(seq 1 36); do
         new=$(newest_run "$workflow" | cut -d' ' -f1)
-        if [ -n "$new" ] && [ "$new" != "0" ] && [ "$new" != "$before" ]; then id=$new; break; fi
+        # **The comparison needs a real `before`.** With the API unreachable before the POST (measured 2026-12-02
+        # 03:45Z, a DNS failure) `before` is empty, every new id differs from it, and the first poll records whatever
+        # run the API returns -- the previous dispatch. An empty `before` records no id and `wait` says so.
+        if [ -n "$before" ] && [ -n "$new" ] && [ "$new" != "0" ] && [ "$new" != "$before" ]; then id=$new; break; fi
         sleep 5
       done
       if [ -n "$id" ]; then
