@@ -24,6 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "lib"))
 from okx_data import depth_archive  # noqa: E402
+import roots  # noqa: E402
 
 
 def mids(archive, start_ms, end_ms):
@@ -149,7 +150,7 @@ def main():
     parser.add_argument("--end", default="15:30")
     parser.add_argument("--cadence-ms", type=int, default=100)
     parser.add_argument("--max-lag-ms", type=int, default=2000)
-    parser.add_argument("--archives", default="data/v2/crypto")
+    parser.add_argument("--archives", default=str(roots.data("v2/crypto")))
     args = parser.parse_args()
 
     steps = args.max_lag_ms // args.cadence_ms

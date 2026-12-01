@@ -32,9 +32,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import book_lead_lag as bl  # noqa: E402  (the mid reader and the window bounds, one implementation)
+import roots  # noqa: E402
 
 ROOT = bl.ROOT
-CUTS = "out/cuts"
+CUTS = str(roots.out("cuts"))
 OUT = Path("/tmp/tq/fill_state")
 BIN = ROOT / "out/build/linux-debug/toy_quant"
 DAYS = ["2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19", "2026-11-20", "2026-11-21", "2026-11-22"]
@@ -153,7 +154,7 @@ def main():
             continue
         start_ms, end_ms = bl.window_bounds(day, "13:30", "15:30")
         follower = mids_from_jsonl(cut, start_ms, end_ms)
-        leader = bl.mids(bl.depth_archive(ROOT / "data/v2/crypto", args.leader, day), start_ms, end_ms)
+        leader = bl.mids(bl.depth_archive(roots.data("v2/crypto"), args.leader, day), start_ms, end_ms)
         fills = 0
         with open(f"{record}_orders.csv", newline="") as handle:
             for row in csv.DictReader(handle):

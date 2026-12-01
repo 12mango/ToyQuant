@@ -28,9 +28,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fill_markout_by_state as fm  # noqa: E402  (the mid reader, the helper and the archive path, one implementation)
+import roots  # noqa: E402
 
 ROOT = fm.ROOT
-CUTS = Path("out/cuts")
+CUTS = roots.out("cuts")
 
 
 def state_at(series, stamp, window_ms):
@@ -49,7 +50,7 @@ def fills_for_day(day, follower, leader, in_flight_ms, window_ms, records):
         return None, "no record or no cut"
     start_ms, end_ms = fm.bl.window_bounds(day, "13:30", "15:30")
     follower_mids = fm.mids_from_jsonl(str(cut), start_ms, end_ms)
-    leader_mids = fm.bl.mids(fm.bl.depth_archive(ROOT / "data/v2/crypto", leader, day), start_ms, end_ms)
+    leader_mids = fm.bl.mids(fm.bl.depth_archive(roots.data("v2/crypto"), leader, day), start_ms, end_ms)
     rows = []
     with open(record, newline="") as handle:
         for row in csv.DictReader(handle):

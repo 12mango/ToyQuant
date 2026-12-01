@@ -31,6 +31,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "lib"))
 from okx_data import depth_archive  # noqa: E402
+import roots  # noqa: E402
 BUCKETS_PER_DAY = 48
 QUANTITY_SCALE = 10_000_000  # engine units of one contract, as the sweep's `--order-size` uses
 
@@ -146,7 +147,7 @@ def main():
     parser.add_argument("--fills", required=True, help="comma separated trade streams, one per day, in --days order")
     parser.add_argument("--days", required=True, help="comma separated UTC days the fills belong to")
     parser.add_argument("--symbol", default="UP-USDT-SWAP")
-    parser.add_argument("--archives", default="data/v2/crypto")
+    parser.add_argument("--archives", default=str(roots.data("v2/crypto")))
     parser.add_argument("--sample-ms", type=int, default=100)
     parser.add_argument("--bucket-minutes", type=int, default=30)
     parser.add_argument("--horizons-ms", default="5000,30000")
