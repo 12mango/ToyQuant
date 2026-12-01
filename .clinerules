@@ -510,9 +510,12 @@ a fresh `/tmp`**, so a summary written there is gone before the next call can re
   a port, which pages carry a claim -- runs in a subagent and comes back as paths, line numbers and one-line
   conclusions. The agent that integrates the work still reads the final diff and runs the gate; a subagent's summary
   is an index, not evidence.
-- **A batch is an editing unit, not a commit unit.** The 42 study readers can be edited in groups, and a gate can be
-  run per group when a late failure is expensive, but a commit is one change of claim: the reader migration is one
-  commit and the move is another, never a checkpoint of a half-finished claim (section 6).
+- **The cadence follows the risk, and a bulk batch is both the edit and the commit.** A live-path change -- a unit, an
+  ops action, a risk parameter -- is one cut, gated and pushed in the same round, because a half-landed live fix is
+  worse than a late one. A bulk refactor (Cut 4's readers) is one logical batch: ten to fifteen files or one
+  directory, second-level syntax and unit checks inside, then **one** `verify_l2.sh code` at the end of the batch and
+  one commit, push and sync -- the batch's claim is the batch. Documentation and the ROADMAP row for a change ride
+  with its batch or with the handoff that closes the round, never in a pipeline of their own.
 - **A reply is differences and the ledger.** What moved and by how much, which of measured / quoted / arithmetic /
   assumption each line is, and the closing list of what is done, what is open and who owns it (section 4). Zero fluff
   is not zero structure: the four kinds and the ledger are the structure.

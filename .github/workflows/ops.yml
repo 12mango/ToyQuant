@@ -154,11 +154,6 @@ jobs:
           # The instrument is the relay's, read from the operator's file: the tool's own default is BTC, and a status
           # that reports another instrument's position is a report about nothing. An empty answer is said out loud
           # rather than silently defaulted.
-          # The instrument is the **seat's** when one is named, and seat 1's otherwise: the shared file names seat 1's,
-          # and reading it for every seat probed UP-USDT-SWAP while the NES seat ran (measured 2026-12-01). One tracked
-          # script answers, so a second seat is a name rather than a file edit.
-          FACTS=$(sudo bash /tmp/toyquant-seat-inventory.sh --facts "${SEAT:-1}" 2>&1) || true
-          INST=$(printf '%s\n' "$FACTS" | sed -n 's/^instrument=//p')
           printf '%s\n' "$FACTS" | sed 's/^/  /'
           if [ -z "$INST" ]; then
             echo "no RELAY_INSTRUMENT for ${SEAT:-seat 1}: the tool's default instrument is used"
@@ -176,6 +171,11 @@ jobs:
               SEAT_UNITS="$SEAT_UNITS toyquant-relay@$seat toyquant-live@$seat"
             done
           fi
+          # Every action that names an instrument asks the seat, not the shared file: `live.env` carries seat 1's
+          # RELAY_INSTRUMENT, and reading it for another seat answered about the wrong instrument (measured 2026-12-01).
+          # `1` is seat 1, the same spelling `seat_inventory.sh` uses in its table.
+          FACTS=$(sudo bash /tmp/toyquant-seat-inventory.sh --facts "${SEAT:-1}" 2>&1) || true
+          INST=$(printf '%s\n' "$FACTS" | sed -n 's/^instrument=//p')
           case "$ACTION" in
             status)
               for unit in toyquant-relay toyquant-live $SEAT_UNITS; do
@@ -264,9 +264,16 @@ jobs:
               # A graceful stop, not a kill: the engine answers SIGTERM by cancelling what it holds and confirming zero
               # (10 s), and the unit waits 12. Whatever is left afterwards is printed, because the decision to flatten is
               # the operator's -- an action that closed a position a human was holding on purpose is worse than one that
-              # says what is still open.
-              sudo systemctl stop toyquant-live toyquant-relay
-              echo "-- after the stop"; probe pending; probe position
+              # says what is still open. A named seat stops **that seat's** pair only, and the read afterwards is that
+              # seat's instrument: stopping the wrong seat, or reporting another instrument's position after it, are the
+              # two ways this action could lie.
+              if [ -n "${SEAT:-}" ]; then
+                UNITS="toyquant-live@$SEAT toyquant-relay@$SEAT"
+              else
+                UNITS="toyquant-live toyquant-relay"
+              fi
+              sudo systemctl stop $UNITS
+              echo "-- after the stop of $UNITS"; probe pending; probe position
               ;;
             flatten)
               # The tool is the workflow's own copy (the `Send the account tool` step), so this action is versioned with
