@@ -266,6 +266,15 @@ cmd_run() {
     echo "would: POST /repos/$SLUG/actions/workflows/$workflow/dispatches $body"
     return 0
   fi
+  # **The id file is this dispatch's or it is nobody's.** A previous dispatch leaves `/tmp/tq/dispatch-<workflow>.id`
+  # behind, and `wait` used to trust it: measured 2026-12-02 03:30Z, `seat_activate` dispatched the account probe, the
+  # new run was not listed in 180s, and its `wait` read a 01:45 file and reported that hour-old run's failure as the
+  # probe's. Removing it here means `wait` can only follow this dispatch's id or say it is following the newest.
+  rm -f "/tmp/tq/dispatch-$workflow.id"
+  # **The previous newest is read before the POST.** Read after it, the dispatch's own run is already the newest, the
+  # loop waits for something newer than itself for 180s and gives up; measured 2026-12-02 on three dispatches in a row.
+  local before new id=""
+  before=$(newest_run "$workflow" | cut -d' ' -f1)
   local status
   status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
     -H "Authorization: token $(read_token)" -H 'Accept: application/vnd.github+json' \
@@ -277,8 +286,6 @@ cmd_run() {
       # newest is the trap. Measured 2026-12-01 16:00Z: two waits read an hour-old run, the profile ran against the code
       # before the deploy that was still building, and the sequence's order was fiction. The id is recorded here and the
       # wait follows that run, not "the newest".
-      local before new id=""
-      before=$(newest_run "$workflow" | cut -d' ' -f1)
       for _ in $(seq 1 36); do
         new=$(newest_run "$workflow" | cut -d' ' -f1)
         if [ -n "$new" ] && [ "$new" != "0" ] && [ "$new" != "$before" ]; then id=$new; break; fi
