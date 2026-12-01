@@ -138,6 +138,10 @@ add_library(toy_app STATIC ${APP_SOURCES})
 target_include_directories(toy_core PUBLIC ${COMMON_INCLUDE_DIRS})
 target_include_directories(toy_lines PUBLIC ${COMMON_INCLUDE_DIRS})
 target_include_directories(toy_app PUBLIC ${COMMON_INCLUDE_DIRS})
+if(BUILD_LEGACY_L1)
+    # PUBLIC because the factory lives in toy_app and the tests link it: the define has to travel with the code.
+    target_compile_definitions(toy_app PUBLIC TOYQUANT_LEGACY_L1=1)
+endif()
 target_link_libraries(toy_core PUBLIC Threads::Threads ZLIB::ZLIB)
 target_link_libraries(toy_lines PUBLIC toy_core Threads::Threads ZLIB::ZLIB)
 target_link_libraries(toy_app PUBLIC toy_core toy_lines Threads::Threads ZLIB::ZLIB)
@@ -216,6 +220,10 @@ set_target_properties(venue_relay PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY "${CM
 # `ninja -n` on the same tree. It is an option rather than a second source list, because a target that exists in one
 # build and not another is how a test stops being compiled by the gate.
 option(TOYQUANT_BUILD_TESTS "Build the test executables and register them with ctest" ON)
+# The frozen L1 line (its classes and the five strategy names). Off by default: the line exists so recorded L1 rows can
+# be reproduced, and a reader of the tree should meet the evidence path first. The shipped binary is built with this
+# OFF; a reproduction configures -DBUILD_LEGACY_L1=ON and names the strategy it wants.
+option(BUILD_LEGACY_L1 "Build the frozen L1 strategy line (off: the default build carries the L2 evidence path only)" OFF)
 
 if(TOYQUANT_BUILD_TESTS)
 enable_testing()

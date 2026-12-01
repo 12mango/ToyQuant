@@ -16,7 +16,7 @@ one-line usage text cannot carry: which flags change what a run *prints*, and th
 ## Strategy names
 
 The active L2 line is one class under several signal configs, which is why the names outnumber the classes. The L1 names
-are frozen: they exist so recorded results stay reproducible, and new work belongs to the L2 line.
+are frozen: they exist so recorded results stay reproducible, and new work belongs to the L2 line. They are **not built by default**: configure `-DBUILD_LEGACY_L1=ON` to compile them; the default build accepts the names and refuses each with "the legacy L1 line is not built".
 
 | name | what it is |
 |---|---|

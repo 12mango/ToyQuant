@@ -4,7 +4,9 @@
 #include <stdexcept>
 
 #include "common/types.h"
+#ifdef TOYQUANT_LEGACY_L1
 #include "lines/legacy/l1_market_maker.h"
+#endif
 #include "strategy/maker/active_l2_market_maker.h"
 #include "strategy/execution/execution_l2.h"
 #include "strategy/maker/legacy/inventory_aware_l2_market_maker.h"
@@ -53,15 +55,19 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
     // when these were parameters. What changed is that a caller can no longer pass them in the wrong
     // order without naming the wrong field.
     const InstrumentSpec* instrument = config.instrument;
-    const FlowAwareMarketMakerConfig& flow_config = config.l1.flow_config;
     const uint64_t order_size_override = config.order_size_override;
     const int64_t inventory_limit_override = config.inventory_limit_override;
     const double base_spread_ticks_override = config.base_spread_ticks_override;
     const uint64_t refresh_price_ticks_override = config.refresh_price_ticks_override;
+#ifdef TOYQUANT_LEGACY_L1
+    // The frozen L1 line's own settings. A run that names one of its strategies reads them; nothing else does, and a
+    // build without the line does not compile them at all.
+    const FlowAwareMarketMakerConfig& flow_config = config.l1.flow_config;
     const double l1_risk_threshold = config.l1.risk_threshold;
     const double l1_stress_spread_multiplier = config.l1.stress_spread_multiplier;
     const double l1_minimum_stress_quantity_ratio = config.l1.minimum_stress_quantity_ratio;
     const double l1_fee_spread_multiplier = config.l1.fee_spread_multiplier;
+#endif
 
     const uint64_t derived_order_size =
         instrument ? std::max(instrument->min_order_quantity, instrument->quantity_scale / 1000)
@@ -81,6 +87,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
                    : 1000;
     const int64_t inventory_limit =
         inventory_limit_override != 0 ? inventory_limit_override : derived_inventory_limit;
+#ifdef TOYQUANT_LEGACY_L1
     if (strategy_name == "passive_l1")
         return std::make_unique<PassiveL1MarketMaker>(order_size, spread, inventory_limit,
                                                       tick_size);
@@ -93,6 +100,11 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
     if (strategy_name == "active_l1")
         return std::make_unique<ActiveL1MarketMaker>(order_size, spread, inventory_limit,
                                                      tick_size);
+#else
+    if (strategy_name == "passive_l1" || strategy_name == "inventory_aware_l1" ||
+        strategy_name == "flow_aware_l1" || strategy_name == "active_l1")
+        throw std::invalid_argument("the legacy L1 line is not built; configure with -DBUILD_LEGACY_L1=ON");
+#endif
     if (strategy_name == "inventory_aware_l2")
     {
         auto base_config =
@@ -305,6 +317,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
             .flatten_band_units = config.flatten_band_units,
             .reduce_only_exit = config.reduce_only_exit});
     }
+#ifdef TOYQUANT_LEGACY_L1
     if (strategy_name == "l1")
     {
         L1MarketMakerConfig config;
@@ -318,6 +331,10 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         config.fee_spread_multiplier = l1_fee_spread_multiplier;
         return std::make_unique<L1MarketMaker>(config);
     }
+#else
+    if (strategy_name == "l1")
+        throw std::invalid_argument("the legacy L1 line is not built; configure with -DBUILD_LEGACY_L1=ON");
+#endif
 
     if (strategy_name == "optimized")
         return std::make_unique<OptimizedMarketMaker>(order_size, spread, inventory_limit,

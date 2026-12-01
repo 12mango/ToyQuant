@@ -187,3 +187,4 @@
 | 2026-12-01 | Change log | **Batch 1 items: the L4 gate names its series and the health check stops reddening a recovered restart.** | 1209 |
 | 2026-12-01 | Change log | **Batch 1 complete except : every sweep row now names the data it replayed.** | 1211 |
 | 2026-12-01 | Change log | **Batch 1 complete: one command enables a seat through the read-only half and refuses a demo leg.** | 1213 |
+| 2026-12-01 | Change log | **Batch 2 item: the frozen L1 line is out of the default build.** | 1215 |
