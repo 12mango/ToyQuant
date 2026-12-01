@@ -126,6 +126,11 @@ jobs:
           scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             deploy/install_profile.sh \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-install-profile.sh"
+          # The account probe: the tool travels with the action, so a host that is one deploy behind still answers the
+          # read-only questions the enablement asks (measured 2026-12-01: the deployed probe predated `config`).
+          scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
+            tools/live/okx_probe.py \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-probe.py"
           if [ -n "${{ inputs.profile }}" ]; then
             case "${{ inputs.profile }}" in
               profiles/*.yaml) ;;
