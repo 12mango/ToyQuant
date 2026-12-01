@@ -1330,7 +1330,10 @@ def serve_venue_orders(listen, url, credentials, instrument, capture=None, dump=
         client = OrderVenueClient(url, credentials, translator, deliver, stop=stop, dump=dump_sink,
                                   inst_type=inst_type, subscribe_orders=client_subscribes)
         client.start()
-    pending = b""
+    # The read buffer, and **not** `pending`: the counter above is what `deliver` decrements and what the no-ack
+    # latch reads, and giving both the same name is how the deployed relay died on 2026-12-01 12:30 (bytes minus
+    # int in `deliver`, the order channel gone, both seats' orders unanswered for the window).
+    buffer = b""
     try:
         while not stop.is_set():
             try:
@@ -1339,9 +1342,9 @@ def serve_venue_orders(listen, url, credentials, instrument, capture=None, dump=
                 break
             if not chunk:
                 break
-            pending += chunk
-            while b"\n" in pending:
-                line, _, pending = pending.partition(b"\n")
+            buffer += chunk
+            while b"\n" in buffer:
+                line, _, buffer = buffer.partition(b"\n")
                 text = line.decode(errors="replace").strip()
                 if not text:
                     continue
