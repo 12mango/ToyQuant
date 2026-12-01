@@ -75,13 +75,26 @@ def live_account():
 # `KeyError: 'TOYQUANT_API_KEY'` with a traceback, which reads like a defect in the tool rather than a step an operator
 # skipped when the answer is "the file is there, you did not read it".
 CREDENTIAL_NAMES = ("TOYQUANT_API_KEY", "TOYQUANT_API_SECRET", "TOYQUANT_PASSPHRASE")
-ENV_FILES = (os.environ.get("TOYQUANT_ENV_FILE") or "/etc/toyquant/live.env", "secrets/okx-demo.env")
+# The files are read in the order a unit loads them (the shared file first, a seat's second) and the last line for a
+# name wins, which is systemd's `EnvironmentFile=` rule. `TOYQUANT_ENV_FILE` names them with `,`; unset, the host's
+# shared file and the checkout's demo file are tried with the host's line winning.
+#
+# The parser below is deliberately not a shell: `set -a; . file` expands `$` and splits on spaces, so a passphrase the
+# relay logs in with can reach the probe as a different string. Measured 2026-12-01: the relay authenticated with the
+# file's value at 13:57Z while the probe, which sourced the same file through bash, answered 50105.
+def _env_paths():
+    named = [path for path in (os.environ.get("TOYQUANT_ENV_FILE") or "").split(",") if path]
+    return named or ["/etc/toyquant/live.env", "secrets/okx-demo.env"]
+
+
+ENV_FILES = tuple(_env_paths())
 
 
 def load_credentials():
-    """Put the three credentials in the environment from the first file that has them, or say which are missing."""
+    """Put the three credentials in the environment from the named files, in order, or say which are missing."""
     if all(os.environ.get(name) for name in CREDENTIAL_NAMES):
         return
+    explicit = bool((os.environ.get("TOYQUANT_ENV_FILE") or "").strip())
     unreadable = []
     for path in ENV_FILES:
         try:
@@ -100,9 +113,17 @@ def load_credentials():
                 name = name.strip()
                 if name.startswith("export "):
                     name = name[len("export "):].strip()
-                os.environ.setdefault(name, value.strip().strip('"').strip("'"))
-        if all(os.environ.get(name) for name in CREDENTIAL_NAMES):
+                value = value.strip().strip('"').strip("'")
+                if explicit:
+                    # The unit's own order: a later file's line wins.
+                    os.environ[name] = value
+                else:
+                    # The checkout fallback never overrides the host's file.
+                    os.environ.setdefault(name, value)
+        if not explicit and all(os.environ.get(name) for name in CREDENTIAL_NAMES):
             return
+    if all(os.environ.get(name) for name in CREDENTIAL_NAMES):
+        return
     missing = [name for name in CREDENTIAL_NAMES if not os.environ.get(name)]
     hint = ""
     if unreadable:
