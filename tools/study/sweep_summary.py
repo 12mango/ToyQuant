@@ -40,7 +40,7 @@ def filter_by_gate(rows, turnover, floor):
             if turnover.get(row.get("day")) is not None and turnover[row["day"]] >= floor]
 
 
-def summarise(rows, worst_multiple=3.0, gamma=0.0):
+def summarise(rows, worst_multiple=3.0, gamma=0.0, cap_units=0.0):
     """One summary per (strategy, model), which is what a cell is: the same run under one queue model."""
     groups = {}
     for row in rows:
@@ -77,6 +77,15 @@ def summarise(rows, worst_multiple=3.0, gamma=0.0):
             "fee_max": max(fees) if fees else None,
             "position_median": statistics.median(pos) if pos else None,
         }
+        # The owner's acceptance pair for a lever that loosens the quote: how often the day's peak position reached
+        # the risk cap, and what the end-of-window residual looks like. A CE gain that buys more cap-hits and more
+        # carried residual is a gain bought with risk, and both numbers are printed beside it.
+        if cap_units > 0.0:
+            peaks = [abs(v) for v in (number(r, "max_inv") for r in group) if v is not None]
+            residuals = [abs(v) for v in (number(r, "net_pos") for r in group) if v is not None]
+            summary["cap_hits"] = sum(1 for v in peaks if v >= cap_units) if peaks else None
+            summary["cap_days"] = len(peaks) if peaks else None
+            summary["residual_mean"] = (statistics.mean(residuals) if residuals else None)
         # The dispersion the median hides. `leave_one_out` is the median with the best day removed -- the owner's first
         # condition; `best_share` and `best_over_second` say how much of the cell is one day; `worst_multiple_ratio` is the
         # worst day against the median, the second condition.
@@ -122,7 +131,9 @@ def format_summary(summary):
             f"best_share={fmt(summary.get('best_share'), 3)} "
             f"best_over_second={fmt(summary.get('best_over_second'))} "
             f"worst_x={fmt(summary.get('worst_multiple_ratio'))}"
-            + (f" ce={fmt(summary.get('ce'))}" if summary.get("ce") is not None else ""))
+            + (f" ce={fmt(summary.get('ce'))}" if summary.get("ce") is not None else "")
+            + (f" cap_hits={summary['cap_hits']}of{summary['cap_days']} residual_mean={fmt(summary['residual_mean'], 0)}"
+               if summary.get("cap_hits") is not None else ""))
 
 
 def gate_verdict(summary):
@@ -186,6 +197,13 @@ def self_test():
     assert 0.85 < blur["best_share"] < 0.90, blur
     assert 9.0 < blur["best_over_second"] < 9.3, blur
     # The L4 filter: only days the gate can see and opens; an unread day is dropped, not counted as zero.
+    capped = summarise([{"strategy": "s", "model": "m", "closed_bps": "1", "net_bps": "1", "net_usd": "0",
+                         "fills": "1", "fees_bps": "2", "net_pos": "-40", "max_inv": "600"},
+                        {"strategy": "s", "model": "m", "closed_bps": "1", "net_bps": "1", "net_usd": "0",
+                         "fills": "1", "fees_bps": "2", "net_pos": "-20", "max_inv": "400"}],
+                        gamma=0.0, cap_units=500.0)[0]
+    assert capped["cap_hits"] == 1 and capped["cap_days"] == 2, capped
+    assert capped["residual_mean"] == 30.0, capped
     kept = filter_by_gate([{"day": "2026-10-30"}, {"day": "2026-10-31"}, {"day": "2026-11-01"}],
                           {"2026-10-30": 140000.0, "2026-10-31": 22460.0}, 50000.0)
     assert [row["day"] for row in kept] == ["2026-10-30"], kept
@@ -206,6 +224,9 @@ def main():
                              "positive, and the worst day may not exceed --worst-multiple times the median")
     parser.add_argument("--worst-multiple", type=float, default=3.0,
                         help="how many times the median the worst day may be before the gate refuses the cell (default 3)")
+    parser.add_argument("--cap-units", type=float, default=0.0,
+                        help="the risk cap in engine units: report the days the peak position reached it and the mean "
+                             "end-of-window residual; 0 leaves both off")
     parser.add_argument("--gamma", type=float, default=0.02,
                         help="the risk-aversion coefficient of CE = mean - gamma/2 * variance, in 1/bps; 0.02 is the "
                              "value the owner registered in docs/ROADMAP.md, and 0 leaves the column off")
@@ -244,7 +265,8 @@ def main():
             print(f"{path} -- L4 gate: {len(rows)} of {before} days at or above {arguments.floor_usd:.0f} USD")
         else:
             print(path)
-        for summary in summarise(rows, worst_multiple=arguments.worst_multiple, gamma=arguments.gamma):
+        for summary in summarise(rows, worst_multiple=arguments.worst_multiple, gamma=arguments.gamma,
+                                 cap_units=arguments.cap_units):
             print("  " + format_summary(summary))
             if arguments.gate:
                 print(f"    dispersion gate: {gate_verdict(summary)}")
