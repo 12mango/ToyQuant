@@ -28,6 +28,18 @@ def number(row, field):
         return None
 
 
+def filter_by_gate(rows, turnover, floor):
+    """The rows whose day the L4 gate would open: `turnover[day] >= floor`.
+
+    A day the gate could not see is not an open day -- the gate skips when its series is unmeasurable -- so a
+    missing reading is dropped rather than counted as zero. This is the conditioned read the admission rule
+    needs for a gated seat: the expectation over the days the machine would have been on, not the mean over
+    days it would have stayed asleep.
+    """
+    return [row for row in rows
+            if turnover.get(row.get("day")) is not None and turnover[row["day"]] >= floor]
+
+
 def summarise(rows, worst_multiple=3.0, gamma=0.0):
     """One summary per (strategy, model), which is what a cell is: the same run under one queue model."""
     groups = {}
@@ -173,6 +185,10 @@ def self_test():
     assert gate_verdict(blur) == "pass", blur
     assert 0.85 < blur["best_share"] < 0.90, blur
     assert 9.0 < blur["best_over_second"] < 9.3, blur
+    # The L4 filter: only days the gate can see and opens; an unread day is dropped, not counted as zero.
+    kept = filter_by_gate([{"day": "2026-10-30"}, {"day": "2026-10-31"}, {"day": "2026-11-01"}],
+                          {"2026-10-30": 140000.0, "2026-10-31": 22460.0}, 50000.0)
+    assert [row["day"] for row in kept] == ["2026-10-30"], kept
     print("self-test OK")
     return 0
 
@@ -181,6 +197,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--read", nargs="+", metavar="CSV", help="sweep CSV files, as okx_maker_baseline.py writes them")
+    parser.add_argument("--turnover", metavar="CSV",
+                        help="a day,prints,notional_usd series (tools/study/trade_turnover.py's) to condition on")
+    parser.add_argument("--floor-usd", type=float, default=0.0,
+                        help="the L4 floor; with --turnover, only days at or above it are summarised")
     parser.add_argument("--gate", action="store_true",
                         help="print the dispersion verdict per cell: the median with its best day removed must stay "
                              "positive, and the worst day may not exceed --worst-multiple times the median")
@@ -208,7 +228,22 @@ def main():
             print(f"Error: {path} has no rows", file=sys.stderr)
             status = 1
             continue
-        print(path)
+        before = len(rows)
+        if arguments.turnover:
+            if arguments.floor_usd <= 0.0:
+                print("Error: --turnover needs a positive --floor-usd", file=sys.stderr)
+                return 2
+            try:
+                with open(arguments.turnover, newline="", encoding="utf-8") as handle:
+                    tape = {record["day"]: float(record["notional_usd"])
+                            for record in csv.DictReader(handle) if record.get("day")}
+            except (OSError, ValueError) as error:
+                print(f"Error: {error}", file=sys.stderr)
+                return 1
+            rows = filter_by_gate(rows, tape, arguments.floor_usd)
+            print(f"{path} -- L4 gate: {len(rows)} of {before} days at or above {arguments.floor_usd:.0f} USD")
+        else:
+            print(path)
         for summary in summarise(rows, worst_multiple=arguments.worst_multiple, gamma=arguments.gamma):
             print("  " + format_summary(summary))
             if arguments.gate:

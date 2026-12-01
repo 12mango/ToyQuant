@@ -11,6 +11,12 @@
 # applying mark before an apply; `check_params --profile <this> --price <mark> --equity 498.55 --sigma 0.10023` is the check.
 # The seat cannot trade on the demo (no bid, 24h volume 0) -- the L4 gate skips that window -- so this file is the
 # production-venue candidate, not an applied configuration.
+#
+# **The quote skew has its own normalization, and it is the one experiment the small cap forced.** With the cap as the
+# denominator, clip 1 read closed +9.54 / CE +0.83 on the L4-gated 28 days; quoted against a 50-contract comfort it
+# reads +9.75 / CE +4.19 (a 40-contract comfort +12.94 / +3.67), and the larger clips stay worse at every comfort. The
+# knob is `--skew-limit` in replay (500,000,000 units = 50 contracts); the live key `engine.skew_limit` is not in the
+# registry yet, so this file does not carry it until that wiring lands.
 engine:
   symbol: NES-USDT-SWAP
   strategy: active_l2

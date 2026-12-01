@@ -151,6 +151,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
                                 refresh_price_ticks_override > 0 ? refresh_price_ticks_override
                                                                 : 2);
         base_config.min_order_quantity = instrument ? instrument->min_order_quantity : 1;
+        base_config.skew_limit = config.skew_limit;
         // The decision layer's expected-value gate lives on the strategy, so it is set here where the
         // instrument's fee schedule is in scope. A zero override leaves it off.
         base_config.maker_fee_rate = instrument ? instrument->maker_fee_rate : 0.0;
@@ -275,6 +276,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
                                     refresh_price_ticks_override > 0 ? refresh_price_ticks_override
                                                                     : 2);
             base_config.min_order_quantity = instrument ? instrument->min_order_quantity : 1;
+            base_config.skew_limit = config.skew_limit;
             return std::make_unique<L2MarketMakerBase>(base_config);
         }
         // The flow strategies returned above through make_flow_l2_config, so the ternaries that used to
@@ -285,6 +287,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
             .min_order_quantity = instrument ? instrument->min_order_quantity : 1,
             .base_spread = spread,
             .inventory_limit = inventory_limit,
+            .skew_limit = config.skew_limit,
             .tick_size = tick_size,
             .imbalance_shift = 2.0 * tick_size,
             .trade_imbalance_shift = tick_size,

@@ -121,6 +121,44 @@ int main()
     assert(queue_patient.on_l2_market_view(queue_move).empty());
     assert(queue_patient.cancel_requests().size() == 2);
 
+    // The skew's normalization is its own number. A seat with a hundred-contract risk cap can quote against four
+    // hundred contracts of comfort; at a ninety-contract position the coupled one treats itself as 0.9 of the way to
+    // its cap and sheds hard, while the comfort one is 0.225 of the way and keeps its quotes near the fair price. This
+    // is the knob the (19,70) seat experiment turns -- the cap bounds the position, the skew decides the rhythm.
+    {
+        L2MarketMakerBase coupled(L2MarketMakerBaseConfig{.order_size = 10,
+                                                          .base_spread = 2.0,
+                                                          .inventory_limit = 100,
+                                                          .tick_size = 0.5,
+                                                          .imbalance_shift = 1.0});
+        L2MarketMakerBase comfort(L2MarketMakerBaseConfig{.order_size = 10,
+                                                          .base_spread = 2.0,
+                                                          .inventory_limit = 100,
+                                                          .skew_limit = 400,
+                                                          .tick_size = 0.5,
+                                                          .imbalance_shift = 1.0});
+        const auto seed = [&view](L2MarketMakerBase& strategy)
+        {
+            strategy.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.0, 90, 10});
+            strategy.on_order_update(ExecutionReport{.order_id = 10,
+                                                     .side = exchange::Side::Buy,
+                                                     .exec_type = ExecType::Trade,
+                                                     .symbol = view.symbol.str(),
+                                                     .price = 6421.0,
+                                                     .quantity = 90,
+                                                     .owner = "MarketMaker"});
+        };
+        seed(coupled);
+        seed(comfort);
+        const auto coupled_orders = coupled.on_l2_market_view(view);
+        const auto comfort_orders = comfort.on_l2_market_view(view);
+        assert(coupled_orders.size() == 2 && comfort_orders.size() == 2);
+        // The same skew direction and width; the comfort's quotes are higher because its ratio is smaller, which is
+        // exactly the difference between shedding at two contracts and making a market at a small cap.
+        assert(comfort_orders[0].price > coupled_orders[0].price);
+        assert(comfort_orders[1].price > coupled_orders[1].price);
+    }
+
     L2MarketMakerBase guarded_buy_flow(L2MarketMakerBaseConfig{.order_size = 1,
                                                         .base_spread = 1.0,
                                                         .inventory_limit = 100,

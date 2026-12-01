@@ -39,6 +39,11 @@ struct L2MarketMakerBaseConfig
     uint64_t min_order_quantity{1};
     double base_spread{1.0};
     int64_t inventory_limit{100};
+    // The position the quote skew is normalized against, in engine units. Zero uses `inventory_limit`, which is what
+    // every recorded run carries; naming it lets a seat hold a small risk cap and still quote against the position it
+    // is comfortable holding, instead of treating two contracts as an emergency at a nineteen-contract cap. The risk
+    // rules -- the hard cap, the one-sided retreat -- keep reading `inventory_limit`.
+    int64_t skew_limit{0};
     double tick_size{0.5};
     double imbalance_shift{1.0};
     double trade_imbalance_shift{1.0};
@@ -477,13 +482,14 @@ class L2MarketMakerBase : public Strategy
         return mid;
     }
 
-    // Position as a fraction of the inventory limit, clamped so a limit of zero cannot divide by it.
+    // Position as a fraction of the quote skew's own normalization, clamped so a limit of zero cannot divide by it.
+    // `skew_limit` is the decoupling: a risk cap of nineteen contracts can quote against a fifty-contract comfort
+    // (the seat's own shape), which is the difference between shedding at two contracts and making a market.
     double position_ratio() const
     {
-        if (config_.inventory_limit <= 0) return 0.0;
-        return std::clamp(static_cast<double>(position_) /
-                              static_cast<double>(config_.inventory_limit),
-                          -1.0, 1.0);
+        const int64_t limit = config_.skew_limit > 0 ? config_.skew_limit : config_.inventory_limit;
+        if (limit <= 0) return 0.0;
+        return std::clamp(static_cast<double>(position_) / static_cast<double>(limit), -1.0, 1.0);
     }
 
     // Whether the resting quotes must be pulled before new ones go out, and which of the two reasons

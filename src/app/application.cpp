@@ -167,6 +167,7 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .instrument = &instrument,
         .order_size_override = cfg_.order_size_override,
         .inventory_limit_override = cfg_.inventory_limit_override,
+        .skew_limit = cfg_.skew_limit,
         .base_spread_ticks_override = cfg_.base_spread_ticks,
         .base_spread_bps = cfg_.base_spread_bps,
         .onesided_inventory_frac = cfg_.onesided_inventory_frac,

@@ -60,6 +60,7 @@ constexpr std::string_view kGatewayAckTimeoutPrefix = "--gateway-ack-timeout-us=
 constexpr std::string_view kGatewayRetryTimeoutFlag = "--gateway-retry-timeouts";
 constexpr std::string_view kOrderSizePrefix = "--order-size=";
 constexpr std::string_view kInventoryLimitPrefix = "--inventory-limit=";
+constexpr std::string_view kSkewLimitPrefix = "--skew-limit=";
 constexpr std::string_view kMaxPositionPrefix = "--max-position=";
 constexpr std::string_view kMaxExposurePrefix = "--max-exposure-usd=";
 // The cash the account starts with. It is also the exposure ceiling and the baseline the live venue-equity
@@ -277,8 +278,9 @@ void print_usage(const char* executable)
                      "and a rate is the shape of that risk. A close is exempt from both caps\n";
         std::cerr << "   optional flags: --no-output | --fast-validation (l2_replay only) | "
                      "--profile-stages[=N] prints sampled per-stage timings (l2_replay only, default interval 64) | "
-                     "--order-size=N, --inventory-limit=N, and --max-position=N override the "
-                     "values derived from the instrument quantity scale | --base-spread-ticks=N "
+                     "--order-size=N, --inventory-limit=N, --skew-limit=N and --max-position=N override the "
+                     "values derived from the instrument quantity scale (--skew-limit is the position the quote "
+                     "skew is normalized against; default: --inventory-limit) | --base-spread-ticks=N "
                      "sets the quote half-spread, 1 being the venue touch\n";
         std::cerr << "   overrides: --inventory-shift-ticks=N shifts the inventory-aware quotes by N ticks "
                      "at a full position, --refresh-price-ticks=N is how far the strategy's own fair price "
@@ -995,6 +997,20 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     return false;
                 }
                 cfg.inventory_limit_override = static_cast<int64_t>(limit);
+            }
+            else if (flag.compare(0, kSkewLimitPrefix.size(), kSkewLimitPrefix) == 0)
+            {
+                // A separate number from the risk cap: the risk cap bounds the position, this only decides what the
+                // skew calls "fully loaded". A seat at a nineteen-contract cap quotes against fifty contracts of
+                // comfort, which is what keeps a two-contract position from being shed like an emergency.
+                uint64_t limit = 0;
+                if (!parse_unsigned(flag.substr(kSkewLimitPrefix.size()), limit) || limit == 0)
+                {
+                    error = "--skew-limit must be a positive integer, in engine units (0, the default, means "
+                            "--inventory-limit)";
+                    return false;
+                }
+                cfg.skew_limit = static_cast<int64_t>(limit);
             }
             else if (flag.compare(0, kMaxPositionPrefix.size(), kMaxPositionPrefix) == 0)
             {
