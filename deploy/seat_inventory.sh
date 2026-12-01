@@ -169,6 +169,17 @@ self_test() {
     *"instrument=UP-USDT-SWAP"*) ;;
     *) echo "self-test: --facts 1 did not read seat 1's file" >&2; rm -rf "$scratch" "$scratch2"; return 1 ;;
   esac
+  # A seat that names its own venue trio is the per-seat isolation: --facts must report the seat's, not the shared one.
+  printf 'RELAY_ORDER_VENUE=wss://wspap.okx.com:443/ws/v5/private\nRELAY_ORDER_LIVE=0\n' >> "$scratch2/live-nes.env"
+  override=$(ETC_DIR=$scratch2 bash "$0" --facts nes 2>&1)
+  case "$override" in
+    *"venue=wss://wspap.okx.com:443/ws/v5/private"*) ;;
+    *) echo "self-test: --facts did not read the seat's own venue" >&2; rm -rf "$scratch" "$scratch2"; return 1 ;;
+  esac
+  case "$override" in
+    *"live=0"*) ;;
+    *) echo "self-test: --facts did not read the seat's own live flag" >&2; rm -rf "$scratch" "$scratch2"; return 1 ;;
+  esac
   rm -rf "$scratch2"
   rm -rf "$scratch"
   echo "seat_inventory self-test OK (clean pair status $status, missing file status $status2, --facts reads the seat's own instrument)"

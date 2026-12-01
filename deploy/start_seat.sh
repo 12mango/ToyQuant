@@ -46,10 +46,8 @@ identity() {  # identity <file>: root:<service group>, 0640, then readable by th
 # A seat that inherits the wrong venue places orders in the wrong market, and that venue refuses them with its own price
 # band -- which reads as a thin book rather than as a configuration fault. Measured 2026-12-01 01:30 UTC: the NES seat
 # quoted production's book (0.3231) at the simulated venue, whose band was [0.2046, 0.213], and every placement came
-# back `51006`. The seat's env carries the instrument's facts and no venue, so the venue is the account's; this
-# reconciles the two files before a start rather than trusting a hand edit to agree.
-LIVE_VENUE=${LIVE_VENUE:-wss://ws.okx.com:8443/ws/v5/private}
-LIVE_REST=${LIVE_REST:-https://www.okx.com}
+# back `51006`. The seat's own env may name the venue trio (the units load it after `live.env`, so it wins); what this
+# refuses is a seat whose effective leg is simulated -- a pair that would reject every order or, worse, fill nothing.
 
 value_of() {  # value_of <file> <key>
   sed -n "s/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}$2=//p" "$1" 2>/dev/null | head -1 | tr -d '"\r'
@@ -70,36 +68,19 @@ venue() {  # venue <seat>: reconcile the two env files, and refuse a simulated o
     echo "start_seat: $live is missing, and it is where the account's venue and credentials live" >&2
     return 1
   fi
-  echo "start_seat: live.env venue=$(value_of "$live" RELAY_ORDER_VENUE) live=$(value_of "$live" RELAY_ORDER_LIVE)"
-  echo "start_seat: $seat venue=$(value_of "$seat_env" RELAY_ORDER_VENUE) live=$(value_of "$seat_env" RELAY_ORDER_LIVE)"
-  # The seat's file holds the instrument's facts; the venue is the account's. A seat that names it is an override that has
-  # already cost one window, so it is dropped (with a backup) rather than trusted to agree.
-  if grep -qE "^[[:space:]]*(export[[:space:]]+)?RELAY_ORDER_(VENUE|REST|LIVE)=" "$seat_env"; then
-    cp -p "$seat_env" "$seat_env.bak-venue" || return 1
-    sed -i -E '/^[[:space:]]*(export[[:space:]]+)?RELAY_ORDER_(VENUE|REST|LIVE)=/d' "$seat_env" || return 1
-    echo "start_seat: dropped the venue override from $seat_env (backup $seat_env.bak-venue)"
-  fi
-  place=$(value_of "$live" RELAY_ORDER_VENUE)
-  flag=$(value_of "$live" RELAY_ORDER_LIVE)
+  # The seat's own file wins and the shared file is the fallback: the units load `live.env` first and `live-<seat>.env`
+  # second, so a later file wins on a name both set. That is the per-seat isolation -- a production seat and a demo seat
+  # on one host -- and the shared file is never rewritten here: rewriting it (the old behaviour) flipped every other
+  # seat's order venue at once.
+  place=$(value_of "$seat_env" RELAY_ORDER_VENUE)
+  [ -n "$place" ] || place=$(value_of "$live" RELAY_ORDER_VENUE)
+  flag=$(value_of "$seat_env" RELAY_ORDER_LIVE)
+  [ -n "$flag" ] || flag=$(value_of "$live" RELAY_ORDER_LIVE)
+  echo "start_seat: $seat effective venue=$place live=$flag (seat file, then live.env)"
+  # The simulated venue cannot be started as live whatever the flag says: the demo pair is a different account.
   case "$place" in
     *wspap.okx.com*|*wssap.okx.com*|"") flag=0 ;;
   esac
-  if [ "${flag,,}" != "1" ]; then
-    # The live three are the example's own, and the credential lines are untouched: only these three are rewritten, and a
-    # rewrite that lost the key is refused from the backup rather than started.
-    cp -p "$live" "$live.bak-venue" || return 1
-    set_line "$live" RELAY_ORDER_VENUE "$LIVE_VENUE" || return 1
-    set_line "$live" RELAY_ORDER_REST "$LIVE_REST" || return 1
-    set_line "$live" RELAY_ORDER_LIVE 1 || return 1
-    if ! grep -q '^TOYQUANT_API_KEY=' "$live"; then
-      cp -p "$live.bak-venue" "$live"
-      echo "start_seat: the rewrite of $live lost its credential lines; restored from $live.bak-venue" >&2
-      return 1
-    fi
-    echo "start_seat: $live now names the live order venue ($LIVE_VENUE, RELAY_ORDER_LIVE=1)"
-    place=$(value_of "$live" RELAY_ORDER_VENUE)
-    flag=$(value_of "$live" RELAY_ORDER_LIVE)
-  fi
   if [ "${flag,,}" != "1" ]; then
     echo "start_seat: refusing to start $seat -- its order leg would be simulated ($place, RELAY_ORDER_LIVE=$flag)" >&2
     return 1
@@ -119,8 +100,8 @@ start() {  # start <seat> <0|1 start>
     identity "$file" || return 1
   done
   echo "start_seat: identity repaired on $yaml and $envfile"
+  [ "$do_start" = 1 ] || { echo "start_seat: repair only; the order leg is not started"; return 0; }
   venue "$seat" || return 1
-  [ "$do_start" = 1 ] || return 0
   "$SYSTEMCTL" reset-failed "$RELAY_PREFIX@$seat" "$UNIT_PREFIX@$seat" 2>/dev/null || true
   # Starting the instance pulls the relay through `Requires=`; the unit's own ExecStartPre then runs the config check
   # and the port wait, so this command cannot start an engine against a socket that is not open. A seat that is already
@@ -145,8 +126,8 @@ self_test() {
   scratch=$(mktemp -d)
   seat=testseat
   printf 'engine:\n  symbol: NES-USDT-SWAP\n  max_exposure_usd: 100\n' > "$scratch/live-$seat.yaml"
-  # The seat names the demo venue, the way a hand-edited seat file does; the shared file names the live one. A start has
-  # to drop the override and keep the account's file, which is what both cases below pin.
+  # The seat names the demo venue and the shared file names the live one: a repair-only run keeps the seat's own trio
+  # (the per-seat isolation) and never rewrites the shared file.
   printf 'RELAY_ORDER_VENUE=wss://wspap.okx.com:443/ws/v5/private?brokerId=9999\nRELAY_ORDER_LIVE=0\nRELAY_MARKET_LISTEN=127.0.0.1:8897\nRELAY_ORDER_LISTEN=127.0.0.1:8898\n' > "$scratch/live-$seat.env"
   printf 'TOYQUANT_API_KEY=test-key\nRELAY_ORDER_VENUE=wss://ws.okx.com:8443/ws/v5/private\nRELAY_ORDER_REST=https://www.okx.com\nRELAY_ORDER_LIVE=1\n' > "$scratch/live.env"
   chmod 0644 "$scratch/live-$seat.yaml" "$scratch/live-$seat.env" "$scratch/live.env"
@@ -157,26 +138,22 @@ self_test() {
   for file in "$scratch/live-$seat.yaml" "$scratch/live-$seat.env"; do
     [ "$(stat -c '%a' "$file")" = "640" ] || { echo "self-test: $file is not 0640" >&2; rm -rf "$scratch"; return 1; }
   done
-  grep -q 'dropped the venue override' "$scratch/out.txt" || { echo "self-test: the seat override was not dropped" >&2; rm -rf "$scratch"; return 1; }
-  if grep -qE '^RELAY_ORDER_(VENUE|REST|LIVE)=' "$scratch/live-$seat.env"; then
-    echo "self-test: the seat env still names the venue" >&2; rm -rf "$scratch"; return 1
-  fi
+  grep -q '^RELAY_ORDER_LIVE=0$' "$scratch/live-$seat.env" || { echo "self-test: the seat's own venue was dropped" >&2; rm -rf "$scratch"; return 1; }
   grep -q '^RELAY_ORDER_LIVE=1$' "$scratch/live.env" || { echo "self-test: the shared venue moved" >&2; rm -rf "$scratch"; return 1; }
-  # The other direction: the shared file itself names the demo. A start repairs it in place and keeps the credential.
-  printf 'TOYQUANT_API_KEY=test-key\nRELAY_ORDER_VENUE=wss://wspap.okx.com:443/ws/v5/private?brokerId=9999\nRELAY_ORDER_LIVE=0\n' > "$scratch/live.env"
+  # A start with that seat refuses the simulated leg by name, and still does not rewrite the shared file: the seats are
+  # independent, which is the whole point of the per-seat trio.
   ETC_DIR=$scratch OWNER_GROUP= RUNUSER= SYSTEMCTL=/bin/echo JOURNALCTL=/bin/echo \
-    bash "$0" "$seat" --no-start > "$scratch/out2.txt" 2>&1
-  [ $? -eq 0 ] || { echo "self-test: the shared-file repair exited non-zero" >&2; cat "$scratch/out2.txt" >&2; rm -rf "$scratch"; return 1; }
-  grep -q 'now names the live order venue' "$scratch/out2.txt" || { echo "self-test: the shared file was not repaired" >&2; rm -rf "$scratch"; return 1; }
-  grep -q '^RELAY_ORDER_LIVE=1$' "$scratch/live.env" || { echo "self-test: the shared file still reads demo" >&2; rm -rf "$scratch"; return 1; }
-  grep -q '^TOYQUANT_API_KEY=test-key$' "$scratch/live.env" || { echo "self-test: the credential was lost" >&2; rm -rf "$scratch"; return 1; }
+    bash "$0" "$seat" > "$scratch/out2.txt" 2>&1
+  [ $? -ne 0 ] || { echo "self-test: a simulated seat started" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'refusing to start' "$scratch/out2.txt" || { echo "self-test: the simulated leg was not named" >&2; rm -rf "$scratch"; return 1; }
+  grep -q '^RELAY_ORDER_LIVE=1$' "$scratch/live.env" || { echo "self-test: the shared venue moved on a refusal" >&2; rm -rf "$scratch"; return 1; }
   # A seat with no files is named and fails: a start that invents a config is worse than one that refuses.
   ETC_DIR=$scratch OWNER_GROUP= RUNUSER= SYSTEMCTL=/bin/echo JOURNALCTL=/bin/echo \
     bash "$0" nosuchseat --no-start > "$scratch/out3.txt" 2>&1
   [ $? -ne 0 ] || { echo "self-test: a missing seat exited 0" >&2; rm -rf "$scratch"; return 1; }
   grep -q 'nosuchseat.yaml is missing' "$scratch/out3.txt" || { echo "self-test: the missing file was not named" >&2; rm -rf "$scratch"; return 1; }
   rm -rf "$scratch"
-  echo "start_seat self-test OK (0640 on both files, the venue override dropped, the shared file repaired with its credential, a missing seat refused by name)"
+  echo "start_seat self-test OK (0640 on both files, the seat's own venue kept, the shared file untouched, a simulated seat refused by name, a missing seat named)"
   return 0
 }
 

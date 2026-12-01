@@ -200,15 +200,10 @@ probe() {
                return 1 ;;
         esac
     fi
-    # A4's half: the seat env and the shared env are two writers of one fact, and a probe that dials one while the
-    # account's file names the other is the mixed-venue defect with a reading attached (2026-12-01). Refuse by name.
-    shared_venue=$(sed -n 's/^RELAY_ORDER_VENUE=//p' "$ETC_DIR/live.env" 2>/dev/null | tail -1)
-    seat_venue=$(sed -n 's/^RELAY_ORDER_VENUE=//p' "$envfile" 2>/dev/null | tail -1)
-    if [ -n "$seat_venue" ] && [ -n "$shared_venue" ] && [ "$seat_venue" != "$shared_venue" ]; then
-        echo "seat_probe: refused -- $envfile names $seat_venue while live.env names $shared_venue; the order venue is" \
-             "the account's, in live.env, and a seat that overrides it dials one market while it is priced on another" >&2
-        return 1
-    fi
+    # A4's half: the seat env may now name its own venue trio -- that is the per-seat isolation (a production seat and
+    # a demo seat on one host), and the units load the seat file after `live.env`, so it wins. What remains refused is
+    # the *inconsistent* pair below: a venue whose host disagrees with the live flag answers 401 or never reaches the
+    # market.
     # And the venue's environment must be the one the live flag names: the live host takes real orders and the demo host
     # refuses them, so a pair that disagrees answers 401 (or places a demo order that never reaches the market).
     venue_host=$(printf '%s' "$venue" | sed 's|^wss\{0,1\}://\([^/:]*\).*|\1|')

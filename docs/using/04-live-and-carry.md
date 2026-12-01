@@ -950,12 +950,14 @@ two window timers for each name there. The files a seat needs are two, and the c
 | path | what lives there | who writes it |
 |---|---|---|
 | `/etc/toyquant/live-<seat>.yaml` | the seat's instrument and quoting shape, checked by the same `live_config.py` | `--ops seat` (the shipped template, rendered) |
-| `/etc/toyquant/live-<seat>.env` | the instrument's `ctVal`, tick, lot and its two ports -- no key | `--ops seat` |
+| `/etc/toyquant/live-<seat>.env` | the instrument's `ctVal`, tick, lot and its two ports; optionally its own route (`RELAY_ORDER_VENUE`/`REST`/`LIVE`) and credentials, when it must not inherit the shared file's | `--ops seat` |
 | `/etc/toyquant/seats` | the seat names the bootstrap enables | `--ops seat` appends the name |
 
-The bootstrap refuses a seat whose files are missing, whose name is not lower-case-and-digits, that is listed twice, or
-whose `engine.symbol` disagrees with the relay's `RELAY_INSTRUMENT` -- each by name, before systemd starts anything -- and it
-only ever `enable`s the timers, so a deploy in the middle of the day cannot open a position outside the window. The ports
+The bootstrap refuses a seat whose files are missing, whose name is not lower-case-and-digits, that is listed twice,
+whose `engine.symbol` disagrees with the relay's `RELAY_INSTRUMENT`, or whose venue override is **half named** (a seat
+that names `RELAY_ORDER_LIVE=1` must name its own `RELAY_ORDER_VENUE` and `RELAY_ORDER_REST`, because the shared file may
+be the other venue's) -- each by name, before systemd starts anything -- and it only ever `enable`s the timers, so a
+deploy in the middle of the day cannot open a position outside the window. The ports
 must differ from seat 1's `8765`/`8766`, and that collision is the one thing no static check can see: systemd reports it at
 the first start as `Address already in use`.
 
@@ -964,7 +966,9 @@ with `x-simulated-trading: 1` answers `code=0` for `NES-USDT-SWAP` and `CT-USDT-
 (UP, PROS, BLUR, DGAI, ALLO, ONE and the rest) -- they are live-venue instruments only. NES is the seat with a completed
 twenty-eight-day cell, so it is the one the example names.
 
-**`live.env` is read by both units**, and every line in it is a value a command line must not carry. It has three groups:
+**`live.env` is read by both units**, and every line in it is a value a command line must not carry. A seat's own file
+is read *after* it and wins on a name both set, so the route and the credentials can be per seat -- a production seat
+beside a demo seat on one host -- while the default is still one shared copy. It has three groups:
 
 | group | keys | what a wrong value does |
 |---|---|---|
@@ -1154,7 +1158,10 @@ connected: …` on each upstream session and `no rows from the venue for N s` wh
 Those two lines are how "the venue's stream has no such instrument" is told apart from "the relay never connected" -- the
 difference between a symbol that exists only on the demo host and a link that never opened.
 
-**Demo and live are three lines apart, and the two keys are not interchangeable.** The demo private socket is
+**Demo and live are three lines apart, and the two keys are not interchangeable.** A second seat may name its own three
+lines in `live-<seat>.env` (all three, never one), which is how a production seat and a demo seat share one host without
+one seat's switch moving the other's; a seat that inherits the shared file is on the shared route. The demo private
+socket is
 `wss://wspap.okx.com:443/ws/v5/private?brokerId=9999` with `RELAY_ORDER_LIVE=0` -- a placement then carries
 `x-simulated-trading: 1`, which is what the demo host requires and what the live host refuses. A funded key belongs on
 `wss://ws.okx.com:8443/ws/v5/private` with `RELAY_ORDER_LIVE=1`, and a demo key there answers `401`.

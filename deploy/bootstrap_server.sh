@@ -221,15 +221,27 @@ if [ -f "$SEATS_FILE" ]; then
       echo "bootstrap: config/live.example.yaml) and re-run the deploy" >&2
       exit 1
     fi
-    # The venue is the account's, in one file: a seat env that names it is an override that has already cost a window
-    # (2026-12-01: the NES seat quoted the production book at the simulated venue). Refuse it by name.
-    for key in RELAY_ORDER_VENUE RELAY_ORDER_REST RELAY_ORDER_LIVE; do
-      if grep -qE "^[[:space:]]*(export[[:space:]]+)?$key=" "/etc/toyquant/live-$seat.env"; then
-        echo "bootstrap: /etc/toyquant/live-$seat.env names $key; the order venue belongs to /etc/toyquant/live.env" >&2
-        echo "bootstrap: remove that line and re-run (a seat carries the instrument's facts, not the account's venue)" >&2
-        exit 1
+    # The venue trio may live in the seat's own env: the units load `live-<seat>.env` **after** `live.env`, so a later
+    # file wins on a name both set, and that is how a production seat and a demo seat share one host (2026-12-01: the
+    # shared file was the only order-venue layer, so enabling one seat live would have flipped every other seat). What
+    # is refused is a *half-named* override: a seat that names RELAY_ORDER_LIVE=1 must name its own venue and REST in
+    # the same file, because the shared file may be the other venue's and it is the later file that wins.
+    seat_live=$(sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}RELAY_ORDER_LIVE=//p' "/etc/toyquant/live-$seat.env" | tail -1)
+    if [ -n "$seat_live" ]; then
+      case "$seat_live" in
+        0|1) ;;
+        *) echo "bootstrap: /etc/toyquant/live-$seat.env names RELAY_ORDER_LIVE=$seat_live; it is 0 or 1" >&2; exit 1 ;;
+      esac
+      if [ "$seat_live" = "1" ]; then
+        for key in RELAY_ORDER_VENUE RELAY_ORDER_REST; do
+          if ! grep -qE "^[[:space:]]*(export[[:space:]]+)?$key=" "/etc/toyquant/live-$seat.env"; then
+            echo "bootstrap: /etc/toyquant/live-$seat.env names RELAY_ORDER_LIVE=1 and not $key; a live seat names its" >&2
+            echo "bootstrap: own venue and REST in the same file (the shared file may be the other venue's)" >&2
+            exit 1
+          fi
+        done
       fi
-    done
+    fi
     # The engine's own reader refuses a bad file before systemd ever starts it, and its message is the one a reader wants.
     cfg=$(python3 "$REPO_DIR/tools/live/live_config.py" --flags "/etc/toyquant/live-$seat.yaml" 2>&1) || {
       echo "bootstrap: live_config.py refused /etc/toyquant/live-$seat.yaml for seat '$seat':" >&2
