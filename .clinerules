@@ -10,8 +10,9 @@ rule, that page the case.
 
 1. The change is in the part of the tree that owns it, and nothing under `data/` moved.
 2. Any new number is a marked block, and `check_docs` re-derives it.
-3. `bash tools/gate/verify_l2.sh fast` is green **once**, at the end of the task, and its tier lines are in the reply
-   (`code`/`docs` results during the task are not a substitute for this one).
+3. The matched check is green: `smoke` for a behaviour change, `docs <the pages touched>` for a page, `code` for
+   `src/`/`tests/`. `fast` and `full` are the owner's call, not the default, and an edit under `research/` runs
+   nothing at all.
 4. `python3 tools/gate/lint_prose.py docs` and `check_links.py` and `mkdocs build --strict` are green if a document
    changed.
 5. The documents agree with each other and with the run: a claim that moved is updated everywhere it appears, including
@@ -534,3 +535,17 @@ a fresh `/tmp`**, so a summary written there is gone before the next call can re
   green, commit pushed, sync done, nothing ambiguous -- the reply says it succeeded and is pushed, and nothing else:
   no commit hash, no tier lines, no smoke output. The owner asked for the outcome; the hashes are in `git log` and
   the handoff, and the gate's evidence is its own exit status, not a paragraph.
+
+## 9. The research lane
+
+The repository has two lanes and only one of them is engineered. **Core** -- `src/`, `tests/`, `deploy/`, `tools/gate`,
+`tools/live`, `tools/ops`, `config/`, and the pages under `docs/` -- keeps every rule above: the gate, the couplings,
+the review. **Research** -- `research/` (ignored, untracked) -- is where an exploratory script starts: no path
+convention, no `TOOLS.md` row, no prose lint, no refactor plan, no version tracking. A number a page quotes needs its
+command in the tree, so **promotion is the one rule**: a script moves from `research/` into `tools/study/` when a
+document cites it, and that move is the only thing that makes it maintained.
+
+Why `tools/study/`'s forty-six scripts are not moved: **forty-four of them are named by a page** (measured 2026-12-01:
+a `grep` of `docs/` names 44, and the marked blocks re-run them), so untracking them would leave the published
+citations pointing at files a clone does not have. They are exempt from *new* maintenance, not from being the
+evidence. A one-off that no page quotes goes to `research/` instead of `tools/study/`, and nothing is expected of it.

@@ -138,3 +138,5 @@ __pycache__/
 .venv/
 .DS_Store
 Thumbs.db
+# The research lane: one-off scripts, untracked by design (.clinerules section 9).
+research/
