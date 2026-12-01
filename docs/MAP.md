@@ -82,6 +82,7 @@ document that starts explaining something in another document's row is the failu
 | [Roadmap](ROADMAP.md) | 2 | the maintained plan: coverage, backlog, gaps, stop line, what is deliberately not planned | what exists today, or the record of finished studies | prose linted |
 | [Data Files](DATA.md) | 2 | the tick CSV format, the runtime outputs, the workflow that produces them | anything about the strategy or the design | the data directory it describes is the one the gate reads |
 | [Tools](TOOLS.md) | 2 | which script answers which question, and which of them the gate runs | the results themselves | the documents that cite a tool are prose linted, so a moved script fails the build |
+| [Live operations](LIVE_OPS.md) | 1 | the four checklists a live window is run by: before the open, after the close, promoting a profile, and the emergency halt, each with the command that does it | the method or the results; this is the operator's page | prose linted; its flags are the operator tools' own |
 
 ## What the project covers, and what it deliberately does not
 
