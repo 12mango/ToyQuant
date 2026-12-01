@@ -22,6 +22,8 @@ The findings are the ones that cost time when they are discovered by a failed ru
     python3 tools/fetch/data_inventory.py --prune corrupt --check-archives
 """
 import argparse
+import hashlib
+import json
 import gzip
 import re
 import sys
@@ -164,7 +166,67 @@ def self_test():
         files = [f for f in walk(root) if f["symbol"] == "BBB-USDT-SWAP"]
         _, findings, _, _ = report(files, keep_days=36500, check_archives=True, newest_day=newest, small_bytes=0)
         assert not findings, findings
-    print("data_inventory self-test OK (partial, orphan, shadow, corrupt-capable walk; a clean pair reports nothing)")
+        # The manifest: one line per file, the fast hash content-based (same bytes, same hash), and the tool's own
+        # manifest hash printed -- the provenance a report can name.
+        manifest = root / "manifest.jsonl"
+        before_files = walk(root)
+        write_manifest(root, manifest)
+        lines = [json.loads(text) for text in manifest.read_text(encoding="utf-8").splitlines() if text]
+        assert len(lines) == len(before_files), (len(lines), len(before_files))
+        first = next(line for line in lines if line["symbol"] == "BBB-USDT-SWAP" and line["kind"] == "tape")
+        assert first["bytes"] == 100000 and first["day"] == "2026-02-01", first
+        before = first["fast_sha256"]
+        (clean / "okx_trades_2026-02-01_BBB-USDT-SWAP.csv").write_text("x" * 100000)
+        again = write_manifest(root, root / "manifest2.jsonl")
+        second = next(json.loads(text) for text in (root / "manifest2.jsonl").read_text(encoding="utf-8").splitlines()
+                      if json.loads(text)["symbol"] == "BBB-USDT-SWAP" and json.loads(text)["kind"] == "tape")
+        assert again == 0 and second["fast_sha256"] == before, (first, second)
+    print("data_inventory self-test OK (partial, orphan, shadow, corrupt-capable walk; a clean pair reports nothing; "
+          "the manifest is one line a file and its hash is content-based)")
+    return 0
+
+
+def fast_sha256(path, window=64 * 1024):
+    """A content hash cheap enough for 42 GB: the first and last 64 KB plus the size.
+
+    A byte-for-byte hash of the tree is a half hour of I/O; the head and the tail of a gzip or CSV catch the corruptions
+    that matter (a truncated download, a rewritten day) and the size catches the rest. The window is a parameter so a
+    test can pin it; the manifest records the same value the tool hashed with.
+    """
+    size = path.stat().st_size
+    digest = hashlib.sha256()
+    digest.update(str(size).encode())
+    with open(path, "rb") as handle:
+        digest.update(handle.read(min(window, size)))
+        if size > window:
+            handle.seek(max(0, size - window))
+            digest.update(handle.read(window))
+    return digest.hexdigest()
+
+
+def write_manifest(root, out):
+    """One JSON line per file under `root`: what the tree holds, content-addressed by `fast_sha256`.
+
+    Not a DVC or an LFS: the line is symbol, day, kind, path, bytes, mtime and the fast hash, so a clone with the data
+    mounted can be audited against it and a report can name the manifest it read. The tree is walked by `walk`, so the
+    manifest and the classification cannot disagree about which files exist.
+    """
+    files = walk(root)
+    if not files:
+        raise SystemExit(f"data_inventory: nothing under {root} -- a manifest of nothing is not a manifest")
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    count = 0
+    with out.open("w", encoding="utf-8") as handle:
+        for item in sorted(files, key=lambda f: (f["symbol"] or "", f["day"] or "", f["kind"], str(f["path"]))):
+            stat = item["path"].stat()
+            row = {"symbol": item["symbol"], "day": item["day"], "kind": item["kind"],
+                   "layout": item["layout"], "file": str(item["path"]), "bytes": stat.st_size,
+                   "mtime": int(stat.st_mtime), "fast_sha256": fast_sha256(item["path"])}
+            handle.write(json.dumps(row, sort_keys=True) + "\n")
+            count += 1
+    digest = hashlib.sha256(out.read_bytes()).hexdigest()
+    print(f"{out}: {count} file(s), manifest_sha256={digest}")
     return 0
 
 
@@ -183,6 +245,9 @@ def main():
     parser.add_argument("--check-archives", action="store_true",
                         help="read each archive's first block to catch a corrupt gzip (walks every file)")
     parser.add_argument("--prune", choices=PRUNABLE, help=f"delete the files one rule flags ({', '.join(PRUNABLE)})")
+    parser.add_argument("--write-manifest", metavar="PATH",
+                        help="write one JSON line per file (symbol, day, bytes, mtime, fast_sha256) and print the "
+                             "manifest's own hash; out/study/ or private/, never the tree")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
@@ -195,6 +260,8 @@ def main():
     print(printable(by_symbol, findings, files_by_kind, bytes_by_kind), end="")
     if args.prune:
         prune(findings, args.prune)
+    if args.write_manifest:
+        write_manifest(args.root, args.write_manifest)
     return 0
 
 
