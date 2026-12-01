@@ -250,15 +250,28 @@ jobs:
               # its ports (`Type=simple` reports the unit started before it binds), run the preflight against that relay,
               # then restart the engine and check health. Measured 2026-11-27: the deploy ran the preflight first and a
               # stopped host could not be brought back up at all.
-              sudo systemctl reset-failed toyquant-relay toyquant-live || true
-              sudo systemctl restart toyquant-relay
-              sudo bash /opt/toyquant/deploy/wait_for_ports.sh 127.0.0.1:8765 127.0.0.1:8766
-              # The preflight starts the binary, gets the config's arguments, runs the engine to its [Mode] line as the
-              # service user (against 127.0.0.1:1, so the relay's single-client order channel is untouched) and compares
-              # the endpoints, so a broken artifact is a red action rather than a crash loop.
-              sudo bash /opt/toyquant/deploy/preflight.sh
-              sudo systemctl restart toyquant-live
-              sudo bash /opt/toyquant/deploy/check_health.sh
+              if [ -n "${SEAT:-}" ]; then
+                # A seat's pair, with its own ports from `--facts`. `preflight.sh` and `check_health.sh` read seat 1's
+                # config, so running them here would check a file this seat does not use -- the seat's `ExecStartPre`
+                # runs its own config check, which is the one that matters.
+                MKT=$(printf '%s\n' "$FACTS" | sed -n 's/^market_port=//p')
+                ORD=$(printf '%s\n' "$FACTS" | sed -n 's/^order_port=//p')
+                echo "restart: $SEAT on $MKT / $ORD; preflight and health are seat 1's, so the unit's own check is the judge"
+                sudo systemctl reset-failed "toyquant-relay@$SEAT" "toyquant-live@$SEAT" || true
+                sudo systemctl restart "toyquant-relay@$SEAT"
+                sudo bash /opt/toyquant/deploy/wait_for_ports.sh "$MKT" "$ORD"
+                sudo systemctl restart "toyquant-live@$SEAT"
+              else
+                sudo systemctl reset-failed toyquant-relay toyquant-live || true
+                sudo systemctl restart toyquant-relay
+                sudo bash /opt/toyquant/deploy/wait_for_ports.sh 127.0.0.1:8765 127.0.0.1:8766
+                # The preflight starts the binary, gets the config's arguments, runs the engine to its [Mode] line as the
+                # service user (against 127.0.0.1:1, so the relay's single-client order channel is untouched) and compares
+                # the endpoints, so a broken artifact is a red action rather than a crash loop.
+                sudo bash /opt/toyquant/deploy/preflight.sh
+                sudo systemctl restart toyquant-live
+                sudo bash /opt/toyquant/deploy/check_health.sh
+              fi
               ;;
             stop)
               # A graceful stop, not a kill: the engine answers SIGTERM by cancelling what it holds and confirming zero
