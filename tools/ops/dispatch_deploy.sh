@@ -14,11 +14,12 @@
 #                                                 # deploy.yml**, so reading an ops run means naming it -- measured
 #                                                 # 2026-11-28, five reads of the wrong run before the default was noticed
 #   tools/ops/dispatch_deploy.sh wait             # block until the newest run finishes
-#   tools/ops/dispatch_deploy.sh window           # dispatch `--ops ledger`, wait, and save the series into
-#                                                 # `$TQ_OUT_DIR/runtime/window_ledger.csv` (default `out/runtime/`),
-#                                                 # then print it -- the window's numbers reaching this tree without a
-#                                                 # journal pasted by hand
-#   tools/ops/dispatch_deploy.sh record --since 2026-11-29T13:30:00Z --until 2026-11-29T15:30:00Z
+#   tools/ops/dispatch_deploy.sh window [--seat NAME] [save] [target]
+#                                                 # dispatch `--ops ledger`, wait, and save the series into
+#                                                 # `$TQ_OUT_DIR/runtime/window_ledger[-NAME].csv` (default
+#                                                 # `out/runtime/`), then print it -- the window's numbers reaching this
+#                                                 # tree without a journal pasted by hand
+#   tools/ops/dispatch_deploy.sh record [--seat NAME] 2026-11-29T13:30:00Z 2026-11-29T15:30:00Z
 #                                                 # dispatch `--ops record`, save the window's rows under the same
 #                                                 # root's `runtime/record-*.csv` and print the reader's table
 #
@@ -375,8 +376,17 @@ cmd_window() {
   # be read from two lines pasted into a conversation while its own row carried neither. The file it saves is under
   # the out root, which is generated output and stays out of the commit, so the series travels with the tree without
   # becoming a tracked copy of the host's state.
-  local save=${1:-$TQ_OUT_DIR/runtime/window_ledger.csv} target=${2:-300} id
-  cmd_run --ops ledger || return 1
+  local seat="" save="" target=300 id
+  if [ "${1:-}" = "--seat" ]; then
+    seat=${2:-}
+    if [ -z "$seat" ]; then echo "dispatch_deploy: window --seat needs a seat name" >&2; return 2; fi
+    shift 2
+  fi
+  save=${1:-$TQ_OUT_DIR/runtime/window_ledger${seat:+-$seat}.csv}
+  target=${2:-300}
+  local args=(--ops ledger)
+  [ -n "$seat" ] && args+=(--seat "$seat")
+  cmd_run "${args[@]}" || return 1
   cmd_wait ops.yml || return 1
   read -r id _ _ html <<<"$(newest_run ops.yml)"
   echo "run $id: $html"
@@ -393,8 +403,15 @@ cmd_record() {
   # its rows was to paste them out of a job log -- which is not a record a gate can re-derive. The file lands under
   # the out root (generated output, never committed) and the reader runs on it here, because a saved artifact nothing
   # reads is a wait rather than a measurement.
-  local since=${1:-} until=${2:-} save=${3:-} id
+  local seat="" since="" until="" save="" id
+  if [ "${1:-}" = "--seat" ]; then
+    seat=${2:-}
+    if [ -z "$seat" ]; then echo "dispatch_deploy: record --seat needs a seat name" >&2; return 2; fi
+    shift 2
+  fi
+  since=${1:-} until=${2:-} save=${3:-}
   local args=(--ops record)
+  [ -n "$seat" ] && args+=(--seat "$seat")
   [ -n "$since" ] && args+=(--since "$since")
   [ -n "$until" ] && args+=(--until "$until")
   cmd_run "${args[@]}" || return 1
@@ -402,7 +419,7 @@ cmd_record() {
   read -r id _ _ html <<<"$(newest_run ops.yml)"
   echo "run $id: $html"
   fetch_job_log "$id" || return 1
-  if [ -z "$save" ]; then save="$TQ_OUT_DIR/runtime/record-$(date -u +%Y%m%dT%H%MZ).csv"; fi
+  if [ -z "$save" ]; then save="$TQ_OUT_DIR/runtime/record-${seat:+$seat-}$(date -u +%Y%m%dT%H%MZ).csv"; fi
   python3 "$ROOT/tools/live/record_dump.py" --from-log /tmp/tq/joblog.txt --save "$save" || return 1
   # The saved file is already the window -- the host bounded it with the same two instants -- so the reader is given the
   # file and never a second conversion of the bounds.
