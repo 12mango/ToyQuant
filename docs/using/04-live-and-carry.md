@@ -976,6 +976,16 @@ beside a demo seat on one host -- while the default is still one shared copy. It
 | the seat | `RELAY_INSTRUMENT`, `RELAY_CONTRACT_SIZE`, `RELAY_TICK_SIZE`, `RELAY_LOT_SIZE`, `RELAY_QUANTITY_SCALE`, `RELAY_ORDER_INST_CODE` | the order leg rounds to the wrong grid, or the venue refuses `50014` for a missing `instIdCode` |
 | the route | `RELAY_VENUE`, `RELAY_ORDER_VENUE`, `RELAY_ORDER_REST`, `RELAY_ORDER_LIVE`, `RELAY_MARKET_LISTEN`, `RELAY_ORDER_LISTEN` | a simulated header on the live host, a live header on the demo host, or an engine reading a closed port |
 
+**A profile's size pair is solved at the apply, not shipped.** The profile carries the risk budget (`max_exposure_usd`)
+and the ladder's shape; its `inventory_limit` is a placeholder, and `deploy/install_profile.sh` overwrites it from the
+venue's **live mark** at the moment of the install:
+`limit_contracts = floor(cap / (mark * ctVal)) - (1 + extra_layers) * clip_contracts`, i.e. the largest ladder whose
+peak -- `limit` plus every resting clip -- still fits the budget. The mark is read from the venue's public endpoint (or
+`TOYQUANT_PROFILE_MARK` for an offline test), the contract size from the seat's own `RELAY_CONTRACT_SIZE`, and a mark
+that leaves no room **refuses the install** rather than shipping a stale limit. The committed number is therefore an
+example of the pair, not the pair: a profile applied at 0.3339 reads 18 contracts where the same profile at 0.218 reads
+30, both at the same 70 USD.
+
 `RELAY_*` are the relay's **flag defaults**, not a second config format: the unit names no instrument and no endpoint, so
 the seat never enters a tracked file. `tools/live/okx_probe.py spec <instrument>` prints the venue's own `tickSz`, `lotSz`,
 `minSz`, `ctVal` and `instIdCode`, and the one derived number a file needs:

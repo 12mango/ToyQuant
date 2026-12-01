@@ -29,10 +29,71 @@ check() {  # check <file>: the reader the unit's ExecStartPre runs, as the accou
   fi
 }
 
+derive() {  # derive <seat> <profile>: rewrite inventory_limit at the live mark, or refuse
+  local seat=$1 profile=$2 symbol ct_val mark limit
+  symbol=$(python3 - "$READER" "$profile" <<'PY'
+import sys
+sys.path.insert(0, __import__("os").path.dirname(sys.argv[1]))
+import live_config as lc
+values = lc.parse(open(sys.argv[2], encoding="utf-8").read(), sys.argv[2])
+print(values.get(("engine", "symbol"), ""))
+PY
+)
+  [ -n "$symbol" ] || { echo "install_profile: $profile names no engine.symbol, so the mark cannot be read" >&2; return 1; }
+  # The contract size is the seat's own fact (the relay's env), not a guess: the invariant is priced per contract.
+  ct_val=$(sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}RELAY_CONTRACT_SIZE=//p' "$ETC_DIR/live-$seat.env" 2>/dev/null | tail -1)
+  [ -n "$ct_val" ] || { echo "install_profile: $ETC_DIR/live-$seat.env names no RELAY_CONTRACT_SIZE; the derived limit needs it" >&2; return 1; }
+  if [ -n "${TOYQUANT_PROFILE_MARK:-}" ]; then
+    mark=$TOYQUANT_PROFILE_MARK
+  else
+    mark=$(python3 - "$symbol" <<'PY'
+import json, sys, urllib.request
+try:
+    with urllib.request.urlopen(f"https://www.okx.com/api/v5/public/mark-price?instId={sys.argv[1]}", timeout=20) as response:
+        print(json.load(response)["data"][0]["markPx"])
+except Exception:
+    sys.exit(1)
+PY
+    ) || { echo "install_profile: could not read $symbol's mark; refusing to install a limit derived at another mark" >&2; return 1; }
+  fi
+  # The owner's rule of 2026-12-01: the risk budget stays at max_exposure_usd and the limit is solved from the mark, so a
+  # price the pair was not derived at cannot fail the apply -- and cannot pass it with a stale limit either.
+  limit=$(python3 - "$READER" "$profile" "$mark" "$ct_val" <<'PY'
+import math, sys
+sys.path.insert(0, __import__("os").path.dirname(sys.argv[1]))
+import live_config as lc
+values = lc.parse(open(sys.argv[2], encoding="utf-8").read(), sys.argv[2])
+mark, ct_val = float(sys.argv[3]), float(sys.argv[4])
+cap = float(values.get(("engine", "max_exposure_usd")) or 0)
+layers = float(values.get(("engine", "extra_layers")) or 0)
+clip = float(values.get(("engine", "order_size")) or 0) / (ct_val * 1e6)
+if cap <= 0 or mark <= 0 or ct_val <= 0:
+    sys.exit("the profile names no positive max_exposure_usd, mark or contract size")
+room = cap / (mark * ct_val)
+limit = math.floor(room) - (1 + layers) * clip
+if limit < 0:
+    sys.exit(f"the mark {mark} leaves {room:.2f} contracts of room and the ladder needs {1 + layers:.0f} clips; refusing")
+print(int(round(limit * ct_val * 1e6)))
+PY
+  ) || return 1
+  python3 - "$profile" "$limit" <<'PY'
+import re, sys
+path, limit = sys.argv[1], sys.argv[2]
+text = open(path, encoding="utf-8").read()
+new, count = re.subn(r"(?m)^(\s*inventory_limit:\s*)\d+\s*$", lambda m: m.group(1) + limit, text)
+if count != 1:
+    sys.exit(f"{path}: {count} inventory_limit line(s); the derived limit needs exactly one")
+open(path, "w", encoding="utf-8").write(new)
+PY
+  echo "install_profile: inventory_limit=$limit derived at mark=$mark (ctVal=$ct_val, max_exposure_usd from the profile)"
+}
+
 apply() {  # apply <seat> <profile>
   local seat=$1 profile=$2 target
   target="$ETC_DIR/live-$seat.yaml"
   [ -f "$profile" ] || { echo "install_profile: $profile is missing" >&2; return 1; }
+  check "$profile" || return 1
+  derive "$seat" "$profile" || return 1
   check "$profile" || return 1
   if [ -f "$target" ]; then
     cp -p "$target" "$target.bak-profile" || return 1
@@ -56,19 +117,29 @@ self_test() {
   scratch=$(mktemp -d)
   cp "$(dirname "$0")/../config/live.example.yaml" "$scratch/good.yaml"
   printf 'engine:\n  symbol: UP-USDT-SWAP\n  not_a_key: 1\n' > "$scratch/bad.yaml"
+  # The seat's contract size and a fixed mark: the derivation is exercised without a network, and the expected limit is
+  # the owner's formula at 0.3339 with cap 200 and one extra layer's worth of clips on the example's single-contract clip.
+  printf 'RELAY_CONTRACT_SIZE=10\n' > "$scratch/live-testseat.env"
   ETC_DIR=$scratch OWNER_GROUP= RUNUSER= READER="$(dirname "$0")/../tools/live/live_config.py" \
-    bash "$0" testseat "$scratch/good.yaml" > "$scratch/out.txt" 2>&1
+    TOYQUANT_PROFILE_MARK=0.3339 bash "$0" testseat "$scratch/good.yaml" > "$scratch/out.txt" 2>&1
   status=$?
   [ "$status" -eq 0 ] || { echo "self-test: the good profile exited $status" >&2; cat "$scratch/out.txt" >&2; rm -rf "$scratch"; return 1; }
   [ "$(stat -c '%a' "$scratch/live-testseat.yaml")" = "640" ] || { echo "self-test: the installed file is not 0640" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'inventory_limit=580000000 derived at mark=0.3339' "$scratch/out.txt" || { echo "self-test: the limit was not derived at the mark" >&2; cat "$scratch/out.txt" >&2; rm -rf "$scratch"; return 1; }
+  # A mark with no room for the ladder is refused, and the profile is not installed.
+  cp "$(dirname "$0")/../config/live.example.yaml" "$scratch/high.yaml"
   ETC_DIR=$scratch OWNER_GROUP= RUNUSER= READER="$(dirname "$0")/../tools/live/live_config.py" \
-    bash "$0" testseat "$scratch/bad.yaml" > "$scratch/out2.txt" 2>&1
+    TOYQUANT_PROFILE_MARK=30 bash "$0" testseat "$scratch/high.yaml" > "$scratch/out3.txt" 2>&1
+  [ $? -ne 0 ] || { echo "self-test: a mark with no room was accepted" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'refusing' "$scratch/out3.txt" || { echo "self-test: the no-room refusal was not named" >&2; rm -rf "$scratch"; return 1; }
+  ETC_DIR=$scratch OWNER_GROUP= RUNUSER= READER="$(dirname "$0")/../tools/live/live_config.py" \
+    TOYQUANT_PROFILE_MARK=0.3339 bash "$0" testseat "$scratch/bad.yaml" > "$scratch/out2.txt" 2>&1
   [ $? -ne 0 ] || { echo "self-test: the bad profile exited 0" >&2; rm -rf "$scratch"; return 1; }
   grep -q 'refused' "$scratch/out2.txt" || { echo "self-test: the bad profile was not refused by name" >&2; rm -rf "$scratch"; return 1; }
   # The file the unit reads must still be the good one after the refusal restored it.
   grep -q 'not_a_key' "$scratch/live-testseat.yaml" && { echo "self-test: the refused profile reached the target" >&2; rm -rf "$scratch"; return 1; }
   rm -rf "$scratch"
-  echo "install_profile self-test OK (a good profile installed 0640, a bad one refused and the target restored)"
+  echo "install_profile self-test OK (the limit derived at the mark, 0640 installed, a no-room mark refused, a bad profile refused and the target restored)"
 }
 
 if [ "${1:-}" = "--self-test" ]; then self_test; exit $?; fi
