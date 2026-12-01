@@ -1311,9 +1311,18 @@ def serve_venue_orders(listen, url, credentials, instrument, capture=None, dump=
                         simulated=simulated_placement) if place_over_rest else None
     # The venue's own reference, read once: a quote outside its band comes back 51006, and measured 2026-12-01 a book
     # from another market produced 3,069 such submissions. The guard refuses locally and says where the mark was.
-    guard_mark = venue_mark(instrument, simulated_placement)
-    if guard_mark:
-        print(f"band guard: the venue's mark is {guard_mark:g}, band {BAND_BPS:g} bps", flush=True)
+    # Fetched on a thread, never on this one: measured 2026-12-01, the synchronous fetch held the relay's start for the
+    # HTTP timeout on a CI runner that could not reach the venue, and relay_order_channel_test aborted. The guard is a
+    # spamming floor, not a startup precondition, so it arms itself when the mark arrives.
+    guard_mark = [None]
+
+    def fetch_mark():
+        mark = venue_mark(instrument, simulated_placement)
+        if mark:
+            guard_mark[0] = mark
+            print(f"band guard: the venue's mark is {mark:g}, band {BAND_BPS:g} bps", flush=True)
+
+    threading.Thread(target=fetch_mark, daemon=True).start()
     band_refused = 0
     client = None
     if need_client:
@@ -1357,18 +1366,18 @@ def serve_venue_orders(listen, url, credentials, instrument, capture=None, dump=
                     continue
                 if text.startswith("ORDER"):
                     orders += 1
-                    if guard_mark is not None and request is not None:
+                    if guard_mark[0] is not None and request is not None:
                         try:
                             price = float(request["args"][0].get("px", 0) or 0)
                         except (KeyError, IndexError, TypeError, ValueError):
                             price = 0.0
-                        gap = band_gap_bps(guard_mark, price)
+                        gap = band_gap_bps(guard_mark[0], price)
                         if gap > BAND_BPS:
                             band_refused += 1
                             token = text.split()[1] if len(text.split()) > 1 else "0"
                             deliver([f"REJECT {token} venue"])
                             if band_refused == 1 or band_refused % 100 == 0:
-                                print(f"band guard: {price:g} is {gap:.0f} bps from the venue's mark {guard_mark:g}; "
+                                print(f"band guard: {price:g} is {gap:.0f} bps from the venue's mark {guard_mark[0]:g}; "
                                       f"refused {band_refused} order(s) instead of sending them", flush=True)
                             refused += 1
                             continue
