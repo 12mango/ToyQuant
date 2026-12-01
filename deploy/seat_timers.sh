@@ -2,7 +2,7 @@
 # Which windows will open, and with which switch. Read-only: it lists the timers and their OnCalendar lines, the
 # seats' env switches with the credential masks, and the relays' recent login answers. The 2026-12-01 evening asked
 # "NES opened an extra window today" -- a timer double-fire and a quoted RELAY_ORDER_LIVE are both answered here.
-set -uo pipefail
+set -u
 
 echo "== timers"
 systemctl list-timers --all --no-pager 'toyquant*' 2>/dev/null | head -20
@@ -32,5 +32,6 @@ done
 echo "== relay logins (last 3 hours)"
 for unit in toyquant-relay toyquant-relay@nes; do
   echo "-- $unit"
-  journalctl -u "$unit" --since '-3 hours' --no-pager 2>/dev/null | grep -iE 'login|logon|401|error' | tail -3 | sed 's/^/   /'
+  journalctl -u "$unit" --since '-3 hours' --no-pager 2>/dev/null | grep -iE 'login|logon|401|error|auth' | tail -3 | sed 's/^/   /' || true
 done
+exit 0
