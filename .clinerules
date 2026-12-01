@@ -519,3 +519,7 @@ a fresh `/tmp`**, so a summary written there is gone before the next call can re
 - **A reply is differences and the ledger.** What moved and by how much, which of measured / quoted / arithmetic /
   assumption each line is, and the closing list of what is done, what is open and who owns it (section 4). Zero fluff
   is not zero structure: the four kinds and the ledger are the structure.
+- **A green batch gets one line.** When a bulk batch's own checks pass, the batch gate (`code` then `docs`) is green
+  with every lint fixed, the commit is pushed and synced, no live, risk or deploy configuration was touched, and
+  nothing is ambiguous, the reply is `OK <migrated>/<total>` and nothing else. The ledger above is for a change of
+  claim, not for a batch that moved a count.

@@ -422,6 +422,9 @@ def main():
                         # defaults moved onto the data-root resolver, and they are the tools' flags rather than the
                         # engine's.
                         "--archives", "--trades", "--root",
+                        # `tools/study/screen_spread.py` owns this one: the directory its screen result is cached in.
+                        # It is named in the ROADMAP change log because its default moved onto the resolver.
+                        "--cache-dir",
                         # `tools/sweep/up_ten_contract_cell.sh` owns these two: which seat the ten-contract cell runs on
                         # and that instrument's tick. They are in `docs/TOOLS.md` because the seat rule ranks two
                         # instruments on one cell, and the recorded defaults are UP's.

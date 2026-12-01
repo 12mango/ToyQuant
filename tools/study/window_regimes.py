@@ -55,9 +55,13 @@ import csv
 import math
 import statistics
 from datetime import datetime, timedelta, timezone
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "lib"))
+import roots  # noqa: E402
 
-FOLDER = "data/v2/crypto/UP-USDT-SWAP"
-ROWS = "out/p2/f1_control.csv"
+FOLDER = str(roots.data("v2/crypto/UP-USDT-SWAP"))
+ROWS = str(roots.out("p2/f1_control.csv"))
 
 
 def features(day, folder):

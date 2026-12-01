@@ -47,6 +47,8 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "lib"))
+import roots  # noqa: E402
 
 BASE = "https://hist.databento.com/v0/"
 FEE_PER_SHARE = 0.0035
@@ -373,7 +375,7 @@ def main():
                              "trades_per_second without a verdict")
     parser.add_argument("--max-cost-usd", type=float, default=0.0,
                         help="0, the default, refuses to download at all")
-    parser.add_argument("--cache-dir", default="data/v2/screen")
+    parser.add_argument("--cache-dir", default=str(roots.data("v2/screen")))
     args = parser.parse_args()
 
     if args.min_trades_per_second < 0.0:
