@@ -523,3 +523,7 @@ a fresh `/tmp`**, so a summary written there is gone before the next call can re
   with every lint fixed, the commit is pushed and synced, no live, risk or deploy configuration was touched, and
   nothing is ambiguous, the reply is `OK <migrated>/<total>` and nothing else. The ledger above is for a change of
   claim, not for a batch that moved a count.
+- **A finished cut is reported as success, not as a transcript.** When a batch or a cut is done -- checks and gate
+  green, commit pushed, sync done, nothing ambiguous -- the reply says it succeeded and is pushed, and nothing else:
+  no commit hash, no tier lines, no smoke output. The owner asked for the outcome; the hashes are in `git log` and
+  the handoff, and the gate's evidence is its own exit status, not a paragraph.
