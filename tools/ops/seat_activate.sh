@@ -104,7 +104,7 @@ python3 tools/gate/check_params.py --profile "$WORK/profile.yaml" --equity "$eq"
 step "seat's own venue"
 $D run --ops seats || { echo "seat_activate: the seats read did not dispatch" >&2; exit 1; }
 $D wait ops.yml >/dev/null || { echo "seat_activate: the seats read did not finish" >&2; exit 1; }
-$D logs ops.yml 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | grep -A 6 "^ *seat=$SEAT *$" > "$WORK/seat.txt" || true
+$D logs ops.yml 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | grep -A 6 -E "seat=$SEAT( |$)" > "$WORK/seat.txt" || true
 seat_venue=$(sed -n 's/^ *venue=//p' "$WORK/seat.txt" | tail -1)
 seat_live=$(sed -n 's/^ *live=//p' "$WORK/seat.txt" | tail -1)
 echo "seat_activate: seat=$SEAT venue=${seat_venue:-?} live=${seat_live:-?}"

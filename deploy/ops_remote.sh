@@ -193,7 +193,11 @@ case "$ACTION" in
     seat=${SEAT:-1}
     if [ "$seat" = "1" ]; then envfile="/etc/toyquant/live.env"; else envfile="/etc/toyquant/live-$seat.env"; fi
     instrument=$(sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}RELAY_INSTRUMENT=//p' "$envfile" 2>/dev/null | tail -1)
-    sudo python3 /tmp/toyquant-probe.py config "$instrument"
+    # The probe asks the account the seat will actually reach: the seat's own LIVE flag, falling back to the shared
+    # file's. A demo key against the live flag answers 401 -- which is the answer the enablement wants, not a pass.
+    live=$(sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}RELAY_ORDER_LIVE=//p' "$envfile" 2>/dev/null | tail -1)
+    [ -n "$live" ] || live=$(sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}RELAY_ORDER_LIVE=//p' /etc/toyquant/live.env 2>/dev/null | tail -1)
+    sudo env RELAY_ORDER_LIVE="${live:-0}" python3 /tmp/toyquant-probe.py config "$instrument"
     ;;
   lock)
     # The close-out's dirty lock: the seat's next window skips itself until a human removes this file (the gate reads
