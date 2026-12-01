@@ -82,7 +82,10 @@ fetch "seat inventory" bash -c '
 echo "--- journal"
 # Two thousand lines, because the session's `[RECON] at=end` lines are behind the stop's steps and, on a host that
 # has restarted the relay since, behind its startup lines too.
-bash tools/ops/dispatch_deploy.sh run --ops tail-logs --lines 2000 || { echo "FAIL: the tail-logs dispatch failed"; exit 1; }
+# The journal is the seat's own units: seat 1 is the plain pair, a named seat is `@name`, so the same seat argument
+# the ledger and record fetches carry is carried here too -- otherwise a NES close-out reads the UP session's lines.
+bash tools/ops/dispatch_deploy.sh run --ops tail-logs --lines 2000 ${seat_args[@]+"${seat_args[@]}"} || {
+    echo "FAIL: the tail-logs dispatch failed"; exit 1; }
 bash tools/ops/dispatch_deploy.sh wait ops.yml || { echo "FAIL: the tail-logs run did not finish"; exit 1; }
 for attempt in 1 2 3 4 5; do
     TAIL_LINES=2000 bash tools/ops/dispatch_deploy.sh logs ops.yml > "$OUT/journal.log" 2>/dev/null || true
