@@ -74,6 +74,11 @@ END=${END:-15:30}
 # three orders of magnitude more cut than `/tmp` holds: the default is the tool's own `/tmp/tq/upwin`, and a batch points
 # it at `out/cuts/<batch>` (generated output, git-ignored, on the same 886 GB filesystem as `data/`).
 CUTS=${CUTS:-}
+# Where the day archives live. Empty keeps the tool's default (`data/v2/crypto`), which was right while the data sat
+# inside the checkout; after Cut 4 the roots are outside it, and the sweep's own roots resolver only covers the trade
+# tapes, so a run on a moved root needs this named. Measured 2026-12-01: the NES capped ladder read "no L2orderbook
+# archive under data/v2/crypto" with the archives at $TQ_DATA_DIR/v2/crypto.
+ARCHIVES=${ARCHIVES:-}
 # The cut directory's free-space floor, in GB, passed to the sweep's own guard. Empty leaves the tool's default (2); the
 # batches name 5, because the guard runs before a cut and an interrupted cut is a day lost rather than a number wrong.
 MIN_FREE=${MIN_FREE:-}
@@ -110,6 +115,7 @@ while [ $# -gt 0 ]; do
     --arm) arm=$2; shift 2 ;;
     --days) DAYS=$2; shift 2 ;;
     --symbol) SYMBOL=$2; shift 2 ;;
+    --archives) ARCHIVES=$2; shift 2 ;;
     --tick) TICK=$2; shift 2 ;;
     --debounce) DEBOUNCE=$2; shift 2 ;;
     --start) START=$2; shift 2 ;;
@@ -138,6 +144,7 @@ CELL="--symbol $SYMBOL --days $DAYS --strategy active_l2 --models prorata
       --base-spread-grid 3 --refresh-grid 1 --latency-us $LATENCY --tick $TICK
       --start $START --end $END --order-size $SIZE --inv-limit $CAP"
 if [ -n "$CUTS" ]; then CELL="$CELL --cuts $CUTS"; fi
+if [ -n "$ARCHIVES" ]; then CELL="$CELL --archives $ARCHIVES"; fi
 if [ -n "$MIN_FREE" ]; then CELL="$CELL --min-free-gb $MIN_FREE"; fi
 mkdir -p "$OUT"
 
