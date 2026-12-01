@@ -154,6 +154,22 @@ ROOT = Path(__file__).resolve().parents[2]
 CACHE_PATH = roots.out("gate", "check_docs-cache.json")
 
 
+def _mapped(token):
+    """A block keeps its checkout-relative spelling; the run resolves a `data/` or `out/` token onto the root that owns it.
+
+    The `inputs:` glob is mapped already, but the command's own arguments were not: a block whose line reads
+    `close_cost.py --depth data/v2/...` found no such path once the root moved (measured 2026-12-01, the relocation's
+    ten mismatches). The build tree is the exception and stays literal -- `out/build/...` is the binary the gate itself
+    runs, and `TQ_OUT_DIR` deliberately does not carry it.
+    """
+    if token.startswith("out/build/"):
+        return token
+    for prefix, root in (("data/", roots.data_dir()), ("out/", roots.out_dir())):
+        if token.startswith(prefix):
+            return str(root / token[len(prefix):])
+    return token
+
+
 def _input_path(pattern):
     """`data/...` and `out/...` name the two generated roots; any other pattern is relative to the checkout."""
     for prefix, root in (("data/", roots.data_dir()), ("out/", roots.out_dir())):
@@ -227,7 +243,7 @@ def main():
                 checked += 1
                 observed = None
                 if kind == "tool":
-                    argv = shlex.split(command)
+                    argv = [_mapped(token) for token in shlex.split(command)]
                     # A tool line is written as `python3 tools/x.py ...`; the interpreter is this one and the
                     # binary the gate passed in follows as a flag, so a tool that replays windows follows the
                     # preset the way a `run:` does rather than replaying with a path written into a document.
@@ -270,7 +286,8 @@ def main():
                         )
                         continue
                     completed = subprocess.run(
-                        [str(executable)] + shlex.split(command), capture_output=True, text=True
+                        [str(executable)] + [_mapped(token) for token in shlex.split(command)],
+                        capture_output=True, text=True
                     )
                     label = f"{executable} {command}"
                     if completed.returncode != 0:

@@ -53,10 +53,14 @@ def self_test():
     """The defaults are today's paths, an absolute override wins, and a relative one lands under the root."""
     import tempfile
 
-    assert data_dir() == ROOT / "data", data_dir()
-    assert out_dir() == ROOT / "out", out_dir()
+    # The default is tested with the variables cleared: the gate may run with them named (the roots live outside the
+    # checkout after the relocation), and a default asserted against an inherited override says nothing.
     saved = os.environ.get("TQ_DATA_DIR"), os.environ.get("TQ_OUT_DIR")
+    for name in ("TQ_DATA_DIR", "TQ_OUT_DIR"):
+        os.environ.pop(name, None)
     try:
+        assert data_dir() == ROOT / "data", data_dir()
+        assert out_dir() == ROOT / "out", out_dir()
         with tempfile.TemporaryDirectory() as tmp:
             os.environ["TQ_DATA_DIR"] = tmp
             assert data_dir() == Path(tmp), data_dir()
