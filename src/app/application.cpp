@@ -1031,6 +1031,18 @@ void Application::run_l2_session_mode() const
             // 2026-11-30, when the NES seat's stop passed 25 s and the SIGKILL left a 0-byte record. The line also gives
             // a kill a place to be read against, the same way `[START] step=` gives a start one.
             shutdown_flushed = true;
+            // The hard escape hatch the unit's TimeoutStopSec cannot give us: a venue call inside this machine can block
+            // past every deadline, and a SIGKILL then leaves no ending line at all (measured 2026-12-01, twice: 25 s, no
+            // `step=` after `step=record`). The record is on disk already, so a clean exit after the budget leaves one
+            // pending order for the next session's startup path to cancel -- the lesser failure.
+            std::thread([]
+                        {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(20'000));
+                            std::fprintf(stderr, "[SHUTDOWN] step=watchdog elapsed_ms=20000 exit=0\n");
+                            std::fflush(stderr);
+                            std::_Exit(0);
+                        })
+                .detach();
             if (order_log)
             {
                 order_log->recorder().flush();
