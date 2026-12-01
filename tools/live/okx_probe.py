@@ -51,6 +51,7 @@ import json
 import os
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -133,8 +134,19 @@ def request(method, path, body=""):
             "User-Agent": UA,
         },
     )
-    with urllib.request.urlopen(req, timeout=15) as answer:
-        return json.loads(answer.read().decode())
+    simulated = not live_account()
+    try:
+        with urllib.request.urlopen(req, timeout=15) as answer:
+            return json.loads(answer.read().decode())
+    except urllib.error.HTTPError as error:
+        # The venue's own `code`/`msg` is the judge: 50111 is the key, 50113 the signature, 50105 the passphrase, and a
+        # bare `HTTP 401` names none of them. The base, the simulated header and the key's mask say which account and
+        # which environment the two lines above were built for.
+        body = error.read().decode(errors="replace").strip()[:300]
+        print(f"okx_probe: {method.upper()} {BASE}{path} answered {error.code}: {body}", file=sys.stderr)
+        print(f"okx_probe: live={live_account()} simulated_header={simulated} base={BASE} "
+              f"key={key[:4]}..{key[-4:]} len={len(key)} path={path}", file=sys.stderr)
+        raise
 
 
 def emit(payload):
