@@ -432,6 +432,8 @@ def main():
                         # `tools/live/venue_relay.py` owns this one: whether the order leg places real orders.
                         # It is named in the ROADMAP change log because the relay refuses an unnamed env.
                         "--order-live",
+                        # `tools/gate/check_params.py` owns these two: the rendered table and its page check.
+                        "--flags-table", "--check-document",
                         # `significance.py` also owns this one: the file the trial book is written to.
                         "--book-out",
                         # `tools/sweep/up_ten_contract_cell.sh` owns these two: which seat the ten-contract cell runs on

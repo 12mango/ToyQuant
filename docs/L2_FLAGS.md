@@ -252,3 +252,58 @@ of the same run with the latency and no retry. A cancel for an order that has al
 in `cancels_after_fill` instead of being sent to a venue with nothing to cancel. With every knob at zero
 the gateway forwards every call and every report, and a run with it reports the numbers of the same run
 without it.
+
+## The live configuration keys, rendered
+
+The registry's keys, their units and who may change them. `python3 tools/gate/check_params.py --flags-table` prints this table and `--check-document` refuses a page whose rows have drifted from it, so the table is generated and the registry is its source: change `config/param_registry.json`, not these rows.
+
+| key | unit | authority |
+|---|---|---|
+| `engine.advance_debounce_ms` | milliseconds | AGENT_TUNABLE |
+| `engine.amend_deadband_ticks` | ticks | AGENT_TUNABLE |
+| `engine.amend_on_toxicity` | switch | OWNER_ONLY |
+| `engine.base_spread_ticks` | ticks | OWNER_ONLY |
+| `engine.close_out` | switch | OWNER_ONLY |
+| `engine.close_out_cross_bps` | bps | OWNER_ONLY |
+| `engine.depth_ladder_max` | count | AGENT_TUNABLE |
+| `engine.edge_cover_ticks` | ticks | AGENT_TUNABLE |
+| `engine.extra_layers` | count | AGENT_TUNABLE |
+| `engine.fat_finger_bps` | bps | OWNER_ONLY |
+| `engine.inventory_limit` | contracts | OWNER_ONLY |
+| `engine.inventory_shift_ticks` | ticks | OWNER_ONLY |
+| `engine.kill_switch_loss_usd` | usd | OWNER_ONLY |
+| `engine.layer_step_bps` | bps | AGENT_TUNABLE |
+| `engine.live_orders` | switch | SYSTEM |
+| `engine.markout_cover` | switch | AGENT_TUNABLE |
+| `engine.max_depth_ratio` | ratio | AGENT_TUNABLE |
+| `engine.max_exposure_usd` | usd | OWNER_ONLY |
+| `engine.max_orders_per_second` | orders_per_second | OWNER_ONLY |
+| `engine.min_spread_ticks` | ticks | AGENT_TUNABLE |
+| `engine.onesided_inventory_frac` | ratio | OWNER_ONLY |
+| `engine.order_burst` | count | OWNER_ONLY |
+| `engine.order_size` | contracts | OWNER_ONLY |
+| `engine.pause_bps_per_second` | bps_per_second | AGENT_TUNABLE |
+| `engine.pause_ticks_per_second` | ticks_per_second | AGENT_TUNABLE |
+| `engine.post_only` | switch | OWNER_ONLY |
+| `engine.quantity_scale` | units_per_coin | OWNER_ONLY |
+| `engine.queue_model` | model | OWNER_ONLY |
+| `engine.quote_distance_bps` | bps | AGENT_TUNABLE |
+| `engine.record_orders` | path_prefix | AGENT_TUNABLE |
+| `engine.refresh_price_ticks` | ticks | AGENT_TUNABLE |
+| `engine.settle_residual` | switch | AGENT_TUNABLE |
+| `engine.starting_cash` | venue_or_usd | OWNER_ONLY |
+| `engine.strategy` | line | OWNER_ONLY |
+| `engine.symbol` | instrument_id | OWNER_ONLY |
+| `engine.wind_down_adverse_bps` | bps | OWNER_ONLY |
+| `engine.wind_down_end` | hhmm_utc | OWNER_ONLY |
+| `engine.wind_down_skew_minutes` | minutes | OWNER_ONLY |
+| `engine.wind_down_skew_ticks` | ticks | OWNER_ONLY |
+| `engine.ws_seconds` | seconds | AGENT_TUNABLE |
+| `link.cancel_latency_us` | microseconds | AGENT_TUNABLE |
+| `link.market_endpoint` | host_port | SYSTEM |
+| `link.order_latency_us` | microseconds | AGENT_TUNABLE |
+| `link.snapshot_out` | path | SYSTEM |
+| `link.venue_endpoint` | host_port | SYSTEM |
+| `link.venue_max_notional` | usd | AGENT_TUNABLE |
+| `link.venue_max_orders` | count | OWNER_ONLY |
+| `link.venue_orders_per_second` | orders_per_second | AGENT_TUNABLE |

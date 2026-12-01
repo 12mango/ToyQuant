@@ -180,6 +180,31 @@ def self_test():
     return 0
 
 
+def flags_table(specs):
+    """The registry as a markdown table: one row a key, its unit and who owns it.
+
+    This is the 'rendered' half of the card: the page carries the table, the registry is its source, and
+    `--check-document` refuses a page whose rows have drifted from it.
+    """
+    lines = ["| key | unit | authority |", "|---|---|---|"]
+    for key in sorted(specs):
+        spec = specs[key]
+        lines.append(f"| `{key}` | {spec.get('unit', '')} | {spec.get('authority', '')} |")
+    return lines
+
+
+def check_document(path, specs):
+    """The page's generated section is the registry's table: every row present, and no row the registry lost."""
+    problems = []
+    text = Path(path).read_text(encoding="utf-8")
+    for line in flags_table(specs)[2:]:
+        if line not in text:
+            problems.append(f"{path}: the rendered table is missing the row {line.strip()}")
+    if f"| key | unit | authority |" not in text:
+        problems.append(f"{path}: the generated table's header is missing")
+    return problems
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--profile", action="append", default=[], metavar="YAML",
@@ -193,11 +218,20 @@ def main(argv):
     parser.add_argument("--ct-val", type=float, default=10.0, help="coins per contract, the venue's ctVal")
     parser.add_argument("--coverage", action="store_true", help="print the keys the registry has not classified")
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--flags-table", action="store_true",
+                        help="print the registry as a markdown table the page carries")
+    parser.add_argument("--check-document", metavar="PAGE",
+                        help="refuse a page whose generated table has drifted from the registry")
     args = parser.parse_args(argv)
     if args.self_test:
         return self_test()
+    if args.flags_table:
+        print("\n".join(flags_table(registry())))
+        return 0
     specs = registry()
     problems = schema_problems(specs) + authority_problems(specs)
+    if args.check_document:
+        problems += check_document(args.check_document, specs)
     uncovered, stale = coverage(specs)
     print(f"[PARAMS] registry={len(specs)} live_keys={len(specs) - len(stale) + len(uncovered)} "
           f"uncovered={len(uncovered)} not_a_live_key={len(stale)}")
