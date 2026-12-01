@@ -151,6 +151,32 @@ def balance():
     return "0"
 
 
+def balance_detail():
+    """The USDT row's equity, available balance and frozen amount: the cushion a seat's exposure must fit inside."""
+    data = request("GET", "/api/v5/account/balance").get("data") or [{}]
+    for entry in data[0].get("details") or []:
+        if entry.get("ccy") == "USDT":
+            return {"eq": entry.get("eq"), "availBal": entry.get("availBal"), "frozenBal": entry.get("frozenBal")}
+    return {"eq": "0", "availBal": "0", "frozenBal": "0"}
+
+
+def account_config(instrument=None):
+    """The account's own permission and margin settings, read-only.
+
+    `perm` is the API key's permission list, `acctLv` the account level, `posMode` the position mode; with an instrument,
+    the cross-margin leverage the seat would run at. This is what "can this key trade this contract" is answered with
+    before a seat is switched on -- it places nothing.
+    """
+    cfg = (request("GET", "/api/v5/account/config").get("data") or [{}])[0]
+    out = {"perm": cfg.get("perm"), "acctLv": cfg.get("acctLv"), "posMode": cfg.get("posMode"),
+           "mgnIsoMode": cfg.get("mgnIsoMode"), "balance": balance_detail()}
+    if instrument:
+        rows = request("GET", "/api/v5/account/leverage-info?instId=" + instrument + "&mgnMode=cross").get("data") or []
+        out["leverage"] = [{"instId": row.get("instId"), "mgnMode": row.get("mgnMode"), "lever": row.get("lever")}
+                           for row in rows]
+    return out
+
+
 def positions():
     query = urllib.parse.urlencode({"instId": INST})
     data = request("GET", "/api/v5/account/positions?" + query).get("data") or []
@@ -642,6 +668,10 @@ def main():
               "codes": [answer.get("code") for answer in answers],
               "messages": [((answer.get("data") or [{}])[0].get("sMsg") or answer.get("msg", "")) for answer in answers]})
         return 0 if all(answer.get("code") == "0" for answer in answers) else 1
+    if command == "config":
+        instrument = sys.argv[2] if len(sys.argv) > 2 else ""
+        emit({"cmd": "config", "instId": instrument or None, **account_config(instrument or None)})
+        return 0
     if command == "spec":
         instrument = sys.argv[2] if len(sys.argv) > 2 else INST
         spec = inst_spec(instrument)

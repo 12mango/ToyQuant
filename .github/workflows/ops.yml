@@ -29,6 +29,7 @@ on:
           - probe-venue # the host's path to the venue: DNS, TCP, TLS and one GET per name, read-only
           - seat-probe  # start one seat's pair off-window for a few seconds and say which startup step it stopped on
           - profile     # write a profiles/*.yaml onto the seat's live file, validated by the unit's own reader and backed up
+          - account     # read-only account probe: permission list, account level, position mode, USDT cushion, leverage
           - lock        # write /var/lib/toyquant/locks/<seat>.dirty: the next window of that seat will not start
           - unlock      # remove that lock, after a human verified the flatten and the close-out
         default: status

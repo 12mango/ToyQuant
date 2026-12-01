@@ -187,6 +187,14 @@ case "$ACTION" in
     probe equity
     exit "$FLATTEN_STATUS"
     ;;
+  account)
+    # The read-only half of the enablement: what the key may do, the account level and position mode, the USDT cushion
+    # and the instrument's cross leverage. It places nothing, so it is safe to ask before a seat is switched on.
+    seat=${SEAT:-1}
+    if [ "$seat" = "1" ]; then envfile="$ETC_DIR/live.env"; else envfile="$ETC_DIR/live-$seat.env"; fi
+    instrument=$(sed -n 's/^RELAY_INSTRUMENT=//p' "$envfile" 2>/dev/null | tail -1)
+    sudo python3 /opt/toyquant/tools/live/okx_probe.py config "$instrument"
+    ;;
   lock)
     # The close-out's dirty lock: the seat's next window skips itself until a human removes this file (the gate reads
     # it before the L4 check). The value is the reason the checker printed.
