@@ -425,6 +425,10 @@ def main():
                         # `tools/study/screen_spread.py` owns this one: the directory its screen result is cached in.
                         # It is named in the ROADMAP change log because its default moved onto the resolver.
                         "--cache-dir",
+                        # `tools/study/significance.py` owns these three: the series a funnel is shown, the folder it
+                        # scans instead, and the trial book whose rows name the series it reads. They are named in the
+                        # ROADMAP change log because the funnel now takes N from the book.
+                        "--series", "--folder", "--ledger",
                         # `tools/sweep/up_ten_contract_cell.sh` owns these two: which seat the ten-contract cell runs on
                         # and that instrument's tick. They are in `docs/TOOLS.md` because the seat rule ranks two
                         # instruments on one cell, and the recorded defaults are UP's.

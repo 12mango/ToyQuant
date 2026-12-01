@@ -30,6 +30,7 @@ never a zero (docs/TOOLS.md, convention 3).
 """
 import argparse
 import csv
+import json
 import glob
 import math
 import sys
@@ -239,14 +240,56 @@ def self_test():
         good = Path(scratch) / "dollars.csv"
         good.write_text("day,net_usd,fills\n2026-11-01,1.0,3\n2026-11-02,-0.5,0\n", encoding="utf-8")
         assert load(good) == [("2026-11-01", 1.0, 3.0), ("2026-11-02", -0.5, 0.0)]
+    # The trial book names the series, and a row that names none is refused rather than skipped.
+    with tempfile.TemporaryDirectory() as scratch:
+        a = Path(scratch) / "a.csv"
+        b = Path(scratch) / "b.csv"
+        a.write_text("day,net_usd,fills\n2026-11-01,1.0,3\n", encoding="utf-8")
+        b.write_text("day,net_usd,fills\n2026-11-01,-1.0,2\n", encoding="utf-8")
+        book = Path(scratch) / "experiments.jsonl"
+        book.write_text(json.dumps({"series": str(a)}) + "\n" + json.dumps({"series": str(b)}) + "\n",
+                        encoding="utf-8")
+        assert ledger_paths(book) == [str(a), str(b)], ledger_paths(book)
+        broken = Path(scratch) / "broken.jsonl"
+        broken.write_text('{"name": "x"}\n', encoding="utf-8")
+        try:
+            ledger_paths(broken)
+        except SystemExit as refused:
+            assert "names no series" in str(refused), refused
+        else:
+            raise AssertionError("a trial row with no series was accepted")
     print("self-test OK")
     return 0
+
+
+def ledger_paths(book):
+    """The series a trial book names: one JSON object a line, each carrying a `series` path.
+
+    The book is the trial ledger's read side: a run that writes a row per candidate lets the funnel take `N_eff` from
+    what was actually tried instead of re-scanning a folder. A row without `series` is refused by name, because a book
+    that silently skips one is a count smaller than the trials.
+    """
+    paths = []
+    for number, text in enumerate(Path(book).read_text(encoding="utf-8").splitlines(), 1):
+        text = text.strip()
+        if not text or text.startswith("#"):
+            continue
+        try:
+            row = json.loads(text)
+        except json.JSONDecodeError as broken:
+            raise SystemExit(f"{book}:{number}: not a JSON object: {broken}")
+        if "series" not in row:
+            raise SystemExit(f"{book}:{number}: a trial row names no series")
+        paths.append(str(row["series"]))
+    return paths
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--series", action="append", default=[], metavar="CSV", help="a sweep CSV; repeat for a set")
     parser.add_argument("--folder", metavar="DIR", help="every */f1_control.csv under DIR")
+    parser.add_argument("--ledger", metavar="JSONL",
+                        help="a trial book: one JSON object a line naming the series it ran")
     parser.add_argument("--baseline", metavar="NAME", help="the portfolio series the marginal test is taken against")
     parser.add_argument("--alpha", type=float, default=0.10, help="the owner's significance level (default 0.10)")
     parser.add_argument("--trials", type=int, default=0,
@@ -262,8 +305,10 @@ def main():
     paths = list(args.series)
     if args.folder:
         paths += sorted(glob.glob(str(Path(args.folder) / "*" / "f1_control.csv")))
+    if args.ledger:
+        paths += ledger_paths(args.ledger)
     if not paths:
-        parser.error("--series or --folder is needed (or --self-test)")
+        parser.error("--series, --folder or --ledger is needed (or --self-test)")
     if args.trials < 0:
         parser.error("--trials is a count of independent candidates and cannot be negative")
 
