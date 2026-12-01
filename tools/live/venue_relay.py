@@ -1206,6 +1206,31 @@ def query_answers(query, placer, translator):
     return [f"POSITION {translator.units_of(contracts)} {translator.mapping.quantity_scale} {coin}"]
 
 
+BAND_BPS = 200.0
+
+
+def band_gap_bps(mark, price):
+    """How far a price sits from the venue's own mark, in bps; the venue's band is about two hundred of them."""
+    if not (mark > 0 and price > 0):
+        return 0.0
+    return abs(price - mark) / mark * 1e4
+
+
+def venue_mark(instrument, simulated, base="https://www.okx.com", timeout=10):
+    """The order venue's own mark, the reference its price band is built around; None when it cannot be read."""
+    import urllib.parse
+    import urllib.request
+    query = urllib.parse.urlencode({"instType": "SWAP", "instId": instrument})
+    headers = {"x-simulated-trading": "1"} if simulated else {}
+    try:
+        request = urllib.request.Request(f"{base}/api/v5/public/mark-price?{query}", headers=headers)
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = json.load(response)
+        return float(payload["data"][0]["markPx"])
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return None
+
+
 def serve_venue_orders(listen, url, credentials, instrument, capture=None, dump=None, inst_type="ANY",
                        subscribe_orders=True, inst_code=None, rest_url=None, mapping=None,
                        simulated_placement=True):
@@ -1265,6 +1290,12 @@ def serve_venue_orders(listen, url, credentials, instrument, capture=None, dump=
     place_over_rest, need_client, client_subscribes = venue_order_route(rest_url, subscribe_orders)
     placer = RestPlacer(rest_url, credentials, translator, dump=dump_sink,
                         simulated=simulated_placement) if place_over_rest else None
+    # The venue's own reference, read once: a quote outside its band comes back 51006, and measured 2026-12-01 a book
+    # from another market produced 3,069 such submissions. The guard refuses locally and says where the mark was.
+    guard_mark = venue_mark(instrument, simulated_placement)
+    if guard_mark:
+        print(f"band guard: the venue's mark is {guard_mark:g}, band {BAND_BPS:g} bps", flush=True)
+    band_refused = 0
     client = None
     if need_client:
         client = OrderVenueClient(url, credentials, translator, deliver, stop=stop, dump=dump_sink,
@@ -1307,6 +1338,21 @@ def serve_venue_orders(listen, url, credentials, instrument, capture=None, dump=
                     continue
                 if text.startswith("ORDER"):
                     orders += 1
+                    if guard_mark is not None and request is not None:
+                        try:
+                            price = float(request["args"][0].get("px", 0) or 0)
+                        except (KeyError, IndexError, TypeError, ValueError):
+                            price = 0.0
+                        gap = band_gap_bps(guard_mark, price)
+                        if gap > BAND_BPS:
+                            band_refused += 1
+                            token = text.split()[1] if len(text.split()) > 1 else "0"
+                            deliver([f"REJECT {token} venue"])
+                            if band_refused == 1 or band_refused % 100 == 0:
+                                print(f"band guard: {price:g} is {gap:.0f} bps from the venue's mark {guard_mark:g}; "
+                                      f"refused {band_refused} order(s) instead of sending them", flush=True)
+                            refused += 1
+                            continue
                 else:
                     cancels += 1
                 if sink is not None:
@@ -2407,6 +2453,8 @@ def self_test():
     assert "x-simulated-trading" not in live._headers("POST", "/api/v5/trade/order", "{}")
     # A flag's default can come from the environment, which is how a unit file carries no instrument and no endpoint.
     assert env_default("TOYQUANT_SURELY_ABSENT", "fallback") == "fallback"
+    assert abs(band_gap_bps(0.3434, 0.35) - 192.2) < 1.0 and band_gap_bps(0.3434, 0.2385) > 3000
+    assert band_gap_bps(0.0, 1.0) == 0.0 and band_gap_bps(1.0, 0.0) == 0.0
     assert live_named({}, False) is False and live_named({"RELAY_ORDER_LIVE": "0"}, False) is True and live_named({}, True) is True
     os.environ["TOYQUANT_SURELY_ABSENT"] = "7"
     try:
