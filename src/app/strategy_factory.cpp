@@ -152,6 +152,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
                                                                 : 2);
         base_config.min_order_quantity = instrument ? instrument->min_order_quantity : 1;
         base_config.skew_limit = config.skew_limit;
+        base_config.reduce_only_exit = config.reduce_only_exit;
         // The decision layer's expected-value gate lives on the strategy, so it is set here where the
         // instrument's fee schedule is in scope. A zero override leaves it off.
         base_config.maker_fee_rate = instrument ? instrument->maker_fee_rate : 0.0;
@@ -277,6 +278,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
                                                                     : 2);
             base_config.min_order_quantity = instrument ? instrument->min_order_quantity : 1;
             base_config.skew_limit = config.skew_limit;
+            base_config.reduce_only_exit = config.reduce_only_exit;
             return std::make_unique<L2MarketMakerBase>(base_config);
         }
         // The flow strategies returned above through make_flow_l2_config, so the ternaries that used to
@@ -300,7 +302,8 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
             .weak_flow_threshold = 0.9,
             .weak_flow_quote_scale = 0.5,
             .weak_flow_spread_shift_ticks = 1.0,
-            .flatten_band_units = config.flatten_band_units});
+            .flatten_band_units = config.flatten_band_units,
+            .reduce_only_exit = config.reduce_only_exit});
     }
     if (strategy_name == "l1")
     {

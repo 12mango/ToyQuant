@@ -40,6 +40,9 @@ FLAGS = {
     ("engine", "refresh_price_ticks"): "--refresh-price-ticks",
     ("engine", "order_size"): "--order-size",
     ("engine", "inventory_limit"): "--inventory-limit",
+    # The position the quote skew is normalized against, separate from the risk cap. It changes how eagerly a position is
+    # quoted away, not how large it may get, which is why it is the instrument's key and the cap stays the owner's.
+    ("engine", "skew_limit"): "--skew-limit",
     ("engine", "inventory_shift_ticks"): "--inventory-shift-ticks",
     ("engine", "onesided_inventory_frac"): "--onesided-inventory-frac",
     ("engine", "extra_layers"): "--extra-layers",
@@ -115,6 +118,7 @@ AGENT_KEYS = {
     "engine.quote_distance_bps",
     "engine.refresh_price_ticks",
     "engine.record_orders",
+    "engine.skew_limit",
     "engine.settle_residual",
     "engine.ws_seconds",
     "link.cancel_latency_us",

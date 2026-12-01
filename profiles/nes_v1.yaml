@@ -15,8 +15,7 @@
 # **The quote skew has its own normalization, and it is the one experiment the small cap forced.** With the cap as the
 # denominator, clip 1 read closed +9.54 / CE +0.83 on the L4-gated 28 days; quoted against a 50-contract comfort it
 # reads +9.75 / CE +4.19 (a 40-contract comfort +12.94 / +3.67), and the larger clips stay worse at every comfort. The
-# knob is `--skew-limit` in replay (500,000,000 units = 50 contracts); the live key `engine.skew_limit` is not in the
-# registry yet, so this file does not carry it until that wiring lands.
+# knob is `engine.skew_limit` (500,000,000 units = 50 contracts), a live key since 2026-12-01.
 engine:
   symbol: NES-USDT-SWAP
   strategy: active_l2
@@ -24,6 +23,7 @@ engine:
   refresh_price_ticks: 1
   order_size: 10000000
   inventory_limit: 190000000
+  skew_limit: 500000000
   extra_layers: 1
   post_only: true
   advance_debounce_ms: 40000

@@ -85,6 +85,7 @@ constexpr std::string_view kCloseOutFlag = "--close-out";
 // book is not the market leg's last snapshot.
 constexpr std::string_view kCloseOutCrossPrefix = "--close-out-cross-bps=";
 constexpr std::string_view kSettleResidualFlag = "--settle-residual";
+constexpr std::string_view kReduceOnlyExitFlag = "--reduce-only-exit";
 constexpr std::string_view kSettleTakerPrefix = "--settle-taker-bps=";
 constexpr std::string_view kSettleSlippagePrefix = "--settle-slippage-ticks=";
 constexpr std::string_view kTrendParamsPrefix = "--trend-params=";
@@ -393,6 +394,8 @@ void print_usage(const char* executable)
                      "touch, --settle-slippage-ticks (default 1) past it, and --settle-taker-bps (default 5) of "
                      "taker fee -- and prints [SETTLE] beside the marked [PNL]; one book only, and off by default "
                      "so no recorded line moves\n";
+        std::cerr << "   exit: --reduce-only-exit makes the wind-down's closing side a taker at the touch for what "
+                     "is carried and never more, so the last minutes flatten without opening the other side\n";
         std::cerr << "   record: --record=PREFIX (l2_replay) writes PREFIX_trades.csv and "
                      "PREFIX_depth.csv in the replay shapes, so the stream this run was fed can be "
                      "replayed again\n";
@@ -1133,6 +1136,8 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.close_out_cross_bps = bps;
             }
+            else if (flag == kReduceOnlyExitFlag)
+                cfg.reduce_only_exit = true;
             else if (flag == kSettleResidualFlag)
                 cfg.settle_residual = true;
             else if (flag.compare(0, kSettleTakerPrefix.size(), kSettleTakerPrefix) == 0)

@@ -100,6 +100,8 @@ struct L2MarketMakerBaseConfig
     // every run that does not ask keeps the position it used to carry into the final mark.
     int64_t flatten_band_units{0};
     uint64_t flatten_orders{0};
+    // Views on which the reduce-only exit sent its order, so an arm can say how much of the wind-down it actually ran.
+    uint64_t reduce_only_exit_orders{0};
     uint64_t flatten_quantity{0};
     // A condition rather than a quote parameter: quote only when the top of book is at least this many ticks
     // wide. The bucketed markout is why. When the spread is one tick, the best a quote can be is the touch,
@@ -188,6 +190,11 @@ struct L2MarketMakerBaseConfig
     // that cannot be told apart on a two-hour window, and the clock is the same UTC minute-of-day the wind-down reads.
     // Zero, the default, adds nothing and leaves every recorded row standing.
     double as_skew_bps{0.0};
+    // The reduce-only exit: inside the wind-down (`wind_down_end` plus `wind_down_skew_minutes`) the only order is the
+    // closing side at the touch, for what is carried and never more. It replaces the passive walk with a reduce-only
+    // taker, so the last minutes flatten without opening the other side and without the close's cross. Off by default:
+    // every recorded wind-down row was measured on the passive walk.
+    bool reduce_only_exit{false};
     double session_start_minute{0.0};
     // --max-depth-ratio: no rung may be larger than this share of the same side's displayed touch size, and a size above
     // the cap is split into `depth_ladder_max` rungs one tick behind each other. A fixed size on a thin book is adverse
@@ -701,7 +708,8 @@ class L2MarketMakerBase : public Strategy
             // needs_refresh records the reason and arms the cancel; the new quotes go out on the next
             // view, once the cancels have been acknowledged. With amend on, the primary of each side whose price simply
             // moved is moved in place instead, and the cancel list leaves those orders alone.
-            const bool refresh = needs_refresh(top, fair_price);
+            const bool refresh = needs_refresh(top, fair_price) ||
+                                 (config_.reduce_only_exit && wind_down_progress() > 0.0);
             if (refresh)
             {
                 // The state switch, when the run asked for it: amend only while the book is toxic, and keep the cancel
@@ -716,6 +724,35 @@ class L2MarketMakerBase : public Strategy
                         ++config_.toxicity_refreshes;
                 }
                 if (amend_now) amend_resting_quotes(top, fair_price);
+            }
+            return orders;
+        }
+        // The reduce-only exit: once the wind-down clock has started, the only order is the closing side at the touch,
+        // for what is carried and never more. The price makes it a taker and the size makes it reduce-only, so the
+        // position is flattened rather than crossed and never flipped; `--close-out` stays the fallback for whatever a
+        // partial fill leaves. A run that does not name it keeps the passive wind-down every recorded row ran.
+        if (config_.reduce_only_exit && wind_down_progress() > 0.0)
+        {
+            const uint64_t carried = static_cast<uint64_t>(position_ < 0 ? -position_ : position_);
+            const uint64_t quantity = std::min(carried, config_.order_size);
+            if (position_ > 0 && quantity > 0)
+            {
+                orders.emplace_back(Side::Sell, symbol, top.bid_price, quantity, 0);
+                last_placed_ask_ = top.bid_price;
+            }
+            else if (position_ < 0 && quantity > 0)
+            {
+                orders.emplace_back(Side::Buy, symbol, top.ask_price, quantity, 0);
+                last_placed_bid_ = top.ask_price;
+            }
+            if (!orders.empty())
+            {
+                last_fair_price_ = fair_price;
+                last_market_mid_ = (top.bid_price + top.ask_price) / 2.0;
+                quote_age_ = 0;
+                queue_activity_ = 0;
+                queue_hold_count_ = 0;
+                ++config_.reduce_only_exit_orders;
             }
             return orders;
         }

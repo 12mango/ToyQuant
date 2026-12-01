@@ -39,6 +39,8 @@ struct StrategyFactoryConfig
     // From --skew-limit: the position the quote skew is normalized against, in engine units. 0 uses the inventory
     // limit, so a run that does not name it keeps every recorded number.
     int64_t skew_limit = 0;
+    // From --reduce-only-exit: the wind-down flattens through a reduce-only taker at the touch instead of the passive walk.
+    bool reduce_only_exit = false;
     double base_spread_ticks_override = 0.0;
     // The same distance in basis points of the reference price, from --quote-distance-bps; the strategy turns it into
     // `max(2, round(bps / tick_bps))` ticks. 0 leaves the tick-count form.

@@ -70,6 +70,7 @@ watch a position build names both: `--order-size=10 --inventory-limit=100`.
 | gates | `--markout-cover`, `--flatten-band`, `--markout-horizon` | `--markout-cover` needs `active_l2`; `--markout-horizon` moves the cycle count behind the markout itself |
 | output | `--metrics`, `--trace-order`, `--record` | each adds a line or a file and changes no number |
 | the one that does change a number | `--close-out`, `--close-out-cross-bps` | flattens the carried position at the touch and prints `[WIND-DOWN]`, so `[PNL]` becomes realisable instead of a mark; the band puts the closing IOC through the midpoint for a live venue whose book is not the market leg's last snapshot |
+| the reduce-only exit | `--reduce-only-exit` | inside the wind-down the closing side becomes a taker at the touch, for what is carried and never more: it flattens instead of walking, never opens the other side and never flips, and `--close-out` stays the fallback for a partial fill. Off by default, so every recorded wind-down row stands. **Measured 2026-12-01** on the seat's 28 days at `01:30-04:30`, `(19,70)`, clip 1, 100 ms, the L4-open 26: the exit leaves a median position of **1 contract against 3** and costs **+3.07 bps on the settle line, -0.40 net bps and +0.0065 USD a day** against the passive wind-down -- cheaper than the recorded market close (10 contracts **-7.67 bps**, 50 **-11.55** at 04:30) but not free |
 | the handover a replay cannot fill | `--settle-residual`, `--settle-taker-bps`, `--settle-slippage-ticks` | prices the leftover position against the far touch plus N ticks with a taker fee and prints `[SETTLE]` **beside** `[PNL]`; needs one book, and off by default leaves every recorded line where it was |
 | session | `--snapshot-out`, `--snapshot-in` | **`l2_replay` only**: a session is written and resumed against a replay's own clock, and `ws` refuses both -- a live session reconciles against the venue instead (`[RECON]`). See below: the account comes back, the strategy's own state does not |
 | order leg | `--record-orders`, `--replay-orders` | see below: one file per venue, the reader that replays it, and the clock it replays on |
@@ -291,6 +292,7 @@ The registry's keys, their units and who may change them. `python3 tools/gate/ch
 | engine.record_orders | path_prefix | AGENT_TUNABLE |
 | engine.refresh_price_ticks | ticks | AGENT_TUNABLE |
 | engine.settle_residual | switch | AGENT_TUNABLE |
+| engine.skew_limit | contracts | AGENT_TUNABLE |
 | engine.starting_cash | venue_or_usd | OWNER_ONLY |
 | engine.strategy | line | OWNER_ONLY |
 | engine.symbol | instrument_id | OWNER_ONLY |

@@ -159,6 +159,50 @@ int main()
         assert(comfort_orders[1].price > coupled_orders[1].price);
     }
 
+    // The reduce-only exit: inside the wind-down, the closing side is a taker at the touch for what is carried and
+    // never more, so the last minutes flatten without opening the other side and without the close's cross. The
+    // passive wind-down, by contrast, quotes the full clip at the target above the touch.
+    {
+        L2MarketView exit_view = view;
+        exit_view.ts = 1'796'098'500'000;  // 2026-12-01T04:15Z: inside a 03:45-04:30 wind-down, half way through
+        const auto seed_long = [&exit_view](L2MarketMakerBase& strategy, uint64_t position)
+        {
+            strategy.on_order_submitted(StrategyOrder{Side::Buy, exit_view.symbol.str(), 6421.0, position, 10});
+            strategy.on_order_update(ExecutionReport{.order_id = 10,
+                                                     .side = exchange::Side::Buy,
+                                                     .exec_type = ExecType::Trade,
+                                                     .symbol = exit_view.symbol.str(),
+                                                     .price = 6421.0,
+                                                     .quantity = position,
+                                                     .owner = "MarketMaker"});
+        };
+        L2MarketMakerBase exit(L2MarketMakerBaseConfig{.order_size = 10,
+                                                       .base_spread = 1.0,
+                                                       .inventory_limit = 100,
+                                                       .tick_size = 0.5,
+                                                       .wind_down_skew_minutes = 45,
+                                                       .wind_down_end_minute = 270.0,
+                                                       .reduce_only_exit = true});
+        L2MarketMakerBase passive(L2MarketMakerBaseConfig{.order_size = 10,
+                                                          .base_spread = 1.0,
+                                                          .inventory_limit = 100,
+                                                          .tick_size = 0.5,
+                                                          .wind_down_skew_minutes = 45,
+                                                          .wind_down_end_minute = 270.0});
+        seed_long(exit, 6);
+        seed_long(passive, 6);
+        const auto exit_orders = exit.on_l2_market_view(exit_view);
+        const auto passive_orders = passive.on_l2_market_view(exit_view);
+        assert(exit_orders.size() == 1 && exit_orders[0].side == Side::Sell);
+        // The touch, not the target: the exit trades now rather than walking.
+        assert(std::abs(exit_orders[0].price - exit_view.top.bid_price) < 1e-9);
+        // What is carried, never more: six units, not the ten-unit clip.
+        assert(exit_orders[0].quantity == 6);
+        assert(passive_orders.size() == 1 && passive_orders[0].side == Side::Sell);
+        assert(passive_orders[0].price > exit_orders[0].price);
+        assert(passive_orders[0].quantity == 10);
+    }
+
     L2MarketMakerBase guarded_buy_flow(L2MarketMakerBaseConfig{.order_size = 1,
                                                         .base_spread = 1.0,
                                                         .inventory_limit = 100,

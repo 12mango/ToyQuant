@@ -155,6 +155,17 @@ def correlation(left, right):
     return cov / math.sqrt(var_left * var_right)
 
 
+def filter_by_gate(data, tape, floor):
+    """The rows whose day the L4 gate would open: `tape[day] >= floor`.
+
+    The admission standard is the gated seat's, so the statistics are read on the days the machine would have run:
+    a dead month's days are not trials the strategy lost, they are windows it never started. A day the tape cannot
+    see is dropped, never counted as zero, which is the gate's own rule.
+    """
+    return {name: [row for row in rows if tape.get(row[0]) is not None and tape[row[0]] >= floor]
+            for name, rows in data.items()}
+
+
 def effective_trials(data):
     """How many independent hypotheses the trial set is worth: the participation ratio of its correlation matrix.
 
@@ -217,6 +228,8 @@ def self_test():
     assert left_tail([("a", 1.0, 1), ("b", -1.0, 1)], 1) == []
     for probability in (0.05, 0.5, 0.9, 0.99):
         assert abs(phi(phi_inverse(probability)) - probability) < 1e-9, probability
+    assert filter_by_gate({"a": [("2026-10-30", 1.0, 3), ("2026-10-31", -1.0, 2)]},
+                          {"2026-10-30": 140000.0, "2026-10-31": 22460.0}, 50000.0) == {"a": [("2026-10-30", 1.0, 3)]}
     assert abs(correlation([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]) - 1.0) < 1e-12
     assert correlation([1.0, 2.0, 3.0], [2.0, 2.0, 2.0]) == 0.0
     # The effective trial count: two identical series are one hypothesis, and three orthogonal ones are three.
@@ -360,6 +373,10 @@ def main():
                         help="independent candidates; 0 (the default) uses the correlation matrix's participation ratio")
     parser.add_argument("--explicit-trials", type=int, default=0,
                         help="force a trial count instead of the participation ratio, for a sensitivity check")
+    parser.add_argument("--turnover", metavar="CSV",
+                        help="a day,prints,notional_usd series to condition the trials on (the L4 gate's own days)")
+    parser.add_argument("--floor-usd", type=float, default=0.0,
+                        help="the L4 floor; with --turnover, only days at or above it are trials")
     parser.add_argument("--tails", type=int, default=0,
                         help="print this many left-tail days a series, with the skew each removal leaves")
     parser.add_argument("--self-test", action="store_true")
@@ -390,6 +407,17 @@ def main():
         return 0
 
     data = series_data(paths)
+    if args.turnover:
+        if args.floor_usd <= 0.0:
+            parser.error("--turnover needs a positive --floor-usd")
+        try:
+            with open(args.turnover, newline="", encoding="utf-8") as handle:
+                tape = {row["day"]: float(row["notional_usd"]) for row in csv.DictReader(handle) if row.get("day")}
+        except (OSError, ValueError) as error:
+            raise SystemExit(f"{args.turnover}: {error}")
+        before = sum(len(rows) for rows in data.values())
+        data = filter_by_gate(data, tape, args.floor_usd)
+        print(f"L4 gate: {sum(len(rows) for rows in data.values())} of {before} rows at or above {args.floor_usd:.0f} USD")
     # A duplicate is the same series twice (a re-run, a copy); nesting is a window inside another and cannot be read off
     # the series, so it stays the caller's to count. Printing the duplicates is the point: N is a claim about hypotheses.
     seen, kept = {}, {}
