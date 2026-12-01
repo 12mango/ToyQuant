@@ -221,6 +221,15 @@ if [ -f "$SEATS_FILE" ]; then
       echo "bootstrap: config/live.example.yaml) and re-run the deploy" >&2
       exit 1
     fi
+    # The venue is the account's, in one file: a seat env that names it is an override that has already cost a window
+    # (2026-12-01: the NES seat quoted the production book at the simulated venue). Refuse it by name.
+    for key in RELAY_ORDER_VENUE RELAY_ORDER_REST RELAY_ORDER_LIVE; do
+      if grep -qE "^[[:space:]]*(export[[:space:]]+)?$key=" "/etc/toyquant/live-$seat.env"; then
+        echo "bootstrap: /etc/toyquant/live-$seat.env names $key; the order venue belongs to /etc/toyquant/live.env" >&2
+        echo "bootstrap: remove that line and re-run (a seat carries the instrument's facts, not the account's venue)" >&2
+        exit 1
+      fi
+    done
     # The engine's own reader refuses a bad file before systemd ever starts it, and its message is the one a reader wants.
     cfg=$(python3 "$REPO_DIR/tools/live/live_config.py" --flags "/etc/toyquant/live-$seat.yaml" 2>&1) || {
       echo "bootstrap: live_config.py refused /etc/toyquant/live-$seat.yaml for seat '$seat':" >&2

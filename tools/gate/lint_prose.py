@@ -429,6 +429,9 @@ def main():
                         # scans instead, and the trial book whose rows name the series it reads. They are named in the
                         # ROADMAP change log because the funnel now takes N from the book.
                         "--series", "--folder", "--ledger",
+                        # `tools/live/venue_relay.py` owns this one: whether the order leg places real orders.
+                        # It is named in the ROADMAP change log because the relay refuses an unnamed env.
+                        "--order-live",
                         # `significance.py` also owns this one: the file the trial book is written to.
                         "--book-out",
                         # `tools/sweep/up_ten_contract_cell.sh` owns these two: which seat the ten-contract cell runs on

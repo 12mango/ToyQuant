@@ -2407,6 +2407,7 @@ def self_test():
     assert "x-simulated-trading" not in live._headers("POST", "/api/v5/trade/order", "{}")
     # A flag's default can come from the environment, which is how a unit file carries no instrument and no endpoint.
     assert env_default("TOYQUANT_SURELY_ABSENT", "fallback") == "fallback"
+    assert live_named({}, False) is False and live_named({"RELAY_ORDER_LIVE": "0"}, False) is True and live_named({}, True) is True
     os.environ["TOYQUANT_SURELY_ABSENT"] = "7"
     try:
         assert env_default("TOYQUANT_SURELY_ABSENT", 1, int) == 7
@@ -2473,6 +2474,16 @@ def self_test():
 
     print("self-test OK")
     return 0
+
+def live_named(environ, flag):
+    """Whether the order leg's environment was named rather than defaulted.
+
+    A unit that does not name `RELAY_ORDER_LIVE` used to fall back to the simulated venue silently; measured
+    2026-12-01, the NES seat then quoted the production book at the demo venue and every placement came back 51006.
+    Under systemd (an `INVOCATION_ID` is set) an unnamed environment is refused; a local run keeps the default.
+    """
+    return bool(flag) or "RELAY_ORDER_LIVE" in environ
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
@@ -2551,6 +2562,12 @@ def main():
                         help="close and reopen the venue connection every N seconds, for the reconnect test")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
+
+    # The venue is an environment fact and it is now required under systemd: the default used to be "simulated", so a
+    # unit whose env was missing served the demo venue with no line saying so.
+    if "INVOCATION_ID" in os.environ and args.order_listen and not live_named(os.environ, args.order_live):
+        raise SystemExit("the relay serves an order channel under systemd and neither --order-live nor RELAY_ORDER_LIVE "
+                         "was named: set RELAY_ORDER_LIVE=0 (simulated) or 1 (live) in /etc/toyquant/live.env")
 
     if args.self_test:
         return self_test()
