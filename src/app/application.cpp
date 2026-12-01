@@ -161,7 +161,7 @@ InstrumentSpec Application::instrument_for(const std::string& symbol) const
     return instrument;
 }
 
-StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrument) const
+StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrument, bool clock_ms) const
 {
     return StrategyFactoryConfig{
         .instrument = &instrument,
@@ -211,12 +211,14 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .execution = StrategyFactoryConfig::ExecutionParams{
             .side = cfg_.parent_side,
             .quantity = cfg_.parent_quantity,
-            .horizon_us = cfg_.parent_horizon_us,
+            // The replay path's clock is milliseconds, so its deadline and post timeout are converted here
+            // rather than in the strategy; the live path already counts microseconds.
+            .horizon_us = clock_ms ? cfg_.parent_horizon_us / 1'000 : cfg_.parent_horizon_us,
             .algo = execution_algo_of(cfg_.algo),
             .slices = cfg_.algo_slices,
             .participation = cfg_.algo_participation,
             .post_first = cfg_.algo_entry == "post",
-            .post_timeout_us = cfg_.algo_post_timeout_seconds * 1'000'000}};
+            .post_timeout_us = cfg_.algo_post_timeout_seconds * (clock_ms ? 1'000 : 1'000'000)}};
 }
 
 MatchingEngineConfig Application::engine_config(const InstrumentSpec& instrument) const
@@ -431,60 +433,10 @@ void Application::run_replay_mode() const
     auto output_files = open_output_files(source, "source_market_data");
     // The L1 tuning knobs keep their defaults here; only the sizing is settable from the command
     // line, because the instrument's quantity scale is not an economic scale for a contract.
-    auto strategy = make_strategy(cfg_.strategy_name,
-                                  StrategyFactoryConfig{
-                                      .instrument = &instrument,
-                                      .order_size_override = cfg_.order_size_override,
-                                      .inventory_limit_override = cfg_.inventory_limit_override,
-                                      .base_spread_ticks_override = cfg_.base_spread_ticks,
-                                      .base_spread_bps = cfg_.base_spread_bps,
-                                      .onesided_inventory_frac = cfg_.onesided_inventory_frac,
-        .throttle_adverse_bps = cfg_.throttle_adverse_bps,
-        .throttle_units = cfg_.throttle_units,
-                                      .layer_step_bps = cfg_.layer_step_bps,
-                                      .amend_instead_of_cancel = cfg_.amend_instead_of_cancel,
-                                      .amend_deadband_ticks = cfg_.amend_deadband_ticks,
-                                      .amend_on_toxicity = cfg_.amend_on_toxicity,
-                                      .toxicity_imbalance = cfg_.toxicity_imbalance,
-                                      .wind_down_skew_minutes = cfg_.wind_down_skew_minutes,
-                                      .wind_down_end_minute = cfg_.wind_down_end_minute,
-                                      .wind_down_skew_ticks = cfg_.wind_down_skew_ticks,
-                                      .wind_down_adverse_bps = cfg_.wind_down_adverse_bps,
-                                      .as_skew_bps = cfg_.as_skew_bps,
-                                      .session_start_minute = cfg_.session_start_minute,
-                                      .max_depth_ratio = cfg_.max_depth_ratio,
-                                      .depth_ladder_max = cfg_.depth_ladder_max,
-                                      .trend_signal_burst = cfg_.trend_signal_burst,
-                                      .trend_burst_ticks = cfg_.trend_burst_ticks,
-                                      .trend_burst_window_ms = cfg_.trend_burst_window_ms,
-                                      .trend_burst_obi = cfg_.trend_burst_obi,
-                                      .trend_burst_hold_views = cfg_.trend_burst_hold_views,
-                                      .pause_ticks_per_second = cfg_.pause_ticks_per_second,
-                                      .pause_bps_per_second = cfg_.pause_bps_per_second,
-                                      .inventory_shift_ticks_override = cfg_.inventory_shift_ticks,
-                                      .refresh_price_ticks_override =
-                                          cfg_.refresh_price_ticks_override,
-                                      .edge_cover_ticks_override = cfg_.edge_cover_ticks,
-                                      .min_spread_ticks_override = cfg_.min_spread_ticks,
-                                      .jump_window_ms = cfg_.jump_window_ms,
-                                      .jump_ticks = cfg_.jump_ticks,
-                                      .jump_cooldown_ms = cfg_.jump_cooldown_ms,
-                                      .advance_debounce_ms = cfg_.advance_debounce_ms,
-                                      .close_side_ticks_override = cfg_.close_side_ticks,
-                                      .extra_layers = cfg_.extra_layers,
-                                      .trend = cfg_.trend,
-                                      .trend_entry = cfg_.trend_entry,
-                                      .execution = StrategyFactoryConfig::ExecutionParams{
-                                          .side = cfg_.parent_side,
-                                          .quantity = cfg_.parent_quantity,
-                                          // This path's clock is milliseconds, so the deadline and the post
-                                          // timeout are converted here rather than in the strategy.
-                                          .horizon_us = cfg_.parent_horizon_us / 1'000,
-                                          .algo = execution_algo_of(cfg_.algo),
-                                          .slices = cfg_.algo_slices,
-                                          .participation = cfg_.algo_participation,
-                                          .post_first = cfg_.algo_entry == "post",
-                                          .post_timeout_us = cfg_.algo_post_timeout_seconds * 1'000}});
+    // The replay path shared the strategies' configuration with the live path but kept a stale copy of the
+    // mapping: four settings (skew limit, reduce-only exit, markout cover, flatten band) were not read here, so a
+    // replay that named them ran with the defaults. The one mapping now takes the clock unit as its difference.
+    auto strategy = make_strategy(cfg_.strategy_name, strategy_config(instrument, true));
     MatchingEngine engine(instrument.tick_size, fee_schedule_of(instrument),
                           engine_config(instrument));
     Portfolio portfolio(instrument.quantity_scale, cfg_.starting_cash_usd, instrument.unit_notional_usd,

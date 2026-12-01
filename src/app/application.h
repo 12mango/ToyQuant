@@ -36,7 +36,9 @@ class Application
     InstrumentSpec instrument_for(const std::string& symbol) const;
     // The flags every strategy of this run is built from, gathered once: the two-book run builds two strategies
     // from one command line, and the per-symbol part of it is the instrument pointer.
-    StrategyFactoryConfig strategy_config(const InstrumentSpec& instrument) const;
+    // `clock_ms`: the replay path's clock is milliseconds and the live path's is microseconds; the one
+    // conversion from the configured seconds/deadline lives here so the strategy sees microseconds in both.
+    StrategyFactoryConfig strategy_config(const InstrumentSpec& instrument, bool clock_ms = false) const;
     // Every mode opens its log the same way and applies the same four pipeline limits, and neither is worth
     // repeating at four call sites: the prologue is two lines of the same two calls, and the limits are the
     // risk controls a reader wants to find by name rather than infer from four adjacent setters.

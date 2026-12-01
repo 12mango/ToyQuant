@@ -194,3 +194,4 @@
 | 2026-12-01 | Change log | **The dispatcher's wait followed "the newest run", and on a morning of back-to-back actions that answered with an hour-old** | 1223 |
 | 2026-12-01 | Change log | **Batch 2 item: a live page may not state a count the tree produces.** | 1225 |
 | 2026-12-01 | Change log | **Batch 2 item: the strategy config is split into Risk / Quote / Signal / counters.** | 1227 |
+| 2026-12-01 | Change log | **Batch 2's app-split prelude: the strategy mapping is one function, and the replay path stops ignoring four settings.** | 1229 |
