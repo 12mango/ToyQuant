@@ -1176,7 +1176,7 @@ socket is
 `x-simulated-trading: 1`, which is what the demo host requires and what the live host refuses. A funded key belongs on
 `wss://ws.okx.com:8443/ws/v5/private` with `RELAY_ORDER_LIVE=1`, and a demo key there answers `401`.
 `deploy/check_health.sh` reports which route is in force by reading nothing from the file: it waits for both units to be
-active, requires `NRestarts` to be zero and no `Failed with result` in the window, checks that each unit is the only process
+active, requires no `Failed with result` since the unit's own last start, fails a **restart loop** (three or more starts in the window) and treats a single recovered restart as a **warning** -- measured 2026-12-01 14:00Z, the first start raced the relay's port, systemd brought it up again and the recovered run was clean; checks that each unit is the only process
 of its kind and that both relay sockets listen, and requires the engine's own `[Mode]` line, because that line -- not a
 snapshot file a live session cannot write -- is what proves a session started. On a red answer it attaches the last sixty
 journal lines, since systemd's state says what a unit *is* and its stdout says what it *said*.

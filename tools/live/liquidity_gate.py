@@ -88,6 +88,25 @@ def locked(lock_dir, seat):
     return None
 
 
+def turnover_with_source(found, venue):
+    """The 24h turnover the gate reads, and which endpoint it came from.
+
+    The venue's hourly series is the primary: it is the series the floor was derived against. When it is empty or
+    refused, the order venue's own ticker `volCcy24h` -- the 24h quote-currency volume, which for a USDT-margined swap is
+    the dollar turnover -- is the fallback, so a gate that cannot read the series does not silently close a live market.
+    The line says which one it read, because a floor compared against two different series is a measurement whose basis a
+    reader must see.
+    """
+    value = (found or {}).get("turnover_24h_usd")
+    if value is not None:
+        return value, "venue_24h"
+    numbers = (venue[1] if venue else {}) or {}
+    fallback = numbers.get("volCcy24h")
+    if fallback:
+        return float(fallback), "venue_ticker"
+    return None, "none"
+
+
 def decide(turnover, floor, venue=None):
     """The whole decision as a value: `(exit code, the one line a journal keeps)`.
 
@@ -210,6 +229,11 @@ def self_test():
         reason = locked(locks, "nes")
         assert reason and "residual 3 contracts" in reason, reason
         assert locked(locks, "1") is None
+    # The source: the hourly series first, the order venue's ticker as the fallback, and `none` only when neither
+    # answered -- the line names which one the floor was compared against.
+    assert turnover_with_source({"turnover_24h_usd": 5e6}, ("tradable", {"volCcy24h": 9e6}, "")) == (5e6, "venue_24h")
+    assert turnover_with_source({}, ("tradable", {"volCcy24h": 9e6}, "")) == (9e6, "venue_ticker")
+    assert turnover_with_source({}, ("unknown", {}, "")) == (None, "none")
     assert venue_status(None, "ticker: timed out")[0] == "unknown"
     assert venue_status({"vol24h": "0", "volCcy24h": "0", "bidPx": "", "askPx": "0.2322"})[0] == "dead"
     assert venue_status({"vol24h": "6119532", "volCcy24h": "61195320", "bidPx": "0.3308",
@@ -285,7 +309,7 @@ def main(argv):
     ticker, ticker_error = order_venue_ticker(symbol, simulated)
     venue = venue_status(ticker, ticker_error)
     found = venue_context.context(symbol, window_open(args.at))
-    turnover = found.get("turnover_24h_usd")
+    turnover, source = turnover_with_source(found, venue)
     code, reason = decide(turnover, args.floor_usd, venue)
     numbers = venue[1]
     if args.row:
@@ -295,7 +319,7 @@ def main(argv):
                 f"order_venue_ask={numbers.get('ask', 'none')} venue_status={venue[0]} "
                 f"verdict={'open' if code == PASS else 'skip'}")
     else:
-        line = f"liquidity_gate: instrument={symbol} {reason}"
+        line = f"liquidity_gate: instrument={symbol} source={source} {reason}"
     print(line, file=sys.stdout if code == PASS else sys.stderr)
     return code
 
