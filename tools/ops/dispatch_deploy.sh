@@ -279,7 +279,7 @@ cmd_run() {
       # wait follows that run, not "the newest".
       local before new id=""
       before=$(newest_run "$workflow" | cut -d' ' -f1)
-      for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+      for _ in $(seq 1 36); do
         new=$(newest_run "$workflow" | cut -d' ' -f1)
         if [ -n "$new" ] && [ "$new" != "0" ] && [ "$new" != "$before" ]; then id=$new; break; fi
         sleep 5
@@ -289,7 +289,7 @@ cmd_run() {
         printf '%s\n' "$id" > "/tmp/tq/dispatch-$workflow.id"
         echo "dispatched $workflow run $id; run it with: $0 wait"
       else
-        echo "dispatched $workflow; its id was not visible within 60s -- $0 wait will follow the newest"
+        echo "dispatched $workflow; its id was not visible within 180s -- $0 wait will follow the newest"
       fi
       ;;
     401|403) echo "dispatch_deploy: the token was refused ($status) -- it needs Actions: Read and write on $SLUG" >&2; return 1 ;;

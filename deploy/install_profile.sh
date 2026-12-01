@@ -47,12 +47,22 @@ PY
     mark=$TOYQUANT_PROFILE_MARK
   else
     mark=$(python3 - "$symbol" <<'PY'
-import json, sys, urllib.request
-try:
-    with urllib.request.urlopen(f"https://www.okx.com/api/v5/public/mark-price?instId={sys.argv[1]}", timeout=20) as response:
-        print(json.load(response)["data"][0]["markPx"])
-except Exception:
-    sys.exit(1)
+import json, sys, time, urllib.request
+last = ""
+# Three tries, and the failure is printed: the first live run (2026-12-01) exited with a bare "could not read", which
+# names the symptom and not whether it was DNS, TLS, the venue's answer or a timeout -- and the install then refused
+# for the right reason with no evidence of why.
+for attempt in range(3):
+    try:
+        with urllib.request.urlopen(f"https://www.okx.com/api/v5/public/mark-price?instId={sys.argv[1]}",
+                                    timeout=20) as response:
+            print(json.load(response)["data"][0]["markPx"])
+            raise SystemExit(0)
+    except Exception as error:  # noqa: BLE001 -- the message is the point; the retry is the policy
+        last = f"{type(error).__name__}: {error}"
+        time.sleep(2)
+print(f"install_profile: the mark fetch failed three times: {last}", file=sys.stderr)
+sys.exit(1)
 PY
     ) || { echo "install_profile: could not read $symbol's mark; refusing to install a limit derived at another mark" >&2; return 1; }
   fi
