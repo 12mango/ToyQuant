@@ -127,6 +127,13 @@ def rule_ordering(texts):
         problems.append("deploy/toyquant-live.service: no `After=toyquant-relay.service`")
     if "Requires=toyquant-relay.service" not in texts["live_unit"]:
         problems.append("deploy/toyquant-live.service: no `Requires=toyquant-relay.service`")
+    # The config refusal is a unit line, not the engine's: an `ExecStartPre` edited away takes the refusal with it, so
+    # the coupling is checked here (measured 2026-12-01: both engine units carry it and nothing said so).
+    for key, name in (("live_unit", "deploy/toyquant-live.service"),
+                      ("live_unit_at", "deploy/toyquant-live@.service")):
+        if "live_config.py --check" not in texts.get(key, ""):
+            problems.append(f"{name}: no ExecStartPre running `live_config.py --check`, so an unknown key starts the "
+                            f"engine instead of being refused by name")
     return problems
 
 
@@ -948,6 +955,7 @@ def self_test():
           "not_a_setting")
     check("endpoints", lambda t: t.update(live_yaml=t["live_yaml"].replace("8766", "9000")), "link.venue_endpoint")
     check("ordering", lambda t: t.update(live_unit=t["live_unit"].replace("Requires=", "X=")), "Requires=")
+    check("ordering", lambda t: t.update(live_unit=t["live_unit"].replace("live_config.py --check", "live_config.py noop")), "no ExecStartPre running")
     check("stop_window", lambda t: t.update(live_unit=t["live_unit"].replace("TimeoutStopSec=25",
                                                                               "TimeoutStopSec=5")), "close-out")
     check("bundled", lambda t: t.update(workflow=t["workflow"].replace("preflight.sh", "gone.sh")), "preflight.sh")
