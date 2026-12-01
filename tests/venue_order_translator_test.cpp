@@ -180,7 +180,7 @@ int main()
     // A refusal at the top level reaches the engine as a REJECT rather than as silence, and one with no id cannot be
     // attributed to an order, so it is refused as unreadable.
     assert(decode_text(translator, R"({"id":"7","op":"order","code":"50014","msg":"bad","data":[]})") ==
-           std::vector<std::string>{"REJECT 7 venue"});
+           std::vector<std::string>{"REJECT 7 venue:50014"});
     try
     {
         decode_text(translator, R"({"id":"","op":"order","code":"50014","data":[]})");

@@ -251,6 +251,11 @@ bool cancel_reason_of(std::string_view text, CancelReason& reason)
 
 bool reject_reason_of(std::string_view text, RejectReason& reason)
 {
+    // The class is the token before a `:`: `venue:51006` is a venue refusal whose code the relay carried, and a
+    // reader that refused the suffix would make every diagnostic record unreadable to the replay. The detail is
+    // not kept on the row -- a replay reproduces the reason class, and the code is a fact about one run's venue.
+    const std::size_t colon = text.find(':');
+    if (colon != std::string_view::npos) text = text.substr(0, colon);
     for (const RejectReason candidate : {RejectReason::None, RejectReason::Venue, RejectReason::Broker,
                                         RejectReason::Timeout, RejectReason::Risk})
     {
@@ -476,7 +481,10 @@ void OrderRecorder::record_report(const ExecutionReport& report)
                           unsigned_text(report.order_id), report.symbol, side_token(report.side),
                           price_text(report.price), unsigned_text(report.quantity),
                           unsigned_text(report.ts), exec_type_token(report.exec_type),
-                          cancel_reason_name(report.cancel_reason), reject_reason_name(report.reject_reason),
+                          cancel_reason_name(report.cancel_reason),
+                          report.reject_detail.empty()
+                              ? std::string(reject_reason_name(report.reject_reason))
+                              : std::string(reject_reason_name(report.reject_reason)) + ":" + report.reject_detail,
                           role_token(report.liquidity_role), price_text(report.fee), report.owner,
                           std::string{}, unsigned_text(local_now_us()), mid_text(last_mid_)));
     ++summary_.reports;

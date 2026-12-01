@@ -242,7 +242,7 @@ int main()
         assert(venue.on_frame("ACK 7 10"));  // accepted and working, ten units still resting
         assert(venue.on_frame("FILL 7 6421.5 4"));
         assert(venue.on_frame("CANCELED 7 user"));
-        assert(venue.on_frame("REJECT 9 venue"));
+        assert(venue.on_frame("REJECT 9 venue:51006"));
         assert(reports.size() == 4);
 
         // An acknowledgement is a resting order carrying what is left, not a fill.
@@ -259,10 +259,18 @@ int main()
         assert(reports[2].exec_type == ExecType::Cancelled);
         assert(reports[2].cancel_reason == CancelReason::User);
 
-        // A refusal is the venue's, which is what distinguishes it from a pre-trade control's refusal.
+        // A refusal is the venue's, which is what distinguishes it from a pre-trade control's refusal -- and the
+        // venue's own sub-code is carried beside the class, because `51006` is the answer the record needs.
         assert(reports[3].exec_type == ExecType::Rejected);
         assert(reports[3].reject_reason == RejectReason::Venue);
-        assert(venue.counters().reports_decoded == 4);
+        assert(reports[3].reject_detail == "51006");
+        // A frame from an older relay names the class alone and still parses, with no detail invented. A fresh id,
+        // because a second ending for an ended order is the duplicate the adapter drops.
+        venue.send_order(make_order(11, exchange::Side::Buy, 6421.5, 10));
+        assert(venue.on_frame("REJECT 11 venue"));
+        assert(reports.size() == 5);
+        assert(reports.back().reject_reason == RejectReason::Venue && reports.back().reject_detail.empty());
+        assert(venue.counters().reports_decoded == 5);
         assert(venue.counters().frames_dropped == 0);
     }
 

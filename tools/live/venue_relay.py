@@ -805,7 +805,7 @@ class OrderTranslator:
             order_id = str(message.get("id", "")).strip()
             if not order_id.isdigit():
                 raise OrderError(f"the venue refused a request without an id the engine knows: {message}")
-            return [f"REJECT {order_id} venue"]
+            return [f"REJECT {order_id} venue:{message.get('code', '')}"]
         argument = message.get("arg") if isinstance(message.get("arg"), dict) else {}
         channel = argument.get("channel")
         lines = []
@@ -815,7 +815,7 @@ class OrderTranslator:
                 raise OrderError(f"the venue's message carries no order id the engine knows: {entry}")
             if operation == "order":
                 if str(entry.get("sCode", "0")) != "0":
-                    lines.append(f"REJECT {cl_ord_id} venue")
+                    lines.append(f"REJECT {cl_ord_id} venue:{entry.get('sCode')}")
                     continue
                 known = self.orders.setdefault(cl_ord_id, {"units": 0, "contracts": 0, "filled": 0})
                 # The venue's sizes are decimal strings, not integers: a contract can fill in parts, and the demo
@@ -833,7 +833,7 @@ class OrderTranslator:
                 # The acknowledgement of a cancel is the venue saying it will act; the state message that
                 # follows is the order actually ending, and that is the one that becomes CANCELED.
                 if str(entry.get("sCode", "0")) != "0":
-                    lines.append(f"REJECT {cl_ord_id} venue")
+                    lines.append(f"REJECT {cl_ord_id} venue:{entry.get('sCode')}")
             elif channel == "orders":
                 # A stream of states, not of events: the venue re-sends an order's current state on every change and
                 # again after a reconnect, and `accFillSz` is cumulative over the order's life. The rule is one fill
@@ -889,7 +889,8 @@ class OrderTranslator:
                     known["terminal"] = True
                     emitted = True
                 elif state == "rejected" and not known.get("terminal"):
-                    lines.append(f"REJECT {cl_ord_id} venue")
+                    code = entry.get("sCode")
+                    lines.append(f"REJECT {cl_ord_id} venue:{code}" if code else f"REJECT {cl_ord_id} venue")
                     known["terminal"] = True
                     emitted = True
                 elif state == "filled":
@@ -1106,7 +1107,7 @@ def serve_orders(listen, instrument, max_quantity=100, capture=None, mapping=Non
                     # A line the channel cannot translate is answered, not dropped: the adapter counts an
                     # unreadable frame, and silence would look exactly like a venue that ignored the order.
                     token = text.split()[1] if len(text.split()) > 1 and text.split()[1].isdigit() else "0"
-                    conn.sendall(f"REJECT {token} venue\n".encode())
+                    conn.sendall(f"REJECT {token} relay\n".encode())
                     print(f"refused '{text}': {error}", flush=True)
                     refused += 1
                     continue
@@ -1115,7 +1116,7 @@ def serve_orders(listen, instrument, max_quantity=100, capture=None, mapping=Non
                         # Step one, and it lives here as well as in the engine: a request that was in flight when the
                         # signal arrived must not become a new resting order.
                         cl_ord_id = (request.get("args") or [{}])[0].get("clOrdId", "0")
-                        conn.sendall(f"REJECT {cl_ord_id} relay shutting down\n".encode())
+                        conn.sendall(f"REJECT {cl_ord_id} relay:shutdown\n".encode())
                         refused += 1
                         continue
                     orders += 1
@@ -1360,7 +1361,7 @@ def serve_venue_orders(listen, url, credentials, instrument, capture=None, dump=
                     # Answered, not dropped, for the reason the simulation answers: silence would look exactly
                     # like a venue that ignored the order.
                     token = text.split()[1] if len(text.split()) > 1 and text.split()[1].isdigit() else "0"
-                    deliver([f"REJECT {token} venue"])
+                    deliver([f"REJECT {token} relay"])
                     print(f"refused '{text}': {error}", flush=True)
                     refused += 1
                     continue
@@ -1375,7 +1376,7 @@ def serve_venue_orders(listen, url, credentials, instrument, capture=None, dump=
                         if gap > BAND_BPS:
                             band_refused += 1
                             token = text.split()[1] if len(text.split()) > 1 else "0"
-                            deliver([f"REJECT {token} venue"])
+                            deliver([f"REJECT {token} band"])
                             if band_refused == 1 or band_refused % 100 == 0:
                                 print(f"band guard: {price:g} is {gap:.0f} bps from the venue's mark {guard_mark[0]:g}; "
                                       f"refused {band_refused} order(s) instead of sending them", flush=True)
@@ -1387,7 +1388,7 @@ def serve_venue_orders(listen, url, credentials, instrument, capture=None, dump=
                             print(f"no-ack latch: {pending} order(s) outstanding and none answered in "
                                   f"{time.monotonic() - last_answer:.0f}s; stopping new orders", flush=True)
                         token = text.split()[1] if len(text.split()) > 1 else "0"
-                        deliver([f"REJECT {token} venue"])
+                        deliver([f"REJECT {token} latch"])
                         refused += 1
                         silent_dropped += 1
                         continue
@@ -1590,7 +1591,7 @@ class RestPlacer:
         answer = self._post(method, path, body)
         if answer is None:
             self.failures += 1
-            return [f"REJECT {request['id']} venue"]
+            return [f"REJECT {request['id']} relay"]
         return self.lines_for(op, request["id"], answer)
 
     def lines_for(self, op, order_id, answer):
@@ -1611,7 +1612,9 @@ class RestPlacer:
         self.refused += 1
         reason = data.get("sMsg") or answer.get("msg", "")
         print(f"the venue refused request {order_id}: code={code} sCode={sub} {reason}".strip(), flush=True)
-        return [f"REJECT {order_id} venue"]
+        # The venue's own sub-code goes with the refusal: `51006` is its price band, and a record that says only
+        # `venue` sends the reader back to the journal for the one number that explains the window.
+        return [f"REJECT {order_id} venue:{sub or code}"]
 
     def get(self, path):
         """A signed read on the same surface, which is what the three queries need and the only read this class makes.
@@ -2312,9 +2315,9 @@ def self_test():
     # rather than as nothing: the venue's own words ("parameter id can not be empty") were the first sandbox
     # order's whole reply, and a decoder that only read `data` turned it into silence.
     assert translator.decode({"id": "7", "op": "order", "code": "50014",
-                              "msg": "Parameter id can not be empty.", "data": []}) == ["REJECT 7 venue"]
+                              "msg": "Parameter id can not be empty.", "data": []}) == ["REJECT 7 venue:50014"]
     assert translator.decode({"id": "7", "op": "cancel-order", "code": "51000", "msg": "bad", "data": []}) == \
-        ["REJECT 7 venue"]
+        ["REJECT 7 venue:51000"]
     # A refusal with no id cannot be attributed to an order, so it is refused as unreadable rather than answered to
     # whichever order happens to be first.
     try:
@@ -2329,7 +2332,7 @@ def self_test():
     over = translator.encode("ORDER 8 BTC-USDT-SWAP S 6421.5 90000 Gtc")
     small = SimulatedVenue(max_quantity=8)
     replies = [line for message in small.messages(over) for line in translator.decode(message)]
-    assert replies == ["REJECT 8 venue"], replies
+    assert replies == ["REJECT 8 venue:51008"], replies
 
     # A cancel is answered by the venue's acknowledgement and then by the state message, and only the second
     # one is the order ending.
@@ -2483,7 +2486,7 @@ def self_test():
     assert placer.lines_for("order", "7", {"code": "1", "msg": "All operations failed",
                                            "data": [{"sCode": "51010",
                                                      "sMsg": "You can't complete this request under your current "
-                                                             "account mode."}]}) == ["REJECT 7 venue"]
+                                                             "account mode."}]}) == ["REJECT 7 venue:51010"]
     assert (placer.placed, placer.refused) == (1, 1), (placer.placed, placer.refused)
     # The one line that differs between the demo host and the live one, pinned on the header map rather than on the
     # network: the demo refuses a placement without `x-simulated-trading` and the live host refuses one that carries it.

@@ -49,9 +49,17 @@ COLUMNS = ("turnover_24h_usd", "oi_change_24h_pct", "funding_rate")
 MIN_POINTS = 12
 
 
-def public_json(path, timeout=20):
-    """One unsigned public read, as decoded JSON, or `OSError` naming the path."""
-    request = urllib.request.Request(BASE + path, headers={"User-Agent": UA})
+def public_json(path, timeout=20, simulated=False):
+    """One unsigned public read, as decoded JSON, or `OSError` naming the path.
+
+    `simulated` asks the same host as the venue's demo account: `x-simulated-trading: 1` is what
+    `okx_probe.py` sends on every call, and the ticker and book endpoints answer for the demo's own
+    market with it. It is a header and not a second base because the demo's REST is this host.
+    """
+    headers = {"User-Agent": UA}
+    if simulated:
+        headers["x-simulated-trading"] = "1"
+    request = urllib.request.Request(BASE + path, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as answer:
             payload = json.loads(answer.read().decode("utf-8"))

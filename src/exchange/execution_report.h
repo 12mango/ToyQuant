@@ -116,6 +116,10 @@ struct ExecutionReport
     RejectReason reject_reason{RejectReason::None};
     // Only meaningful when exec_type is Cancelled.
     CancelReason cancel_reason{CancelReason::None};
+    // The refusing side's own answer, when it gave one: the venue's `sCode` (`51006` is its price band), or the
+    // relay's own token when it refused the order before the wire. The class above says *who* refused; this says
+    // *why*, which is the difference between a record that names a band and one that names the venue.
+    std::string reject_detail{};
 
     uint64_t executed_quantity() const
     {

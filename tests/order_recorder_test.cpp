@@ -34,6 +34,8 @@ class ScriptedVenue : public IMatchingEngine
             rejected.side = order.side;
             rejected.exec_type = ExecType::Rejected;
             rejected.reject_reason = RejectReason::Venue;
+            // The venue's own sub-code, which is what the record's reason column carries beside the class.
+            rejected.reject_detail = "51006";
             rejected.ts = order.ts;
             emit(rejected);
             return;
@@ -252,6 +254,13 @@ int main()
     // The cancel carries the submission's own fields and the session clock's last event (the fill at 105): a row an
     // analyst can count inside a window, which the earlier empty-cells shape could not be (measured 2026-11-29).
     assert(row_is(written[4], "3,cancel,7,BTC-PERPETUAL,B,6421.5,10,105,,,,,,,gtc", ""));
+    // The refusal keeps its class and gains the venue's own answer: `venue:51006` is the price band, and a record
+    // that said only `venue` was the row an operator could not act on. The reader takes the class from the token
+    // before the colon, so the replay below still reproduces the report sequence with the detail dropped.
+    bool saw_reject_row = false;
+    for (const std::string& row : written)
+        if (row.find(",rejected,none,venue:51006,") != std::string::npos) saw_reject_row = true;
+    assert(saw_reject_row);
 
     // The mid, which is the column a fill's spread is measured from: the decorator remembers the last two-sided top of
     // book and stamps every row with it, so the report carrying the trade reads the book the trade arrived into. A

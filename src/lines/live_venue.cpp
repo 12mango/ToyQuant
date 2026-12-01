@@ -397,6 +397,18 @@ bool LiveVenue::on_frame(std::string_view frame)
     {
         report.exec_type = ExecType::Rejected;
         report.reject_reason = RejectReason::Venue;
+        // The third field is the refusing side's own answer: `venue:51006` is the venue's `sCode` carried by the
+        // relay, and `band` / `latch` is the relay refusing the order itself. `venue` alone -- what an older relay
+        // sends -- keeps an empty detail, so an old frame is not a wrong one.
+        if (fields.size() >= 3)
+        {
+            const std::string_view reason = fields[2];
+            const std::size_t colon = reason.find(':');
+            if (colon != std::string_view::npos)
+                report.reject_detail = std::string(reason.substr(colon + 1));
+            else if (reason != "venue")
+                report.reject_detail = std::string(reason);
+        }
     }
     else
     {

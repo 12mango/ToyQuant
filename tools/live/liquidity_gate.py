@@ -30,11 +30,26 @@ The unit line names no number: `--floor-usd` defaults to `config/liquidity_floor
 second seat carries its own floor on one shared unit shape and a new instrument is a row in that file. An instrument with
 no entry there is a configuration error and refuses the start (`255`), because a gate whose floor was not written for it is
 not a gate.
+
+**The order venue is the second question, and it is asked here because it is the same one.** The floor above measures the
+instrument on the venue this tree reads its tapes from; the orders go to the venue the seat's `RELAY_ORDER_LIVE` names.
+Measured 2026-12-01 08:45Z: NES on the demo (the seats' order venue) read **ask 0.2322 x 97 and no bid, 24h volume 0**,
+while production read **0.3308/0.3312 and 61.2M USD** -- so the seat quoted a book 30 percent above the market its orders
+reached, and the 01:30Z window placed 2,730 orders and filled none. A maker needs two sides and a trade to stand behind
+them, so the order venue's own public ticker is read first: no volume or one side and the window is skipped, whatever the
+production series says. An instrument the order venue's public API does not list is `unknown` -- the private leg can still
+serve an instrument the public one hides (UP is one), so `unknown` falls through to the floor rather than closing a seat on
+a fact about the public API.
+
+    python3 tools/live/liquidity_gate.py --instrument NES-USDT-SWAP --floor-usd 50000
+    RELAY_ORDER_LIVE=0 python3 tools/live/liquidity_gate.py --config /etc/toyquant/live-nes.yaml --row
+    python3 tools/live/liquidity_gate.py --self-test
 """
 import argparse
 import json
+import os
 import sys
-from pathlib import Path
+import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -48,13 +63,17 @@ SKIP = 3
 FAIL = 255
 
 
-def decide(turnover, floor):
+def decide(turnover, floor, venue=None):
     """The whole decision as a value: `(exit code, the one line a journal keeps)`.
 
     Three outcomes and no fourth. A missing series is a skip, because "cannot see" is not "live"; a figure below the floor
-    is a skip, because a quiet instrument is the case this exists for; anything else passes. Nothing here returns 255: an
-    internal error is the caller's, so the failure code keeps its meaning.
+    is a skip, because a quiet instrument is the case this exists for; anything else passes. The order venue's own market
+    is checked first: a dead or one-sided book skips the window whatever the floor says, because a maker with no
+    counterparty is not a quiet season, it is a window that cannot trade. Nothing here returns 255: an internal error is
+    the caller's, so the failure code keeps its meaning.
     """
+    if venue is not None and venue[0] in ("dead", "one_sided"):
+        return SKIP, f"{venue[2]}: the order venue cannot fill a maker, so this window is skipped"
     if turnover is None:
         return SKIP, ("turnover_24h_usd unmeasurable (the venue's series is empty or refused): a gate that cannot see "
                       "does not open")
@@ -62,6 +81,46 @@ def decide(turnover, floor):
         return SKIP, (f"turnover_24h_usd={turnover:.0f} < floor {floor:.0f}: the instrument's last day is a dead season, "
                       f"so this window is skipped")
     return PASS, f"turnover_24h_usd={turnover:.0f} >= floor {floor:.0f}"
+
+
+def order_venue_ticker(instrument, simulated, timeout=10):
+    """The order venue's own public ticker, or `(None, why)`. The demo is the same host with its header."""
+    query = urllib.parse.urlencode({"instId": instrument})
+    try:
+        payload = venue_context.public_json("/api/v5/market/ticker?" + query, timeout=timeout,
+                                            simulated=simulated)
+    except OSError as error:
+        return None, str(error)
+    rows = payload.get("data") or []
+    if not rows:
+        return None, f"the order venue returned no ticker row for {instrument}"
+    return rows[0], ""
+
+
+def venue_status(ticker, error=""):
+    """What the order venue's own ticker says about whether a maker can be filled there.
+
+    `(status, numbers, reason)`, and the status is the decision: `dead` (no 24h volume) and `one_sided` (no bid or no
+    ask) close the window; `tradable` passes it to the floor; `unknown` -- unreadable, or an instrument the public API
+    does not list -- is "cannot see", which is not "dead" and must not close a seat whose private leg serves it.
+    """
+    if ticker is None:
+        return "unknown", {}, error or "the order venue's public ticker is not readable"
+    try:
+        bids = str(ticker.get("bidPx") or "")
+        asks = str(ticker.get("askPx") or "")
+        contracts = float(ticker.get("vol24h") or 0.0)
+        volume = float(ticker.get("volCcy24h") or 0.0)
+    except (TypeError, ValueError):
+        return "unknown", {}, "the order venue's ticker is not a shape this reader knows"
+    numbers = {"vol24h": contracts, "volCcy24h": volume, "bid": bids or "none", "ask": asks or "none"}
+    if contracts <= 0.0 and volume <= 0.0:
+        return "dead", numbers, (f"the order venue's 24h volume is 0 (vol24h={contracts:g}, "
+                                 f"volCcy24h={volume:g})")
+    if not bids or not asks:
+        return "one_sided", numbers, (f"the order venue's book is one sided (bid={bids or 'none'}, "
+                                      f"ask={asks or 'none'})")
+    return "tradable", numbers, (f"the order venue trades (vol24h={contracts:g}, bid={bids}, ask={asks})")
 
 
 def instrument_of(args):
@@ -111,8 +170,28 @@ def self_test():
         assert "zone" in str(refused), refused
     else:
         raise AssertionError("a bound with no zone was accepted")
-    print("liquidity_gate self-test OK (pass, dead season and unmeasurable are 0/3/3; no reading yields 255; the reason "
-          "names the number and the floor; a zoneless bound is refused)")
+    # The order venue's own market. The four shapes, with the demo's NES ticker of 2026-12-01 as the dead case and the
+    # production one as the tradable case; the numbers are the venue's, the decision is this file's.
+    assert venue_status(None, "ticker: timed out")[0] == "unknown"
+    assert venue_status({"vol24h": "0", "volCcy24h": "0", "bidPx": "", "askPx": "0.2322"})[0] == "dead"
+    assert venue_status({"vol24h": "6119532", "volCcy24h": "61195320", "bidPx": "0.3308",
+                         "askPx": "0.3312"})[0] == "tradable"
+    one_sided = venue_status({"vol24h": "2", "volCcy24h": "2", "bidPx": "", "askPx": "0.2322"})
+    assert one_sided[0] == "one_sided"
+    assert "bid=none" in one_sided[2], one_sided
+    # A dead order venue closes a window the production floor would have opened; an unlisted one -- the public API's
+    # 51001 -- is cannot-see and falls through rather than closing a seat the private leg serves.
+    dead = venue_status({"vol24h": "0", "volCcy24h": "0", "bidPx": "", "askPx": "0.2322"})
+    assert decide(9e8, 8e6, dead)[0] == SKIP, decide(9e8, 8e6, dead)
+    unknown = venue_status(None, "the venue answered code 51001 (Instrument ID does not exist)")
+    assert decide(9e8, 8e6, unknown)[0] == PASS, decide(9e8, 8e6, unknown)
+    tradable = venue_status({"vol24h": "9", "volCcy24h": "9", "bidPx": "1", "askPx": "2"})
+    assert decide(9e8, 8e6, tradable)[0] == PASS
+    # The reason names the venue's own numbers, so a skipped window costs no round trip.
+    assert "volume is 0" in dead[2] and "one sided" in one_sided[2], (dead, one_sided)
+    print("liquidity_gate self-test OK (pass, dead season and unmeasurable are 0/3/3; a dead or one-sided order venue "
+          "skips whatever the floor says and an unlisted one does not; no reading yields 255; the reason names the "
+          "number and the floor; a zoneless bound is refused)")
     return 0
 
 
@@ -152,12 +231,21 @@ def main(argv):
             print(f"liquidity_gate: no floor for {symbol} in config/liquidity_floors.json; a gate without a floor "
                   f"passes every market", file=sys.stderr)
             return FAIL
+    # The order venue first: the venue the orders reach is the one a quote has to be fillable on. `RELAY_ORDER_LIVE`
+    # is the seat's own environment (the unit's EnvironmentFile), the same name the relay and the probe read.
+    simulated = os.environ.get("RELAY_ORDER_LIVE", "").strip().lower() not in ("1", "true", "yes")
+    ticker, ticker_error = order_venue_ticker(symbol, simulated)
+    venue = venue_status(ticker, ticker_error)
     found = venue_context.context(symbol, window_open(args.at))
     turnover = found.get("turnover_24h_usd")
-    code, reason = decide(turnover, args.floor_usd)
+    code, reason = decide(turnover, args.floor_usd, venue)
+    numbers = venue[1]
     if args.row:
         line = (f"instrument={symbol} turnover_24h_usd={'-' if turnover is None else f'{turnover:.0f}'} "
-                f"floor_usd={args.floor_usd:.0f} verdict={'open' if code == PASS else 'skip'}")
+                f"floor_usd={args.floor_usd:.0f} order_venue={'simulated' if simulated else 'live'} "
+                f"order_venue_vol24h={numbers.get('vol24h', 0):g} order_venue_bid={numbers.get('bid', 'none')} "
+                f"order_venue_ask={numbers.get('ask', 'none')} venue_status={venue[0]} "
+                f"verdict={'open' if code == PASS else 'skip'}")
     else:
         line = f"liquidity_gate: instrument={symbol} {reason}"
     print(line, file=sys.stdout if code == PASS else sys.stderr)

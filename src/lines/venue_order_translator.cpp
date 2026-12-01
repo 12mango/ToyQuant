@@ -248,7 +248,7 @@ std::vector<std::string> OrderTranslator::decode(const Json& message)
             const std::string order_id = id != nullptr ? id->as_text() : std::string();
             if (!all_digits(order_id))
                 throw OrderError("the venue refused a request without an id the engine knows");
-            return {"REJECT " + order_id + " venue"};
+            return {"REJECT " + order_id + " venue:" + code_text};
         }
     }
 
@@ -271,7 +271,9 @@ std::vector<std::string> OrderTranslator::decode(const Json& message)
             const Json* s_code = entry.find("sCode");
             if (s_code != nullptr && s_code->as_text() != "0")
             {
-                lines.push_back("REJECT " + cl_ord_id + " venue");
+                // The venue's own sub-code rides with the refusal (`51006` is its price band), which is what the
+                // record's reason column reads back: `venue` says who refused, the code says why.
+                lines.push_back("REJECT " + cl_ord_id + " venue:" + s_code->as_text());
                 continue;
             }
             Known& known = orders_[cl_ord_id];
@@ -298,7 +300,7 @@ std::vector<std::string> OrderTranslator::decode(const Json& message)
             // order ending, and that is the one that becomes CANCELED.
             const Json* s_code = entry.find("sCode");
             if (s_code != nullptr && s_code->as_text() != "0")
-                lines.push_back("REJECT " + cl_ord_id + " venue");
+                lines.push_back("REJECT " + cl_ord_id + " venue:" + s_code->as_text());
             continue;
         }
 
@@ -381,7 +383,9 @@ std::vector<std::string> OrderTranslator::decode_orders_entry(const Json& entry)
         }
         else if (state_text == "rejected" && !known.terminal)
         {
-            lines.push_back("REJECT " + cl_ord_id + " venue");
+            const Json* s_code = entry.find("sCode");
+            lines.push_back("REJECT " + cl_ord_id + " venue:" +
+                            (s_code != nullptr ? s_code->as_text() : std::string{}));
             known.terminal = true;
             emitted = true;
         }
