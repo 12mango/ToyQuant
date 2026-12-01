@@ -14,14 +14,16 @@
 #                          working order is the one that is still waiting when the input ends.
 #   BIN=...                binary to run, default out/build/linux-debug/toy_quant.
 #   DEPTH=...              depth slice, default /tmp/depth_200k_base.csv.
+#   TQ_DATA_DIR=...        the data root the trade tape is read from (default data/; see tools/lib/roots.sh).
 #
 # The window is the one the design review quotes and the one tools/gate/verify_l2.sh builds its slices for.
 
 set -u
 cd "$(dirname "$0")/../.." || exit 1
+. tools/lib/roots.sh
 
 BIN="${BIN:-out/build/linux-debug/toy_quant}"
-TRADES=data/v2/crypto/deribit_trades_2020-04-01_BTC-PERPETUAL.csv.gz
+TRADES="$TQ_DATA_DIR/v2/crypto/deribit_trades_2020-04-01_BTC-PERPETUAL.csv.gz"
 DEPTH="${DEPTH:-/tmp/depth_200k_base.csv}"
 WHICH="${WHICH:-filled}"
 

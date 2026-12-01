@@ -33,6 +33,7 @@
 
 set -u
 cd "$(dirname "$0")/../.." || exit 1
+. tools/lib/roots.sh
 [ -n "${TOYQUANT_API_KEY:-}" ] || {
   echo "the demo credentials are not in the environment: set -a; . secrets/okx-demo.env; set +a" >&2
   exit 2
@@ -40,8 +41,8 @@ cd "$(dirname "$0")/../.." || exit 1
 
 BIN="${BIN:-out/build/linux-debug/toy_quant}"
 RELAY="${RELAY:-out/build/linux-debug/venue_relay}"
-TRADES="${TRADES:-data/v2/crypto/deribit_trades_2020-04-01_BTC-PERPETUAL.csv.gz}"
-SOURCE_DEPTH=data/v2/crypto/deribit_book_snapshot_25_2020-04-01_BTC-PERPETUAL.csv
+TRADES="${TRADES:-$TQ_DATA_DIR/v2/crypto/deribit_trades_2020-04-01_BTC-PERPETUAL.csv.gz}"
+SOURCE_DEPTH="$TQ_DATA_DIR/v2/crypto/deribit_book_snapshot_25_2020-04-01_BTC-PERPETUAL.csv"
 DEPTH="${DEPTH:-/tmp/tq/resume_depth_200k.csv}"
 PORT="${PORT:-8796}"
 OUT="${OUT:-/tmp/tq/resume}"
