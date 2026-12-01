@@ -65,8 +65,11 @@ seat_args=()
 case "$SEAT" in ""|1|01) ;; *) seat_args=(--seat "$SEAT") ;; esac
 
 fetch "ledger" bash tools/ops/dispatch_deploy.sh window ${seat_args[@]+"${seat_args[@]}"} "$OUT/window_ledger.csv"
+# The record runs to the session's own end, not the window's nominal one: the stop's final cancels and the fill it
+# races land after 15:30:00 and the ledger counts them (measured 2026-11-30: a 15:30:00 bound lost one submission,
+# one taker fill and 0.011275 of fees, and the decomposition refused). Only the start is bounded.
 fetch "record" bash tools/ops/dispatch_deploy.sh record ${seat_args[@]+"${seat_args[@]}"} \
-    "${DATE}T${START}:00Z" "${DATE}T${END}:00Z" "$OUT/record.csv"
+    "${DATE}T${START}:00Z" "" "$OUT/record.csv"
 fetch "seat inventory" bash -c '
     set -e
     bash tools/ops/dispatch_deploy.sh run --ops seats
@@ -77,16 +80,18 @@ fetch "seat inventory" bash -c '
 # The journal is read last: its log download can answer `BlobNotFound` for a minute after the run completes, and a
 # retry is cheaper than a close-out that reports its reconciliation as unknown for a race.
 echo "--- journal"
-bash tools/ops/dispatch_deploy.sh run --ops tail-logs --lines 600 || { echo "FAIL: the tail-logs dispatch failed"; exit 1; }
+# Two thousand lines, because the session's `[RECON] at=end` lines are behind the stop's steps and, on a host that
+# has restarted the relay since, behind its startup lines too.
+bash tools/ops/dispatch_deploy.sh run --ops tail-logs --lines 2000 || { echo "FAIL: the tail-logs dispatch failed"; exit 1; }
 bash tools/ops/dispatch_deploy.sh wait ops.yml || { echo "FAIL: the tail-logs run did not finish"; exit 1; }
 for attempt in 1 2 3 4 5; do
-    TAIL_LINES=600 bash tools/ops/dispatch_deploy.sh logs ops.yml > "$OUT/journal.log" 2>/dev/null || true
-    if grep -qE '\[(RECON|SHUTDOWN|VENUE)\]' "$OUT/journal.log"; then break; fi
+    TAIL_LINES=2000 bash tools/ops/dispatch_deploy.sh logs ops.yml > "$OUT/journal.log" 2>/dev/null || true
+    if grep -q '\[RECON\] at=end' "$OUT/journal.log"; then break; fi
     echo "  the log is not readable yet (attempt $attempt); waiting 20s"
     sleep 20
 done
-grep -qE '\[(RECON|SHUTDOWN|VENUE)\]' "$OUT/journal.log" || {
-    echo "FAIL: no session lines in the journal extract -- the reconciliation cannot be read"; exit 1; }
+grep -q '\[RECON\] at=end' "$OUT/journal.log" || {
+    echo "FAIL: no [RECON] at=end in the journal extract -- the reconciliation cannot be read"; exit 1; }
 
 echo "--- check"
 python3 tools/ops/closeout_check.py --ledger "$OUT/window_ledger.csv" --record "$OUT/record.csv" \
