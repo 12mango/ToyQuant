@@ -69,6 +69,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Cut 4: a block's `inputs:` pattern is written against the checkout (`data/v2/...`), because that is
+# how the document writes it, but the tape it matches is read from the resolved input root. The cache
+# key has to follow the same root or a moved `data/` turns every block into a miss.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import roots  # noqa: E402
+
 MARKER = "<!-- toyquant:check"
 END = "-->"
 FIELD_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=([^\s]+)")
@@ -145,7 +151,15 @@ def dict_of(text):
 
 
 ROOT = Path(__file__).resolve().parents[2]
-CACHE_PATH = ROOT / "out" / "gate" / "check_docs-cache.json"
+CACHE_PATH = roots.out("gate", "check_docs-cache.json")
+
+
+def _input_path(pattern):
+    """`data/...` and `out/...` name the two generated roots; any other pattern is relative to the checkout."""
+    for prefix, root in (("data/", roots.data_dir()), ("out/", roots.out_dir())):
+        if pattern.startswith(prefix):
+            return root / pattern[len(prefix):]
+    return ROOT / pattern
 
 
 def cache_key(argv, inputs):
@@ -162,7 +176,7 @@ def cache_key(argv, inputs):
             stat = path.stat()
             parts.append(f"{path}:{stat.st_size}:{stat.st_mtime_ns}")
     for pattern in inputs:
-        matched = sorted(glob.glob(str(ROOT / pattern)))
+        matched = sorted(glob.glob(str(_input_path(pattern))))
         if not matched:
             return None
         for name in matched:

@@ -60,6 +60,12 @@
 set -u
 cd "$(dirname "$0")/../.." || exit 1
 
+# Cut 4: the two generated roots are resolved in one place, and this gate asks for them rather than writing `data/` and
+# `out/`. Until the move they default to those paths, so a run on this host reads exactly what it read before; the day
+# `TQ_DATA_DIR` or `TQ_OUT_DIR` points elsewhere the gate follows without a second edit. The build tree does not follow
+# `TQ_OUT_DIR` (the compiler writes it, and its path is the preset's), so the binary defaults below stay literal.
+. tools/lib/roots.sh
+
 # The gate judges the artifact it is handed, so an artifact older than its sources makes a green tier mean nothing.
 # Measured 2026-11-26, twice in one session: `code` and then `fast` reported a red tier against a *stale* binary, and
 # the "failure" was a test that had never been compiled -- the fix was a build, not a change. The tiers that execute
@@ -95,30 +101,30 @@ VERDICT_CHECK_LOG="$(mktemp)"
 RISK_CHECK_LOG="$(mktemp)"
 LEAK_CHECK_LOG="$(mktemp)"
 LIVE_CFG_LOG="$(mktemp)"
-TRADES=data/v2/crypto/deribit_trades_2020-04-01_BTC-PERPETUAL.csv.gz
-L1_TRADES=data/v2/fixtures/test_aggTrades_5k.csv
-L1_BBO=data/v2/fixtures/test_bookTicker_5k.csv
-FULL_DEPTH=data/v2/crypto/deribit_incremental_book_L2_2020-04-01_BTC-PERPETUAL.csv
+TRADES="$TQ_DATA_DIR/v2/crypto/deribit_trades_2020-04-01_BTC-PERPETUAL.csv.gz"
+L1_TRADES="$TQ_DATA_DIR/v2/fixtures/test_aggTrades_5k.csv"
+L1_BBO="$TQ_DATA_DIR/v2/fixtures/test_bookTicker_5k.csv"
+FULL_DEPTH="$TQ_DATA_DIR/v2/crypto/deribit_incremental_book_L2_2020-04-01_BTC-PERPETUAL.csv"
 SLICE_200K=/tmp/depth_200k_base.csv
 SLICE_2M=/tmp/depth_2m.csv
 # The second day exists only as a gzipped snapshot file, so its slice is cut through zcat. It backs the
 # out-of-sample check in docs/PERFORMANCE_HISTORY.md, whose numbers the gate re-derives. All three slices are
 # built on demand, so the cut costs a second once and nothing afterwards.
-SNAPSHOT_0501=data/v2/crypto/deribit_book_snapshot_25_2020-05-01_BTC-PERPETUAL.csv.gz
+SNAPSHOT_0501="$TQ_DATA_DIR/v2/crypto/deribit_book_snapshot_25_2020-05-01_BTC-PERPETUAL.csv.gz"
 SLICE_0501=/tmp/snap_0501_200k.csv
 # The second book of the two-instrument run: the same venue, the same day, a different instrument. Its depth
 # file is gzipped because that is how it arrives, so its slice is cut through zcat like the snapshot above. The
 # pair exists so that the one read a single position cannot produce -- gross exposure against net -- is measured
 # on a real replay rather than only on an account built by a test.
-ETH_TRADES=data/v2/crypto/deribit_trades_2020-04-01_ETH-PERPETUAL.csv.gz
-ETH_DEPTH=data/v2/crypto/deribit_incremental_book_L2_2020-04-01_ETH-PERPETUAL.csv.gz
+ETH_TRADES="$TQ_DATA_DIR/v2/crypto/deribit_trades_2020-04-01_ETH-PERPETUAL.csv.gz"
+ETH_DEPTH="$TQ_DATA_DIR/v2/crypto/deribit_incremental_book_L2_2020-04-01_ETH-PERPETUAL.csv.gz"
 SLICE_ETH_200K=/tmp/eth_depth_200k.csv
 # The funding block in docs/PERFORMANCE_HISTORY.md replays ten minutes around the 2024-03-28 08:00 UTC funding
 # settlement, because a Binance day file is cut on UTC midnight and midnight is itself a settlement instant, so a
 # window that begins with the day applies that settlement to an account that holds nothing. The two slices are one
 # streamed pass each over the day files, cached in /tmp like the rest, and skipped when the day is not on disk.
-BINANCE_TRADES_0328=data/v2/crypto/BTCUSDT-aggTrades-2024-03-28.csv
-BINANCE_BBO_0328=data/v2/crypto/BTCUSDT-bookTicker-2024-03-28.csv
+BINANCE_TRADES_0328="$TQ_DATA_DIR/v2/crypto/BTCUSDT-aggTrades-2024-03-28.csv"
+BINANCE_BBO_0328="$TQ_DATA_DIR/v2/crypto/BTCUSDT-bookTicker-2024-03-28.csv"
 SLICE_SETTLE_TRADES=/tmp/btc_trades_settle.csv
 SLICE_SETTLE_BBO=/tmp/btc_bbo_settle.csv
 SETTLE_FROM=1711612500000
@@ -139,7 +145,7 @@ ensure_slices() {
   # The out-of-sample table in docs/PERFORMANCE_HISTORY.md quotes one replay per day, each against a slice of that
   # day, and the blocks name the slice. Cutting them here means a day whose slice is missing fails with a run rather
   # than a confusing "input file does not exist", for the same reason as the three above.
-  for day_file in data/v2/crypto/deribit_book_snapshot_25_*_BTC-PERPETUAL.csv data/v2/crypto/deribit_book_snapshot_25_*_BTC-PERPETUAL.csv.gz; do
+  for day_file in "$TQ_DATA_DIR"/v2/crypto/deribit_book_snapshot_25_*_BTC-PERPETUAL.csv "$TQ_DATA_DIR"/v2/crypto/deribit_book_snapshot_25_*_BTC-PERPETUAL.csv.gz; do
     [ -e "$day_file" ] || continue
     case "$day_file" in
       *2020-05-01*) continue ;;
@@ -268,14 +274,14 @@ tier1() {
   # not installed, because the checks in this tier must not depend on a Python package; CI installs it, and there the
   # check is not optional.
   if command -v mkdocs > /dev/null 2>&1; then
-    mkdir -p out/lat
-    mkdocs build --strict -d out/lat/site_gate >> "$PROSE_CHECK_LOG" 2>&1 || prose_check=1
+    mkdir -p "$TQ_OUT_DIR"/lat
+    mkdocs build --strict -d "$TQ_OUT_DIR"/lat/site_gate >> "$PROSE_CHECK_LOG" 2>&1 || prose_check=1
     # The site carries the repository's name in its title and in the header link, and both come from one place:
     # `site_name` and `repo_name` in mkdocs.yml. A stale value there publishes a site that names a repository that
     # no longer exists -- which is exactly what the published site did for two weeks after the rename, because
     # nothing checked the built pages rather than the source they came from.
-    if grep -rl 'ToyQuant-v1' out/lat/site_gate > /dev/null 2>&1; then
-      echo "FAIL the built site still carries the old repository name: $(grep -rl 'ToyQuant-v1' out/lat/site_gate | head -3 | tr '\n' ' ')" >> "$PROSE_CHECK_LOG"
+    if grep -rl 'ToyQuant-v1' "$TQ_OUT_DIR"/lat/site_gate > /dev/null 2>&1; then
+      echo "FAIL the built site still carries the old repository name: $(grep -rl 'ToyQuant-v1' "$TQ_OUT_DIR"/lat/site_gate | head -3 | tr '\n' ' ')" >> "$PROSE_CHECK_LOG"
       prose_check=1
     fi
   fi
@@ -303,8 +309,8 @@ tier1() {
   # comparison drops the two kinds of line that have to differ, the input paths in the [Mode] line
   # and the [REC] line that only the recording run prints, and requires every other number to match
   # exactly: event counts, orders, fills, the queue that was consumed, PnL and the final equity.
-  local rec_ok=0 rec_prefix=out/lat/rec_gate
-  mkdir -p out/lat
+  local rec_ok=0 rec_prefix="$TQ_OUT_DIR/lat/rec_gate"
+  mkdir -p "$TQ_OUT_DIR"/lat
   # The recording run is paced at 200x, so the assertion covers the claim as Stage A words it — a
   # paced session becomes a replayable file — while the schedule stays a fraction of a second of wall
   # clock and the tier never waits out the window. The replay of the recording is unpaced, because
@@ -516,7 +522,7 @@ tier1() {
   # nothing ran the tool at all. Two one-minute sweeps -- the maker and an execution parent -- and then the column
   # check: about a second each once the day's cut is cached, and it catches the two failures that were invisible in the
   # table (a taker-only row's `n/a` fee, and an `[EXECUTION_ALGO]` block that stopped being parsed).
-  sweep_archive=$(ls data/v2/crypto/*/*L2orderbook-400lv-2026-11-22.tar.gz 2>/dev/null | head -1)
+  sweep_archive=$(ls "$TQ_DATA_DIR"/v2/crypto/*/*L2orderbook-400lv-2026-11-22.tar.gz 2>/dev/null | head -1)
   if [ -n "$sweep_archive" ]; then
     sweep_symbol=$(basename "$sweep_archive" | sed 's/-L2orderbook.*//')
     sweep_work=$(mktemp -d)
