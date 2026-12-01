@@ -65,6 +65,17 @@ inside them and `b8` repeats three. At `N_eff = 8` the hurdle is `SR0 = 0.281`:
 | `b2-1230-1430` | 28 | 0.589 | 0.57 | 2.92 | 0.175 | **0.961** |
 | `b8-up-1230-1530` (3 h) | 28 | 0.611 | 0.58 | 2.90 | 0.175 | **0.971** |
 
+**A gated seat's `N` is re-measured on the days its filter admits.** The participation ratio is a property of the
+*sample* as well as of the candidate list: a dead month's days are days the machine would never have started, so
+excluding them changes both `T` and the correlations. Measured 2026-12-01 on the eight NES candidates (the ladder's
+four rungs at the 57-contract ceiling and the four at the applied `(19,70)` pair), conditioned on the L4 gate's
+open days (208 of 224 rows at or above 50,000 USD): **`N_eff = 1.8`**, i.e. two trials. At `trials=2` the ladder's
+clip-1 series reads **DSR 0.968 (pass)** where the raw-count-8 reading was 0.721; the applied `(19,70)` skew-50 arm
+reads **0.877** and the reduce-only-exit arm **0.683**. So the convention moves one arm and not the applied seat, and
+both readings must be printed: the conditioned `N_eff` is the declared `N`, the raw count is the sensitivity check.
+`significance.py --turnover <tape> --floor-usd N` is the arithmetic; a day the tape cannot see is dropped, never
+counted as zero.
+
 **Four of 53 pass, the live window is not one of them, and the candidate is admitted by a count nobody lowered by hand.**
 `--explicit-trials` still exists for a sensitivity check (at `N = 2` the live window reads 0.751 and at `N = 45` 0.222),
 but the default is the measured number, so a candidate cannot be saved by arguing about how many trials were run.
