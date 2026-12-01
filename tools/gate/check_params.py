@@ -189,7 +189,7 @@ def flags_table(specs):
     lines = ["| key | unit | authority |", "|---|---|---|"]
     for key in sorted(specs):
         spec = specs[key]
-        lines.append(f"| `{key}` | {spec.get('unit', '')} | {spec.get('authority', '')} |")
+        lines.append(f"| {key} | {spec.get('unit', '')} | {spec.get('authority', '')} |")
     return lines
 
 
