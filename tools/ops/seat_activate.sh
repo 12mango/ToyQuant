@@ -104,7 +104,11 @@ python3 tools/gate/check_params.py --profile "$WORK/profile.yaml" --equity "$eq"
 step "seat's own venue"
 $D run --ops seats || { echo "seat_activate: the seats read did not dispatch" >&2; exit 1; }
 $D wait ops.yml >/dev/null || { echo "seat_activate: the seats read did not finish" >&2; exit 1; }
-$D logs ops.yml 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | grep -A 6 -E "seat=$SEAT( |$)" > "$WORK/seat.txt" || true
+# The tail must be long enough to hold the seat's own block, not just the table at the end: `logs` defaults to 40
+# lines, and a 40-line tail of the seats inventory carries seat 1 and the summary but not `seat=$SEAT`. Measured
+# 2026-12-02 03:39Z: the venue step read nothing and refused a seat whose own run said `venue=wss://ws.okx.com`
+# `live=1`. 600 lines is the whole inventory on two seats.
+TAIL_LINES=600 $D logs ops.yml 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | grep -A 6 -E "seat=$SEAT( |$)" > "$WORK/seat.txt" || true
 seat_venue=$(sed -n 's/^ *venue=//p' "$WORK/seat.txt" | tail -1)
 seat_live=$(sed -n 's/^ *live=//p' "$WORK/seat.txt" | tail -1)
 echo "seat_activate: seat=$SEAT venue=${seat_venue:-?} live=${seat_live:-?}"
