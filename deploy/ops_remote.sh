@@ -18,6 +18,13 @@ echo "action=$ACTION host=$(hostname) $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 # was written with. `okx_probe.py` reads the credentials out of `/etc/toyquant/live.env` itself when the
 # environment carries none, which is why `sudo` with no sourced file is the whole invocation.
 TOOL=/tmp/toyquant-okx-probe.py
+# Every action that names an instrument asks the seat, not the shared file: `live.env` carries seat 1's
+# RELAY_INSTRUMENT, and reading it for another seat answered about the wrong instrument (measured 2026-12-01).
+# `1` is seat 1, the same spelling `seat_inventory.sh` uses in its table. The read is before the first use of
+# `$FACTS`: with `set -u`, a use above this assignment is an unbound-variable exit (measured 2026-12-01, the first
+# dispatch after the body became a tracked script).
+FACTS=$(sudo bash /tmp/toyquant-seat-inventory.sh --facts "${SEAT:-1}" 2>&1) || true
+INST=$(printf '%s\n' "$FACTS" | sed -n 's/^instrument=//p')
 # The instrument is the relay's, read from the operator's file: the tool's own default is BTC, and a status
 # that reports another instrument's position is a report about nothing. An empty answer is said out loud
 # rather than silently defaulted.
@@ -38,11 +45,6 @@ if sudo test -f /etc/toyquant/seats; then
     SEAT_UNITS="$SEAT_UNITS toyquant-relay@$seat toyquant-live@$seat"
   done
 fi
-# Every action that names an instrument asks the seat, not the shared file: `live.env` carries seat 1's
-# RELAY_INSTRUMENT, and reading it for another seat answered about the wrong instrument (measured 2026-12-01).
-# `1` is seat 1, the same spelling `seat_inventory.sh` uses in its table.
-FACTS=$(sudo bash /tmp/toyquant-seat-inventory.sh --facts "${SEAT:-1}" 2>&1) || true
-INST=$(printf '%s\n' "$FACTS" | sed -n 's/^instrument=//p')
 case "$ACTION" in
   status)
     for unit in toyquant-relay toyquant-live $SEAT_UNITS; do
