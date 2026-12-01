@@ -187,6 +187,20 @@ case "$ACTION" in
     probe equity
     exit "$FLATTEN_STATUS"
     ;;
+  lock)
+    # The close-out's dirty lock: the seat's next window skips itself until a human removes this file (the gate reads
+    # it before the L4 check). The value is the reason the checker printed.
+    [ -n "${SEAT:-}" ] || { echo "lock needs a seat (--seat 1|nes)" >&2; exit 2; }
+    sudo install -d -m 0755 -o toyquant -g toyquant /var/lib/toyquant/locks || exit 1
+    printf '%s\n' "${VALUE:-manual lock}" | sudo tee "/var/lib/toyquant/locks/$SEAT.dirty" >/dev/null || exit 1
+    sudo chown toyquant:toyquant "/var/lib/toyquant/locks/$SEAT.dirty" || true
+    echo "locked seat=$SEAT path=/var/lib/toyquant/locks/$SEAT.dirty reason=${VALUE:-manual lock}"
+    ;;
+  unlock)
+    [ -n "${SEAT:-}" ] || { echo "unlock needs a seat (--seat 1|nes)" >&2; exit 2; }
+    sudo rm -f "/var/lib/toyquant/locks/$SEAT.dirty"
+    echo "unlocked seat=$SEAT"
+    ;;
   report)
     # The report on demand: the same file the timer runs, for the window `at` names, with the mail printed
     # instead of sent (`--no-mail`). It writes the ledger row, which is how a window the timer missed is

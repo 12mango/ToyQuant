@@ -124,6 +124,19 @@ def clauses(row, facts, recon, start, end, date):
         stated_fills = number(row.get("maker_trades")) + number(row.get("taker_trades"))
     out.append(compare("fills", stated_fills, facts["fills"]))
     out.append(compare("fees_paid", number(row.get("fees_paid")), facts["fees"], FEE_TOLERANCE))
+    # The dirty-lock trigger: a window that ends with a position carried is the one the next window must not open
+    # itself. Both statements are read -- the report's row and the venue's own units -- and both have to be zero.
+    stated_residual = number(row.get("residual_units"))
+    recon_units = None
+    if recon is not None:
+        recon_units = number((recon.get("position") or {}).get("venue_units"))
+    if stated_residual is None and recon_units is None:
+        out.append(("residual", "unknown", "no residual_units in the row and no position in the recon"))
+    else:
+        carried = [v for v in (stated_residual, recon_units) if v is not None]
+        out.append(("residual", "pass" if all(abs(v) < 1e-9 for v in carried) else "fail",
+                    f"row_residual={'-' if stated_residual is None else f'{stated_residual:g}'} "
+                    f"venue_units={'-' if recon_units is None else f'{recon_units:g}'}"))
     net, gross, fees = (number(row.get("net_pnl_usd")), number(row.get("gross_pnl_usd")),
                         number(row.get("fees_paid")))
     if None in (net, gross, fees):
@@ -168,6 +181,13 @@ def review(ledger, record, date, start, end, journal):
     state, code = verdict(clauses_)
     passed = sum(1 for _, s, _ in clauses_ if s == "pass")
     print(f"[CLOSEOUT] verdict={state} clauses={passed}/{len(clauses_)}", flush=True)
+    # The one line the close-out wrapper turns into a host lock: a residual that is not zero, or a missing end-of-window
+    # recon, is what stops the seat's next window from starting itself. The other failing clauses are reportable but
+    # are not a dirty venue.
+    lock_bad = [f"{name}={s}" for name, s, _ in clauses_
+                if name in ("residual", "recon_at_end") and s != "pass"]
+    if lock_bad:
+        print(f"[CLOSEOUT] LOCK {', '.join(lock_bad)}", flush=True)
     return code
 
 
@@ -236,6 +256,10 @@ def self_test():
             failed = [item[0] for item in broken if item[1] == "fail"]
             assert failed == list(expected), (expected, failed)
             assert verdict(broken)[1] == FAIL, (expected, broken)
+        # The lock trigger: a carried residual is the one clause that also prints LOCK.
+        carried = run({"residual_units": "3"})
+        assert [item[0] for item in carried if item[1] == "fail"] == ["residual"], carried
+        assert verdict(carried)[1] == FAIL, carried
         # An empty cell is unmeasurable, and unmeasurable is not a pass.
         unknown = run({"fees_paid": ""})
         assert verdict(unknown)[1] == UNKNOWN, unknown

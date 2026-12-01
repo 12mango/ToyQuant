@@ -63,6 +63,31 @@ SKIP = 3
 FAIL = 255
 
 
+def seat_of(config_path):
+    """The seat a config path names: `/etc/toyquant/live.yaml` is seat 1, `live-<name>.yaml` the name."""
+    name = os.path.basename(config_path or "")
+    if name == "live.yaml":
+        return "1"
+    if name.startswith("live-") and name.endswith(".yaml"):
+        return name[5:-5]
+    return ""
+
+
+def locked(lock_dir, seat):
+    """The dirty lock a failed close-out leaves, or None: the window after a bad close does not start itself."""
+    if not seat:
+        return None
+    lock = os.path.join(lock_dir, seat + ".dirty")
+    try:
+        if os.path.isfile(lock):
+            with open(lock, encoding="utf-8", errors="replace") as handle:
+                first = (handle.readline() or "").strip()
+            return f"{lock}: {first or 'no reason written'}"
+    except OSError:
+        return None
+    return None
+
+
 def decide(turnover, floor, venue=None):
     """The whole decision as a value: `(exit code, the one line a journal keeps)`.
 
@@ -172,6 +197,19 @@ def self_test():
         raise AssertionError("a bound with no zone was accepted")
     # The order venue's own market. The four shapes, with the demo's NES ticker of 2026-12-01 as the dead case and the
     # production one as the tradable case; the numbers are the venue's, the decision is this file's.
+    # The seat from the config path, and the dirty lock it can leave: the plain file is seat 1, the templated one the
+    # name after `live-`, and a lock file skips that seat's next window with its reason in the line.
+    import tempfile
+    assert seat_of("/etc/toyquant/live.yaml") == "1", seat_of("/etc/toyquant/live.yaml")
+    assert seat_of("/etc/toyquant/live-nes.yaml") == "nes", seat_of("/etc/toyquant/live-nes.yaml")
+    assert seat_of("") == "", seat_of("")
+    with tempfile.TemporaryDirectory() as locks:
+        assert locked(locks, "nes") is None
+        with open(os.path.join(locks, "nes.dirty"), "w", encoding="utf-8") as handle:
+            handle.write("residual 3 contracts\n")
+        reason = locked(locks, "nes")
+        assert reason and "residual 3 contracts" in reason, reason
+        assert locked(locks, "1") is None
     assert venue_status(None, "ticker: timed out")[0] == "unknown"
     assert venue_status({"vol24h": "0", "volCcy24h": "0", "bidPx": "", "askPx": "0.2322"})[0] == "dead"
     assert venue_status({"vol24h": "6119532", "volCcy24h": "61195320", "bidPx": "0.3308",
@@ -217,10 +255,20 @@ def main(argv):
                         help="the per-seat turnover floor a live season must clear (the owner's constant)")
     parser.add_argument("--at", default="", help="the window's open, ISO-8601 UTC (default: now)")
     parser.add_argument("--row", action="store_true", help="print the one key=value line the journal keeps")
+    parser.add_argument("--lock-dir", default="/var/lib/toyquant/locks",
+                        help="where a failed close-out leaves <seat>.dirty; a locked seat skips its next window")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
     if args.self_test:
         return self_test()
+    seat = seat_of(args.config)
+    dirty = locked(args.lock_dir, seat)
+    if dirty:
+        # The close-out's dirty lock: a window whose previous session did not reconcile (or left a position) does not
+        # start itself. The operator flattens, verifies and deletes the lock; the reason is in the journal line.
+        print(f"liquidity_gate: seat {seat} is locked dirty ({dirty}); the previous window did not close cleanly, so "
+              f"this one is skipped until the lock is cleared")
+        return SKIP
     symbol = instrument_of(args)
     if args.floor_usd <= 0.0:
         # A gate with no floor passes everything, which reads as a working gate. The floor is the instrument's row in

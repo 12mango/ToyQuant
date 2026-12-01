@@ -100,5 +100,17 @@ echo "--- check"
 python3 tools/ops/closeout_check.py --ledger "$OUT/window_ledger.csv" --record "$OUT/record.csv" \
     --date "$DATE" --start "$START" --end "$END" --journal "$OUT/journal.log" | tee "$OUT/check.txt"
 status=${PIPESTATUS[0]}
+# A carried residual or a missing end-of-window recon locks the seat on the host: the next window does not start
+# itself. The other failing clauses are reported (and mailed by the unit's OnFailure); they are not a dirty venue.
+if grep -q '\[CLOSEOUT\] LOCK' "$OUT/check.txt"; then
+    reason=$(grep '\[CLOSEOUT\] LOCK' "$OUT/check.txt" | tail -1 | sed 's/.*\[CLOSEOUT\] LOCK //')
+    echo "--- lock: $reason"
+    if bash tools/ops/dispatch_deploy.sh run --ops lock --seat "$SEAT" --value "$reason" \
+        && bash tools/ops/dispatch_deploy.sh wait ops.yml; then
+        echo "=== locked seat=$SEAT: the next window will skip until it is unlocked"
+    else
+        echo "FAIL: the lock dispatch failed; the seat is NOT locked" >&2
+    fi
+fi
 echo "=== $(date -Is) closeout exit=$status artifacts=$OUT"
 exit "$status"
