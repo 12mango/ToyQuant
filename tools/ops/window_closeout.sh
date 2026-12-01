@@ -59,8 +59,13 @@ fetch() {  # fetch <name> <command...>
     fi
 }
 
-fetch "ledger" bash tools/ops/dispatch_deploy.sh window --seat "$SEAT" "$OUT/window_ledger.csv"
-fetch "record" bash tools/ops/dispatch_deploy.sh record --seat "$SEAT" \
+# Seat 1 is the plain unit pair: its series is the shared `window_ledger.csv` and its record the shared
+# `live_orders.csv`. A named seat is `@name`, with its own `window_ledger-<seat>.csv` and `live-<seat>_orders.csv`.
+seat_args=()
+case "$SEAT" in ""|1|01) ;; *) seat_args=(--seat "$SEAT") ;; esac
+
+fetch "ledger" bash tools/ops/dispatch_deploy.sh window ${seat_args[@]+"${seat_args[@]}"} "$OUT/window_ledger.csv"
+fetch "record" bash tools/ops/dispatch_deploy.sh record ${seat_args[@]+"${seat_args[@]}"} \
     "${DATE}T${START}:00Z" "${DATE}T${END}:00Z" "$OUT/record.csv"
 fetch "seat inventory" bash -c '
     set -e
