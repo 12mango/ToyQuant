@@ -284,7 +284,10 @@ if [ -f "$SEATS_FILE" ]; then
         esac
         dir="/etc/systemd/system/toyquant-window-$kind@$seat.timer.d"
         run "seat $seat: $kind window at $when UTC" install -d "$dir"
-        printf '[Timer]\nOnCalendar=*-*-* %s:00 UTC\n' "$when" \
+        # The empty `OnCalendar=` first is the reset: a drop-in that only names a new clock *adds* a second one to the
+        # template's, and on 2026-12-01 the NES seat fired at both 12:30 (the template's) and 01:30 (its own) -- two
+        # windows in one day for a seat that must have one. The reset line is what makes "a seat's own hours" true.
+        printf '[Timer]\nOnCalendar=\nOnCalendar=*-*-* %s:00 UTC\n' "$when" \
           | run "seat $seat: $kind drop-in" tee "$dir/10-seat-window.conf" >/dev/null
       done
       run "reload after seat $seat's window" systemctl daemon-reload
