@@ -63,6 +63,14 @@ class SessionShutdown
     [[nodiscard]] std::uint64_t rounds() const { return rounds_; }
     [[nodiscard]] std::uint64_t working_last_seen() const { return working_last_seen_; }
 
+    // Whether the sequence's whole budget has run out. Public because a caller that writes one frame per order has to
+    // stop before the next write: the arithmetic is the machine's, and a second copy of it in the caller would be a
+    // second answer to the same question.
+    [[nodiscard]] bool expired(std::uint64_t now_ms) const
+    {
+        return requested_ && now_ms - requested_ms_ >= config_.deadline_ms;
+    }
+
     // One step, with what the venue still holds. Returns the ids to cancel now: empty when there is nothing to do yet,
     // when the retry interval has not passed, or when the session is over.
     std::vector<std::uint64_t> advance(std::uint64_t now_ms, const std::vector<std::uint64_t>& working)
@@ -73,7 +81,7 @@ class SessionShutdown
         if (step_ == Step::Running) step_ = Step::StopNewOrders;
 
         // The deadline is checked before anything else: a venue that never answers must not keep the process alive.
-        if (now_ms - requested_ms_ >= config_.deadline_ms)
+        if (expired(now_ms))
         {
             step_ = Step::TimedOut;
             return {};
@@ -98,6 +106,17 @@ class SessionShutdown
         last_round_ms_ = now_ms;
         cancels_sent_ += working.size();
         return working;
+    }
+
+    // The step a session actually takes: the first call after `termination::requested()` arms the machine at that
+    // instant, so a caller cannot drive a machine nobody requested. Measured 2026-12-01, twice: the stop printed
+    // `step=record` and then no step at all, because every tick called `advance()` on an unarmed machine, the empty
+    // answer read as "nothing to do yet", and `TimeoutStopSec` killed the process with its orders still at the venue.
+    // The arming belongs next to the step it gates rather than in each caller.
+    std::vector<std::uint64_t> tick(std::uint64_t now_ms, const std::vector<std::uint64_t>& working)
+    {
+        if (!requested_) request(now_ms);
+        return advance(now_ms, working);
     }
 
     [[nodiscard]] std::string to_log_string() const

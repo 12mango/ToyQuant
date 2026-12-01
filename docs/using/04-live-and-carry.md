@@ -901,10 +901,23 @@ resting order alive at the venue. Both halves of the live path answer it in the 
 
 1. **stop new orders** -- the pipeline stops submitting, and the relay refuses an `ORDER` that was in flight;
 2. **cancel what is live** -- every id the ledger (engine) or the relay's own placed set holds is cancelled, and the venue
-   is asked to settle before the next question;
+   is asked to settle before the next question. Each write is bounded at **800 ms** (`TcpVenueTransport`) and the engine
+   checks its 10 s deadline before the next id, so one peer that stopped reading cannot spend the whole sequence on one
+   `CANCEL`;
 3. **confirm zero, then leave** -- a later answer that holds nothing ends the session. A venue that stops answering is
    bounded by a deadline; the session then leaves with a `[SHUTDOWN] step=timeout` line rather than pretending, and the
    restart reconciles through the snapshot.
+
+The engine's sequence runs on its own 50 ms clock once the signal is seen, not one step per market tick: the first tick
+arms the machine and the loop then drives it to `done` or `timeout`. That arming is the fix for the measured hang -- on
+2026-12-01, twice (04:32 and 07:58), the stop printed `step=record` and no step after it, because the sequence was
+driven through `advance()` without ever calling `request()`, so every empty answer read as "nothing to do yet" until
+`TimeoutStopSec` killed the process. `[SHUTDOWN] step=record` is still the first line by design -- the record is on disk
+before any cancel -- and `tests/session_shutdown_test.cpp` pins that a first *tick* arms the machine, its deadline, and
+its `timeout` ending. If a venue call still blocks past every bound, a watchdog exits 0 at 20 s with
+`[SHUTDOWN] step=watchdog` and two forced `[RECON] at=end` lines carrying the ledger's last numbers and
+`status=unknown reason=shutdown-watchdog` -- the venue's side is `n/a` because a watchdog that fires is a stop in which
+the venue was never heard from, not a comparison that passed.
 
 `tests/session_shutdown_test.cpp` pins every transition of the engine's machine with mock counts, including the restart
 case (an inherited set from a snapshot is cancelled before the session can call itself stopped); the relay's machine is
@@ -1119,8 +1132,9 @@ menu; every action runs one SSH session and prints its result into the run's log
 > is why `flatten` sends `reduceOnly`, which caps the order at the position instead of opening the opposite one.
 
 **The unit's stop window outlasts the engine's own cancel sweep, and the check is a rule rather than a habit.** The engine
-gives up cancelling at `deadline_ms` (10 s, `src/lines/session_shutdown.h`) and the unit waits 12; a unit that gave up
-first would `SIGKILL` a session between two cancels and leave what it held at the venue. `tools/gate/check_deploy.py`
+gives up cancelling at `deadline_ms` (10 s, `src/lines/session_shutdown.h`) and its unit waits **25**; the relay's own
+sweep carries the same 10 s deadline and its unit waits 12. A unit that gave up first would `SIGKILL` a session between
+two cancels and leave what it held at the venue. `tools/gate/check_deploy.py`
 reads both numbers and refuses the pair when the margin is gone, along with eleven other couplings the host would otherwise
 find: the env template against the names the relay reads, the template's keys against the reader's map, the engine's
 endpoints against the relay's listeners, the units' ordering, the package step against the units' paths,

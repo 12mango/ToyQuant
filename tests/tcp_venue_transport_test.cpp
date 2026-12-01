@@ -211,5 +211,47 @@ int main()
         ::close(held);
     }
 
+    // A venue that accepts the connection and then never reads. A frame written into a full socket must fail inside the
+    // transport's own write bound rather than block the caller: measured 2026-12-01, a stop waited out
+    // `TimeoutStopSec=25` on exactly that write and was killed with its order still resting at the venue. The listener's
+    // receive buffer is small, so the client's buffer fills after a few frames instead of megabytes.
+    {
+        const int listener = ::socket(AF_INET, SOCK_STREAM, 0);
+        assert(listener >= 0);
+        int small = 4096;
+        ::setsockopt(listener, SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port = 0;
+        assert(::bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
+        assert(::listen(listener, 1) == 0);
+        socklen_t length = sizeof(address);
+        assert(::getsockname(listener, reinterpret_cast<sockaddr*>(&address), &length) == 0);
+
+        TcpVenueTransport transport("127.0.0.1", ntohs(address.sin_port), 100);
+        assert(transport.connect());
+        const std::string frame(4096, 'x');
+        const auto started = std::chrono::steady_clock::now();
+        bool failed = false;
+        int sent = 0;
+        // A generous ceiling: the loop ends at the first failed write, and the bound under test is the 100 ms timeout.
+        for (int attempt = 0; attempt < 20'000 && !failed; ++attempt)
+        {
+            if (transport.send(frame)) ++sent;
+            else failed = true;
+        }
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - started);
+        assert(failed);
+        // Frames crossed before the buffer filled, and the failed one waited for the timeout rather than returning at
+        // once -- otherwise this would pass on a socket that refused the write for another reason.
+        assert(sent > 0);
+        assert(elapsed >= std::chrono::milliseconds(90));
+        assert(elapsed < std::chrono::milliseconds(2'000));
+        assert(!transport.connected());
+        ::close(listener);
+    }
+
     return 0;
 }

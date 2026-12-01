@@ -103,13 +103,19 @@ class Pipeline
     {
         std::size_t sent = 0;
         for (uint64_t order_id : order_ids)
-        {
-            if (!ledger_.begin_cancel(order_id, engine_)) continue;
-            ++cancel_requests_;
-            engine_.cancel_order(order_id);
-            ++sent;
-        }
+            if (cancel_order(order_id)) ++sent;
         return sent;
+    }
+
+    // One order of that sweep, so the stop can check its own deadline between two writes: a venue that takes a second
+    // per cancel must not be handed the next id after the sequence's budget is gone. `cancel_orders` is this in a loop,
+    // and the two count the same way.
+    bool cancel_order(uint64_t order_id)
+    {
+        if (!ledger_.begin_cancel(order_id, engine_)) return false;
+        ++cancel_requests_;
+        engine_.cancel_order(order_id);
+        return true;
     }
 
     // The ids behind `working_orders()`, for a caller that cancels rather than reports (the graceful stop).

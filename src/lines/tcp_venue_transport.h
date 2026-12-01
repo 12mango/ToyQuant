@@ -17,7 +17,11 @@
 class TcpVenueTransport : public IVenueTransport
 {
   public:
-    TcpVenueTransport(std::string host, uint16_t port);
+    // `write_timeout_ms` bounds one frame's write. A venue that stops reading must fail a send rather than block the
+    // thread that called it: measured 2026-12-01, a stop waited on a `CANCEL` to a peer that had gone, printed no step
+    // after `step=record`, and `TimeoutStopSec=25` killed the process with its order still resting. 800 ms is many
+    // round trips on this wire and far inside the stop's 10 s budget, so a healthy relay never reaches it.
+    TcpVenueTransport(std::string host, uint16_t port, uint64_t write_timeout_ms = 800);
     ~TcpVenueTransport() override;
 
     TcpVenueTransport(const TcpVenueTransport&) = delete;
@@ -28,6 +32,8 @@ class TcpVenueTransport : public IVenueTransport
     bool connect();
     void disconnect();
 
+    // False means the frame did not cross: the peer reset, or the write ran past its timeout. Either way the socket is
+    // marked down, because a line the peer received half of cannot be followed by another the peer would read whole.
     bool send(std::string_view frame) override;
 
     // One line of the venue's reply, called on the receive thread. A line is the unit because the protocol is
@@ -44,6 +50,7 @@ class TcpVenueTransport : public IVenueTransport
 
     std::string host_;
     uint16_t port_;
+    uint64_t write_timeout_ms_;
     std::atomic<int> socket_{-1};
     std::atomic<bool> running_{false};
     std::atomic<uint64_t> frames_sent_{0};

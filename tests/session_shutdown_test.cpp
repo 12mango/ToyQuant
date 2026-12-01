@@ -97,6 +97,34 @@ int main_impl()
         assert(inherited.finished());
         assert(inherited.rounds() == 1);
     }
+    // A machine nobody armed does nothing, and says so: `expired` is false and `finished` stays false, which is the
+    // state the session was in when it printed `step=record` and then waited out `TimeoutStopSec`.
+    {
+        SessionShutdown unarmed;
+        assert(!unarmed.requested());
+        assert(!unarmed.expired(1'000'000));
+        assert(unarmed.advance(1'000, {12}).empty());
+        assert(!unarmed.finished());
+    }
+
+    // The first *tick* after a signal arms the machine itself, and from then on the budget is measured from that tick.
+    // Measured 2026-12-01, twice (04:32 and 07:58): the stop printed `step=record` and no step after it, because the
+    // session drove `advance()` on a machine that had never been requested -- the empty answer read as "nothing to do
+    // yet" until the unit killed it. A caller cannot leave a machine armed by `tick` unarmed.
+    {
+        SessionShutdown armed;
+        const std::vector<std::uint64_t> working{4};
+        const auto first = armed.tick(2'000, working);
+        assert(armed.requested());
+        assert(first.size() == 1 && first[0] == 4);
+        assert(armed.step() == Step::CancelWorking);
+        assert(!armed.expired(2'500));
+        assert(armed.expired(12'000));
+        // The deadline ends it, and the ending is the machine's own rather than the caller's guess.
+        (void)armed.tick(12'000, working);
+        assert(armed.finished() && armed.step() == Step::TimedOut);
+        assert(armed.to_log_string().find("step=timeout") != std::string::npos);
+    }
     return 0;
 }
 }  // namespace

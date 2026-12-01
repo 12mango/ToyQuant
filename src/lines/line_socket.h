@@ -14,14 +14,17 @@
 namespace line_socket
 {
 // Every byte or false. `MSG_NOSIGNAL` because a peer that has gone must be a failed write rather than a signal that kills
-// the process, and the two retryable errnos rather than a short write counted as a broken connection.
+// the process, and the one retryable errno rather than a short write counted as a broken connection. `EAGAIN` is not
+// retried: on a blocking socket it is what `SO_SNDTIMEO` returns when the peer stopped reading, and retrying it here would
+// turn a bounded write back into the hang the bound exists to prevent. A partial frame is a failed write for the same
+// reason -- the other end cannot resynchronise a line it has half of.
 inline bool write_all(int fd, std::string_view bytes)
 {
     std::size_t done = 0;
     while (done < bytes.size())
     {
         const ssize_t sent = ::send(fd, bytes.data() + done, bytes.size() - done, MSG_NOSIGNAL);
-        if (sent < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (sent < 0 && errno == EINTR) continue;
         if (sent <= 0) return false;
         done += static_cast<std::size_t>(sent);
     }

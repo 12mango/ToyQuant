@@ -4,6 +4,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -17,7 +18,7 @@
 namespace
 {
 // One attempt at an address, so a host that resolves to several is tried in order rather than abandoned.
-int connect_to(const addrinfo* address)
+int connect_to(const addrinfo* address, uint64_t write_timeout_ms)
 {
     const int fd = ::socket(address->ai_family, address->ai_socktype, address->ai_protocol);
     if (fd < 0) return -1;
@@ -30,12 +31,22 @@ int connect_to(const addrinfo* address)
     // A frame is a request, not a stream: waiting for the previous one to be acknowledged would put a round
     // trip between two orders the strategy decided in the same event.
     ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    // The write bound, set on the one socket every frame of this session crosses. It applies to a send that cannot
+    // place its bytes, which is the shape a peer that stopped reading takes -- and it is the difference between a
+    // cancel that fails and a stop that never ends.
+    if (write_timeout_ms > 0)
+    {
+        timeval timeout{};
+        timeout.tv_sec = static_cast<time_t>(write_timeout_ms / 1000);
+        timeout.tv_usec = static_cast<suseconds_t>((write_timeout_ms % 1000) * 1000);
+        ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    }
     return fd;
 }
 }  // namespace
 
-TcpVenueTransport::TcpVenueTransport(std::string host, uint16_t port)
-    : host_(std::move(host)), port_(port)
+TcpVenueTransport::TcpVenueTransport(std::string host, uint16_t port, uint64_t write_timeout_ms)
+    : host_(std::move(host)), port_(port), write_timeout_ms_(write_timeout_ms)
 {
 }
 
@@ -57,7 +68,7 @@ bool TcpVenueTransport::connect()
 
     int fd = -1;
     for (const addrinfo* address = resolved; address != nullptr && fd < 0; address = address->ai_next)
-        fd = connect_to(address);
+        fd = connect_to(address, write_timeout_ms_);
     ::freeaddrinfo(resolved);
     if (fd < 0) return false;
 

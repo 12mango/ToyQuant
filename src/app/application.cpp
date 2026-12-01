@@ -1017,62 +1017,116 @@ void Application::run_l2_session_mode() const
     // runs when a market event arrives, and a quiet market is exactly the case where a stop must still be acted on --
     // measured 2026-11-27, three times: SIGTERM was recorded, no event came, `TimeoutStopSec=12` expired and systemd
     // SIGKILLed the session with its working orders still at the venue.
+    //
+    // Once it starts, the sequence drives itself at its own 50 ms clock rather than one step per feed idle tick: the
+    // first tick after the signal arms the machine, and a step that returned "not done" must not depend on a hook that
+    // may never come again. `shutdown.tick` carries the arming, not this caller -- the machine was driven for two
+    // measured stops (2026-12-01, 04:32 and 07:58) without ever being requested, so `advance` answered empty every time
+    // and the stop sat at `step=record` until the unit killed it.
     // `shutdown_flushed` is the stop's own first step: the record goes to disk once, before any cancel is sent.
     bool shutdown_flushed = false;
+    constexpr auto kShutdownTick = std::chrono::milliseconds(50);
+    const auto steady_ms = []()
+    {
+        return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                         std::chrono::steady_clock::now().time_since_epoch())
+                                         .count());
+    };
     const auto advance_shutdown = [&]
     {
         if (!termination::requested() || shutdown.finished()) return;
-        pipeline.stop_submissions();
-        if (!shutdown_flushed)
+        while (true)
         {
-            // The first tick of a graceful stop, and the first thing it does is put the record on disk: the steps below
-            // talk to a venue that may never answer, and the unit's `TimeoutStopSec` is the hard end of the process. A
-            // stop that runs into that deadline takes everything still in the writer's buffer with it -- measured
-            // 2026-11-30, when the NES seat's stop passed 25 s and the SIGKILL left a 0-byte record. The line also gives
-            // a kill a place to be read against, the same way `[START] step=` gives a start one.
-            shutdown_flushed = true;
-            // The hard escape hatch the unit's TimeoutStopSec cannot give us: a venue call inside this machine can block
-            // past every deadline, and a SIGKILL then leaves no ending line at all (measured 2026-12-01, twice: 25 s, no
-            // `step=` after `step=record`). The record is on disk already, so a clean exit after the budget leaves one
-            // pending order for the next session's startup path to cancel -- the lesser failure.
-            std::thread([]
-                        {
-                            std::this_thread::sleep_for(std::chrono::milliseconds(20'000));
-                            std::fprintf(stderr, "[SHUTDOWN] step=watchdog elapsed_ms=20000 exit=0\n");
-                            std::fflush(stderr);
-                            std::_Exit(0);
-                        })
-                .detach();
-            if (order_log)
+            // The venue's answers are applied on this thread, so they are applied before the next decision about what is
+            // still working: a fill that arrived between two ticks is a position, not an order left to cancel.
+            drain_venue();
+            pipeline.stop_submissions();
+            if (!shutdown_flushed)
             {
-                order_log->recorder().flush();
-                logger.log("[SHUTDOWN] step=record path=", order_log->recorder().path(), " ",
-                           order_log->recorder().summary().to_log_string());
+                // The first tick of a graceful stop, and the first thing it does is put the record on disk: the steps
+                // below talk to a venue that may never answer, and the unit's `TimeoutStopSec` is the hard end of the
+                // process. A stop that runs into that deadline takes everything still in the writer's buffer with it --
+                // measured 2026-11-30, when the NES seat's stop passed 25 s and the SIGKILL left a 0-byte record. The
+                // line also gives a kill a place to be read against, the same way `[START] step=` gives a start one.
+                shutdown_flushed = true;
+                // The hard escape hatch the unit's TimeoutStopSec cannot give us: a venue call inside this machine can
+                // block past every deadline, and a SIGKILL then leaves no ending line at all (measured 2026-12-01,
+                // twice: 25 s, no `step=` after `step=record`). The record is on disk already, so a clean exit after the
+                // budget leaves one pending order for the next session's startup path to cancel -- the lesser failure.
+                // The line it prints is forced, and says so: the venue's side of an at=end comparison is `n/a` because
+                // a watchdog that fires is a stop in which the venue was never heard from, and printing the last answer
+                // it gave as if it were current is exactly what `status=unknown` exists to prevent. The ledger's side is
+                // captured here, on the thread that owns the portfolio, and carried by value.
+                std::string forced_recon;
+                if (live_venue)
+                {
+                    const PortfolioMetrics stopping = portfolio.metrics();
+                    const std::optional<double> stopped_equity =
+                        stopping.marks_complete ? std::optional<double>(stopping.equity) : std::nullopt;
+                    const auto* stopped_held = portfolio.find_position(cfg_.symbol);
+                    const std::optional<std::int64_t> stopped_position =
+                        stopped_held != nullptr ? std::optional<std::int64_t>(stopped_held->quantity)
+                                                : std::optional<std::int64_t>(0);
+                    const double stopped_tolerance =
+                        stopped_equity ? std::max(0.05, 0.0001 * std::abs(*stopped_equity)) : 0.05;
+                    const auto [watchdog_venue_unit, watchdog_ledger_unit] = position_units();
+                    forced_recon =
+                        "[RECON] at=end " +
+                        reconcile_equity(std::nullopt, stopped_equity, stopped_tolerance).to_log_string() +
+                        " reason=shutdown-watchdog\n[RECON] at=end position " +
+                        reconcile_position(std::nullopt, stopped_position, 0, watchdog_venue_unit,
+                                           watchdog_ledger_unit)
+                            .to_log_string() +
+                        " reason=shutdown-watchdog\n";
+                }
+                std::thread([forced_recon]
+                            {
+                                std::this_thread::sleep_for(std::chrono::milliseconds(20'000));
+                                std::fprintf(stderr, "[SHUTDOWN] step=watchdog elapsed_ms=20000 exit=0\n");
+                                std::fputs(forced_recon.c_str(), stderr);
+                                std::fflush(stderr);
+                                std::_Exit(0);
+                            })
+                    .detach();
+                if (order_log)
+                {
+                    order_log->recorder().flush();
+                    logger.log("[SHUTDOWN] step=record path=", order_log->recorder().path(), " ",
+                               order_log->recorder().summary().to_log_string());
+                }
+                else
+                {
+                    logger.log("[SHUTDOWN] step=begin (this run writes no order record)");
+                }
             }
-            else
+            const auto cancel_now = shutdown.tick(steady_ms(), pipeline.working_order_ids());
+            // The deadline is checked before each write, not only at the top of the tick: a venue slow enough that one
+            // cancel takes most of the budget must not be handed the next id, and the write itself is bounded (800 ms,
+            // `TcpVenueTransport`) so one call can no longer eat the whole sequence.
+            std::size_t cancels = 0;
+            for (const uint64_t order_id : cancel_now)
             {
-                logger.log("[SHUTDOWN] step=begin (this run writes no order record)");
+                if (shutdown.expired(steady_ms())) break;
+                if (pipeline.cancel_order(order_id)) ++cancels;
             }
-        }
-        const uint64_t now_ms = static_cast<uint64_t>(
-            std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now().time_since_epoch())
-                .count());
-        const auto cancel_now = shutdown.advance(now_ms, pipeline.working_order_ids());
-        if (!cancel_now.empty())
-        {
-            pipeline.cancel_orders(cancel_now);
-            // Only after a round of cancels. `settle_queries()` waits up to `query_timeout_ms` (1.5 s by default) for the
-            // venue's `PENDING` answer, and this tick is 100 ms: asking on every tick turned the shutdown into a run of
-            // 1.5 s blocks, so the 10 s deadline was reached inside one of them and `[SHUTDOWN]` was never logged before
-            // `TimeoutStopSec` SIGKILLed the session -- measured 2026-11-27, twice (13 s, no line). The answers
-            // themselves still arrive through `drain_venue()` at the top of this tick, which is what applies them.
-            if (live_venue) live_venue->settle_queries();
-        }
-        if (shutdown.finished())
-        {
-            logger.log(shutdown.to_log_string());
-            if (stop_session) stop_session();
+            if (cancels > 0 && live_venue)
+            {
+                // Only after a round of cancels. `settle_queries()` waits up to `query_timeout_ms` (1.5 s by default)
+                // for the venue's `PENDING` answer, and asking on every tick turned the shutdown into a run of 1.5 s
+                // blocks -- measured 2026-11-27, twice (13 s, no line). The answers themselves still arrive through
+                // `drain_venue()` at the top of this loop, which is what applies them; the query's own write now fails
+                // inside the same 800 ms bound when the peer has gone.
+                live_venue->settle_queries();
+            }
+            if (shutdown.finished())
+            {
+                logger.log(shutdown.to_log_string());
+                if (stop_session) stop_session();
+                return;
+            }
+            // Its own clock: 50 ms is a fifth of the cancel retry, so a retry round is not stretched by the tick, and a
+            // stop that has nothing to do for a moment wakes again without waiting for a market event.
+            std::this_thread::sleep_for(kShutdownTick);
         }
     };
     // The one consumer both delivery paths use. It runs on the calling thread either way, which is
