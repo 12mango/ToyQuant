@@ -29,7 +29,10 @@ class RelayProcess
     RelayProcess()
     {
         // 2>&1 so a missing interpreter or a traceback is a line this class can name instead of silence.
-        const std::string command = std::string("python3 ") + PROJECT_ROOT_DIR +
+        // RELAY_ORDER_LIVE is named because the relay now refuses an order channel under systemd without it, and a
+        // CI job inherits `INVOCATION_ID` from the runner's own unit: a caller that stands in for the unit must carry
+        // the unit's environment, which is what this line is.
+        const std::string command = std::string("RELAY_ORDER_LIVE=0 python3 ") + PROJECT_ROOT_DIR +
                                     "/tools/live/venue_relay.py --simulate-orders --order-listen "
                                     "127.0.0.1:0 2>&1";
         pipe_ = ::popen(command.c_str(), "r");
