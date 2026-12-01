@@ -622,6 +622,10 @@ tier1() {
   # nowhere -- the failure was found by reading a log instead of by this list. Both parse a record, so a column that moves
   # is a refusal here rather than a window with no rows in it.
   python3 tools/live/record_dump.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The close-out review: a reconciled window passes, each break is caught by name, and an empty cell is unknown
+  # rather than a pass. The 2026-11-30 row is what it was built on -- its eleven decomposition clauses reconcile to
+  # the digit, and its 13:30 label is the residue it now names as a `label_start` failure.
+  python3 tools/ops/closeout_check.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   python3 deploy/order_summary.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The parameter registry and the coupling invariants: 48 live keys classified, the authority rule held against the
   # tool's own allowlist, and the relations a single-value check let drift -- a `$6` stop under a `$160` cap was one.
