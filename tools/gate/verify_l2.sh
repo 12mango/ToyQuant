@@ -104,6 +104,7 @@ VERDICT_CHECK_LOG="$(mktemp)"
 RISK_CHECK_LOG="$(mktemp)"
 LEAK_CHECK_LOG="$(mktemp)"
 LIVE_CFG_LOG="$(mktemp)"
+STOP_SMOKE_LOG="$(mktemp)"
 TRADES="$TQ_DATA_DIR/v2/crypto/deribit_trades_2020-04-01_BTC-PERPETUAL.csv.gz"
 L1_TRADES="$TQ_DATA_DIR/v2/fixtures/test_aggTrades_5k.csv"
 L1_BBO="$TQ_DATA_DIR/v2/fixtures/test_bookTicker_5k.csv"
@@ -210,7 +211,8 @@ tier1() {
   # Declared unconditionally because a mode skips blocks, and `set -u` refuses to read a counter that the skipped
   # block would have declared: the summary asks about every one of them whichever half was run.
   local fields_check=0 prose_check=0 verdict_check=0 risk_check=0 rec_ok=0 thr_ok=0 broker_ok=0 multi_ok=0 \
-        session_ok=0 close_ok=0 halt_ok=0 depth_guard_ok=0 doc_check=0 tool_check=0 leak_check=0 live_cfg_ok=0
+        session_ok=0 close_ok=0 halt_ok=0 depth_guard_ok=0 doc_check=0 tool_check=0 leak_check=0 live_cfg_ok=0 \
+        stop_ok=0
   # Every metric field a summary prints has to be written somewhere. A field that is read but never
   # written looks exactly like a field whose value is zero, and this project shipped four of those in
   # one line before. Source-level, so it costs nothing and runs on every edit.
@@ -676,6 +678,13 @@ tier1() {
     grep -q 'cd "$(dirname "$0")/../.."' "$script" || {
       echo "no cd guard: $script" >> "$TOOL_CHECK_LOG"; tool_check=1; }
   done
+  # P2, the stateful stop: one resting order at the simulated venue, SIGTERM, and the four lines the bar names
+  # (exit 0, under 5 s, the steps, the venue holding nothing). It is here rather than in tier0 because it drives the
+  # real binary through the real unit invocation -- `session_shutdown_test` pins the machine, and the machine was never
+  # the defect on 2026-12-01; the session drove it without arming it, and only a run can catch that. Measured on the
+  # session's own failure: with the arming removed the smoke reads 20,115 ms and no `step=done`, so it is a bar rather
+  # than a ceremony.
+  python3 tools/live/stop_smoke.py --binary "$BIN" > "$STOP_SMOKE_LOG" 2>&1 || stop_ok=1
   fi
   local label=tier1
   [ "$mode" = code ] && label=code
@@ -688,6 +697,7 @@ tier1() {
      [ $depth_guard_ok -eq 0 ] &&
      [ $doc_check -eq 0 ] &&
      [ $fields_check -eq 0 ] && [ $prose_check -eq 0 ] && [ $tool_check -eq 0 ] &&
+     [ $stop_ok -eq 0 ] &&
      [ $leak_check -eq 0 ] &&
      [ $live_cfg_ok -eq 0 ] &&
      [ $verdict_check -eq 0 ]; then
@@ -713,6 +723,7 @@ tier1() {
   [ $live_cfg_ok -eq 0 ] || sed 's/^/  live config: /' "$LIVE_CFG_LOG"
   [ $prose_check -eq 0 ] || sed 's/^/  prose: /' "$PROSE_CHECK_LOG"
   [ $tool_check -eq 0 ] || sed 's/^/  tool: /' "$TOOL_CHECK_LOG"
+  [ $stop_ok -eq 0 ] || sed 's/^/  stop: /' "$STOP_SMOKE_LOG"
   [ $verdict_check -eq 0 ] || grep -v '^     also:' "$VERDICT_CHECK_LOG" | sed 's/^/  verdict: /'
   [ $risk_check -eq 0 ] || sed 's/^/  risk: /' "$RISK_CHECK_LOG"
   [ "$l2" = "$L2_WANT" ] || { echo "  L2 want: $L2_WANT"; echo "  L2 got : $l2"; }

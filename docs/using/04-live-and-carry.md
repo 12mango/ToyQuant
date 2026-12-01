@@ -914,7 +914,11 @@ arms the machine and the loop then drives it to `done` or `timeout`. That arming
 driven through `advance()` without ever calling `request()`, so every empty answer read as "nothing to do yet" until
 `TimeoutStopSec` killed the process. `[SHUTDOWN] step=record` is still the first line by design -- the record is on disk
 before any cancel -- and `tests/session_shutdown_test.cpp` pins that a first *tick* arms the machine, its deadline, and
-its `timeout` ending. If a venue call still blocks past every bound, a watchdog exits 0 at 20 s with
+its `timeout` ending. The wire itself is driven by `tools/live/stop_smoke.py`, in the gate's code tier: the unit's own
+`ws` invocation with `--live-orders`, the relay's simulated venue as the order leg, a partially filled order resting,
+then `SIGTERM` -- it reads exit 0 in about 0.3 s against the 5 s bar, `step=done`, both `[RECON] at=end` lines, the
+cancel in the record and `working=0` at the venue, and with the arming removed it reads 20 s and no `done`. If a venue
+call still blocks past every bound, a watchdog exits 0 at 20 s with
 `[SHUTDOWN] step=watchdog` and two forced `[RECON] at=end` lines carrying the ledger's last numbers and
 `status=unknown reason=shutdown-watchdog` -- the venue's side is `n/a` because a watchdog that fires is a stop in which
 the venue was never heard from, not a comparison that passed.
