@@ -140,3 +140,6 @@ __pycache__/
 Thumbs.db
 # The research lane: one-off scripts, untracked by design (.clinerules section 9).
 research/
+
+# The machine-local root paths the gate reads (Cut 4's relocation): two exports, never tracked.
+.roots

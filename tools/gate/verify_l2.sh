@@ -64,6 +64,9 @@ cd "$(dirname "$0")/../.." || exit 1
 # `out/`. Until the move they default to those paths, so a run on this host reads exactly what it read before; the day
 # `TQ_DATA_DIR` or `TQ_OUT_DIR` points elsewhere the gate follows without a second edit. The build tree does not follow
 # `TQ_OUT_DIR` (the compiler writes it, and its path is the preset's), so the binary defaults below stay literal.
+# The roots may live outside the checkout (Cut 4, 2026-12-01). `.roots` is the ignored, machine-local file that
+# names them, so a gate run by hand resolves the tree the runner does; an environment variable still wins.
+[ -f .roots ] && . ./.roots
 . tools/lib/roots.sh
 
 # The gate judges the artifact it is handed, so an artifact older than its sources makes a green tier mean nothing.
