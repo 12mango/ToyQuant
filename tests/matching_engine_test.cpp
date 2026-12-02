@@ -1068,6 +1068,8 @@ int main()
                                      {"OL-USDT-SWAP", 0.000001, 100.0}, {"PROS-USDT-SWAP", 0.0001, 1.0},
                                      {"BLUR-USDT-SWAP", 0.000001, 10.0}, {"DGAI-USDT-SWAP", 0.0001, 10.0},
                                      {"GRVT-USDT-SWAP", 0.00001, 10.0}, {"ONE-USDT-SWAP", 0.0000001, 100.0},
+                                     {"MOVE-USDT-SWAP", 0.000001, 10.0}, {"AT-USDT-SWAP", 0.00001, 10.0},
+                                     {"SLX-USDT-SWAP", 0.00001, 10.0},
                                      {"BABY-USDT-SWAP", 0.000001, 10.0}, {"ALLO-USDT-SWAP", 0.00001, 10.0}};
         for (const auto& row : expected)
         {

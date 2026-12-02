@@ -328,6 +328,22 @@ inline InstrumentSpec okx_one_swap_spec(uint64_t quantity_scale = 1000000)
 {
     return okx_swap_spec("ONE-USDT-SWAP", 0.0000001, 100.0, quantity_scale);
 }
+// The other three D3 survivors, each figure read from the venue's own instrument list on 2026-12-02 (the same source
+// the table above names): MOVE carries ten tokens a contract at a 1e-6 tick, AT and SLX the same contract at 1e-5.
+// Registered to be measured, for the same reason UP and DNA are -- a registered symbol is a claim its numbers are
+// re-derivable.
+inline InstrumentSpec okx_move_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("MOVE-USDT-SWAP", 0.000001, 10.0, quantity_scale);
+}
+inline InstrumentSpec okx_at_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("AT-USDT-SWAP", 0.00001, 10.0, quantity_scale);
+}
+inline InstrumentSpec okx_slx_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("SLX-USDT-SWAP", 0.00001, 10.0, quantity_scale);
+}
 inline InstrumentSpec okx_baby_swap_spec(uint64_t quantity_scale = 1000000)
 {
     return okx_swap_spec("BABY-USDT-SWAP", 0.000001, 10.0, quantity_scale);
@@ -476,6 +492,21 @@ inline bool instrument_spec_of(const std::string& symbol, InstrumentSpec& out)
     if (symbol == "ONE-USDT-SWAP")
     {
         out = okx_one_swap_spec();
+        return true;
+    }
+    if (symbol == "MOVE-USDT-SWAP")
+    {
+        out = okx_move_swap_spec();
+        return true;
+    }
+    if (symbol == "AT-USDT-SWAP")
+    {
+        out = okx_at_swap_spec();
+        return true;
+    }
+    if (symbol == "SLX-USDT-SWAP")
+    {
+        out = okx_slx_swap_spec();
         return true;
     }
     if (symbol == "BABY-USDT-SWAP")
