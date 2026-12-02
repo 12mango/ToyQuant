@@ -219,6 +219,18 @@ def collect_day_multi(date, symbols, output_dir, max_rows, keep_zip):
             archive.unlink(missing_ok=True)
 
 
+def retry(fn, attempts=3, backoff=30.0):
+    """Run `fn` up to `attempts` times, sleeping `backoff * (attempt + 1)` seconds between, for the venue's transient
+    network resets (measured 2026-12-02: `Connection reset` and `No route to host` on ~8 of 28 days)."""
+    for attempt in range(attempts):
+        try:
+            return fn()
+        except (OSError, ValueError, RuntimeError, KeyError) as error:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(backoff * (attempt + 1))
+
+
 def main_multi(args, days, symbols):
     """The multi-symbol window loop: one download a day, every symbol sliced from it, resumable per symbol."""
     done, skipped, empty, failed = [], [], [], []
@@ -233,7 +245,7 @@ def main_multi(args, days, symbols):
                 pending.append(symbol)
         if pending:
             try:
-                infos = collect_day_multi(date, pending, args.output_dir, args.max_rows, args.keep_zip)
+                infos = retry(lambda: collect_day_multi(date, pending, args.output_dir, args.max_rows, args.keep_zip))
                 for info in infos:
                     print(f"{date}: rows={info['rows']} zip={info['zip_bytes']}B "
                           f"{'downloaded' if info['downloaded'] else 'reused'} {info['symbol']} "
@@ -274,7 +286,22 @@ def self_test():
         assert "AAA-USDT-SWAP,1," in aaa and "AAA-USDT-SWAP,3," in aaa and "BBB" not in aaa, aaa
         assert "BBB-USDT-SWAP,2," in bbb and "AAA" not in bbb, bbb
         assert len(infos) == 2 and infos[0]["rows"] == 2 and infos[1]["rows"] == 1, infos
-    print("fetch_okx_trades self-test OK (one download sliced per symbol, each instrument kept alone)")
+        # The retry: a callable that fails twice then succeeds runs three times and returns; one that always fails raises.
+        calls = []
+        def flaky():
+            calls.append(1)
+            if len(calls) < 3:
+                raise OSError("Connection reset by peer")
+            return "ok"
+        assert retry(flaky, attempts=3, backoff=0) == "ok" and len(calls) == 3, calls
+        def dead():
+            raise OSError("No route to host")
+        try:
+            retry(dead, attempts=3, backoff=0)
+            raise AssertionError("a dead callable did not raise")
+        except OSError:
+            pass
+    print("fetch_okx_trades self-test OK (one download sliced per symbol, each instrument kept alone, and the retry)")
     return 0
 
 
