@@ -5,6 +5,7 @@
 #include <unordered_map>
 
 #include "accounting/portfolio.h"
+#include "app/heartbeat.h"
 #include "app/pipeline.h"
 #include "exchange/matching_engine.h"
 #include "market/funding_rate.h"
@@ -1262,6 +1263,50 @@ int main()
         assert(refuse_left != nullptr && refuse_left->quantity == -20);
     }
 
+    // The heartbeat's line and cadence on a fake clock. The wiring is in `application.cpp` and only a live
+    // session prints it; these blocks pin the two things that can be wrong without a socket -- the shape of the
+    // line and the state derived from the existing counters -- and the replay's guarantee that it prints nothing.
+    {
+        HeartbeatTick tick;
+        tick.market_event_seen = true;
+        tick.risk_pause_count = 7;
+        tick.position = -11;
+        tick.fill_count = 3;
+        assert(format_heartbeat(tick, 1234) ==
+               "[HEARTBEAT] state=quoting quote_age_ms=1234 risk_pause=7 position=-11 fills=3");
 
+        // The three existing facts decide the state, and the first true one wins. A resting quote is not a
+        // pause; a quote whose cancel is outstanding is.
+        HeartbeatTick state = tick;
+        assert(heartbeat_state_of(state) == HeartbeatState::Quoting);
+        state.pending_cancel_orders = 1;
+        assert(heartbeat_state_of(state) == HeartbeatState::Paused);
+        state.risk_paused = true;
+        assert(heartbeat_state_of(state) == HeartbeatState::Blocked);
+        state.market_event_seen = false;
+        assert(heartbeat_state_of(state) == HeartbeatState::Warmup);
 
+        // Two beats of a fake clock: one line per interval, and the quote age moves with the last submission.
+        Heartbeat heartbeat(true, 0, 60'000);
+        HeartbeatTick live_tick = tick;
+        live_tick.submitted_orders = 0;
+        assert(!heartbeat.due(59'999));
+        assert(heartbeat.due(60'000));
+        assert(heartbeat.beat(60'000, live_tick) ==
+               "[HEARTBEAT] state=quoting quote_age_ms=60000 risk_pause=7 position=-11 fills=3");
+        assert(!heartbeat.due(60'001));
+        heartbeat.observe_quote(65'000, 1);
+        live_tick.submitted_orders = 1;
+        assert(!heartbeat.due(119'999));
+        assert(heartbeat.due(120'000));
+        assert(heartbeat.beat(120'000, live_tick) ==
+               "[HEARTBEAT] state=quoting quote_age_ms=55000 risk_pause=7 position=-11 fills=3");
+
+        // A replay constructs it disabled, and neither a tick nor a submission can print.
+        Heartbeat replay(false, 0, 60'000);
+        assert(!replay.enabled());
+        assert(!replay.due(60'000));
+        replay.observe_quote(10'000, 3);
+        assert(!replay.due(600'000));
+    }
 }

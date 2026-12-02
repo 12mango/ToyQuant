@@ -93,6 +93,16 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         return result;
     }
 
+    // The halt as of the last view, which is the state the heartbeat reports. The cooldown compares against the
+    // view clock, so the answer is "paused at the last decision the strategy made"; a feed that has gone silent
+    // is a different fact, and the heartbeat's quote age is what says that one.
+    QuoteState quote_state() const override
+    {
+        QuoteState state = L2MarketMakerBase::quote_state();
+        state.risk_paused = should_pause(last_ts_);
+        return state;
+    }
+
     double volatility_ticks() const
     {
         return volatility_ticks_;

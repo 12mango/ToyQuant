@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -221,6 +222,23 @@ class Strategy
     virtual uint64_t markout_gate_skips() const
     {
         return 0;
+    }
+
+    // What the heartbeat needs to tell a live quote from a stalled one, without a second copy of the maker's
+    // lifecycle. `risk_paused` is the strategy's own halt (the live maker's volatility halt or jump cooldown);
+    // `pending_cancel_orders` is how many working orders it asked to pull and is still waiting to end. A resting
+    // quote with no cancel outstanding is not a pause -- it is the quote -- so the count, not the working-order
+    // count, is the fact that a freeze shows up in. Defaults say "no halt, nothing pending", which is every
+    // strategy that does not manage a quote lifecycle.
+    struct QuoteState
+    {
+        bool risk_paused{false};
+        std::size_t pending_cancel_orders{0};
+    };
+
+    virtual QuoteState quote_state() const
+    {
+        return {};
     }
 
     // Orders sent to reduce a position that had grown past the band the run configured, and the quantity they

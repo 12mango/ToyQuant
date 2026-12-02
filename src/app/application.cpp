@@ -23,6 +23,7 @@
 #include "lines/reconciliation.h"
 #include "app/multi_book.h"
 #include "app/pipeline.h"
+#include "app/heartbeat.h"
 #include "app/session_state.h"
 #include "app/strategy_factory.h"
 #include "common/instrument_spec.h"
@@ -1083,6 +1084,32 @@ void Application::run_l2_session_mode() const
             std::this_thread::sleep_for(kShutdownTick);
         }
     };
+    // The live session's one periodic line: what the engine is doing, printed on the clock the consumer and the
+    // idle hook already run on -- no thread, no timer. It is enabled by the mode fact this method already has
+    // (`live`, i.e. `AppMode::WebSocket`), so a replay never reaches the formatting and its output is unchanged.
+    // The values are read only when a beat is due, so the per-event cost is the submission-count comparison.
+    Heartbeat heartbeat(live, steady_ms());
+    bool market_event_seen = false;
+    const auto heartbeat_tick = [&](bool market_event)
+    {
+        // A finished session gets no more lines: the stop's own `[SHUTDOWN]` line is the end of the log.
+        if (!heartbeat.enabled() || shutdown.finished()) return;
+        if (market_event) market_event_seen = true;
+        const uint64_t now = steady_ms();
+        heartbeat.observe_quote(now, pipeline.submitted_orders());
+        if (!heartbeat.due(now)) return;
+        const Strategy::QuoteState quote = strategy->quote_state();
+        const StrategyMetrics metrics = strategy->metrics();
+        HeartbeatTick tick;
+        tick.market_event_seen = market_event_seen;
+        tick.risk_paused = quote.risk_paused;
+        tick.blocked = pipeline.kill_switch_triggered();
+        tick.pending_cancel_orders = quote.pending_cancel_orders;
+        tick.risk_pause_count = metrics.risk_pause_count;
+        tick.fill_count = metrics.fill_count;
+        tick.position = strategy->net_position();
+        logger.log(heartbeat.beat(now, tick));
+    };
     // The one consumer both delivery paths use. It runs on the calling thread either way, which is
     // what makes the threaded path comparable with the direct one rather than merely similar.
     const auto consume = [&](const MarketEvent& event)
@@ -1141,6 +1168,9 @@ void Application::run_l2_session_mode() const
                     }
                 },
                 event);
+            // After the event's own effects, so the counters and the working set the beat reads are the ones
+            // this event left rather than the ones before it. A replay returns at the enabled check above.
+            heartbeat_tick(true);
     };
 
     // Either the direct path or the thread-and-ring one, built from the same readers and the same
@@ -1173,14 +1203,19 @@ void Application::run_l2_session_mode() const
     {
         threaded_feed->set_profiler(feed_profiler);
         // A live session's own clock, on the consumer thread: a quiet market must not be able to postpone a stop. A
-        // replay never has one, so the blocking read and every recorded number stay exactly as they were.
-        if (live) threaded_feed->set_idle_hook([&] { drain_venue(); advance_shutdown(); }, 100'000);
+        // replay never has one, so the blocking read and every recorded number stay exactly as they were. The
+        // heartbeat rides the same tick, because a quiet market is exactly the window it has to describe.
+        if (live)
+            threaded_feed->set_idle_hook(
+                [&] { drain_venue(); advance_shutdown(); heartbeat_tick(false); }, 100'000);
         threaded_feed->run();
     }
     else
     {
         feed->set_profiler(profiler);
-        if (live) feed->set_idle_hook([&] { drain_venue(); advance_shutdown(); }, 100'000);
+        if (live)
+            feed->set_idle_hook(
+                [&] { drain_venue(); advance_shutdown(); heartbeat_tick(false); }, 100'000);
         feed->run();
     }
     // The venue's fills do not stop when the feed does. A quote cancelled at the last moment can fill at the venue a

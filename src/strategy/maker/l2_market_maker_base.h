@@ -359,6 +359,16 @@ class L2MarketMakerBase : public Strategy
         return open_orders_.size();
     }
 
+    // The heartbeat's view of the quote lifecycle: a working order whose cancel has been asked for and has not
+    // ended is what a new quote waits behind, so that is the pause. `cancel_requested_` is erased on the terminal
+    // report, so the count returns to zero the moment the venue (or the matcher) answers the cancel.
+    QuoteState quote_state() const override
+    {
+        QuoteState state;
+        state.pending_cancel_orders = cancel_requested_.size();
+        return state;
+    }
+
     StrategyMetrics metrics() const override
     {
         auto result = metrics_;

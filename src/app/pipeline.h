@@ -258,6 +258,13 @@ class Pipeline
         return risk_pipeline_.kill_switch_triggered();
     }
 
+    // The orders this run has sent, the count `[PNL]` reports as `submitted_orders`. Read by the live heartbeat to
+    // age the last quote without calling `summary()`, which copies the run's accounting once per event.
+    uint64_t submitted_orders() const
+    {
+        return submitted_orders_;
+    }
+
     // The share schedule terms a broker charges at order level rather than per fill: the commission per unit,
     // and the floor one order's commission has under it. Both zero by default, so a run that sets nothing
     // charges exactly what it charged before the floor could be modelled. The commission is the broker's own

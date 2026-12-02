@@ -443,6 +443,31 @@ int main()
     }
     assert(paused);
     assert(active.volatility_ticks() >= 8.0);
+    // The state the heartbeat reads from the active maker: the halt is its risk half.
+    assert(active.quote_state().risk_paused);
+
+    // And the quote lifecycle's half: a resting quote is not a pause, a cancel the strategy has asked for and not
+    // yet seen end is. `cancel_requested_` is erased by the terminal report, so the state returns to zero there.
+    {
+        ActiveL2MarketMaker lifecycle(ActiveL2MarketMakerConfig{
+            .base = L2MarketMakerBaseConfig{.quote = {.order_size = 1,
+                                                      .base_spread = 1.0,
+                                                      .tick_size = 0.5}}});
+        lifecycle.on_order_submitted(StrategyOrder(Side::Buy, view.symbol.str(), 100.0, 1, 41));
+        assert(lifecycle.working_order_count() == 1);
+        assert(lifecycle.quote_state().pending_cancel_orders == 0);
+        lifecycle.request_cancel_all();
+        assert(lifecycle.cancel_requests().size() == 1);
+        assert(lifecycle.quote_state().pending_cancel_orders == 1);
+        lifecycle.on_order_update(ExecutionReport{.order_id = 41,
+                                                  .side = exchange::Side::Buy,
+                                                  .exec_type = ExecType::Cancelled,
+                                                  .symbol = view.symbol.str(),
+                                                  .price = 100.0,
+                                                  .quantity = 1,
+                                                  .owner = "MarketMaker"});
+        assert(lifecycle.quote_state().pending_cancel_orders == 0);
+    }
 
     // The halt on a millisecond clock, which is the one an OKX cut and the live feed carry. A mid that moves one tick
     // every 200 ms is five ticks a second -- half of the threshold below -- so the halt must stay quiet and the quotes
