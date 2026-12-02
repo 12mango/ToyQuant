@@ -622,6 +622,10 @@ tier1() {
   # The daily driver: it starts the replay with the record's own latency and the profile's strategy keys. Its self-test
   # pins the profile-to-flag mapping and the hole-is-dropped rule.
   python3 tools/study/sim_vs_real_daily.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The four-term P&L split that extends fill_decomposition (which has no self-test and is not wired here): capture,
+  # markout, inventory_carry and fee must telescope to net_pnl_usd, the fee break is named, and a term's variance is
+  # reported apart from its mean. The same class as the comment above -- a self-test no tier invokes is a wish.
+  python3 tools/study/pnl_attribution.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The guarded Relay restart: the three guards (non-trading window, no live session, code changed) as pure logic. Its
   # self-test pins the window edges, the session states and the changed/unknown commit.
   python3 deploy/relay_restart_guard.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
