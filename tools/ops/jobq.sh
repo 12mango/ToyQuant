@@ -16,6 +16,8 @@
 #       --bar "median fills >= 25, closed median positive, <= 15% dead windows" \
 #       -- bash tools/sweep/up_ten_contract_cell.sh --arm f1_control --symbol NES-USDT-SWAP --days ... \
 #            --latency-us 10000 --out /tmp/tq/nes28
+#       # `--post-hook "rclone copy <artifact> gdrive:ToyQuant/raw"` runs detached after a successful job -- the
+#       # Google Drive lane's "download then upload", which never blocks the next job.
 #   tools/ops/jobq.sh run        # start the runner detached (refused if one is alive)
 #   tools/ops/jobq.sh status     # the registry: state, elapsed, exit, artifact, bar
 #   tools/ops/jobq.sh tail <name> [lines]
@@ -61,7 +63,7 @@ header_of() { sed -n 's/^# jobq //p' "$1"; }
 field_of() { header_of "$1" | sed -n "s/^$2=//p" | head -1; }
 
 cmd_add() {
-  local name="" artifact="" consumer="" bar="" needs="1.5" verdict=""
+  local name="" artifact="" consumer="" bar="" needs="1.5" verdict="" hook=""
   [ $# -ge 1 ] || { echo "jobq: add needs a name" >&2; return 2; }
   name=$(sanitize "$1"); shift
   while [ $# -gt 0 ]; do
@@ -69,6 +71,7 @@ cmd_add() {
       --artifact) artifact=${2:-}; shift 2 ;;
       --consumer) consumer=${2:-}; shift 2 ;;
       --verdict) verdict=${2:-}; shift 2 ;;
+      --post-hook) hook=${2:-}; shift 2 ;;
       --bar) bar=${2:-}; shift 2 ;;
       --needs-gb) needs=${2:-}; shift 2 ;;
       --) shift; break ;;
@@ -107,6 +110,7 @@ cmd_add() {
     printf '# jobq bar=%s\n' "$bar"
     printf '# jobq needs_gb=%s\n' "$needs"
     printf '# jobq verdict=%s\n' "$verdict"
+    printf '# jobq post_hook=%s\n' "$hook"
     printf '# jobq added=%s\n' "$(date -u +%Y-%m-%dT%H:%MZ)"
     # **Which binary and which commit produced the artifact.** Two jobs that ran on different builds write CSVs that look
     # alike; without this cell the difference is a memory. `status` compares the recorded digest with the current build and
@@ -199,8 +203,19 @@ cmd_run() {
     elif [ -n "$verdict_cmd" ]; then
       echo "verdict skipped (the job exited $exit_code)" > "$STATE/$name.verdict"
     fi
+    # The post-hook is the queue's cloud tail: run after a successful job, **detached**, so a multi-gigabyte upload does
+    # not block the next job. The log is `$name.hook.log`, and a failed job skips the hook -- an artifact that never
+    # landed is never pushed. Read before the job moves to `done/`, whose old path `field_of` would no longer see.
+    local hook
+    hook=$(field_of "$job" post_hook)
     mv "$job" "$STATE/done/$(basename "$job")" 2>/dev/null || true
     echo "jobq: $name done exit=$exit_code $(date -u +%H:%M:%SZ)"
+    if [ -n "$hook" ] && [ "$exit_code" = "0" ]; then
+      nohup bash -c "$hook" > "$STATE/$name.hook.log" 2>&1 &
+      echo "jobq: $name post-hook launched (pid $!)"
+    elif [ -n "$hook" ]; then
+      echo "jobq: $name post-hook skipped (the job exited $exit_code)"
+    fi
     # A failed job does not stop the queue -- one bad day in a sweep must not hide the nine behind it -- but it is loud in
     # the log and in the status row, which is where a reader looks.
   done
@@ -295,12 +310,20 @@ cmd_self_test() {
   JOBQ_ROOT=$scratch JOBQ_NICE=0 bash "$0" add three --needs-gb 99999 --bar "blocked by the disk guard" -- true > /dev/null
   JOBQ_ROOT=$scratch JOBQ_NICE=0 bash "$0" add four --artifact "$scratch/never-written.txt" \
     --bar "exits 0 without its artefact" -- true > /dev/null
+  JOBQ_ROOT=$scratch JOBQ_NICE=0 bash "$0" add five --bar "its post-hook touches a file" \
+    --post-hook "touch $scratch/hooked.txt" -- true > /dev/null
   if JOBQ_ROOT=$scratch JOBQ_NICE=0 bash "$0" add one -- true > /dev/null 2>&1; then
     echo "jobq self-test: a duplicate name was accepted" >&2
     rm -rf "$scratch"
     return 1
   fi
   JOBQ_ROOT=$scratch JOBQ_NICE=0 bash "$0" run --foreground > "$scratch/selftest.log" 2>&1
+  # The post-hook runs detached, so it is polled rather than assumed done with the queue.
+  for _ in $(seq 1 100); do
+    [ -f "$scratch/hooked.txt" ] && break
+    sleep 0.05
+  done
+  [ -f "$scratch/hooked.txt" ] || { echo "jobq self-test: the post-hook did not run" >&2; rm -rf "$scratch"; return 1; }
   status=$(JOBQ_ROOT=$scratch bash "$0" status 2>&1)
   for needle in "done(0)" "done(7)" "blocked" "ok " "verdict one: the-consumer-answered" "WARNING four"; do
     printf '%s' "$status" | grep -q -- "$needle" || {
@@ -326,7 +349,7 @@ cmd_self_test() {
     return 1
   }
   rm -rf "$scratch"
-  echo "jobq self-test OK (duplicate refused, exits 0 and 7 recorded, the disk guard blocking, the table rendered)"
+  echo "jobq self-test OK (duplicate refused, exits 0 and 7 recorded, the disk guard blocking, the post-hook run, the table rendered)"
   return 0
 }
 

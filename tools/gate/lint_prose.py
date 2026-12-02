@@ -542,6 +542,10 @@ def main():
                         # line as `<name>.verdict`. Named in `docs/TOOLS.md`; it is how a job whose product is a table
                         # costs one line to read.
                         "--verdict",
+                        # The queue's cloud tail: a command run **detached** after a successful job (the Google Drive
+                        # lane's rclone upload), so a multi-gigabyte copy never blocks the next job. Named in
+                        # `docs/TOOLS.md`.
+                        "--post-hook",
                         # `tools/ops/resume.sh` owns this one: print the whole handoff and the whole queue instead of the
                         # state block and the unfinished rows. Named with the tool in `docs/TOOLS.md`.
                         "--full",
