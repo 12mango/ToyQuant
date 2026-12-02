@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <deque>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -318,6 +319,12 @@ class L2MarketMakerBase : public Strategy
         order_ids.reserve(open_orders_.size());
         for (const auto& entry : open_orders_)
         {
+            // An order whose cancel this strategy has already asked for is not asked for again: the pipeline's
+            // ledger refuses the duplicate (`begin_cancel` returns false until the order ends), so a second request
+            // cannot reach the venue and only multiplies `cancel_count`. The live NES window of 2026-12-02 read
+            // `cancel_count=22081` against `quote_count=4` -- one order whose cancel answer never arrived, re-asked
+            // on every view for three hours. The bound is the ledger's, one request per order.
+            if (cancel_requested_.count(entry.first) != 0) continue;
             // An order that is being moved in place is not pulled: the amend is the requote.
             const bool amended = std::any_of(amend_requests_.begin(), amend_requests_.end(),
                                              [&entry](const AmendRequest& request)
@@ -325,6 +332,7 @@ class L2MarketMakerBase : public Strategy
             if (!amended) order_ids.push_back(entry.first);
         }
         cancel_pending_ = false;
+        for (const uint64_t order_id : order_ids) cancel_requested_.insert(order_id);
         metrics_.cancel_count += order_ids.size();
         return order_ids;
     }
@@ -375,6 +383,8 @@ class L2MarketMakerBase : public Strategy
         {
             open_orders_.erase(report.order_id);
             order_totals_.erase(report.order_id);
+            // The ending releases the one-request-per-order record with the order itself; an id is never reused.
+            cancel_requested_.erase(report.order_id);
             return;
         }
         if (report.exec_type != ExecType::Trade) return;
@@ -1058,6 +1068,9 @@ class L2MarketMakerBase : public Strategy
     // What each working order was sent for, because `open_orders_` holds what is *left* and a venue recomputes the
     // remainder from the total: an amend built from the remaining quantity is declined once anything has filled.
     std::unordered_map<uint64_t, uint64_t> order_totals_;
+    // The working orders whose cancel this strategy has already asked for. The pipeline's ledger counts one request
+    // per order rather than one per cycle, and this keeps the strategy's own count and loop to the same rule.
+    std::unordered_set<uint64_t> cancel_requested_;
     // Amends this view asked for, consumed by the pipeline on the same cycle as the cancels.
     std::vector<AmendRequest> amend_requests_;
     SubmittedOrders submitted_orders_;

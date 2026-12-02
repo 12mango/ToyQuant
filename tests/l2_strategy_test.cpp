@@ -105,6 +105,42 @@ int main()
     assert(refreshable.on_l2_market_view(moved_view).empty());
     assert(refreshable.cancel_requests().size() == 2);
 
+    // One order, no venue answer, and forty views: the cancel is asked for once. The pipeline's ledger refuses a
+    // second request for the same order (`begin_cancel` returns false until the order ends), so re-asking on every
+    // view cannot reach the venue -- it only multiplies `cancel_count`. The live NES window of 2026-12-02 read
+    // `cancel_count=22081` against `quote_count=4`: one venue order whose cancel was never answered, re-cancelled on
+    // every view of the window. The bound is the ledger's, one request per order.
+    L2MarketMakerBase unanswered(L2MarketMakerBaseConfig{
+        .risk = {
+            .inventory_limit = 100,
+        },
+        .quote = {
+            .order_size = 1,
+            .base_spread = 1.0,
+            .tick_size = 0.5,
+            .refresh_price_ticks = 1,
+            .max_quote_age = 10,
+        },
+    });
+    L2MarketView unanswered_view = view;
+    unanswered_view.ts = 6000000;
+    const auto unanswered_orders = unanswered.on_l2_market_view(unanswered_view);
+    assert(unanswered_orders.size() == 2);
+    unanswered.on_order_submitted(
+        StrategyOrder{Side::Buy, view.symbol.str(), unanswered_orders[0].price, 1, 91});
+    size_t requested = 0;
+    for (int event = 0; event < 40; ++event)
+    {
+        L2MarketView next = unanswered_view;
+        next.ts += 1000;
+        next.top.bid_price += 1.0;
+        next.top.ask_price += 1.0;
+        assert(unanswered.on_l2_market_view(next).empty());
+        requested += unanswered.cancel_requests().size();
+    }
+    assert(requested == 1);
+    assert(unanswered.metrics().cancel_count == 1);
+
     L2MarketMakerBase depth_only_updates(L2MarketMakerBaseConfig{
         .risk = {
             .inventory_limit = 100,
