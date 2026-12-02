@@ -4,9 +4,9 @@
     python3 deploy/daily_report.py --dry-run     # print it
     python3 deploy/daily_report.py               # mail it
 
-Run by `toyquant-report.timer` (once a day, after the trading window). The mail has two halves, and they answer to different
-readers: **the verdict line and the series are for reading** -- one line saying whether the window met its registered bar, then
-the window series drawn as a shape, as bars around a zero and as quantiles -- while **the four groups are for checking**, each
+Run by `toyquant-report.timer` (once a day, after the trading window). The mail's two halves answer to different
+readers: **the verdict line is for reading** -- one line saying whether the window met its registered bar -- while
+**the four groups are for checking**, each
 one saying `unavailable` with a reason rather than a zero when it cannot read its source, because a report that prints
 `net_pnl=0.00` because the journal was rotated is worse than one that says it could not read the journal:
 
@@ -28,9 +28,8 @@ nine hours after the close, with the window split across two of its own reports.
 `--window-start/--window-end` (defaults `13:30`/`15:30`), and `journalctl` is given epoch bounds so the host's zone cannot
 reinterpret them.
 
-**The ledger row stays the serious record, and the drawing never replaces it.** The shape, the bars and the quantiles are read
-from the same CSV the row is appended to, so the mail can be taken in at a glance while the row keeps the numbers as numbers:
-re-derivable, diffable, and one line per window. A window the drawing makes look good still stands beside its own figures.
+**The ledger row is the serious record.** It is the same CSV the row is appended to, so the numbers stay re-derivable,
+diffable, and one line per window: a window stands beside its own figures.
 
 The mail goes through `notify.py`, whose SMTP settings are the same ones `/etc/toyquant/live.env` already carries for
 alerts (`SMTP_*`, `ALERT_EMAIL_TO` or `NOTIFY_TO`). No credentials means no mail and a sentence saying so.
@@ -157,6 +156,12 @@ def host_facts():
     journal = run(["journalctl", "--disk-usage"])
     facts["journal"] = journal.strip() if journal else "unavailable"
     facts["clock"] = host_zone()
+    # The deployed release, for the audit's build slot: the engine does not print its commit into the journal, so the
+    # report reads it from the file the deploy writes rather than leaving "n/a".
+    try:
+        facts["commit"] = open("/opt/toyquant/RELEASE", encoding="utf-8").read().strip()[:8]
+    except OSError:
+        facts["commit"] = ""
     return facts
 
 
@@ -479,90 +484,19 @@ def window_note(now, start=WINDOW_START, end=WINDOW_END):
     return "the most recently completed window; the account is read at report time"
 
 
-BLOCKS = "▁▂▃▄▅▆▇█"
-
-
-def read_ledger(path):
-    """The window series as rows, oldest first.
-
-    A missing or unreadable file is no windows rather than an exception: the mail's visual half must never be the reason the
-    mail does not arrive, which is the same rule `append_ledger` follows on the way out.
-    """
-    try:
-        with open(path, newline="") as handle:
-            return list(csv.DictReader(handle))
-    except (OSError, csv.Error):
-        return []
-
-
-def sparkline(values, width=32):
-    """The series as one line of heights, so the shape arrives before any number does."""
-    if not values:
-        return "no windows yet"
-    sample = values[-width:]
-    low, high = min(sample), max(sample)
-    if high - low < 1e-12:
-        return BLOCKS[0] * len(sample)
-    return "".join(BLOCKS[int((value - low) / (high - low) * (len(BLOCKS) - 1))] for value in sample)
-
-
-def signed_bar(value, limit, span=10):
-    """A bar whose zero is the middle of its field, because a signed number drawn from the left edge lies about its sign."""
-    if limit <= 0.0:
-        return "|"
-    cells = min(span, max(1, int(round(abs(value) / limit * span)))) if value else 0
-    if value >= 0.0:
-        return " " * span + "|" + "#" * cells
-    return " " * (span - cells) + "#" * cells + "|"
-
-
-def quantile(values, share):
-    """The nearest-rank quantile: it returns a window that actually happened, never an interpolation between two.
-
-    A window is a whole unit of evidence here, so the distribution is quoted in the sample's own points -- which is also why
-    the median and the tail can disagree without either being wrong.
-    """
-    if not values:
-        return None
-    ordered = sorted(values)
-    return ordered[min(len(ordered) - 1, max(0, int(round(share * (len(ordered) - 1)))))]
-
-
-def series_block(rows, tail=8):
-    """The mail's visual half: one series in three coordinates -- per window, cumulative, and as a distribution.
-
-    The ledger keeps the serious record; this is the part a reader takes in at a glance, so the dollars are drawn against a
-    zero-centred field and the spread is named in quantiles rather than as a mean that hides the tail.
-    """
-    net = []
-    for row in rows:
-        try:
-            net.append(float((row.get("net_pnl_usd") or "").strip()))
-        except ValueError:
-            continue
-    if not net:
-        return ["-- series", "  no window in the ledger yet: this row is the first", ""]
-    limit = max(abs(value) for value in net) or 1e-9
-    win = [row for row in rows if (row.get("window_start_utc") or "").strip()]
-    block = [f"-- series ({len(net)} window(s), dollars, zero centred)"]
-    start = max(0, len(net) - tail)
-    for index in range(start, len(net)):
-        stamp = win[index]["window_start_utc"][:10] if index < len(win) else f"#{index + 1}"
-        block.append(f"   {stamp}  {net[index]:+9.4f}  {signed_bar(net[index], limit)}")
-    if start:
-        block.append(f"   ... {start} earlier window(s) not drawn")
-    block.append(f"   shape    {sparkline(net)}")
-    block.append(f"   total    {sum(net):+9.4f} USD, positive in "
-                 f"{sum(1 for value in net if value > 0)} of {len(net)}")
-    block.append("   spread   " + "  ".join(f"p{int(share * 100):02d} {quantile(net, share):+.4f}"
-                                            for share in (0.1, 0.25, 0.5, 0.75, 0.9)))
-    block.append("")
-    return block
-
-
 def _fact(blob, name):
     """The last `name=<number>` a printed line carries, as text, or "" -- a missing input says so."""
     match = re.findall(rf"\b{re.escape(name)}=([-+0-9.eE]+)", blob)
+    return match[-1] if match else ""
+
+
+def _status(blob):
+    """The last `status=<word>` a printed line carries (`ok`, `unknown`, `n/a`), as text, or "".
+
+    `_fact` reads only numbers, and the reconciliation's status is a word -- so a clean close's `status=ok` would read as
+    "n/a" through `_fact`, which is the wrong side to fail silent on.
+    """
+    match = re.findall(r"\bstatus=(\S+)", blob)
     return match[-1] if match else ""
 
 
@@ -610,7 +544,7 @@ def compose(groups, host=None, row=None):
     close_cost = (gross - fees - net) if None not in (gross, fees, net) else None
     if close_cost is not None and abs(close_cost) < 5e-3:
         close_cost = 0.0  # float noise at the cent a reader sees; -0.00 reads as a loss of nothing
-    recon = _fact(session, "status")
+    recon = _status(session)
     turnover = _usd(row.get("turnover_24h_usd")) or _usd(_fact(session, "turnover_24h_usd"))
     floor = _usd(_fact(session, "floor_usd"))
     day = (row.get("window_start_utc") or "")[:10]
@@ -644,13 +578,18 @@ def compose(groups, host=None, row=None):
              f"  申报/撤单:        {row.get('submitted_orders', 'n/a')} / {row.get('cancel_requests', 'n/a')}",
              f"  L4 流动性基数:    {_short(turnover)} / {_short(floor)} USD",
              "",
-             "【3. 收口与系统不变量审计 (Audit)】",
-             f"  [x] 停机信号:  {row.get('window_end_utc', 'n/a')} (窗口收盘)",
-             f"  [x] 期末残余:  {residual or 'n/a'} 张 (交易所持仓与本地账本)",
-             f"  [x] 尾盘对账:  [RECON] at=end status={recon or 'n/a'}",
-             f"  [x] 席位/构建: {seat_label()} | {host or socket.gethostname()} | commit "
-             f"{_fact(session, 'commit') or 'n/a'}",
              ""]
+    # The audit names only what did not close normally: a clean close (residual 0, reconciled ok) writes the shutdown
+    # line and the build, and drops the two lines that would say "0" and "ok" every good day -- the owner's own rule.
+    commit = groups.get("host", {}).get("commit") or ""
+    lines += ["【3. 收口与系统不变量审计 (Audit)】",
+              f"  [x] 停机信号:  {row.get('window_end_utc', 'n/a')} (窗口收盘)"]
+    if residual not in ("", "0", "0.0"):
+        lines.append(f"  [x] 期末残余:  {residual} 张 (交易所持仓与本地账本)")
+    if recon not in ("ok",):
+        lines.append(f"  [x] 尾盘对账:  [RECON] at=end status={recon or 'n/a'}")
+    lines.append(f"  [x] 席位/构建: {seat_label()} | {host or socket.gethostname()} | commit {commit or 'n/a'}")
+    lines.append("")
     return subject, "\n".join(lines)
 
 
@@ -708,10 +647,6 @@ def main():
     verdict = verdict_of(lines)
     # The instrument's own context, read once: the ledger row and the mail's group are the same three numbers.
     environment = context_facts(start_utc)
-    # The series is read before this window's row is appended, so the chart is the history the new row joins rather than a
-    # series that already contains itself.
-    series = series_block(read_ledger(args.ledger))
-    head = "\n".join([verdict, ""] + series)
     groups = {
         "window": {"utc": f"{start_utc:%Y-%m-%dT%H:%MZ} .. {end_utc:%H:%MZ}",
                    "clocks": zone_range(start_utc, end_utc),
@@ -740,10 +675,14 @@ def main():
     ledger_status = append_ledger(args.ledger, row)
     groups["ledger"] = {"file": args.ledger, "result": ledger_status,
                         "row": " ".join(f"{name}={value}" for name, value in row.items() if value)}
+    # A window the gate never opened is a SKIP: the row lands in the series, but no mail goes out for a seat that did not
+    # trade (measured 2026-12-02: NES mailed an empty report to a seat with no session).
+    if str(row.get("sessions", "")).strip() in ("0", "0.0"):
+        print(f"daily_report: {seat_label()} skipped (no session); row written, no mail", file=sys.stderr)
+        return 0
     subject, body = compose(groups, row=row)
-    # Result first, then the three sections, then the series as the appendix: the built chart is the one block that can
-    # wrap on a narrow phone, and it reads as history rather than as the day's answer.
-    body = f"{verdict}\n\n{body}\n" + "\n".join(series)
+    # Result first, then the three sections.
+    body = f"{verdict}\n\n{body}\n"
     if args.no_mail:
         print(f"Subject: {subject}\n\n{body}")
         print(f"daily_report: ledger {ledger_status}; no mail sent (--no-mail)")
@@ -776,6 +715,14 @@ def self_test():
     dirty = dict(row, residual_units="12", verdict="FAIL")
     subject, _ = compose(groups, row=dirty)
     assert subject.startswith("[ALERT][UP] 2026-11-28") and "残余:12张" in subject and "FAIL" in subject, subject
+    # A clean close omits the two audit lines that would say "0" and "ok" every good day, and the build slot reads the
+    # commit from the host facts rather than printing "n/a".
+    clean = {"session": {"trades": "[PORTFOLIO] maker_trade_count=44", "pnl": "[PNL] net_pnl_usd=-1.20",
+                         "recon": "[RECON] at=end position venue_units=0 ledger_units=0 status=ok"},
+             "host": {"commit": "abc1234"}}
+    _, clean_body = compose(clean, host="toyquant-test", row=row)
+    assert "期末残余" not in clean_body and "尾盘对账" not in clean_body, clean_body
+    assert "commit abc1234" in clean_body, clean_body
     # A window the gate never opened says SKIP and the gate's own two numbers, not a zero-dollar LIVE day.
     skipped = dict(row, sessions="0", net_pnl_usd="0", residual_units="0")
     gate = {"session": {"gate": "turnover_24h_usd=38000 floor_usd=50000 verdict=closed"}}
@@ -922,18 +869,6 @@ def self_test():
     without_wind_down[-1:] = ["[RECON] at=end position venue_units=0 ledger_units=0 position_break=0 status=ok"]
     said = verdict_of(without_wind_down)
     assert said.startswith("verdict PASS"), said
-    # The visual half: a signed bar's zero is the centre of its field, a flat series does not divide by zero, a quantile
-    # returns a window that happened, and an empty ledger is a sentence rather than an exception.
-    assert signed_bar(+0.5, 1.0).index("|") == 10 and signed_bar(-0.5, 1.0).index("|") == 10
-    assert signed_bar(0.0, 1.0) == " " * 10 + "|"
-    assert sparkline([]) == "no windows yet" and len(sparkline([1.0, 2.0, 3.0])) == 3
-    assert sparkline([2.0, 2.0]) == BLOCKS[0] * 2
-    assert quantile([1.0, 2.0, 3.0, 4.0], 0.5) == 3.0 and quantile([], 0.5) is None
-    assert series_block([])[0] == "-- series"
-    drawn = series_block([{"net_pnl_usd": "0.0342", "window_start_utc": "2026-11-26T13:30Z"},
-                          {"net_pnl_usd": "-0.0217", "window_start_utc": "2026-11-27T13:30Z"}])
-    assert drawn[0].startswith("-- series (2 window(s)"), drawn[0]
-    assert any("2026-11-27" in line and "-0.0217" in line for line in drawn), drawn
     # `window_at` names the most recently **completed** window: inside today's window it still answers yesterday's, which is
     # why the guard above compares against the real clock rather than against `--at`.
     inside = datetime(2026, 11, 28, 14, 0, tzinfo=timezone.utc)
