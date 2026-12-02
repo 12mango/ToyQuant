@@ -359,7 +359,7 @@ class MatchingEngine : public IMatchingEngine
     // keeping them in one routine is what stops a change from being made on the buy side only.
     void match_side(MEOrderBook& book, exchange::Order& order, bool rest_incoming, bool buy_side);
     void report_trade(const exchange::Order& order, double price, uint64_t quantity,
-                      LiquidityRole liquidity_role, uint64_t ts);
+                      LiquidityRole liquidity_role, uint64_t ts, uint64_t queue_ahead = 0);
     void report(const ExecutionReport& rpt)
     {
         if (report_cb_) report_cb_(rpt);

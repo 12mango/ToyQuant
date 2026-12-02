@@ -11,7 +11,7 @@
 using exchange::Order;
 
 void MatchingEngine::report_trade(const exchange::Order& order, double price, uint64_t quantity,
-                                  LiquidityRole liquidity_role, uint64_t ts)
+                                  LiquidityRole liquidity_role, uint64_t ts, uint64_t queue_ahead)
 {
     const double rate = liquidity_role == LiquidityRole::Maker ? fee_schedule_.maker_rate
                                                                : fee_schedule_.taker_rate;
@@ -35,7 +35,8 @@ void MatchingEngine::report_trade(const exchange::Order& order, double price, ui
                                   schedule_fee_on_fill(fee_schedule_, price, quantity,
                                                        order.side == exchange::Side::Sell,
                                                        liquidity_role == LiquidityRole::Maker),
-                           .clip = order.clip});
+                           .clip = order.clip,
+                           .queue_ahead = queue_ahead});
 }
 
 uint64_t MatchingEngine::queue_ahead_at(const std::string& symbol, const Side side,
@@ -707,6 +708,9 @@ void MatchingEngine::match_side(MEOrderBook& book, Order& new_order, bool rest_i
             auto best_it = levels.begin();
             const PriceTick best_price = best_it->first;
             if (buy_side ? incoming_price < best_price : incoming_price > best_price) break;
+            // The displayed queue ahead of our resting orders at this level, before the market trade consumed it.
+            // Recorded on the maker fill below so the attribution can tell a front-of-queue fill from a back one.
+            const uint64_t queue_ahead = best_it->second.external_queue_ahead;
 
             if (new_order.owner == "Market" && best_it->second.external_queue_ahead > 0)
             {
@@ -747,7 +751,7 @@ void MatchingEngine::match_side(MEOrderBook& book, Order& new_order, bool rest_i
                 report_trade(new_order, to_price(best_price, tick_size_), traded,
                              LiquidityRole::Taker, new_order.ts);
                 report_trade(resting, to_price(best_price, tick_size_), traded,
-                             LiquidityRole::Maker, new_order.ts);
+                             LiquidityRole::Maker, new_order.ts, queue_ahead);
 
                 qty -= traded;
                 resting.remaining -= traded;

@@ -189,7 +189,7 @@ bool row_is(const std::string& line, const std::string& first_fifteen, const std
     if (stamp.size() < 12) return false;
     for (const char digit : stamp)
         if (digit < '0' || digit > '9') return false;
-    return tail.substr(comma + 1) == mid + ",1";
+    return tail.substr(comma + 1) == mid;
 }
 }  // namespace
 
@@ -245,15 +245,15 @@ int main()
     assert(written.size() == 11);
     assert(written[0] ==
            "seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,reject_reason,liquidity_role,"
-           "fee,owner,tif,local_us,mid,clip");
+           "fee,owner,tif,local_us,mid,clip,queue_ahead");
     // Pinned rather than described: a column that moved would still parse, and these two lines are what say it
     // did not move. No quote was pushed in this block, so the mid is empty on every row -- a fact, not a zero.
-    assert(row_is(written[1], "0,order,7,BTC-PERPETUAL,B,6421.5,10,100,,,,,,,gtc", ""));
-    assert(row_is(written[2], "1,report,7,BTC-PERPETUAL,B,6421.5,10,100,resting,none,none,unknown,0,,", ""));
-    assert(row_is(written[3], "2,report,7,BTC-PERPETUAL,B,6421.5,5,105,trade,none,none,maker,-0.04,,", ""));
+    assert(row_is(written[1], "0,order,7,BTC-PERPETUAL,B,6421.5,10,100,,,,,,,gtc", ",1,"));
+    assert(row_is(written[2], "1,report,7,BTC-PERPETUAL,B,6421.5,10,100,resting,none,none,unknown,0,,", ",1,0"));
+    assert(row_is(written[3], "2,report,7,BTC-PERPETUAL,B,6421.5,5,105,trade,none,none,maker,-0.04,,", ",1,0"));
     // The cancel carries the submission's own fields and the session clock's last event (the fill at 105): a row an
     // analyst can count inside a window, which the earlier empty-cells shape could not be (measured 2026-11-29).
-    assert(row_is(written[4], "3,cancel,7,BTC-PERPETUAL,B,6421.5,10,105,,,,,,,gtc", ""));
+    assert(row_is(written[4], "3,cancel,7,BTC-PERPETUAL,B,6421.5,10,105,,,,,,,gtc", ",1,"));
     // The refusal keeps its class and gains the venue's own answer: `venue:51006` is the price band, and a record
     // that said only `venue` was the row an operator could not act on. The reader takes the class from the token
     // before the colon, so the replay below still reproduces the report sequence with the detail dropped.
@@ -281,9 +281,9 @@ int main()
         assert(venue.bbo_updates == 1 && venue.l2_updates == 1);
         const std::vector<std::string> rows = lines_of(mid_prefix + "_orders.csv");
         assert(rows.size() == 4);
-        assert(row_is(rows[1], "0,order,7,BTC-PERPETUAL,B,0.2174,10,100,,,,,,,gtc", "0.2175"));
-        assert(row_is(rows[2], "1,report,7,BTC-PERPETUAL,B,0.2174,10,100,resting,none,none,unknown,0,,", "0.2175"));
-        assert(row_is(rows[3], "2,report,7,BTC-PERPETUAL,B,0.2174,5,105,trade,none,none,maker,-0.04,,", "0.2175"));
+        assert(row_is(rows[1], "0,order,7,BTC-PERPETUAL,B,0.2174,10,100,,,,,,,gtc", "0.2175,1,"));
+        assert(row_is(rows[2], "1,report,7,BTC-PERPETUAL,B,0.2174,10,100,resting,none,none,unknown,0,,", "0.2175,1,0"));
+        assert(row_is(rows[3], "2,report,7,BTC-PERPETUAL,B,0.2174,5,105,trade,none,none,maker,-0.04,,", "0.2175,1,0"));
         // Read back: the parser carries both new columns, and the local stamp is the one clock two kinds share.
         const std::vector<OrderLogRow> parsed = read_order_log(mid_prefix + "_orders.csv");
         assert(parsed.size() == 3);
@@ -352,10 +352,10 @@ int main()
         {
             std::ofstream out(interleaved);
             out << "seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,reject_reason,"
-                   "liquidity_role,fee,owner,tif,local_us,mid,clip\n";
-            out << "0,order,7,BTC-PERPETUAL,B,6421.5,10,100,,,,,,,gtc,1700000000000001,,1\n";
-            out << "1,report,7,BTC-PERPETUAL,B,6421.5,10,200,resting,none,none,unknown,0,,,1700000000000011,,1\n";
-            out << "2,report,7,BTC-PERPETUAL,B,6421.5,5,150,trade,none,none,maker,0,,,1700000000000021,,1\n";
+                   "liquidity_role,fee,owner,tif,local_us,mid,clip,queue_ahead\n";
+            out << "0,order,7,BTC-PERPETUAL,B,6421.5,10,100,,,,,,,gtc,1700000000000001,,1,\n";
+            out << "1,report,7,BTC-PERPETUAL,B,6421.5,10,200,resting,none,none,unknown,0,,,1700000000000011,,1,0\n";
+            out << "2,report,7,BTC-PERPETUAL,B,6421.5,5,150,trade,none,none,maker,0,,,1700000000000021,,1,0\n";
         }
         RecordedVenue replay(interleaved);
         std::vector<ExecutionReport> replayed;
@@ -405,8 +405,8 @@ int main()
         {
             std::ofstream out(broken);
             out << "seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,reject_reason,"
-                   "liquidity_role,fee,owner,tif,local_us,mid,clip\n"
-                << "0,fill,7,BTC-PERPETUAL,B,6421.5,10,100,,,,,0,,,1700000000000001,,1\n";
+                   "liquidity_role,fee,owner,tif,local_us,mid,clip,queue_ahead\n"
+                << "0,fill,7,BTC-PERPETUAL,B,6421.5,10,100,,,,,0,,,1700000000000001,,1,0\n";
         }
         bool refused = false;
         try

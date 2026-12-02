@@ -123,6 +123,9 @@ struct ExecutionReport
     // Which quote layer the filled order was (1 primary, 2..N extra layers). Carried from the order so the record's
     // `clip` column separates the paying rung from the added layers.
     uint64_t clip{1};
+    // The displayed queue that stood ahead of this order at the level when it was filled -- 0 means the order was at
+    // the front. Recorded on a maker trade so the attribution can read "front of queue" apart from "back".
+    uint64_t queue_ahead{0};
 
     uint64_t executed_quantity() const
     {

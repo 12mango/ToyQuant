@@ -64,10 +64,11 @@ term is not its risk" -- `docs/RETROSPECTIVE.md`, "Reading a table by its sums")
     the UTC half-hour of the day.
   * `spread`   -- the bid-ask spread at fill time, read from the cut at the fill's timestamp and binned by tick width
     (`--tick`, default 0.0001 = UP-USDT-SWAP's price step): 1 tick / 2 / 3 / 4+.
-  * `clip` and `queue` -- two dimensions that are NOT yet in the record (the C++ Ack-latency change adds them, another
-    agent). The seam is here: `--slice clip` reads a `clip` column and `--slice queue` reads a `queue_ahead` column
-    *if present*, and otherwise prints a named "column absent" refusal and exits non-zero, so the slice is a stub today
-    and turns on the day the column lands.
+  * `clip`    -- the quote layer the filled order was (1 primary, 2..N the `--extra-layers`), from the record's `clip`
+    column. Bucketed by the raw layer number.
+  * `queue`   -- the displayed queue ahead of the order at fill, from the record's `queue_ahead` column, binned to the
+    two states that matter: `front` (0, the order was first) and `back` (anything larger). The record carries both
+    columns now; a record without them still gets a named "column absent" refusal.
 
     python3 tools/study/pnl_attribution.py --days 2026-11-05,2026-11-26 --sweep /tmp/tq/db40000/f1_control.csv \
         --horizons-ms 1000,5000,30000 --slice spread
@@ -312,7 +313,17 @@ def slice_key(fill, dimension, spread_value):
         return halfhour_of(int(fill["ts"]))
     if dimension == "spread":
         return spread_bucket(spread_value, TICK)
-    # clip / queue: the raw record column value, empty reads as `?`.
+    if dimension == "queue":
+        # `queue_ahead` is a continuous displayed size; bin it to the two states that matter: at the front (0) or
+        # behind (anything larger). Empty reads as `?`.
+        value = fill.get("slice_value")
+        if value in (None, ""):
+            return "?"
+        try:
+            return "front" if int(value) == 0 else "back"
+        except ValueError:
+            return "?"
+    # clip: the raw record column value, empty reads as `?`.
     value = fill.get("slice_value")
     return value if value not in (None, "") else "?"
 
@@ -324,6 +335,9 @@ def bucket_order(keys, dimension):
     if dimension == "spread":
         rank = {name: index for index, name in enumerate(SPREAD_BUCKET_ORDER)}
         return sorted(keys, key=lambda key: rank.get(key, len(SPREAD_BUCKET_ORDER)))
+    if dimension == "queue":
+        order = {"front": 0, "back": 1, "?": 2}
+        return sorted(keys, key=lambda key: order.get(key, len(order)))
     return sorted(keys)
 
 
