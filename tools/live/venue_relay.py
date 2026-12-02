@@ -889,6 +889,10 @@ class OrderTranslator:
                     lines.append(f"CANCELED {cl_ord_id} {reason}")
                     known["terminal"] = True
                     emitted = True
+                elif state == "canceled" and known.get("cancel_acked"):
+                    # The REST acceptance already answered this ending and the placer suppressed the channel's echo.
+                    # It is not a fill the engine has been told about twice, so it is not a deduplicated fill either.
+                    emitted = True
                 elif state == "rejected" and not known.get("terminal"):
                     code = entry.get("sCode")
                     lines.append(f"REJECT {cl_ord_id} venue:{code}" if code else f"REJECT {cl_ord_id} venue")
@@ -1624,6 +1628,7 @@ class RestPlacer:
             self.cancel_acked.add(order_id)
             if known is not None:
                 known["terminal"] = True
+                known["cancel_acked"] = True
             return [f"CANCELED {order_id} user"]
         self.refused += 1
         reason = data.get("sMsg") or answer.get("msg", "")
@@ -2512,9 +2517,11 @@ def self_test():
         working.discard(line.split()[1])
     assert ending == ["CANCELED 31 user"], ending
     assert working == set(), "a REST-accepted cancel left the order working with the private channel lost"
-    # The private channel's own report, if it does arrive, is the same ending rather than a second one.
+    # The private channel's own report, if it does arrive, is the same ending rather than a second one -- and not a
+    # deduplicated fill either, because the engine has not been told about a fill twice.
     assert cancel_translator.decode({"arg": {"channel": "orders"},
                                      "data": [{"clOrdId": "31", "state": "canceled"}]}) == []
+    assert cancel_translator.fills_deduplicated == 0, cancel_translator.fills_deduplicated
     # A retry of the same cancel (the shutdown's loop, or the engine asking again) is not a second ending either.
     assert cancel_placer.lines_for("cancel-order", "31", accepted) == []
     assert placer.lines_for("order", "7", {"code": "1", "msg": "All operations failed",
