@@ -8,7 +8,7 @@ nothing that trades):
 
   1. a non-trading window -- now is outside every seat's window (12:30-15:30Z and 01:30-04:30Z);
   2. no live session -- no engine unit is active;
-  3. the relay's code changed since it last restarted -- the running commit differs from the deployed RELEASE.
+  3. a deploy landed after the relay last restarted -- the deploy's `RELEASE` mtime against the relay's start time.
 
 When all three pass it restarts the relay and waits for its ports; the preflight is the caller's, not this script's.
 
@@ -16,6 +16,7 @@ When all three pass it restarts the relay and waits for its ports; the preflight
     deploy/relay_restart_guard.py --self-test
 """
 import argparse
+import os
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -36,21 +37,23 @@ def session_active(engine_state):
     return engine_state.strip() not in ("", "inactive", "failed", "dead")
 
 
-def code_changed(running_commit, deployed_commit):
-    """Whether the relay's running code differs from the deployed RELEASE. An unknown deployed commit is a refusal,
-    not a restart: the guard must not restart on a comparison it could not make."""
-    return (running_commit != deployed_commit
-            and deployed_commit not in ("", "unknown") and running_commit not in ("", "unknown"))
+def code_changed(deployed_mtime, relay_start):
+    """Whether a deploy landed after the relay last restarted. The relay does not record its own commit, so the signal
+    is the deploy's `RELEASE` mtime against the relay's `ExecMainStartTimestamp` -- a deploy after the start means new
+    code to pick up. An unreadable deploy time refuses rather than restarting on a comparison it could not make."""
+    if deployed_mtime is None:
+        return False
+    return deployed_mtime > relay_start
 
 
-def verdicts(now_hhmm, engine_states, running_commit, deployed_commit):
+def verdicts(now_hhmm, engine_states, deployed_mtime, relay_start):
     """The three guards, one line each, `pass`/`refuse` with the reason beside it."""
     out = []
     out.append(("window", not in_trading_window(now_hhmm), f"now={now_hhmm}"))
     active = [s for s in engine_states if session_active(s)]
     out.append(("session", not active, f"units={','.join(engine_states) or 'none'}"))
-    out.append(("code", code_changed(running_commit, deployed_commit),
-                f"running={running_commit or '?'} deployed={deployed_commit or '?'}"))
+    out.append(("code", code_changed(deployed_mtime, relay_start),
+                f"deploy_mtime={deployed_mtime if deployed_mtime is not None else '?'} relay_start={relay_start or '?'}"))
     return out
 
 
@@ -59,14 +62,14 @@ def self_test():
     assert not in_trading_window("12:29") and in_trading_window("12:30") and not in_trading_window("15:30"), "window edges"
     assert in_trading_window("02:00") and not in_trading_window("04:30"), "the 01:30-04:30 window"
     assert not session_active("inactive") and not session_active("") and session_active("active"), "session states"
-    assert code_changed("abc1234", "abc1235") and not code_changed("abc1234", "abc1234"), "changed vs same"
-    assert not code_changed("abc1234", "unknown"), "an unreadable deployed commit refuses, not restarts"
-    # The verdicts: all three pass outside a window with no session and a changed commit; the window alone refuses.
-    ok = verdicts("10:00", ["inactive"], "a", "b")
+    assert code_changed(200, 100) and not code_changed(100, 200), "a deploy after the start vs before it"
+    assert not code_changed(None, 100), "an unreadable deploy time refuses, not restarts"
+    # The verdicts: all three pass outside a window with no session and a newer deploy; the window alone refuses.
+    ok = verdicts("10:00", ["inactive"], 200, 100)
     assert [v for _, v, _ in ok] == [True, True, True], ok
-    refused = verdicts("12:40", ["inactive"], "a", "b")
+    refused = verdicts("12:40", ["inactive"], 200, 100)
     assert refused[0][1] is False, refused
-    print("relay_restart_guard self-test OK (window edges, session states, and the changed/unknown commit)")
+    print("relay_restart_guard self-test OK (window edges, session states, and the newer-deploy-vs-start code guard)")
     return 0
 
 
@@ -74,7 +77,6 @@ def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--check", action="store_true", help="print the guards' verdicts, restart nothing")
     parser.add_argument("--now", default="", help="override the clock (HH:MM UTC), for the self-test's check path")
-    parser.add_argument("--running-commit", default="unknown", help="the commit the running relay started with")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
     if args.self_test:
@@ -85,13 +87,18 @@ def main(argv):
     for unit in ("toyquant-live", "toyquant-live@nes"):
         probe = subprocess.run(["systemctl", "is-active", unit], capture_output=True, text=True)
         states.append(probe.stdout.strip())
-    deployed = "unknown"
+    deployed_mtime = None
     try:
-        deployed = open("/opt/toyquant/RELEASE", encoding="utf-8").read().strip()
+        deployed_mtime = int(os.stat("/opt/toyquant/RELEASE").st_mtime)
     except OSError:
-        deployed = "unknown"
+        deployed_mtime = None
+    started = subprocess.run(["systemctl", "show", "-p", "ExecMainStartTimestamp", "--value", "toyquant-relay"],
+                             capture_output=True, text=True).stdout.strip()
+    relay_start = 0
+    if started:
+        relay_start = int(subprocess.run(["date", "-d", started, "+%s"], capture_output=True, text=True).stdout.strip() or 0)
 
-    rows = verdicts(now, states, args.running_commit, deployed)
+    rows = verdicts(now, states, deployed_mtime, relay_start)
     for name, ok, detail in rows:
         print(f"guard {name}: {'pass' if ok else 'refuse'} ({detail})", flush=True)
     if not all(ok for _, ok, _ in rows):
