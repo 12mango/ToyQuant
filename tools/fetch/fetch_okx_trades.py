@@ -27,6 +27,7 @@ import csv
 import io
 import json
 import sys
+import tempfile
 import time
 import urllib.parse
 import urllib.request
@@ -171,6 +172,106 @@ def collect_day(date, symbol, output, max_rows, keep_zip):
             "first_ts": first_ts, "last_ts": last_ts, "output": output}
 
 
+def slice_symbols(archive, date, symbols, output_dir, max_rows, zip_bytes, downloaded):
+    """Slice every requested symbol out of one already-downloaded archive, without unpacking it to disk.
+
+    The archive is the whole venue and the download is the slow part, so one download serves every symbol: the four D3
+    survivors used to re-download the same 28 archives four times (~8 h of download for ~1 h of data), and this is one
+    pass. `downloaded` is the archive's own flag and rides the first row only, so a window's `downloaded_bytes` still
+    counts the download once rather than once per symbol.
+    """
+    results = []
+    for index, symbol in enumerate(symbols):
+        output = output_dir / symbol / f"okx_trades_{date}_{symbol}.csv"
+        written, first_ts, last_ts = slice_symbol(archive, symbol, output, max_rows)
+        results.append({"date": date, "symbol": symbol, "rows": written, "zip_bytes": zip_bytes,
+                        "downloaded": downloaded and index == 0, "first_ts": first_ts, "last_ts": last_ts,
+                        "output": output})
+    return results
+
+
+def collect_day_multi(date, symbols, output_dir, max_rows, keep_zip):
+    """One file day, several symbols: download the venue-wide zip once, slice every symbol, drop the zip.
+
+    `symbols` is never empty; `find_url` takes the first for the instrument type (all of a window's symbols share one).
+    """
+    url, filename = find_url(symbols[0], *day_bounds(date))
+    archive = Path("/tmp") / filename
+    if archive.exists() and not is_readable_zip(archive):
+        print(f"discarding an incomplete download: {archive}")
+        archive.unlink()
+    downloaded = not archive.exists()
+    if downloaded:
+        download(url, archive)
+    if not is_readable_zip(archive):
+        raise RuntimeError(f"the download is not a readable zip: {archive}")
+    zip_bytes = archive.stat().st_size
+    try:
+        return slice_symbols(archive, date, symbols, output_dir, max_rows, zip_bytes, downloaded)
+    finally:
+        if not keep_zip:
+            archive.unlink(missing_ok=True)
+
+
+def main_multi(args, days, symbols):
+    """The multi-symbol window loop: one download a day, every symbol sliced from it, resumable per symbol."""
+    done, skipped, empty, failed = [], [], [], []
+    for index, date in enumerate(days):
+        pending = []
+        for symbol in symbols:
+            output = args.output_dir / symbol / f"okx_trades_{date}_{symbol}.csv"
+            if args.skip_existing and output.exists() and output.stat().st_size > 0:
+                print(f"{date}: {output} already has rows, skipped")
+                skipped.append(f"{date} {symbol}")
+            else:
+                pending.append(symbol)
+        if pending:
+            try:
+                infos = collect_day_multi(date, pending, args.output_dir, args.max_rows, args.keep_zip)
+                for info in infos:
+                    print(f"{date}: rows={info['rows']} zip={info['zip_bytes']}B "
+                          f"{'downloaded' if info['downloaded'] else 'reused'} {info['symbol']} "
+                          f"output={info['output']} ({info['output'].stat().st_size}B)", flush=True)
+                    (done if info["rows"] else empty).append(info)
+            except (OSError, ValueError, RuntimeError, KeyError) as error:
+                print(f"{date}: FAILED {error}", file=sys.stderr)
+                failed.append((date, str(error)))
+        if len(days) > 1 and index + 1 < len(days) and args.pause:
+            time.sleep(args.pause)
+    rows = sum(info["rows"] for info in done)
+    kept = sum(info["output"].stat().st_size for info in done)
+    moved = sum(info["zip_bytes"] for info in done if info["downloaded"])
+    print(f"window={days[0]}..{days[-1]} days={len(days)} symbols={len(symbols)} fetched={len(done)} "
+          f"skipped={len(skipped)} empty={len(empty)} failed={len(failed)} rows={rows} kept_bytes={kept} "
+          f"downloaded_bytes={moved}")
+    if empty:
+        names = ", ".join(info["date"] + " " + info["symbol"] for info in empty)
+        print(f"empty days (no trade for the symbol in that file day): {names}")
+    return 1 if failed else 0
+
+
+def self_test():
+    """A synthetic venue-wide zip with two symbols proves the multi-symbol slice keeps each instrument alone."""
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        archive = root / "allswap-trades-2026-01-01.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr("trades.csv",
+                        "instrument_name,trade_id,side,price,size,created_time\n"
+                        "AAA-USDT-SWAP,1,buy,1.0,1,1700000000000\n"
+                        "BBB-USDT-SWAP,2,sell,2.0,1,1700000000001\n"
+                        "AAA-USDT-SWAP,3,buy,1.1,1,1700000000002\n")
+        infos = slice_symbols(archive, "2026-01-01", ["AAA-USDT-SWAP", "BBB-USDT-SWAP"], root, None,
+                              archive.stat().st_size, False)
+        aaa = (root / "AAA-USDT-SWAP" / "okx_trades_2026-01-01_AAA-USDT-SWAP.csv").read_text()
+        bbb = (root / "BBB-USDT-SWAP" / "okx_trades_2026-01-01_BBB-USDT-SWAP.csv").read_text()
+        assert "AAA-USDT-SWAP,1," in aaa and "AAA-USDT-SWAP,3," in aaa and "BBB" not in aaa, aaa
+        assert "BBB-USDT-SWAP,2," in bbb and "AAA" not in bbb, bbb
+        assert len(infos) == 2 and infos[0]["rows"] == 2 and infos[1]["rows"] == 1, infos
+    print("fetch_okx_trades self-test OK (one download sliced per symbol, each instrument kept alone)")
+    return 0
+
+
 def day_range(first, last):
     """Every file day from `first` to `last`, inclusive, as ISO dates."""
     start = datetime.strptime(first, "%Y-%m-%d").date()
@@ -185,7 +286,8 @@ def main():
     parser.add_argument("--date", help="one file day, for example 2023-03-01, which is midnight UTC+8")
     parser.add_argument("--from", dest="first", metavar="YYYY-MM-DD", help="first file day of a window")
     parser.add_argument("--to", dest="last", metavar="YYYY-MM-DD", help="last file day of a window, inclusive")
-    parser.add_argument("--symbol", required=True, help="for example BTC-USDT-SWAP or BTC-USDT")
+    parser.add_argument("--symbol",
+                        help="one instrument, or a comma-separated list sliced from one download per day")
     parser.add_argument("--output", type=Path, help="defaults to data/v2/crypto/okx_trades_DATE_SYMBOL.csv")
     parser.add_argument("--output-dir", type=Path, default=Path("data/v2/crypto"),
                         help="where a window's files go, one per day (the per-instrument folder layout)")
@@ -196,7 +298,12 @@ def main():
     parser.add_argument("--keep-zip", action="store_true", help="do not delete the venue-wide zip after slicing")
     parser.add_argument("--pause", type=float, default=3.0,
                         help="seconds between days: a rapid loop answered HTTP 429 (measured 2026-11-27)")
+    parser.add_argument("--self-test", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.self_test:
+        return self_test()
+    if not args.symbol:
+        parser.error("--symbol is required (one instrument, or a comma-separated list)")
     if args.max_rows is not None and args.max_rows <= 0:
         parser.error("--max-rows must be positive")
     if args.date and (args.first or args.last):
@@ -209,6 +316,12 @@ def main():
         days = [args.date] if args.date else day_range(args.first, args.last)
     except ValueError as error:
         parser.error(str(error))
+
+    symbols = [s for s in args.symbol.split(",") if s]
+    if not symbols:
+        parser.error("--symbol names at least one instrument")
+    if len(symbols) > 1:
+        return main_multi(args, days, symbols)
 
     done, skipped, empty, failed = [], [], [], []
     for index, date in enumerate(days):

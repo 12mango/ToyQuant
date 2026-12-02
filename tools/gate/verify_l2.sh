@@ -551,6 +551,10 @@ tier1() {
     echo "sweep columns: skipped, no 400-level archive on disk" >> "$TOOL_CHECK_LOG"
   fi
   python3 tools/fetch/fetch_iex_hist.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The trade fetch's multi-symbol slice: one venue-wide download kept per symbol, each instrument alone -- the fix for
+  # the 2026-12-02 D3 pass that re-downloaded the same 28 archives four times (~8 h). Its self-test was added with the
+  # mode; no tier ran the tool before.
+  python3 tools/fetch/fetch_okx_trades.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The capacity table is arithmetic over the fee schedule, and that schedule is what every equities row in the
   # documents is priced with: a table of money is worth what its arithmetic is, so its own hand-checked cells run
   # here rather than being trusted.
