@@ -1,0 +1,14 @@
+# The account's risk policy, one file, two guards. Owner decision of 2026-12-02.
+#
+#   max_total_ceiling_usd  -- the write-time, absolute budget. The Phase-1 writer refuses a seat whose *sum of all active
+#                            ceilings* would pass it; the sum is taken over every non-locked seat even when their windows
+#                            do not overlap, so a future cross-slot overlap cannot squeeze the margin.
+#   max_ceiling_to_equity -- the run-time, equity-scaled cap. `deploy/seat_inventory.sh` refuses, pre-open, when
+#                            sum(ceiling) / equity exceeds it. It is this file's policy but not this file's check: the
+#                            equity is a host fact the tree does not hold.
+#
+# 750 = 1.5 x the ~500 USDT account the two seats run against; the owner's arithmetic (UP 160 + NES 70 = 230 today, and
+# three seats at 160 = 480 <= 498.55 x 1.5 = 747.8). The 1.5 ratio is the binding number; 750 is its current absolute
+# expression and moves when the account or the policy does.
+max_total_ceiling_usd: 750
+max_ceiling_to_equity: 1.5

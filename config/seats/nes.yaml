@@ -1,0 +1,17 @@
+# Seat manifest: NES. The Stage-1 mirror of the running seat (see up.yaml). The seat is a research/test seat, not an
+# admission: the applied skew-50 arm's DSR reads below the declared threshold, so the bar names that rather than a pass.
+instrument: NES-USDT-SWAP
+profile: profiles/nes_v1.yaml
+ceiling: 70                  # max_exposure_usd; must equal the profile's, checked
+floor: 50000                 # L4 floor; must equal config/liquidity_floors.json, checked
+ports:
+  market: 8767
+  order: 8768
+contract_size: 10
+tick_size: 0.0001
+lot_size: 1
+window:                      # UTC, the seat's own 01:30-04:30 slot
+  start: "01:30"
+  stop: "04:30"
+venue: own                   # live-nes.env names its own trio (demo key today); the operator's file, never the manifest
+bar: "B3 pair (30,70) at 0.218; applied skew-50 DSR 0.877 < 0.90 declared N_eff=2 -- candidate/test, not admission (ROADMAP 2026-12-01)"

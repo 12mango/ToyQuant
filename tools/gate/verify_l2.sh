@@ -637,6 +637,11 @@ tier1() {
   # flag and allowlist, and the C++ AppConfig defaults and parse branches. A schema the sources no longer produce is a
   # red gate, not a note -- the mirror is only worth something if drift fails the build.
   python3 tools/gate/check_params.py --schema >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The seat manifests against the profiles and the floors: the Phase-1 mirror (one file per seat, one account policy)
+  # must reproduce the running seats' facts before the writer renders from it -- the ceiling declared twice has to be the
+  # same number, and the ceiling sum stays inside the account policy's write-time budget.
+  python3 tools/gate/check_seats.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  python3 tools/gate/check_seats.py --check >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The L4 gate's decision table: pass, dead season, unmeasurable, and the promise that no reading can produce the
   # unit-failure code -- the difference between a skipped window and a failed unit is this file's whole contract.
   python3 tools/live/liquidity_gate.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
