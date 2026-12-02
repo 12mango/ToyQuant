@@ -607,9 +607,15 @@ def compose(groups, host=None, row=None):
     turnover = _usd(_fact(session, "turnover_24h_usd"))
     floor = _usd(_fact(session, "floor_usd"))
     day = (row.get("window_start_utc") or "")[:10]
+    # A window the gate never opened is a SKIP, not a zero-dollar LIVE day: the journal has no session, and the gate's
+    # own two numbers are the reason the owner asked to see on the lock screen.
+    sessions = _usd(row.get("sessions")) or 0.0
+    skip = sessions == 0.0
     dirty = verdict != "PASS" or residual not in ("", "0", "0.0")
-    subject = (f"[{'ALERT' if dirty else 'LIVE'}][{seat_label()}] {day} | "
-               f"{_signed(net)} U" + (f" ({bps:+.1f} bps)" if bps is not None else ""))
+    mode = "SKIP" if skip and not dirty else ("ALERT" if dirty else "LIVE")
+    subject = (f"[{mode}][{seat_label()}] {day} | " + (
+        f"0.00 U (SKIP: L4 {turnover / 1e3:.0f}k < {floor / 1e3:.0f}k)" if mode == "SKIP" and turnover and floor
+        else f"{_signed(net)} U" + (f" ({bps:+.1f} bps)" if bps is not None else "")))
     if dirty:
         subject += f" | 残余:{residual or 'n/a'}张 | {verdict}"
     bar = "=" * 50
@@ -762,6 +768,11 @@ def self_test():
     dirty = dict(row, residual_units="12", verdict="FAIL")
     subject, _ = compose(groups, row=dirty)
     assert subject.startswith("[ALERT][UP] 2026-11-28") and "残余:12张" in subject and "FAIL" in subject, subject
+    # A window the gate never opened says SKIP and the gate's own two numbers, not a zero-dollar LIVE day.
+    skipped = dict(row, sessions="0", net_pnl_usd="0", residual_units="0")
+    gate = {"session": {"gate": "turnover_24h_usd=38000 floor_usd=50000 verdict=closed"}}
+    subject, _ = compose(gate, row=skipped)
+    assert subject == "[SKIP][UP] 2026-11-28 | 0.00 U (SKIP: L4 38k < 50k)", subject
     # The three readings of one interval: seat 1's window is 12:30-15:30 UTC, which is 20:30-23:30 in Hong Kong and
     # 21:30-00:30 in Tokyo -- the crossing of local midnight is the point, and the reason the mail names the clock.
     start, end = window_at(datetime(2026, 11, 27, 16, 0, tzinfo=timezone.utc))
