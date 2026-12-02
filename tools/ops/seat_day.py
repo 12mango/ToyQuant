@@ -16,8 +16,11 @@ reconciliation is `closeout_check`'s, imported, so "reconciled" has one definiti
 
     python3 tools/ops/seat_day.py --seat up --day 2026-12-01 \
         --ledger out/runtime/window_ledger-1.csv --record out/runtime/record-1-20261201.csv \
-        --journal out/runtime/up-1201-journal.log
+        --journal out/runtime/up-1201-journal.log --write out/runtime/seat_day.txt
     python3 tools/ops/seat_day.py --self-test
+
+`--write` appends the line to a seat-day ledger (one line per seat-day), which is the durable record the mail and the
+EOD sync read rather than a transcript.
 """
 import argparse
 import sys
@@ -129,8 +132,21 @@ def self_test():
         write_ledger(row(fees=""))
         assert one_line("up", "2026-12-01", ledger, record, journal, "12:30", "15:30").startswith(
             "up 2026-12-01 UNKNOWN")
-    print("seat_day self-test OK (pass, dirty residual, a named skip, an empty-journal skip, and an unknown hole)")
+        # The --write appends the verdict to a durable seat-day ledger (the helper the CLI calls), one line per seat-day.
+        seat_ledger = root / "seat_day_ledger.txt"
+        append(seat_ledger, "up 2026-12-01 PASS 15/15 clauses reconciled")
+        append(seat_ledger, "nes 2026-12-01 SKIP reason=verdict=skip")
+        assert seat_ledger.read_text() == ("up 2026-12-01 PASS 15/15 clauses reconciled\n"
+                                           "nes 2026-12-01 SKIP reason=verdict=skip\n"), seat_ledger.read_text()
+    print("seat_day self-test OK (pass, dirty residual, a named skip, an empty-journal skip, an unknown hole, and "
+          "the append to the seat-day ledger)")
     return 0
+
+
+def append(path, line):
+    """Append the verdict line to the seat-day ledger, so the mail and the EOD sync read a durable record."""
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
 
 
 def main(argv):
@@ -142,13 +158,17 @@ def main(argv):
     parser.add_argument("--journal", default="", help="a journal extract, for the skip line and the [RECON] at=end")
     parser.add_argument("--start", default="12:30", help="the window's UTC start, HH:MM")
     parser.add_argument("--end", default="15:30", help="the window's UTC end, HH:MM")
+    parser.add_argument("--write", default="", help="append the verdict line to this seat-day ledger")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
     if args.self_test:
         return self_test()
     if not args.day or not args.ledger or not args.record:
         parser.error("--day, --ledger and --record are required (or --self-test)")
-    print(one_line(args.seat, args.day, args.ledger, args.record, args.journal, args.start, args.end))
+    line = one_line(args.seat, args.day, args.ledger, args.record, args.journal, args.start, args.end)
+    print(line)
+    if args.write:
+        append(args.write, line)
     return 0
 
 
