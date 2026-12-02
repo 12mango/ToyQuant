@@ -38,6 +38,7 @@ alerts (`SMTP_*`, `ALERT_EMAIL_TO` or `NOTIFY_TO`). No credentials means no mail
 import argparse
 import csv
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -559,21 +560,86 @@ def series_block(rows, tail=8):
     return block
 
 
-def compose(groups, host=None):
-    """The body: four labelled groups, no column alignment to break in a phone's mail client."""
-    host = host or socket.gethostname()
-    subject = f"ToyQuant daily: {groups['account'].get('equity', 'unavailable')} on {host}"
-    # Two seats, two mails: the unit is in the subject whenever it is not seat 1's plain one, so a reader can tell which
-    # instrument the numbers belong to without opening the body.
-    if UNIT != "toyquant-live":
-        subject = f"{subject} [{UNIT}]"
-    body = []
-    for title, facts in groups.items():
-        body.append(f"-- {title}")
-        for name, value in facts.items():
-            body.append(f"{name + ':':<12}{value}")
-        body.append("")
-    return subject, "\n".join(body)
+def _fact(blob, name):
+    """The last `name=<number>` a printed line carries, as text, or "" -- a missing input says so."""
+    match = re.findall(rf"\b{re.escape(name)}=([-+0-9.eE]+)", blob)
+    return match[-1] if match else ""
+
+
+def _usd(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _signed(value):
+    return "n/a" if value is None else f"{value:+.2f}"
+
+
+def seat_label():
+    """The subject's seat slot: `UP` for the plain unit, `NES` for `toyquant-live@nes`."""
+    if UNIT == "toyquant-live":
+        return "UP"
+    return UNIT.split("@")[-1].upper() if "@" in UNIT else UNIT.upper()
+
+
+def compose(groups, host=None, row=None):
+    """The mail the owner reads on a lock screen: five subject slots, then result, attribution, audit.
+
+    A normal close omits the residual and the status -- the owner's own rule, and PASS with residual 0 on every good
+    day is a slot that never says anything. A failure keeps both, because that is the day they carry the message.
+    """
+    row = row or {}
+    session = " ".join(str(value) for value in groups.get("session", {}).values())
+    net = _usd(row.get("net_pnl_usd"))
+    gross = _usd(row.get("gross_pnl_usd"))
+    fees = _usd(row.get("fees_paid"))
+    notional = _usd(_fact(session, "maker_notional_usd"))
+    fills = (_usd(row.get("maker_trades")) or 0.0) + (_usd(row.get("taker_trades")) or 0.0)
+    residual = (row.get("residual_units") or "").strip()
+    verdict = (row.get("verdict") or "PASS").strip()
+    bps = (net / notional * 1e4) if net is not None and notional else None
+    close_cost = (gross - fees - net) if None not in (gross, fees, net) else None
+    if close_cost is not None and abs(close_cost) < 5e-3:
+        close_cost = 0.0  # float noise at the cent a reader sees; -0.00 reads as a loss of nothing
+    recon = _fact(session, "status")
+    turnover = _usd(_fact(session, "turnover_24h_usd"))
+    floor = _usd(_fact(session, "floor_usd"))
+    day = (row.get("window_start_utc") or "")[:10]
+    dirty = verdict != "PASS" or residual not in ("", "0", "0.0")
+    subject = (f"[{'ALERT' if dirty else 'LIVE'}][{seat_label()}] {day} | "
+               f"{_signed(net)} U" + (f" ({bps:+.1f} bps)" if bps is not None else ""))
+    if dirty:
+        subject += f" | 残余:{residual or 'n/a'}张 | {verdict}"
+    bar = "=" * 50
+    lines = [bar,
+             f"[{'ALERT' if dirty else 'LIVE'}] {seat_label()}-USDT-SWAP | "
+             f"{row.get('window_start_utc', 'n/a')} .. {row.get('window_end_utc', 'n/a')}",
+             f"状态: {verdict} (残余 {residual or 'n/a'} / 对账 {recon or 'n/a'})",
+             bar, "",
+             "【1. 核心账本 (PnL & 成本拆解)】",
+             f"  净盈亏 (Net):      {_signed(net)} USDT" + (f"   ({bps:+.2f} bps)" if bps is not None else ""),
+             "  " + "-" * 48,
+             f"  毛点差收益:        {_signed(gross)} USDT",
+             f"  手续费净额:        {'n/a' if fees is None else f'{-fees:+.2f}'} USDT",
+             f"  尾盘平仓损耗:      {_signed(close_cost)} USDT   (gross - fees - net)",
+             "",
+             "【2. 执行与仓位画像 (Execution & Risk)】",
+             f"  名义成交额:      {'n/a' if notional is None else f'{notional:,.1f}'} USDT   "
+             f"(成交 {fills:.0f} 笔, {row.get('sessions', 'n/a')} session(s))",
+             f"  申报/撤单:        {row.get('submitted_orders', 'n/a')} / {row.get('cancel_requests', 'n/a')}",
+             f"  L4 流动性基数:    {'n/a' if turnover is None else f'{turnover / 1e6:.2f}M'}"
+             f" / {'n/a' if floor is None else f'{floor / 1e6:.2f}M'} USD",
+             "",
+             "【3. 收口与系统不变量审计 (Audit)】",
+             f"  [x] 停机信号:  {row.get('window_end_utc', 'n/a')} (窗口收盘)",
+             f"  [x] 期末残余:  {residual or 'n/a'} 张 (交易所持仓与本地账本)",
+             f"  [x] 尾盘对账:  [RECON] at=end status={recon or 'n/a'}",
+             f"  [x] 席位/构建: {seat_label()} | {host or socket.gethostname()} | commit "
+             f"{_fact(session, 'commit') or 'n/a'}",
+             ""]
+    return subject, "\n".join(lines)
 
 
 def main():
@@ -643,9 +709,11 @@ def main():
         "environment": environment_group(environment),
         "host": host_facts(),
     }
-    subject, body = compose(groups)
+    # The row is built before the first compose: its numbers are the subject and the body's first section, so a mail
+    # that says what the row says cannot be composed from anything else.
     row = ledger_row(start_utc, end_utc, (text or "").splitlines(), groups, environment)
     row["verdict"] = "PASS" if verdict.startswith("verdict PASS") else "FAIL"
+    subject, body = compose(groups, row=row)
     settings = notify.load_settings()
     if args.dry_run:
         print(f"To: {settings['NOTIFY_TO'] or '<ALERT_EMAIL_TO is not set>'}\nSubject: {subject}\n\n{head}\n{body}")
@@ -660,7 +728,7 @@ def main():
     ledger_status = append_ledger(args.ledger, row)
     groups["ledger"] = {"file": args.ledger, "result": ledger_status,
                         "row": " ".join(f"{name}={value}" for name, value in row.items() if value)}
-    subject, body = compose(groups)
+    subject, body = compose(groups, row=row)
     body = f"{head}\n{body}"
     if args.no_mail:
         print(f"Subject: {subject}\n\n{body}")
@@ -681,11 +749,19 @@ def self_test():
                           "pnl": "[PNL] net_pnl_usd=-1.20"},
               "account": {"equity": "498.10 USDT", "pending": "2 working order(s)"},
               "host": {"disk_root": "42% used", "memory": "1.1 GiB used of 3.9 GiB"}}
-    subject, body = compose(groups, host="toyquant-test")
-    assert "498.10 USDT" in subject and "toyquant-test" in subject, subject
-    for needle in ("-- window", "-- session", "-- account", "-- host", "2 working order(s)", "1.1 GiB",
-                   "maker_trade_count=44"):
+    row = {"window_start_utc": "2026-11-28T12:30Z", "window_end_utc": "15:30Z",
+           "net_pnl_usd": "-1.20", "gross_pnl_usd": "-0.80", "fees_paid": "0.40",
+           "residual_units": "0", "verdict": "PASS", "maker_trades": "44", "taker_trades": "1",
+           "submitted_orders": "50", "cancel_requests": "49", "sessions": "1"}
+    subject, body = compose(groups, host="toyquant-test", row=row)
+    assert subject.startswith("[LIVE][UP] 2026-11-28 | -1.20 U"), subject
+    for needle in ("核心账本", "执行与仓位", "收口与系统不变量", "尾盘平仓损耗:      +0.00", "尾盘对账",
+                   "toyquant-test"):
         assert needle in body, (needle, body)
+    # A dirty close keeps the two slots a normal day drops.
+    dirty = dict(row, residual_units="12", verdict="FAIL")
+    subject, _ = compose(groups, row=dirty)
+    assert subject.startswith("[ALERT][UP] 2026-11-28") and "残余:12张" in subject and "FAIL" in subject, subject
     # The three readings of one interval: seat 1's window is 12:30-15:30 UTC, which is 20:30-23:30 in Hong Kong and
     # 21:30-00:30 in Tokyo -- the crossing of local midnight is the point, and the reason the mail names the clock.
     start, end = window_at(datetime(2026, 11, 27, 16, 0, tzinfo=timezone.utc))
@@ -702,7 +778,7 @@ def self_test():
     assert start.date().isoformat() == "2026-11-26" and end.date().isoformat() == "2026-11-27", (start, end)
     # An unreadable source is a sentence, not a zero: the two silent-zero shapes the report exists to avoid.
     quiet = compose({"account": {"equity": "unavailable (TOYQUANT_API_KEY is not set)"}, "host": {}}, host="h")[1]
-    assert "unavailable" in quiet and "0.00" not in quiet, quiet
+    assert "n/a" in quiet and "0.00" not in quiet, quiet
     # The venue's balance is text, not a float: `okx_probe.balance()` returns `details[ccy=USDT].eq` verbatim. Measured on
     # the host 2026-11-27, formatting it raised `Unknown format code 'f' for object of type 'str'` -- a traceback where the
     # mail should be. Stub the four reads and pin both the number and the refusal.
