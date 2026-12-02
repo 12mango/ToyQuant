@@ -577,6 +577,13 @@ def _signed(value):
     return "n/a" if value is None else f"{value:+.2f}"
 
 
+def _short(value):
+    """A liquidity figure in the unit a reader says it in: 20.16M, 50k -- not 0.05M for a 50,000 floor."""
+    if value is None:
+        return "n/a"
+    return f"{value / 1e6:.2f}M" if abs(value) >= 1e6 else f"{value / 1e3:.0f}k"
+
+
 def seat_label():
     """The subject's seat slot: `UP` for the plain unit, `NES` for `toyquant-live@nes`."""
     if UNIT == "toyquant-live":
@@ -604,7 +611,7 @@ def compose(groups, host=None, row=None):
     if close_cost is not None and abs(close_cost) < 5e-3:
         close_cost = 0.0  # float noise at the cent a reader sees; -0.00 reads as a loss of nothing
     recon = _fact(session, "status")
-    turnover = _usd(_fact(session, "turnover_24h_usd"))
+    turnover = _usd(row.get("turnover_24h_usd")) or _usd(_fact(session, "turnover_24h_usd"))
     floor = _usd(_fact(session, "floor_usd"))
     day = (row.get("window_start_utc") or "")[:10]
     # A window the gate never opened is a SKIP, not a zero-dollar LIVE day: the journal has no session, and the gate's
@@ -635,8 +642,7 @@ def compose(groups, host=None, row=None):
              f"  名义成交额:      {'n/a' if notional is None else f'{notional:,.1f}'} USDT   "
              f"(成交 {fills:.0f} 笔, {row.get('sessions', 'n/a')} session(s))",
              f"  申报/撤单:        {row.get('submitted_orders', 'n/a')} / {row.get('cancel_requests', 'n/a')}",
-             f"  L4 流动性基数:    {'n/a' if turnover is None else f'{turnover / 1e6:.2f}M'}"
-             f" / {'n/a' if floor is None else f'{floor / 1e6:.2f}M'} USD",
+             f"  L4 流动性基数:    {_short(turnover)} / {_short(floor)} USD",
              "",
              "【3. 收口与系统不变量审计 (Audit)】",
              f"  [x] 停机信号:  {row.get('window_end_utc', 'n/a')} (窗口收盘)",
