@@ -1583,6 +1583,9 @@ class RestPlacer:
         self.placed = 0
         self.refused = 0
         self.failures = 0
+        # The cancel ids this placer has already answered as ended. The private `orders` channel reports the same
+        # ending a second time and a shutdown can re-ask for a cancel it already sent, so neither is another ending.
+        self.cancel_acked = set()
 
     def send(self, request):
         """One translated request out, one adapter line back."""
@@ -1608,11 +1611,20 @@ class RestPlacer:
                 self.placed += 1
                 placed = int(data.get("sz", "0") or 0)
                 return [f"ACK {order_id} {self.translator.units_of(placed)}"]
-            # A cancel's success is the request being accepted, not the order ending: the private `orders` channel
-            # reports `state: canceled`, and that is the line the engine takes. Answering here too is one ending
-            # twice -- measured 2026-11-18, 31 of a 60 s session's 37 cancels reached the adapter twice and every
-            # second one was dropped as a duplicate.
-            return []
+            # A cancel the venue accepted is the ending this process is guaranteed to see. The private `orders`
+            # channel reports `state: canceled` too, but that is a second connection and its message can be lost:
+            # measured 2026-12-02, one REST cancel answered `code 0` and the channel's message never arrived, so the
+            # engine's ledger kept that order working for the whole window and the shutdown asked forty times for it.
+            # The acceptance is answered here as the one `CANCELED`, and the channel's later message is the duplicate
+            # `LiveVenue::on_frame` already drops; the translator's `terminal` marker is what stops this placer from
+            # writing a second line when the shutdown re-asks for the same id.
+            known = self.translator.orders.get(order_id)
+            if order_id in self.cancel_acked or (known is not None and known.get("terminal")):
+                return []
+            self.cancel_acked.add(order_id)
+            if known is not None:
+                known["terminal"] = True
+            return [f"CANCELED {order_id} user"]
         self.refused += 1
         reason = data.get("sMsg") or answer.get("msg", "")
         print(f"the venue refused request {order_id}: code={code} sCode={sub} {reason}".strip(), flush=True)
@@ -2485,8 +2497,26 @@ def self_test():
     assert request["args"][0]["clOrdId"] == "7" and request["id"] == "7", request
     assert placer.lines_for("order", "7", {"code": "0", "msg": "", "data": [{"sCode": "0", "ordId": "1",
                                                                            "sz": "10"}]}) == ["ACK 7 100000"]
-    assert placer.lines_for("cancel-order", "7", {"code": "0", "data": [{"sCode": "0",
-                                                                        "ordId": "1"}]}) == []
+    # A REST cancel the venue accepted is the ending, and the private `orders` channel is only a second report of it.
+    # The channel is a second connection and its message can be lost: measured 2026-12-02, one accepted cancel whose
+    # `state: canceled` never arrived left the engine's ledger working for the whole window, and the shutdown asked
+    # for that order forty times. So the acceptance answers with the one terminal line, with no channel message.
+    cancel_translator = OrderTranslator("BTC-USDT-SWAP")
+    cancel_translator.encode("ORDER 31 BTC-PERPETUAL B 6421.5 100000 Gtc")
+    cancel_placer = RestPlacer("https://www.okx.com", credentials, cancel_translator, simulated=True)
+    accepted = {"code": "0", "data": [{"sCode": "0", "ordId": "1"}]}
+    working = {"31"}
+    ending = [line for line in cancel_placer.lines_for("cancel-order", "31", accepted) if line.split()[0] in
+              ("CANCELED", "REJECT")]
+    for line in ending:
+        working.discard(line.split()[1])
+    assert ending == ["CANCELED 31 user"], ending
+    assert working == set(), "a REST-accepted cancel left the order working with the private channel lost"
+    # The private channel's own report, if it does arrive, is the same ending rather than a second one.
+    assert cancel_translator.decode({"arg": {"channel": "orders"},
+                                     "data": [{"clOrdId": "31", "state": "canceled"}]}) == []
+    # A retry of the same cancel (the shutdown's loop, or the engine asking again) is not a second ending either.
+    assert cancel_placer.lines_for("cancel-order", "31", accepted) == []
     assert placer.lines_for("order", "7", {"code": "1", "msg": "All operations failed",
                                            "data": [{"sCode": "51010",
                                                      "sMsg": "You can't complete this request under your current "
