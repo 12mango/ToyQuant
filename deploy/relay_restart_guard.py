@@ -6,7 +6,8 @@ next session, and doing that by hand is the step that gets forgotten. This is th
 make an automatic restart safe, and it is a **separate action**, never a consequence of a merge (deploy.yml restarts
 nothing that trades):
 
-  1. a non-trading window -- now is outside every seat's window (12:30-15:30Z and 01:30-04:30Z);
+  1. a non-trading window -- now is outside every seat's window, read from the seat manifests (`config/seats/*.yaml`),
+     so a new seat's hours close the window without touching this guard;
   2. no live session -- no engine unit is active;
   3. a deploy landed after the relay last restarted -- the deploy's `RELEASE` mtime against the relay's start time.
 
@@ -20,13 +21,34 @@ import os
 import subprocess
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
-WINDOWS = [("01:30", "04:30"), ("12:30", "15:30")]  # UTC, the seats' windows
+import yaml
+
+# The seats' trading windows are read from their manifests rather than hardcoded: a guard that knows only UP's and NES's
+# hours would call 16:10Z "safe" on the day AT or SLX (15:30-23:30Z) goes live and restart the relay mid-session. The
+# default is the fallback when no manifest is readable, not the definition.
+DEFAULT_WINDOWS = [("01:30", "04:30"), ("12:30", "15:30")]
 
 
-def in_trading_window(now_hhmm):
-    """Whether `now_hhmm` (HH:MM, UTC) falls inside a seat's window. The window is closed at its end minute."""
-    for start, end in WINDOWS:
+def load_windows(manifests_dir):
+    """The trading windows from `config/seats/*.yaml`, or the default when the directory is unreadable or empty."""
+    windows = []
+    try:
+        for path in sorted(Path(manifests_dir).glob("*.yaml")):
+            data = yaml.safe_load(path.read_text(encoding="utf-8", errors="replace")) or {}
+            window = data.get("window", {}) or {}
+            start, stop = window.get("start"), window.get("stop")
+            if start and stop:
+                windows.append((str(start), str(stop)))
+    except OSError:
+        return list(DEFAULT_WINDOWS)
+    return windows or list(DEFAULT_WINDOWS)
+
+
+def in_trading_window(now_hhmm, windows):
+    """Whether `now_hhmm` (HH:MM, UTC) falls inside one of `windows`. The window is closed at its end minute."""
+    for start, end in windows:
         if start <= now_hhmm < end:
             return True
     return False
@@ -46,10 +68,10 @@ def code_changed(deployed_mtime, relay_start):
     return deployed_mtime > relay_start
 
 
-def verdicts(now_hhmm, engine_states, deployed_mtime, relay_start):
+def verdicts(now_hhmm, engine_states, windows, deployed_mtime, relay_start):
     """The three guards, one line each, `pass`/`refuse` with the reason beside it."""
     out = []
-    out.append(("window", not in_trading_window(now_hhmm), f"now={now_hhmm}"))
+    out.append(("window", not in_trading_window(now_hhmm, windows), f"now={now_hhmm}"))
     active = [s for s in engine_states if session_active(s)]
     out.append(("session", not active, f"units={','.join(engine_states) or 'none'}"))
     out.append(("code", code_changed(deployed_mtime, relay_start),
@@ -59,17 +81,28 @@ def verdicts(now_hhmm, engine_states, deployed_mtime, relay_start):
 
 def self_test():
     """The window is closed at its end minute; the stopped states are not a session; an unreadable commit refuses."""
-    assert not in_trading_window("12:29") and in_trading_window("12:30") and not in_trading_window("15:30"), "window edges"
-    assert in_trading_window("02:00") and not in_trading_window("04:30"), "the 01:30-04:30 window"
+    windows = list(DEFAULT_WINDOWS)
+    assert not in_trading_window("12:29", windows) and in_trading_window("12:30", windows), "window edges"
+    assert not in_trading_window("15:30", windows), "the window is closed at its end minute"
+    assert in_trading_window("02:00", windows) and not in_trading_window("04:30", windows), "the 01:30-04:30 window"
     assert not session_active("inactive") and not session_active("") and session_active("active"), "session states"
     assert code_changed(200, 100) and not code_changed(100, 200), "a deploy after the start vs before it"
     assert not code_changed(None, 100), "an unreadable deploy time refuses, not restarts"
+    # A manifest adds its window to the set -- the AT/SLX hazard, where 16:10Z must read as in-window, not safe.
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "at.yaml").write_text("window:\n  start: \"15:30\"\n  stop: \"23:30\"\n", encoding="utf-8")
+        loaded = load_windows(root)
+        assert ("15:30", "23:30") in loaded, loaded
+        assert in_trading_window("16:10", loaded), "16:10Z must be in-window once AT's 15:30-23:30 manifest is present"
     # The verdicts: all three pass outside a window with no session and a newer deploy; the window alone refuses.
-    ok = verdicts("10:00", ["inactive"], 200, 100)
+    ok = verdicts("10:00", ["inactive"], windows, 200, 100)
     assert [v for _, v, _ in ok] == [True, True, True], ok
-    refused = verdicts("12:40", ["inactive"], 200, 100)
+    refused = verdicts("12:40", ["inactive"], windows, 200, 100)
     assert refused[0][1] is False, refused
-    print("relay_restart_guard self-test OK (window edges, session states, and the newer-deploy-vs-start code guard)")
+    print("relay_restart_guard self-test OK (window edges, session states, the newer-deploy-vs-start guard, and the "
+          "manifest-loaded window)")
     return 0
 
 
@@ -98,7 +131,9 @@ def main(argv):
     if started:
         relay_start = int(subprocess.run(["date", "-d", started, "+%s"], capture_output=True, text=True).stdout.strip() or 0)
 
-    rows = verdicts(now, states, deployed_mtime, relay_start)
+    windows = load_windows("/opt/toyquant/config/seats")
+
+    rows = verdicts(now, states, windows, deployed_mtime, relay_start)
     for name, ok, detail in rows:
         print(f"guard {name}: {'pass' if ok else 'refuse'} ({detail})", flush=True)
     if not all(ok for _, ok, _ in rows):
