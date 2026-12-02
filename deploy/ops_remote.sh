@@ -147,7 +147,9 @@ case "$ACTION" in
     else
       sudo systemctl reset-failed toyquant-relay toyquant-live || true
       sudo systemctl restart toyquant-relay
-      sudo bash /opt/toyquant/deploy/wait_for_ports.sh 127.0.0.1:8765 127.0.0.1:8766
+      seat_market=$(sed -n 's/^RELAY_MARKET_LISTEN=//p' /etc/toyquant/live-up.env 2>/dev/null | tail -1)
+      seat_order=$(sed -n 's/^RELAY_ORDER_LISTEN=//p' /etc/toyquant/live-up.env 2>/dev/null | tail -1)
+      sudo bash /opt/toyquant/deploy/wait_for_ports.sh "${seat_market:-127.0.0.1:8765}" "${seat_order:-127.0.0.1:8766}"
       # The preflight starts the binary, gets the config's arguments, runs the engine to its [Mode] line as the
       # service user (against 127.0.0.1:1, so the relay's single-client order channel is untouched) and compares
       # the endpoints, so a broken artifact is a red action rather than a crash loop.
@@ -390,7 +392,9 @@ case "$ACTION" in
     # an engine) and left running; **the engine is not started**, which is what makes this the one question
     # that can be asked all afternoon.
     sudo systemctl start toyquant-relay
-    sudo bash /opt/toyquant/deploy/wait_for_ports.sh 127.0.0.1:8765 127.0.0.1:8766
+    seat_market=$(sed -n 's/^RELAY_MARKET_LISTEN=//p' /etc/toyquant/live-up.env 2>/dev/null | tail -1)
+    seat_order=$(sed -n 's/^RELAY_ORDER_LISTEN=//p' /etc/toyquant/live-up.env 2>/dev/null | tail -1)
+    sudo bash /opt/toyquant/deploy/wait_for_ports.sh "${seat_market:-127.0.0.1:8765}" "${seat_order:-127.0.0.1:8766}"
     if sudo bash /opt/toyquant/deploy/preflight.sh; then
       echo "preflight: this host would start tonight's session (the relay is up for it)"
     else

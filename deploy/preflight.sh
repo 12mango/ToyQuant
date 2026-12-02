@@ -24,7 +24,7 @@ trap 'status=$?; echo "preflight: FAIL at line $LINENO: $BASH_COMMAND (exit $sta
 REPO_DIR=${REPO_DIR:-/opt/toyquant}
 ETC_DIR=${ETC_DIR:-/etc/toyquant}
 SERVICE_USER=${SERVICE_USER:-toyquant}
-CONFIG=$ETC_DIR/live.yaml
+CONFIG=${CONFIG:-$ETC_DIR/live-up.yaml}
 PROGRAM=$REPO_DIR/toy_quant
 failures=0
 
@@ -179,8 +179,8 @@ echo "preflight: .. check 6/7"
 relay_market=""
 relay_order=""
 if [ -r "$ETC_DIR/live.env" ]; then
-  relay_market=$(read_env_value "$ETC_DIR/live.env" RELAY_MARKET_LISTEN)
-  relay_order=$(read_env_value "$ETC_DIR/live.env" RELAY_ORDER_LISTEN)
+  relay_market=$(read_env_value "$ETC_DIR/live-up.env" RELAY_MARKET_LISTEN)
+  relay_order=$(read_env_value "$ETC_DIR/live-up.env" RELAY_ORDER_LISTEN)
 fi
 
 check_endpoint() {  # check_endpoint <name> <the engine's address> <the relay's address>

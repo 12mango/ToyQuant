@@ -59,7 +59,9 @@ if [ "$started" = 0 ]; then
   systemctl cat "$RELAY" 2>&1 | head -6 || true
   journalctl -u "$RELAY" -n 8 --no-pager -q 2>&1 || true
 else
-  bash "$REPO_DIR/deploy/wait_for_ports.sh" 127.0.0.1:8765 127.0.0.1:8766
+  seat_market=$(sed -n 's/^RELAY_MARKET_LISTEN=//p' /etc/toyquant/live-up.env 2>/dev/null | tail -1)
+  seat_order=$(sed -n 's/^RELAY_ORDER_LISTEN=//p' /etc/toyquant/live-up.env 2>/dev/null | tail -1)
+  bash "$REPO_DIR/deploy/wait_for_ports.sh" "${seat_market:-127.0.0.1:8765}" "${seat_order:-127.0.0.1:8766}"
   # The preflight answers "would this start" in seconds, and points both of the engine's endpoints at 127.0.0.1:1 for
   # its own run, because the relay's order channel serves exactly one client and a check that took it would leave the
   # session without one (measured 2026-11-27).
