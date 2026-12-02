@@ -498,6 +498,9 @@ def main():
                         # The same tool's left-tail report: which days carry the skew, and what the skew is when one is
                         # removed. Named in the methodology page as the way the ranking disagreement is read.
                         "--tails",
+                        # `tools/study/market_density.py` owns this one: the Stage 0b density floor its TOOLS row
+                        # names, a report threshold and not the engine's flag.
+                        "--min-rate",
                         # The same tool's sensitivity escape hatch: a trial count forced by hand, so the default (the
                         # correlation matrix's participation ratio) can be shown not to be doing the deciding.
                         "--explicit-trials",

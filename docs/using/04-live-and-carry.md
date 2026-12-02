@@ -660,11 +660,13 @@ thirty-one cancels the venue answered twice. Every refusal the demo sent that da
 cancel for an order it still holds would answer differently, and the relay would still print the code and the venue's
 own words.
 
-**A cancel is answered once, by the venue's state.** The relay used to report an accepted cancel twice -- the REST
+**A cancel is answered once, by the ending the process can guarantee.** The relay used to report an accepted cancel twice -- the REST
 reply's `CANCELED <id> user` and the venue's own `state: canceled` from the `orders` channel -- so every successful
 cancellation reached the adapter as two endings and the second was dropped as a duplicate: 31 of a 60 s session's 37
-cancels on 2026-11-18. A cancel's success is the request being accepted, not the order ending, so both relays answer it
-with nothing and the channel's state change is the line. Measured on 2026-11-18, 60 s, passive_l2, cap 200 rate 2:
+cancels on 2026-11-18. A cancel's success is the request being accepted, and since 2026-12-02 the Python relay answers it with one
+`CANCELED <id> user` and suppresses the channel's echo: a channel message can be lost -- measured in the NES
+window of that day, one accepted cancel whose `state: canceled` never arrived left the order working for the
+whole window and the shutdown asked forty times for it. The C++ relay still waits for the channel's state. Measured on 2026-11-18, 60 s, passive_l2, cap 200 rate 2:
 `[VENUE] frames_sent=135 frames_received=172 orders=73 cancels=60 refused_by_adapter=36 reports=183 dropped=0
 duplicates=0`, `[EXECUTION] audited_orders=109 audited_filled_orders=13 audited_cancelled_orders=55
 audited_rejected_orders=41 late_fill_reports=14 late_fill_quantity=50000 strategy_net_position=0
