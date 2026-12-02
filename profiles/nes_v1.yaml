@@ -28,6 +28,7 @@ engine:
   post_only: true
   advance_debounce_ms: 40000
   pause_ticks_per_second: 6
+  fat_finger_bps: 200
   order_burst: 4
   max_orders_per_second: 20
   max_exposure_usd: 70
