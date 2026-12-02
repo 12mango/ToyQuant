@@ -202,4 +202,5 @@
 | 2026-12-02 | Change log | **Batch 3 Stage 1-3: the parameter schema is the one declaration the runtime, the docs and the engine read.** | 1238 |
 | 2026-12-02 | Change log | **A live window that stops quoting now says so while it is happening.** | 1240 |
 | 2026-12-02 | Change log | **The profile install reads the contract size the way the unit does.** | 1242 |
-| 2026-12-02 | Change log | **The N-seat plan, registered: a seat must be routine or it does not scale.** | 1244 |
+| 2026-12-02 | Change log | **Seat 1's profile goes to the file its unit reads, and the engine unit is why 44 contracts reads 440000000.** | 1244 |
+| 2026-12-02 | Change log | **The N-seat plan, registered: a seat must be routine or it does not scale.** | 1246 |

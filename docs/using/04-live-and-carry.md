@@ -984,9 +984,12 @@ venue's **live mark** at the moment of the install:
 `limit_contracts = floor(cap / (mark * ctVal)) - (1 + extra_layers) * clip_contracts`, i.e. the largest ladder whose
 peak -- `limit` plus every resting clip -- still fits the budget. The mark is read from the venue's public endpoint (or
 `TOYQUANT_PROFILE_MARK` for an offline test), the contract size from the seat's own `RELAY_CONTRACT_SIZE`, and a mark
-that leaves no room **refuses the install** rather than shipping a stale limit. The committed number is therefore an
-example of the pair, not the pair: a profile applied at 0.3339 reads 18 contracts where the same profile at 0.218 reads
-30, both at the same 70 USD.
+that leaves no room **refuses the install** rather than shipping a stale limit. **Seat 1 is the plain unit's pair**
+(`live.yaml`, `live.env`); a named seat is `live-<seat>.yaml`, `live-<seat>.env`, and the install target is the file that
+seat's unit reads. `inventory_limit` is in **engine units**, one contract being `ctVal x quantity_scale` (`10 x 1e6` for
+UP), so a 44-contract limit is written `440000000` -- the raw value is not a contract count. The committed number is
+therefore an example of the pair, not the pair: a profile applied at 0.3339 reads 18 contracts where the same profile at
+0.218 reads 30, both at the same 70 USD.
 
 `RELAY_*` are the relay's **flag defaults**, not a second config format: the unit names no instrument and no endpoint, so
 the seat never enters a tracked file. `tools/live/okx_probe.py spec <instrument>` prints the venue's own `tickSz`, `lotSz`,

@@ -645,6 +645,10 @@ tier1() {
   # 2026-11-29 NES start, and neither had a self-test in this list until it was asked for.
   bash deploy/start_seat.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   bash deploy/seat_probe.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The profile installer's two targets: seat 1 is the plain unit's `live.yaml`/`live.env`, a named seat is
+  # `live-<seat>.*`. Its self-test existed and no tier ran it, which is how the 2026-12-02 install wrote an inert
+  # `/etc/toyquant/live-1.yaml` while the window kept reading `live.yaml` -- a self-test no tier invokes is a wish.
+  bash deploy/install_profile.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # Cut 4's resolver is one definition in two languages, and the gate ran neither half until this line: a shell that
   # resolved `TQ_DATA_DIR` differently from the Python reader would be a second definition, and the failure it hides is
   # the one the card's bar tests -- both roots pointed elsewhere. The Python half is its self-test; the shell half is

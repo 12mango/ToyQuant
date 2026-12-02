@@ -3,6 +3,7 @@
 # same reader the unit's ExecStartPre runs, and the file it replaces is kept as `<name>.bak-profile`.
 #
 #   sudo bash /opt/toyquant/deploy/install_profile.sh nes /tmp/toyquant-profile.yaml
+#   sudo bash /opt/toyquant/deploy/install_profile.sh 1 /tmp/toyquant-profile.yaml   # seat 1: live.yaml/live.env
 #   bash deploy/install_profile.sh --self-test
 #
 # Why it is not `--ops seat`: that writer renders a seat from the template and a spec (instrument, ports, ceiling). A
@@ -29,6 +30,14 @@ check() {  # check <file>: the reader the unit's ExecStartPre runs, as the accou
   fi
 }
 
+# **Seat 1 is the plain unit's pair.** `toyquant-live.service` reads `/etc/toyquant/live.yaml` and `/etc/toyquant/live.env`;
+# every other seat is `live-<seat>.yaml`/`live-<seat>.env` behind `toyquant-live@<seat>.service`. Spelling `live-$seat.*`
+# for every name wrote `/etc/toyquant/live-1.yaml` on 2026-12-02, which no unit reads: the window kept the committed
+# 500,000,000 while the derived 440,000,000 sat inert in the orphan. Both the contract-size read and the install target go
+# through this one mapping, because a second spelling is a second file.
+seat_yaml() { case "$1" in 1) printf '%s' "$ETC_DIR/live.yaml" ;; *) printf '%s' "$ETC_DIR/live-$1.yaml" ;; esac; }
+seat_env() { case "$1" in 1) printf '%s' "$ETC_DIR/live.env" ;; *) printf '%s' "$ETC_DIR/live-$1.env" ;; esac; }
+
 derive() {  # derive <seat> <profile>: rewrite inventory_limit at the live mark, or refuse
   local seat=$1 profile=$2 symbol ct_val mark limit
   symbol=$(python3 - "$READER" "$profile" <<'PY'
@@ -41,7 +50,7 @@ PY
 )
   [ -n "$symbol" ] || { echo "install_profile: $profile names no engine.symbol, so the mark cannot be read" >&2; return 1; }
   # The contract size is the seat's own fact (the relay's env), not a guess: the invariant is priced per contract.
-  ct_val=$(sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}RELAY_CONTRACT_SIZE=//p' "$ETC_DIR/live-$seat.env" 2>/dev/null | tail -1)
+  ct_val=$(sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}RELAY_CONTRACT_SIZE=//p' "$(seat_env "$seat")" 2>/dev/null | tail -1)
   # The seat file is not the only place the fact may live: the units load the shared file first, and the venue's own
   # instrument table carries the same number. Measured 2026-12-02: UP's live-1.env had no line, the install refused,
   # and the fat-finger setting had to take the set-key path instead. Read the unit's order, then the venue.
@@ -109,17 +118,23 @@ PY
 import re, sys
 path, limit = sys.argv[1], sys.argv[2]
 text = open(path, encoding="utf-8").read()
-new, count = re.subn(r"(?m)^(\s*inventory_limit:\s*)\d+\s*$", lambda m: m.group(1) + limit, text)
+# A placeholder line may carry a trailing comment (`inventory_limit: 100000000      # ten contracts` in the template),
+# and the comment describes the placeholder, not the derived value: the whole line is replaced, the comment dropped.
+# Measured 2026-12-02: the old pattern required the digits to end the line, matched the template zero times, and the
+# ignored failure installed the placeholder while the log printed the derived number.
+new, count = re.subn(r"(?m)^\s*inventory_limit:\s*\d+[ \t]*(?:#.*)?$",
+                     lambda m: "  inventory_limit: " + limit, text)
 if count != 1:
     sys.exit(f"{path}: {count} inventory_limit line(s); the derived limit needs exactly one")
 open(path, "w", encoding="utf-8").write(new)
 PY
+  [ $? -eq 0 ] || return 1
   echo "install_profile: inventory_limit=$limit derived at mark=$mark (ctVal=$ct_val, max_exposure_usd from the profile)"
 }
 
 apply() {  # apply <seat> <profile>
   local seat=$1 profile=$2 target
-  target="$ETC_DIR/live-$seat.yaml"
+  target=$(seat_yaml "$seat")
   [ -f "$profile" ] || { echo "install_profile: $profile is missing" >&2; return 1; }
   check "$profile" || return 1
   derive "$seat" "$profile" || return 1
@@ -154,7 +169,22 @@ self_test() {
   status=$?
   [ "$status" -eq 0 ] || { echo "self-test: the good profile exited $status" >&2; cat "$scratch/out.txt" >&2; rm -rf "$scratch"; return 1; }
   [ "$(stat -c '%a' "$scratch/live-testseat.yaml")" = "640" ] || { echo "self-test: the installed file is not 0640" >&2; rm -rf "$scratch"; return 1; }
+  # The line the log printed must be the line the file carries: the template's placeholder has a trailing comment, and the
+  # old pattern silently failed to rewrite it (2026-12-02), so this assertion is the one that would have caught it.
+  grep -q 'inventory_limit: 580000000' "$scratch/live-testseat.yaml" || { echo "self-test: the derived limit is not in the installed file" >&2; cat "$scratch/live-testseat.yaml" | head -25 >&2; rm -rf "$scratch"; return 1; }
   grep -q 'inventory_limit=580000000 derived at mark=0.3339' "$scratch/out.txt" || { echo "self-test: the limit was not derived at the mark" >&2; cat "$scratch/out.txt" >&2; rm -rf "$scratch"; return 1; }
+  # Seat 1 is the plain unit's pair: the install must land on `live.yaml`, which `toyquant-live.service` reads, and read
+  # the contract size from `live.env` -- never write a `live-1.yaml` that no unit reads.
+  cp "$(dirname "$0")/../config/live.example.yaml" "$scratch/seat1.yaml"
+  printf 'RELAY_CONTRACT_SIZE=10\n' > "$scratch/live.env"
+  ETC_DIR=$scratch OWNER_GROUP= RUNUSER= READER="$(dirname "$0")/../tools/live/live_config.py" \
+    TOYQUANT_PROFILE_MARK=0.3339 bash "$0" 1 "$scratch/seat1.yaml" > "$scratch/out1.txt" 2>&1
+  status=$?
+  [ "$status" -eq 0 ] || { echo "self-test: the seat-1 profile exited $status" >&2; cat "$scratch/out1.txt" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'inventory_limit=580000000 derived at mark=0.3339' "$scratch/out1.txt" || { echo "self-test: seat 1's limit was not derived" >&2; cat "$scratch/out1.txt" >&2; rm -rf "$scratch"; return 1; }
+  [ "$(stat -c '%a' "$scratch/live.yaml")" = "640" ] || { echo "self-test: seat 1's target is not 0640" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'inventory_limit: 580000000' "$scratch/live.yaml" || { echo "self-test: seat 1's limit did not reach live.yaml" >&2; rm -rf "$scratch"; return 1; }
+  [ ! -e "$scratch/live-1.yaml" ] || { echo "self-test: seat 1 wrote live-1.yaml, which its unit does not read" >&2; rm -rf "$scratch"; return 1; }
   # A mark with no room for the ladder is refused, and the profile is not installed.
   cp "$(dirname "$0")/../config/live.example.yaml" "$scratch/high.yaml"
   ETC_DIR=$scratch OWNER_GROUP= RUNUSER= READER="$(dirname "$0")/../tools/live/live_config.py" \
@@ -168,7 +198,7 @@ self_test() {
   # The file the unit reads must still be the good one after the refusal restored it.
   grep -q 'not_a_key' "$scratch/live-testseat.yaml" && { echo "self-test: the refused profile reached the target" >&2; rm -rf "$scratch"; return 1; }
   rm -rf "$scratch"
-  echo "install_profile self-test OK (the limit derived at the mark, 0640 installed, a no-room mark refused, a bad profile refused and the target restored)"
+  echo "install_profile self-test OK (the limit derived at the mark, 0640 installed, seat 1 lands on live.yaml, a no-room mark refused, a bad profile refused and the target restored)"
 }
 
 if [ "${1:-}" = "--self-test" ]; then self_test; exit $?; fi
