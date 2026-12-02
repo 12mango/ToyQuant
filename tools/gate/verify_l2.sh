@@ -696,6 +696,9 @@ tier1() {
   # The Google Drive lane's rclone wrapper: the pacer/tps flags that stop gdrive's rate limit (measured 2026-12-02, a
   # bare --transfers 4 sat 3h25m on rateLimitExceeded). Its self-test pins that the flags and both verbs are in the command.
   bash tools/ops/cloud_sync.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The close's cloud tail: the generated record (ledger + journal extracts + reports) to the ops layer, on top of
+  # cloud_sync.sh. Its self-test pins that both roots name the ops layer.
+  bash tools/ops/eod_sync.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The wind-down's real price: the mid from the day's own book archive, the book's price for the quantity, and the
   # record's fill -- the measurement a static `--settle-taker-bps`/`--settle-slippage-ticks` assumption is replaced by.
   python3 tools/live/close_cost.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
