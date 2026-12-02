@@ -304,7 +304,13 @@ def branch_scope(cpp_text, constant):
 
 
 def schema_cpp(rows):
-    """The C++ half: the member, its default, and the parse branch that owns the flag."""
+    """The C++ half: the member, its default, and the generated entry or hand-written branch that owns the flag.
+
+    Since Stage 3 a flag's parse table is generated from the schema (`params_schema_gen.py --cpp`), so the proof runs
+    the other way for those keys: no hand-written branch may remain, and the generated entry must carry the flag's
+    command-line form and write the `AppConfig` member the row names. A positional is still read from argv by
+    position, so its reader is not generated.
+    """
     problems = []
     cpp = (ROOT / "src" / "app" / "app_config.cpp").read_text(encoding="utf-8")
     members = cpp_members()
@@ -312,22 +318,52 @@ def schema_cpp(rows):
                  for match in re.finditer(r'constexpr std::string_view\s+(\w+)\s*=\s*"([^"]*)";', cpp)}
     literals = {match.group(1): match.group(2)
                 for match in re.finditer(r'constexpr std::string_view\s+(\w+)\s*=\s*"([^"]*)";', cpp)}
+    try:
+        import params_schema_gen as gen
+        generated = set(gen.generated_flag_keys(rows))
+        generated_source = gen.render_cpp(rows)
+    except (ImportError, SystemExit) as exc:
+        return [f"schema: cannot render the generated C++ table: {exc}"]
     for key in sorted(rows):
         row = rows[key]
         flag = row.get("flag")
         if flag:
-            constant = constants.get(flag)
-            if constant is None:
-                problems.append(f"schema: {key}: {flag} has no C++ constant in src/app/app_config.cpp")
-            elif not re.search(r"else if \((?:flag == " + constant + r"|flag\.compare\(0, " + constant +
-                               r"\.size\(\), " + constant + r"\) == 0)\)", cpp):
-                problems.append(f"schema: {key}: {flag} ({constant}) has no parse branch in src/app/app_config.cpp")
-            elif not re.search(r"\bcfg\." + re.escape(row.get("cpp_field", "")) + r"\b", branch_scope(cpp, constant)):
-                problems.append(f"schema: {key}: {flag}'s parse branch does not write AppConfig::"
-                                f"{row.get('cpp_field')}")
-            elif row.get("type") == "boolean" and literals.get(constant) != flag:
-                problems.append(f"schema: {key}: a boolean must be a bare switch, yet {constant} is a prefix "
-                                f"({literals.get(constant)!r})")
+            if key in generated:
+                try:
+                    entry = gen.cpp_entry_text(rows, key)
+                except SystemExit as exc:
+                    problems.append(f"schema: {key}: {exc}")
+                    continue
+                cli = flag if row.get("type") == "boolean" else (flag if flag.endswith("=") else flag + "=")
+                index = gen.generated_flag_keys(rows).index(key)
+                table_row = next((line for line in generated_source.splitlines() if json.dumps(cli) in line), "")
+                if not table_row.endswith(f", {index}u}},"):
+                    problems.append(f"schema: {key}: the generated table does not map {cli} to entry {index}")
+                if f"case {index}:" not in entry:
+                    problems.append(f"schema: {key}: the generated entry is not case {index}")
+                if f"cfg.{row.get('cpp_field', '')}" not in entry:
+                    problems.append(f"schema: {key}: the generated entry does not write AppConfig::"
+                                    f"{row.get('cpp_field')}")
+                constant = constants.get(flag)
+                if constant is not None and re.search(
+                        r"else if \((?:flag == " + constant + r"|flag\.compare\(0, " + constant +
+                        r"\.size\(\), " + constant + r"\) == 0)\)", cpp):
+                    problems.append(f"schema: {key}: {flag} still has a hand-written parse branch "
+                                    f"({constant}); it is generated from this row")
+            else:
+                constant = constants.get(flag)
+                if constant is None:
+                    problems.append(f"schema: {key}: {flag} has no C++ constant in src/app/app_config.cpp")
+                elif not re.search(r"else if \((?:flag == " + constant + r"|flag\.compare\(0, " + constant +
+                                   r"\.size\(\), " + constant + r"\) == 0)\)", cpp):
+                    problems.append(f"schema: {key}: {flag} ({constant}) has no parse branch in src/app/app_config.cpp")
+                elif not re.search(r"\bcfg\." + re.escape(row.get("cpp_field", "")) + r"\b",
+                                   branch_scope(cpp, constant)):
+                    problems.append(f"schema: {key}: {flag}'s parse branch does not write AppConfig::"
+                                    f"{row.get('cpp_field')}")
+                elif row.get("type") == "boolean" and literals.get(constant) != flag:
+                    problems.append(f"schema: {key}: a boolean must be a bare switch, yet {constant} is a prefix "
+                                    f"({literals.get(constant)!r})")
         elif flag != "":
             problems.append(f"schema: {key}: flag is {flag!r}; a positional key must carry an empty flag")
         field = row.get("cpp_field")
@@ -413,6 +449,18 @@ def schema_generator(rows):
     except SystemExit as exc:
         return [f"schema: the generator cannot build a schema: {exc}"]
     problems = []
+    # The C++ generator reads the file with its own stdlib reader (`--cpp` runs inside the build, which must not
+    # depend on PyYAML); the two readings are compared field by field so the emitted table cannot come from a
+    # different parse of the same bytes.
+    raw = gen.read_declared_rows()
+    for key in sorted(set(rows) & set(raw)):
+        for field in ("flag", "type", "group", "cpp_field", "live_tunable", "live_required", "position", "range"):
+            if not same_value(rows[key].get(field), raw[key].get(field)):
+                problems.append(f"schema: {key}: {field} is {rows[key].get(field)!r} here and "
+                                f"{raw[key].get(field)!r} to the C++ generator's reader")
+    for key in sorted(set(rows) ^ set(raw)):
+        problems.append(f"schema: {key} is read by {'PyYAML' if key in rows else 'the C++ generator'} and not by "
+                        f"the other")
     for key in sorted(set(rows) | set(expected)):
         if key not in rows:
             problems.append(f"schema: {key} is in the sources and not in the file")

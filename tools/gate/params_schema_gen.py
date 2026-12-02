@@ -1,29 +1,30 @@
 #!/usr/bin/env python3
-"""Write `config/params_schema.yaml`: the one declaration of the live keys, and the C++ side filled in around it.
+"""Write `config/params_schema.yaml`: the one declaration of the live keys, and the C++ generated from it.
 
-A live key is not one fact in one file. Its *name, flag, authority and live-file role* are the schema's own declaration;
-its *type, default and legal range* are still the C++ `AppConfig` member and the `parse_config` branch that validates
-them; and `quadrant`, `kind`, `authority`, `unit`, `evidence_ref` and `derived_from` remain in
-`config/param_registry.json`, where the classification is authored. The stages move in that order:
+A live key is not one fact in one file. Its *name, flag, type, range, group, live-file role* are the schema's own
+declaration; its *default* is still the C++ `AppConfig` member initializer (the struct is not generated yet); and
+`quadrant`, `kind`, `authority`, `unit`, `evidence_ref` and `derived_from` remain in `config/param_registry.json`,
+where the classification is authored. The stages moved in that order:
 
   * Stage 1 made the schema a mirror, generated from all three places;
-  * Stage 2 makes it the file `tools/live/live_config.py` reads at run time, so the authored fields are declared here
-    and the generator fills in the C++ side around them rather than owning the key set;
-  * Stage 3 will generate the C++ from this file and retire the last hand-written branch.
+  * Stage 2 made it the file `tools/live/live_config.py` reads at run time;
+  * Stage 3 makes it the declaration the C++ is generated from: `--cpp` writes the flag -> member parse table, the
+    range checks (carrying the parser's own refusal sentence, kept in the YAML as the comment on the line) and the
+    `--help` paragraphs whose every flag is a live key. The hand-written `key ==` branches are gone.
 
-The authored fields are `name`, `flag`, `group`, `live_tunable`, `live_required`, `position` (the positional order `ws`
-reads), `cpp_field`, and the live-file couplings `live_refused`, `requires` and `required_with`. Everything else is
-derived: `type` from the member's C++ type, `default` from its initializer, `range` from the parser's refusal sentence
-(kept in the YAML as the comment that says where the range came from), and the five classification fields from the
-registry. A key whose branch carries no value check (a path, an endpoint, the strategy name) takes its range from the
-other validation site that does check it, named in the same comment.
+The authored fields are `name`, `flag`, `type`, `range`, `group`, `live_tunable`, `live_required`, `position` (the
+positional order `ws` reads), `cpp_field`, and the live-file couplings `live_refused`, `requires` and
+`required_with`. A positional key's range still comes from the other site that refuses a bad value (a path, an
+endpoint, the strategy name), named in its comment; `default` is read from the member so a struct initializer that
+drifts from the file fails the gate.
 
-The generator is deterministic and idempotent: `--write` rewrites the file, `--check` refuses drift by re-rendering and
-comparing. `tools/gate/check_params.py --schema` is the gate: it reconciles the file against the C++ defaults and parse
-branches and the registry, key by key, and prints every difference.
+`--write` rewrites the file and `--check` refuses drift by re-rendering and comparing. `--cpp <header>` writes the
+generated C++ and is what the build's custom command calls. `tools/gate/check_params.py --schema` is the gate: it
+reconciles the file against the C++ member defaults, the generated entries and the registry, key by key.
 
     python3 tools/gate/params_schema_gen.py --write
     python3 tools/gate/params_schema_gen.py --check
+    python3 tools/gate/params_schema_gen.py --cpp out/build/linux-debug/generated/app_config_gen.h
 """
 import argparse
 import json
@@ -63,18 +64,9 @@ TYPE_OVERRIDES = {
     "engine.wind_down_end": "clock",
     "engine.strategy": "enum",
 }
-# Keys whose C++ branch has no value check: the range is the other site that refuses a bad value. The comment is what
-# keeps "where did this come from" answerable, since the branch itself says nothing.
+# A positional key's reader carries no value check: its range is the other site that refuses a bad value, and the
+# comment keeps "where did this come from" answerable. A flag's range is declared in its own row since Stage 3.
 KEY_RANGES = {
-    "engine.record_orders": (
-        {"pattern": "absolute_path"},
-        "live_config.py validate: a record prefix the service account writes is absolute"),
-    "link.snapshot_out": (
-        {"pattern": "path"},
-        "app_config.cpp stores any path; live_config.WS_REFUSED refuses it in a live file"),
-    "link.venue_endpoint": (
-        {"pattern": "host:port", "min_length": 1},
-        "app_config.cpp live_orders: the relay's order channel is named, not guessed"),
     "link.market_endpoint": (
         {"pattern": "host:port", "port_min": 1, "port_max": 65535},
         'app_config.cpp ws: "ws endpoint must be host:port" and "ws port must be an integer from 1 to 65535"'),
@@ -88,30 +80,6 @@ KEY_RANGES = {
         {"values": ["conservative", "prorata", "lumpy", "optimistic"]},
         'app_config.cpp ws: "queue model must be conservative, prorata, lumpy, or optimistic"'),
 }
-# `error = "..."` sentences, in the order they must be tried, as a range. Each rule returns the range or None; the
-# sentences are the parser's own, so a change to a legal range changes this table's match or fails the build.
-RANGE_RULES = (
-    (r"queue model must be", lambda m, cpp: KEY_RANGES["engine.queue_model"][0]),
-    (r"ws endpoint must be host:port", lambda m, cpp: KEY_RANGES["link.market_endpoint"][0]),
-    (r"unsupported strategy name", lambda m, cpp: {"values": strategy_names(cpp)}),
-    (r"HH:MM", lambda m, cpp: {"pattern": "HH:MM"}),
-    (r"or `venue`", lambda m, cpp: {"exclusive_min": 0, "special_values": ["venue"]}),
-    (r"between 1 and 20", lambda m, cpp: {"min": 1, "max": 20}),
-    (r"between 1 and 60", lambda m, cpp: {"min": 1, "max": 60}),
-    (r"above 0 and at most 1", lambda m, cpp: {"exclusive_min": 0, "max": 1}),
-    (r"greater than 0 and at most 1", lambda m, cpp: {"exclusive_min": 0, "max": 1}),
-    (r"at least one tick", lambda m, cpp: {"min": 1}),
-    (r"a negative distance is not a distance", lambda m, cpp: {"min": 0}),
-    (r"must not be negative", lambda m, cpp: {"min": 0}),
-    (r"speed in ticks a second", lambda m, cpp: {"min": 0}),
-    (r"speed in basis points a second", lambda m, cpp: {"min": 0}),
-    (r"non-negative integer", lambda m, cpp: {"min": 0}),
-    (r"non-negative number", lambda m, cpp: {"min": 0}),
-    (r"positive number of orders", lambda m, cpp: {"min": 1}),
-    (r"positive integer", lambda m, cpp: {"min": 1}),
-    (r"must be a positive number", lambda m, cpp: {"exclusive_min": 0}),
-    (r"above zero", lambda m, cpp: {"exclusive_min": 0}),
-)
 # The couplings the live reader evaluates, authored with the row that carries them. They are declarations of a relation
 # between keys, not a second copy of the allowlist; `live_config.validate` is the evaluator.
 COUPLING_FIELDS = ("live_refused", "requires", "required_with")
@@ -179,52 +147,6 @@ def strategy_names(cpp_text=None):
     return re.findall(r'"([^"]+)"', match.group(1))
 
 
-def flag_constants(cpp_text=None):
-    """flag -> the C++ constant that carries it (`--order-size` -> `kOrderSizePrefix`)."""
-    text = cpp_text or read(CPP)
-    return {m.group(2).rstrip("="): m.group(1)
-            for m in re.finditer(r'constexpr std::string_view\s+(\w+)\s*=\s*"([^"]*)";', text)}
-
-
-def branch_text(cpp_text, constant):
-    """The `else if` block that parses one constant, or None."""
-    lines = cpp_text.splitlines()
-    pattern = re.compile(r"else if \((?:flag == " + constant + r"|flag\.compare\(0, " + constant +
-                         r"\.size\(\), " + constant + r"\) == 0)\)")
-    starts = [i for i, line in enumerate(lines) if pattern.search(line)]
-    if not starts:
-        return None
-    start = starts[0]
-    if "{" not in lines[start]:
-        if start + 1 >= len(lines) or lines[start + 1].strip() != "{":
-            return lines[start].strip()
-        start += 1
-    depth = 0
-    for number in range(start, len(lines)):
-        depth += lines[number].count("{") - lines[number].count("}")
-        if depth == 0 and "}" in lines[number]:
-            return "\n".join(lines[start:number + 1])
-    return None
-
-
-def branch_messages(block):
-    """Every `error = "..."` sentence in a block, its string literals joined."""
-    messages = []
-    for match in re.finditer(r'error\s*=\s*((?:"(?:[^"\\]|\\.)*"\s*)+);', block, re.S):
-        message = "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', match.group(1)))
-        messages.append(message)
-    return messages
-
-
-def range_of(messages, cpp_text):
-    """Translate the parser's own refusal sentence into a range. Every sentence that is a value check must match."""
-    for message in messages:
-        for pattern, build in RANGE_RULES:
-            if re.search(pattern, message):
-                return build(message, cpp_text), f'app_config.cpp: "{message}"'
-    return None, None
-
-
 def cpp_default(cpp_type, literal, name):
     if literal is None:
         if cpp_type == "std::string":
@@ -253,7 +175,7 @@ def build():
     declared = read_schema()
     cpp_text = read(CPP)
     fields = cpp_header()
-    constants = flag_constants(cpp_text)
+    declared_raw = read_declared_rows()
     rows = {}
     positions = {}
     for key in sorted(declared):
@@ -283,16 +205,15 @@ def build():
         if flag:
             if position is not None:
                 raise SystemExit(f"params_schema_gen: {key} is a flag and the schema gives it position {position}")
-            constant = constants.get(flag)
-            if constant is None:
-                raise SystemExit(f"params_schema_gen: {flag} has no C++ constant in {CPP.name}")
-            block = branch_text(cpp_text, constant)
-            if block is None:
-                raise SystemExit(f"params_schema_gen: {flag} has no parse branch in {CPP.name}")
-            if key in KEY_RANGES:
-                value_range, range_source = KEY_RANGES[key]
-            else:
-                value_range, range_source = range_of(branch_messages(block), cpp_text)
+            # Stage 3 flips the direction: this row's parse table, value range and refusal sentence are generated
+            # into C++ (`--cpp`), so the row is the declaration and the header is the copy. `type` and `default`
+            # are still read from the AppConfig member above -- the struct itself is not generated yet -- and
+            # `check_params --schema` proves the generated entry writes that member. The range's source comment is
+            # kept verbatim from the file so `--write` stays idempotent.
+            value_range = row.get("range")
+            range_source = declared_raw.get(key, {}).get("_comments", {}).get("range")
+            if value_range is None or not range_source:
+                raise SystemExit(f"params_schema_gen: {key} has no `range` and source comment")
         else:
             if not isinstance(position, int):
                 raise SystemExit(f"params_schema_gen: {key} is positional and has no integer `position`")
@@ -432,6 +353,589 @@ def render(rows):
     return "\n".join(lines) + "\n"
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Stage 3: the C++ parse table, range checks and `--help` paragraphs generated from the schema.
+#
+# A row with an empty `flag` is positional: `parse_config` reads it from argv by position, ordered by the schema's
+# `position`, so its reader stays hand-written. Every other row emits one entry below -- its flag string, the member it
+# writes, its range check carrying the parser's own refusal sentence, and the `--help` paragraph for the keys whose
+# paragraph names only live flags. The schema is read here with a small stdlib reader rather than PyYAML because this
+# generator runs inside the C++ build, which must not depend on a Python package.
+
+# Three flags do not parse like their type: the two integers read with `stream >>` (which accepts a trailing suffix)
+# rather than strict `from_chars`, and three refusals the branch records and then keeps parsing. They are pinned here,
+# in one place, because the schema carries a type and a range but not an extraction.
+FLAG_UINT_STREAM = frozenset({"engine.depth_ladder_max", "engine.wind_down_skew_minutes"})
+FLAG_NON_FATAL = frozenset({"engine.amend_deadband_ticks", "engine.pause_ticks_per_second",
+                            "engine.pause_bps_per_second"})
+# `--ws-seconds` was the one branch that streamed straight into the member, so a value that parses but is refused
+# (a negative) stays in `AppConfig` when the parse returns false. Kept, because the parse result is the measurement.
+FLAG_DIRECT_PARSE = frozenset({"engine.ws_seconds"})
+# One distance in two units: the second of the pair refuses while the first is set, whichever order they arrive in.
+_BASE_SPREAD_CONFLICT = ("--base-spread-ticks and --quote-distance-bps set one distance in two units; name one")
+FLAG_CONFLICTS = {
+    "engine.base_spread_ticks": ("base_spread_bps", _BASE_SPREAD_CONFLICT),
+    "engine.quote_distance_bps": ("base_spread_ticks", _BASE_SPREAD_CONFLICT),
+}
+# A live session's wall clock, refused in a file replay before the value is read.
+FLAG_MODE_GUARD = {
+    "engine.ws_seconds": ("AppMode::WebSocket",
+                          "--ws-seconds is a ws flag: it bounds a live session, which a file replay does not need"),
+}
+# The reasons a generated check exists, where the hand-written branch carried one. They moved here with the flag
+# strings so the generated entry is the one place a reader of the parser meets the flag and its rationale.
+FLAG_NOTES = {
+    "engine.starting_cash": (
+        "The cash the account starts with. It is also the exposure ceiling and the baseline the live venue-equity",
+        "[RECON] compares against, which is why a live run against an account that already holds a balance has to",
+        "pass that balance here: the replay default of 1000 is an assumption, not the venue's number."),
+    "engine.post_only": (
+        "Add-liquidity-only, which the venue enforces rather than the strategy: an order that would trade on arrival is",
+        "cancelled instead, so a quote that arrived after the market went through it pays nothing rather than the taker",
+        "rate. It has no value, because there is nothing to say beyond \"on\"."),
+    "engine.close_out": (
+        "Close the position at the end of the input, at the touch, and report what the exit cost. Nothing sets it by",
+        "default: a run that stops with a position has marked it rather than closed it, and that is what the recorded",
+        "numbers describe."),
+    "engine.close_out_cross_bps": (
+        "How far through the touch a live close may cross. 0 is the in-process touch; a live venue needs a band because",
+        "its book is not the market leg's last snapshot."),
+    "engine.quote_distance_bps": (
+        "The quote distance as an economic distance rather than a tick count, and the one-sided retreat at high",
+        "inventory."),
+    "engine.live_orders": (
+        "The live order leg: ADR 0005 decision 3's second opt-in, the socket it reaches, and the adapter's own cap. The",
+        "cap is a required companion rather than a default, because decision 4 puts a bound below the strategy's",
+        "controls and a live leg with no bound is the case that decision forbids."),
+    "link.venue_orders_per_second": (
+        "The adapter's rate bound, beside its session cap: the cap bounds what a run may place, this bounds how fast,",
+        "which is the shape of the risk a strategy that replaces its quotes actually carries."),
+    "engine.record_orders": (
+        "Where a run writes the order leg -- what went out and what came back -- as <prefix>_orders.csv."),
+}
+# `--help` paragraphs whose every flag is a live key. The text was the hand-written paragraph in `print_usage`, moved
+# here so it is emitted beside the table it documents; the label is the paragraph's own opening word, and the keys are
+# what it documents (checked against the schema below). Mixed paragraphs -- a live flag sharing a line with a
+# hand-written one -- stay in `app_config.cpp`, because moving them would move a field this stage does not generate.
+HELP_PARAGRAPHS = {
+    'end of session': (
+        ('engine.close_out', 'engine.close_out_cross_bps'),
+        (
+            "   end of session: --close-out flattens whatever the run is holding at the end of the input, at the touch, and prints [WIND-DOWN] with the half spread and the taker fee the exit cost in basis points. Without it a run that stops with a position has marked it at the last midpoint rather than closed it, and its [PNL] is that mark. --close-out-cross-bps=N puts the closing IOC N basis points through the midpoint, which a live venue needs because its book is not the market leg's last snapshot\n"
+        ),
+    ),
+    'order leg': (
+        ('engine.record_orders',),
+        (
+            '   order leg: --record-orders=PREFIX writes <prefix>_orders.csv -- every submission, cancel and execution report of the session, in order -- which `RecordedVenue` replays as the venue; without it nothing is written and no number moves\n'
+        ),
+    ),
+    'live order leg': (
+        ('engine.live_orders', 'link.venue_endpoint', 'link.venue_max_orders', 'link.venue_max_notional', 'link.venue_orders_per_second'),
+        (
+            "   live order leg: --live-orders --venue-endpoint=HOST:PORT --venue-max-orders=N makes the venue the relay's order channel instead of the in-process matcher (l2_replay and ws only); the three are required together, and the cap is the adapter's own, below the strategy's limits. --venue-max-notional=USD adds the cap a reader can price: one order's notional, computed with the accounting's own helper. --venue-orders-per-second=N bounds how fast the session places: the session cap alone leaves a maker that replaces its quotes refused for the rest of the run, and a rate is the shape of that risk. A close is exempt from both caps\n"
+        ),
+    ),
+    'limits': (
+        ('engine.max_exposure_usd', 'engine.kill_switch_loss_usd', 'engine.starting_cash'),
+        (
+            '   limits: --max-exposure-usd=N is the exposure ceiling the summary measures the run against, enforced rather than reported once it is named, and --kill-switch-loss-usd=N latches when the loss reaches N dollars, closes the position it was holding at the touch and refuses every order after that. --starting-cash=USD is the cash the account starts with (default 1000), which is also that ceiling and the baseline the live venue-equity [RECON] compares against; --starting-cash=venue reads that cash from the account at start, so a balance the tests have moved needs no edit in a file\n'
+        ),
+    ),
+    'risk': (
+        ('engine.fat_finger_bps', 'engine.max_orders_per_second', 'engine.order_burst'),
+        (
+            '   risk: --fat-finger-bps=X refuses an order priced more than X basis points from the current midpoint, and --max-orders-per-second=X with --order-burst=N caps submissions with a token bucket; 0 leaves each of them off\n'
+        ),
+    ),
+    'gate': (
+        ('engine.markout_cover',),
+        (
+            "   gate: --markout-cover (l2_replay, active_l2) quotes only where the capture also covers what passive fills at that distance have cost, measured from the venue's prints, and reports [GATE]\n"
+        ),
+    ),
+    'exit': (
+        ('engine.reduce_only_exit',),
+        (
+            "   exit: --reduce-only-exit makes the wind-down's closing side a taker at the touch for what is carried and never more, so the last minutes flatten without opening the other side\n"
+        ),
+    ),
+    'latency': (
+        ('link.order_latency_us', 'link.cancel_latency_us'),
+        (
+            "   latency: --order-latency-us=N and --cancel-latency-us=N hold an order or a cancel for N microseconds of the market's own clock before the venue sees it, which is what being slow costs and the one part of the order lifecycle a replay can model directly\n"
+        ),
+    ),
+}
+
+
+def generated_flag_keys(rows):
+    """The schema keys whose parse table is generated: every row that declares a flag, in schema order."""
+    return sorted(key for key, row in rows.items() if row.get("flag"))
+
+
+def _comment_cut(text):
+    """`field: value  # comment` -> (value text, comment text or None), the comment cut outside quotes."""
+    out = []
+    quote = None
+    escaped = False
+    for index, char in enumerate(text):
+        if quote:
+            out.append(char)
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+            continue
+        if char in "\"'":
+            quote = char
+            out.append(char)
+            continue
+        if char == "#" and (index == 0 or text[index - 1] in " \t"):
+            return "".join(out).strip(), text[index + 1:].strip()
+        out.append(char)
+    return "".join(out).strip(), None
+
+
+def _split_top(text):
+    """Split a comma list outside `[...]` and quotes."""
+    parts = []
+    start = 0
+    depth = 0
+    quote = None
+    for index, char in enumerate(text):
+        if quote:
+            if char == quote:
+                quote = None
+            continue
+        if char in "\"'":
+            quote = char
+        elif char == "[":
+            depth += 1
+        elif char == "]":
+            depth -= 1
+        elif char == "," and depth == 0:
+            parts.append(text[start:index])
+            start = index + 1
+    parts.append(text[start:])
+    return [part for part in (item.strip() for item in parts) if part]
+
+
+def _scalar_value(text):
+    text = text.strip()
+    if text in ("''", '""'):
+        return ""
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        try:
+            return json.loads(text)
+        except ValueError:
+            return text[1:-1]
+    if len(text) >= 2 and text[0] == "'" and text[-1] == "'":
+        return text[1:-1]
+    if text in ("true", "false"):
+        return text == "true"
+    if re.fullmatch(r"-?\d+", text):
+        return int(text)
+    if re.fullmatch(r"-?\d+\.\d+", text):
+        return float(text)
+    return text
+
+
+def _parse_range(text):
+    """`{min: 0}` -> {'min': 0}; the schema writes every range inline, which is the shape read here."""
+    text = text.strip()
+    if len(text) < 2 or text[0] != "{" or text[-1] != "}":
+        raise SystemExit(f"params_schema_gen: range {text!r} is not an inline {{...}} mapping")
+    value_range = {}
+    for part in _split_top(text[1:-1]):
+        name, colon, value = part.partition(":")
+        if not colon:
+            raise SystemExit(f"params_schema_gen: range item {part!r} is not `name: value`")
+        value = value.strip()
+        if value.startswith("[") and value.endswith("]"):
+            value_range[name.strip()] = [_scalar_value(item) for item in _split_top(value[1:-1])]
+        else:
+            value_range[name.strip()] = _scalar_value(value)
+    return value_range
+
+
+def read_declared_rows():
+    """The schema as the C++ generator reads it: one row a key, its fields and their source comments. Stdlib only."""
+    rows = {}
+    current = None
+    in_params = False
+    for number, raw in enumerate(read(SCHEMA).splitlines(), start=1):
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        if indent == 0:
+            in_params = stripped == "params:"
+            current = None
+            continue
+        if not in_params:
+            continue
+        if indent == 2 and stripped.endswith(":"):
+            key = stripped[:-1].strip()
+            if not key or key in rows:
+                raise SystemExit(f"params_schema_gen: {SCHEMA.name}:{number}: bad or duplicate key {key!r}")
+            rows[key] = {"_comments": {}}
+            current = key
+            continue
+        if indent == 4 and ":" in stripped and current is not None:
+            body, comment = _comment_cut(stripped)
+            field, _, value = body.partition(":")
+            field = field.strip()
+            value = value.strip()
+            rows[current][field] = _parse_range(value) if field == "range" else _scalar_value(value)
+            if comment:
+                rows[current]["_comments"][field] = comment
+            continue
+        raise SystemExit(f"params_schema_gen: {SCHEMA.name}:{number}: cannot read {stripped!r}")
+    for key, row in rows.items():
+        if row.get("name") != key:
+            raise SystemExit(f"params_schema_gen: {SCHEMA.name}: {key}: name is {row.get('name')!r}")
+        for field in ("type", "range", "group", "live_tunable", "live_required", "flag", "cpp_field"):
+            if field not in row:
+                raise SystemExit(f"params_schema_gen: {SCHEMA.name}: {key}: missing {field}")
+    return rows
+
+
+def _flag_kind(key, row):
+    declared = row["type"]
+    if declared == "boolean":
+        return "switch"
+    if declared == "string":
+        return "string"
+    if declared == "clock":
+        return "clock"
+    if declared == "number_or_word":
+        return "number_or_word"
+    if declared == "integer":
+        return "uint_stream" if key in FLAG_UINT_STREAM else "unsigned"
+    if declared == "number":
+        return "double"
+    raise SystemExit(f"params_schema_gen: {key} is a {declared}, which the C++ table cannot parse")
+
+
+def _refusal(key, comments):
+    quoted = re.findall(r'"([^"]*)"', comments.get(key, {}).get("range", ""))
+    if not quoted:
+        raise SystemExit(f"params_schema_gen: {key} has no refusal sentence in its range comment")
+    return quoted[0]
+
+
+def _float_literal(value):
+    return repr(float(value))
+
+
+def _range_checks(key, row, variable="parsed"):
+    """The C++ value checks the schema's range asks for, in the order the hand-written branch applied them."""
+    value_range = row["range"]
+    kind = _flag_kind(key, row)
+    checks = []
+    if kind in ("unsigned", "uint_stream"):
+        if "min" in value_range:
+            minimum = int(value_range["min"])
+            if minimum == 1:
+                checks.append(f"{variable} == 0")
+            elif minimum != 0:
+                checks.append(f"{variable} < {minimum}")
+        if "max" in value_range:
+            checks.append(f"{variable} > {int(value_range['max'])}")
+    elif kind in ("double", "number_or_word"):
+        if "min" in value_range:
+            checks.append(f"{variable} < {_float_literal(value_range['min'])}")
+        if "exclusive_min" in value_range:
+            checks.append(f"!({variable} > {_float_literal(value_range['exclusive_min'])})")
+        if "max" in value_range:
+            checks.append(f"{variable} > {_float_literal(value_range['max'])}")
+        if "exclusive_max" in value_range:
+            checks.append(f"!({variable} < {_float_literal(value_range['exclusive_max'])})")
+    return checks
+
+
+def _cpp_literal(text):
+    return json.dumps(text, ensure_ascii=True)
+
+
+def render_cpp(rows):
+    """The generated header: one table entry a live flag, its range check, and the live `--help` paragraphs."""
+    keys = generated_flag_keys(rows)
+    comments = {key: row.get("_comments", {}) for key, row in read_declared_rows().items()}
+    out = [
+        "// Generated by tools/gate/params_schema_gen.py --cpp from config/params_schema.yaml.",
+        "// The flag -> member parse table, the value ranges and the live `--help` paragraphs. Edit the schema,",
+        "// or this generator's policy table, and regenerate; a hand edit here is overwritten by the next build.",
+        "#pragma once",
+        "",
+        "#include <array>",
+        "#include <charconv>",
+        "#include <cstddef>",
+        "#include <cstdint>",
+        "#include <ostream>",
+        "#include <sstream>",
+        "#include <string>",
+        "#include <string_view>",
+        "#include <system_error>",
+        "",
+        '#include "app/app_config.h"',
+        "",
+        "namespace app_config_gen",
+        "{",
+        "enum class SetResult",
+        "{",
+        "    Accepted,",
+        "    Refused,",
+        "    // The hand-written branch recorded this refusal and kept parsing; it is preserved rather than silently",
+        "    // promoted to a fatal one, because a command line that parsed before still parses.",
+        "    ErrorSet,",
+        "};",
+        "",
+        "struct LiveFlag",
+        "{",
+        "    std::string_view flag;",
+        "    bool takes_value;",
+        "    std::size_t index;",
+        "};",
+        "",
+        "inline bool parse_unsigned_value(std::string_view text, uint64_t& result)",
+        "{",
+        "    if (text.empty()) return false;",
+        "    const char* begin = text.data();",
+        "    const char* end = begin + text.size();",
+        "    const auto parsed = std::from_chars(begin, end, result);",
+        "    return parsed.ec == std::errc{} && parsed.ptr == end;",
+        "}",
+        "",
+        "inline bool stream_int(std::string_view text, int& result)",
+        "{",
+        "    std::istringstream stream{std::string(text)};",
+        "    return static_cast<bool>(stream >> result);",
+        "}",
+        "",
+        "inline bool stream_uint(std::string_view text, uint64_t& result)",
+        "{",
+        "    std::istringstream stream{std::string(text)};",
+        "    return static_cast<bool>(stream >> result);",
+        "}",
+        "",
+        "inline bool stream_double(std::string_view text, double& result)",
+        "{",
+        "    std::istringstream stream{std::string(text)};",
+        "    return static_cast<bool>(stream >> result);",
+        "}",
+        "",
+        "inline constexpr std::array<LiveFlag, " + str(len(keys)) + "> kLiveFlags = {{",
+    ]
+    value_flags = []
+    for index, key in enumerate(keys):
+        row = rows[key]
+        flag = row["flag"]
+        if not isinstance(flag, str) or not flag:
+            raise SystemExit(f"params_schema_gen: {key} declares a non-string flag")
+        # The schema writes the flag without its argument separator (`--order-size`); a boolean is a bare switch and
+        # every other type takes `=VALUE`, which is the form the hand-written constants used.
+        if row["type"] == "boolean":
+            takes_value = False
+            cli_flag = flag
+        else:
+            takes_value = True
+            cli_flag = flag if flag.endswith("=") else flag + "="
+        out.append("    {" + _cpp_literal(cli_flag) + ", " + ("true" if takes_value else "false") + ", " +
+                   str(index) + "u},")
+        if takes_value:
+            value_flags.append(cli_flag)
+    # The lookup walks the table in schema order and matches a value flag by prefix, so one value flag being a prefix
+    # of another would silently route the longer argument to the shorter entry. A duplicate is the same failure.
+    if len(set(value_flags)) != len(value_flags):
+        raise SystemExit("params_schema_gen: two live flags are the same command-line form")
+    for index, first in enumerate(value_flags):
+        for second in value_flags[index + 1:]:
+            if first.startswith(second) or second.startswith(first):
+                raise SystemExit(f"params_schema_gen: {first} and {second} overlap as prefixes")
+    out += [
+        "}};",
+        "",
+        "inline const LiveFlag* find_live_flag(std::string_view argument)",
+        "{",
+        "    for (const LiveFlag& entry : kLiveFlags)",
+        "    {",
+        "        if (entry.takes_value)",
+        "        {",
+        "            if (argument.size() >= entry.flag.size() &&",
+        "                argument.substr(0, entry.flag.size()) == entry.flag)",
+        "                return &entry;",
+        "        }",
+        "        else if (argument == entry.flag)",
+        "        {",
+        "            return &entry;",
+        "        }",
+        "    }",
+        "    return nullptr;",
+        "}",
+        "",
+        "inline SetResult apply_live_flag(const LiveFlag& entry, AppConfig& cfg, std::string_view argument,",
+        "                                 std::string& error)",
+        "{",
+        "    const std::string_view value =",
+        "        entry.takes_value ? argument.substr(entry.flag.size()) : std::string_view{};",
+        "    switch (entry.index)",
+        "    {",
+    ]
+    for index, key in enumerate(keys):
+        row = rows[key]
+        kind = _flag_kind(key, row)
+        field = row["cpp_field"]
+        guard = FLAG_MODE_GUARD.get(key)
+        conflict = FLAG_CONFLICTS.get(key)
+        result = "SetResult::ErrorSet" if key in FLAG_NON_FATAL else "SetResult::Refused"
+        for note in FLAG_NOTES.get(key, ()):
+            out.append(f"    // {note}")
+        out.append(f"    // {key}")
+        out.append(f"    case {index}:")
+        out.append("    {")
+        if kind == "switch":
+            out.append(f"        cfg.{field} = true;")
+        elif kind == "string":
+            out.append(f"        cfg.{field} = std::string(value);")
+        else:
+            if guard is not None:
+                mode, message = guard
+                out.append(f"        if (cfg.mode != {mode})")
+                out.append("        {")
+                out.append(f"            error = {_cpp_literal(message)};")
+                out.append("            return SetResult::Refused;")
+                out.append("        }")
+            if kind == "clock":
+                message = _refusal(key, comments)
+                out += [
+                    "        const std::size_t colon = value.find(':');",
+                    "        int hour = -1;",
+                    "        int minute = -1;",
+                    "        if (colon == std::string_view::npos ||",
+                    "            !stream_int(value.substr(0, colon), hour) ||",
+                    "            !stream_int(value.substr(colon + 1), minute) || hour < 0 || hour > 23 ||",
+                    "            minute < 0 || minute > 59)",
+                    "        {",
+                    f"            error = {_cpp_literal(message)};",
+                    f"            return {result};",
+                    "        }",
+                    f"        cfg.{field} = static_cast<double>(hour * 60 + minute);",
+                ]
+            elif kind == "number_or_word":
+                message = _refusal(key, comments)
+                out += [
+                    "        if (value == \"venue\")",
+                    "        {",
+                    "            cfg.starting_cash_from_venue = true;",
+                    "            return SetResult::Accepted;",
+                    "        }",
+                    "        double parsed = 0.0;",
+                    "        if (!stream_double(value, parsed)" +
+                    "".join(" || " + check for check in _range_checks(key, row)) + ")",
+                    "        {",
+                    f"            error = {_cpp_literal(message)};",
+                    f"            return {result};",
+                    "        }",
+                    f"        cfg.{field} = parsed;",
+                ]
+            elif kind == "double" and key in FLAG_DIRECT_PARSE:
+                message = _refusal(key, comments)
+                target = f"cfg.{field}"
+                condition = f"!stream_double(value, {target})" + "".join(
+                    " || " + check for check in _range_checks(key, row, target))
+                out.append(f"        if ({condition})")
+                out.append("        {")
+                out.append(f"            error = {_cpp_literal(message)};")
+                out.append(f"            return {result};")
+                out.append("        }")
+            else:
+                message = _refusal(key, comments)
+                if kind == "unsigned":
+                    failure = "!parse_unsigned_value(value, parsed)"
+                    declaration = "        uint64_t parsed = 0;"
+                    assignment = f"        cfg.{field} = static_cast<decltype(cfg.{field})>(parsed);"
+                elif kind == "uint_stream":
+                    failure = "!stream_uint(value, parsed)"
+                    declaration = "        uint64_t parsed = 0;"
+                    assignment = f"        cfg.{field} = static_cast<decltype(cfg.{field})>(parsed);"
+                else:
+                    failure = "!stream_double(value, parsed)"
+                    declaration = "        double parsed = 0.0;"
+                    assignment = f"        cfg.{field} = parsed;"
+                condition = failure + "".join(" || " + check for check in _range_checks(key, row))
+                out.append(declaration)
+                out.append(f"        if ({condition})")
+                out.append("        {")
+                out.append(f"            error = {_cpp_literal(message)};")
+                out.append(f"            return {result};")
+                out.append("        }")
+                if conflict is not None:
+                    other, message = conflict
+                    out.append(f"        if (cfg.{other} > 0.0)")
+                    out.append("        {")
+                    out.append(f"            error = {_cpp_literal(message)};")
+                    out.append("            return SetResult::Refused;")
+                    out.append("        }")
+                out.append(assignment)
+        out.append("        return SetResult::Accepted;")
+        out.append("    }")
+    out += [
+        "    }",
+        "    return SetResult::Refused;",
+        "}",
+        "",
+        "inline void print_live_help(std::string_view section, std::ostream& out)",
+        "{",
+    ]
+    first = True
+    for label, (documented, text) in HELP_PARAGRAPHS.items():
+        missing = [key for key in documented if key not in rows]
+        if missing:
+            raise SystemExit(f"params_schema_gen: help paragraph {label!r} names {missing}, which the schema does not")
+        if ')TQHELP"' in text:
+            raise SystemExit(f"params_schema_gen: help paragraph {label!r} closes the raw string delimiter")
+        prefix = "    if" if first else "    else if"
+        first = False
+        out.append(f"{prefix} (section == {_cpp_literal(label)})")
+        out.append('        out << R"TQHELP(' + text + ')TQHELP";')
+    out += [
+        "}",
+        "}  // namespace app_config_gen",
+        "",
+    ]
+    return "\n".join(out)
+
+
+def cpp_entry_text(rows, key):
+    """One flag's generated entry, from its schema-key marker to the next one."""
+    text = render_cpp(rows)
+    marker = f"    // {key}\n"
+    if marker not in text:
+        raise SystemExit(f"params_schema_gen: {key} has no generated entry")
+    start = text.index(marker) + len(marker)
+    next_marker = text.find("\n    // ", start)
+    end = text.index("\n    }\n    return SetResult::Refused;", start) if next_marker < 0 else next_marker
+    return text[start:end]
+
+
+def write_cpp(path):
+    rows = read_declared_rows()
+    text = render_cpp(rows)
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    old = target.read_text(encoding="utf-8") if target.exists() else None
+    if old == text:
+        print(f"params_schema_gen: unchanged ({len(generated_flag_keys(rows))} flag entries, {target})")
+        return 0
+    target.write_text(text, encoding="utf-8")
+    print(f"params_schema_gen: wrote {len(generated_flag_keys(rows))} flag entries to {target}")
+    return 0
+
+
 def check():
     text = read(SCHEMA) if SCHEMA.exists() else ""
     rows = build()
@@ -467,7 +971,11 @@ def main(argv):
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--write", action="store_true", help="write config/params_schema.yaml from the sources")
     mode.add_argument("--check", action="store_true", help="refuse a file the sources do not produce")
+    mode.add_argument("--cpp", metavar="HEADER",
+                      help="write the generated C++ parse table, range checks and live `--help` paragraphs")
     args = parser.parse_args(argv)
+    if args.cpp:
+        return write_cpp(args.cpp)
     return write() if args.write else check()
 
 

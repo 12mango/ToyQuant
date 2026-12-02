@@ -1,5 +1,9 @@
 #include "app/app_config.h"
 
+// The generated parse table, range checks and live `--help` paragraphs: `config/params_schema.yaml` is the
+// declaration, this header the copy. Written by tools/gate/params_schema_gen.py --cpp at build time.
+#include "app_config_gen.h"
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -40,13 +44,14 @@ constexpr std::array<std::string_view, 19> kStrategyNames = {
 };
 constexpr std::string_view kDefaultStrategyName = "optimized";
 
+// The live keys' flag strings and parsing are generated from config/params_schema.yaml (app_config_gen.h), so only
+// the non-live flags' constants live here.
 constexpr std::string_view kProfileStagesPrefix = "--profile-stages=";
 constexpr std::string_view kLivePacingPrefix = "--live-pacing=";
 constexpr std::string_view kRecordPrefix = "--record=";
 constexpr std::string_view kFeedThreadFlag = "--feed-thread";
 constexpr std::string_view kRingCapacityPrefix = "--ring-capacity=";
 constexpr std::string_view kWebSocketTargetPrefix = "--ws-target=";
-constexpr std::string_view kWebSocketSecondsPrefix = "--ws-seconds=";
 constexpr std::string_view kWebSocketRingPrefix = "--ws-ring-capacity=";
 constexpr std::string_view kIdleWaitPrefix = "--idle-wait-us=";
 constexpr std::string_view kPaperBrokerFlag = "--paper-broker";
@@ -58,81 +63,33 @@ constexpr std::string_view kBrokerOutageHoldsPrefix = "--broker-outage-holds=";
 constexpr std::string_view kOrderGatewayFlag = "--order-gateway";
 constexpr std::string_view kGatewayAckTimeoutPrefix = "--gateway-ack-timeout-us=";
 constexpr std::string_view kGatewayRetryTimeoutFlag = "--gateway-retry-timeouts";
-constexpr std::string_view kOrderSizePrefix = "--order-size=";
-constexpr std::string_view kInventoryLimitPrefix = "--inventory-limit=";
-constexpr std::string_view kSkewLimitPrefix = "--skew-limit=";
 constexpr std::string_view kMaxPositionPrefix = "--max-position=";
-constexpr std::string_view kMaxExposurePrefix = "--max-exposure-usd=";
-// The cash the account starts with. It is also the exposure ceiling and the baseline the live venue-equity
-// [RECON] compares against, which is why a live run against an account that already holds a balance has to
-// pass that balance here: the replay default of 1000 is an assumption, not the venue's number.
-constexpr std::string_view kStartingCashPrefix = "--starting-cash=";
-constexpr std::string_view kKillSwitchPrefix = "--kill-switch-loss-usd=";
-constexpr std::string_view kFatFingerPrefix = "--fat-finger-bps=";
-constexpr std::string_view kMaxOrdersPerSecondPrefix = "--max-orders-per-second=";
-constexpr std::string_view kOrderBurstPrefix = "--order-burst=";
 constexpr std::string_view kParticipationLimitPrefix = "--participation-limit=";
 constexpr std::string_view kTimeInForcePrefix = "--time-in-force=";
-// Add-liquidity-only, which the venue enforces rather than the strategy: an order that would trade on arrival is
-// cancelled instead, so a quote that arrived after the market went through it pays nothing rather than the taker
-// rate. It has no value, because there is nothing to say beyond "on".
-constexpr std::string_view kPostOnlyFlag = "--post-only";
-// Close the position at the end of the input, at the touch, and report what the exit cost. Nothing sets it by
-// default: a run that stops with a position has marked it rather than closed it, and that is what the recorded
-// numbers describe.
-constexpr std::string_view kCloseOutFlag = "--close-out";
-// How far through the touch a live close may cross. 0 is the in-process touch; a live venue needs a band because its
-// book is not the market leg's last snapshot.
-constexpr std::string_view kCloseOutCrossPrefix = "--close-out-cross-bps=";
-constexpr std::string_view kSettleResidualFlag = "--settle-residual";
-constexpr std::string_view kReduceOnlyExitFlag = "--reduce-only-exit";
 constexpr std::string_view kSettleTakerPrefix = "--settle-taker-bps=";
 constexpr std::string_view kSettleSlippagePrefix = "--settle-slippage-ticks=";
 constexpr std::string_view kTrendParamsPrefix = "--trend-params=";
 constexpr std::string_view kTrendEntryPrefix = "--trend-entry=";
-constexpr std::string_view kBaseSpreadPrefix = "--base-spread-ticks=";
-constexpr std::string_view kInventoryShiftPrefix = "--inventory-shift-ticks=";
-constexpr std::string_view kRefreshPrefix = "--refresh-price-ticks=";
-constexpr std::string_view kEdgeCoverPrefix = "--edge-cover-ticks=";
-constexpr std::string_view kMinSpreadPrefix = "--min-spread-ticks=";
-// The quote distance as an economic distance rather than a tick count, and the one-sided retreat at high inventory.
-constexpr std::string_view kQuoteDistanceBpsPrefix = "--quote-distance-bps=";
-constexpr std::string_view kOnesidedInventoryPrefix = "--onesided-inventory-frac=";
 // The size throttle's two knobs: the adverse mark that arms it, and the size the adding side is cut to while armed.
 constexpr std::string_view kThrottleAdversePrefix = "--throttle-adverse-bps=";
 constexpr std::string_view kThrottleUnitsPrefix = "--throttle-units=";
-constexpr std::string_view kLayerStepBpsPrefix = "--layer-step-bps=";
 constexpr std::string_view kAmendInsteadOfCancelFlag = "--amend-instead-of-cancel";
-constexpr std::string_view kAmendDeadbandPrefix = "--amend-deadband-ticks=";
-constexpr std::string_view kAmendOnToxicityFlag = "--amend-on-toxicity";
 constexpr std::string_view kToxicityImbalancePrefix = "--toxicity-imbalance=";
-constexpr std::string_view kWindDownMinutesPrefix = "--wind-down-skew-minutes=";
-constexpr std::string_view kWindDownEndPrefix = "--wind-down-end=";
-constexpr std::string_view kWindDownTicksPrefix = "--wind-down-skew-ticks=";
-constexpr std::string_view kWindDownAdversePrefix = "--wind-down-adverse-bps=";
 // The time-decaying skew and the clock it counts down from: Avellaneda-Stoikov's `T - t` needs a session start, and the
 // wind-down's end is the same minute-of-day the rest of the tail logic reads.
 constexpr std::string_view kAsSkewPrefix = "--as-skew-bps=";
 constexpr std::string_view kSessionStartPrefix = "--session-start=";
-constexpr std::string_view kMaxDepthRatioPrefix = "--max-depth-ratio=";
-constexpr std::string_view kDepthLadderMaxPrefix = "--depth-ladder-max=";
 constexpr std::string_view kTrendSignalPrefix = "--trend-signal=";
 constexpr std::string_view kTrendBurstPrefix = "--trend-burst=";
-constexpr std::string_view kPauseTicksPerSecondPrefix = "--pause-ticks-per-second=";
-constexpr std::string_view kPauseBpsPerSecondPrefix = "--pause-bps-per-second=";
 // The reduction slice's boundary, as a fraction of the inventory cap.
 constexpr std::string_view kInvAboveFracPrefix = "--inv-above-frac=";
 constexpr std::string_view kJumpWindowPrefix = "--jump-window-ms=";
 constexpr std::string_view kJumpTicksPrefix = "--jump-ticks=";
 constexpr std::string_view kJumpCooldownPrefix = "--jump-cooldown-ms=";
-constexpr std::string_view kAdvanceDebouncePrefix = "--advance-debounce-ms=";
 constexpr std::string_view kCloseSidePrefix = "--close-side-ticks=";
-constexpr std::string_view kExtraLayersPrefix = "--extra-layers=";
 constexpr std::string_view kQueueChunksPrefix = "--queue-chunks=";
 constexpr std::string_view kQueueSeedPrefix = "--queue-seed=";
 constexpr std::string_view kArrivalSharePrefix = "--arrival-share=";
-constexpr std::string_view kOrderLatencyPrefix = "--order-latency-us=";
-constexpr std::string_view kCancelLatencyPrefix = "--cancel-latency-us=";
 constexpr std::string_view kTraceOrderPrefix = "--trace-order=";
 constexpr std::string_view kFundingRatesPrefix = "--funding-rates=";
 constexpr std::string_view kSymbolAPrefix = "--symbol-a=";
@@ -141,28 +98,13 @@ constexpr std::string_view kSymbolBPrefix = "--symbol-b=";
 // above with the carry flags rather than here: one name, one symbol, one meaning.
 constexpr std::string_view kTradesBPrefix = "--trades-b=";
 constexpr std::string_view kDepthBPrefix = "--depth-b=";
-// The two halves of a session that another process can take over: where the state is written, and where a run
-// reads one to resume from.
-constexpr std::string_view kSnapshotOutPrefix = "--snapshot-out=";
+// Where a run reads a session to resume from: the other half of `--snapshot-out`.
 constexpr std::string_view kSnapshotInPrefix = "--snapshot-in=";
-// Where a run writes the order leg -- what went out and what came back -- as <prefix>_orders.csv.
-constexpr std::string_view kRecordOrdersPrefix = "--record-orders=";
 constexpr std::string_view kReplayOrdersPrefix = "--replay-orders=";
-// The live order leg: ADR 0005 decision 3's second opt-in, the socket it reaches, and the adapter's own cap. The
-// cap is a required companion rather than a default, because decision 4 puts a bound below the strategy's controls
-// and a live leg with no bound is the case that decision forbids.
-constexpr std::string_view kLiveOrdersFlag = "--live-orders";
-constexpr std::string_view kVenueEndpointPrefix = "--venue-endpoint=";
-constexpr std::string_view kVenueMaxOrdersPrefix = "--venue-max-orders=";
-constexpr std::string_view kVenueMaxNotionalPrefix = "--venue-max-notional=";
-// The adapter's rate bound, beside its session cap: the cap bounds what a run may place, this bounds how fast,
-// which is the shape of the risk a strategy that replaces its quotes actually carries.
-constexpr std::string_view kVenueOrdersPerSecondPrefix = "--venue-orders-per-second=";
 constexpr std::string_view kNotionalPrefix = "--notional-usd=";
 constexpr std::string_view kLongPrefix = "--long=";
 constexpr std::string_view kMakerFeePrefix = "--maker-fee-rate=";
 constexpr std::string_view kFeeSchedulePrefix = "--fee-schedule=";
-constexpr std::string_view kMarkoutCoverFlag = "--markout-cover";
 constexpr std::string_view kMetricsFlag = "--metrics";
 constexpr std::string_view kMarkoutHorizonPrefix = "--markout-horizon=";
 constexpr std::string_view kParentPrefix = "--parent=";
@@ -258,25 +200,12 @@ void print_usage(const char* executable)
                      "account is restored, every order the snapshot listed is asked about at the venue (a live "
                      "one is cancelled, a forgotten one is counted), and the run replays its file from the first "
                      "line while holding its own orders until the snapshot's clock\n";
-        std::cerr << "   end of session: --close-out flattens whatever the run is holding at the end of the input, "
-                     "at the touch, and prints [WIND-DOWN] with the half spread and the taker fee the exit cost in "
-                     "basis points. Without it a run that stops with a position has marked it at the last midpoint "
-                     "rather than closed it, and its [PNL] is that mark. --close-out-cross-bps=N puts the closing IOC "
-                     "N basis points through the midpoint, which a live venue needs because its book is not the "
-                     "market leg's last snapshot\n";
-        std::cerr << "   order leg: --record-orders=PREFIX writes <prefix>_orders.csv -- every submission, cancel and "
-                     "execution report of the session, in order -- which `RecordedVenue` replays as the venue; "
-                     "without it nothing is written and no number moves\n";
+        app_config_gen::print_live_help("end of session", std::cerr);
+        app_config_gen::print_live_help("order leg", std::cerr);
         std::cerr << "   order replay: --replay-orders=PREFIX makes <prefix>_orders.csv the run's venue and releases "
                      "each recorded report on the clock it was recorded with, so a session is replayed rather than "
                      "believed; it is l2_replay and ws only, and refused with --live-orders and --record-orders\n";
-        std::cerr << "   live order leg: --live-orders --venue-endpoint=HOST:PORT --venue-max-orders=N makes the venue "
-                     "the relay's order channel instead of the in-process matcher (l2_replay and ws only); the three "
-                     "are required together, and the cap is the adapter's own, below the strategy's limits. "
-                     "--venue-max-notional=USD adds the cap a reader can price: one order's notional, computed with "
-                     "the accounting's own helper. --venue-orders-per-second=N bounds how fast the session places: "
-                     "the session cap alone leaves a maker that replaces its quotes refused for the rest of the run, "
-                     "and a rate is the shape of that risk. A close is exempt from both caps\n";
+        app_config_gen::print_live_help("live order leg", std::cerr);
         std::cerr << "   optional flags: --no-output | --fast-validation (l2_replay only) | "
                      "--profile-stages[=N] prints sampled per-stage timings (l2_replay only, default interval 64) | "
                      "--order-size=N, --inventory-limit=N, --skew-limit=N and --max-position=N override the "
@@ -324,16 +253,8 @@ void print_usage(const char* executable)
                      "mutually exclusive -- a run names one ruler; --inv-above-frac=F samples the position against F of "
                      "the inventory cap on every event and prints how long it sat at or above it and the marked PnL it "
                      "accrued there (0, the default, measures nothing)\n";
-        std::cerr << "   limits: --max-exposure-usd=N is the exposure ceiling the summary measures the run "
-                     "against, enforced rather than reported once it is named, and --kill-switch-loss-usd=N "
-                     "latches when the loss reaches N dollars, closes the position it was holding at the "
-                     "touch and refuses every order after that. --starting-cash=USD is the cash the account "
-                     "starts with (default 1000), which is also that ceiling and the baseline the live "
-                     "venue-equity [RECON] compares against; --starting-cash=venue reads that cash from the "
-                     "account at start, so a balance the tests have moved needs no edit in a file\n";
-        std::cerr << "   risk: --fat-finger-bps=X refuses an order priced more than X basis points from the "
-                     "current midpoint, and --max-orders-per-second=X with --order-burst=N caps submissions "
-                     "with a token bucket; 0 leaves each of them off\n";
+        app_config_gen::print_live_help("limits", std::cerr);
+        app_config_gen::print_live_help("risk", std::cerr);
         std::cerr << "   capacity: --participation-limit=X caps one aggressive external-BBO fill at X of the "
                      "displayed best size; 1.0 is off, and the execution price remains the touch\n";
         std::cerr << "   time in force: --time-in-force=gtc|ioc|fok applies to every strategy order; gtc is "
@@ -376,9 +297,7 @@ void print_usage(const char* executable)
         std::cerr << "\n";
         std::cerr << "   fees: --maker-fee-rate=R replaces the venue's maker rate for a sensitivity "
                      "measurement, and the run reports it in the [Mode] line\n";
-        std::cerr << "   gate: --markout-cover (l2_replay, active_l2) quotes only where the capture also "
-                     "covers what passive fills at that distance have cost, measured from the venue's "
-                     "prints, and reports [GATE]\n";
+        app_config_gen::print_live_help("gate", std::cerr);
         std::cerr << "   metrics: --metrics samples the marked equity once per 60-second bucket and reports "
                      "[PERFORMANCE]: drawdown, its duration, annualized volatility, Sharpe, Sortino and "
                      "Calmar\n";
@@ -394,8 +313,7 @@ void print_usage(const char* executable)
                      "touch, --settle-slippage-ticks (default 1) past it, and --settle-taker-bps (default 5) of "
                      "taker fee -- and prints [SETTLE] beside the marked [PNL]; one book only, and off by default "
                      "so no recorded line moves\n";
-        std::cerr << "   exit: --reduce-only-exit makes the wind-down's closing side a taker at the touch for what "
-                     "is carried and never more, so the last minutes flatten without opening the other side\n";
+        app_config_gen::print_live_help("exit", std::cerr);
         std::cerr << "   record: --record=PREFIX (l2_replay) writes PREFIX_trades.csv and "
                      "PREFIX_depth.csv in the replay shapes, so the stream this run was fed can be "
                      "replayed again\n";
@@ -404,10 +322,7 @@ void print_usage(const char* executable)
         std::cerr << "   threads: --feed-thread (l2_replay) reads on its own thread and hands each "
                      "event to the strategy thread over a ring, reporting the hand-off as a "
                      "[LATENCY] line; --ring-capacity=N sizes that ring (default 4096)\n";
-        std::cerr << "   latency: --order-latency-us=N and --cancel-latency-us=N hold an order or a cancel "
-                     "for N microseconds of the market's own clock before the venue sees it, which is what "
-                     "being slow costs and the one part of the order lifecycle a replay can model "
-                     "directly\n";
+        app_config_gen::print_live_help("latency", std::cerr);
         std::cerr << "   broker: --paper-broker (l2_replay) puts a broker between the strategy and the "
                      "venue that keeps its own statement and reports [BROKER] and [RECON]; "
                      "--broker-reject-every=N refuses every Nth order, --broker-partial-every=N splits "
@@ -585,6 +500,17 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         for (int argument = first_optional_flag; argument < argc; ++argument)
         {
             const std::string flag = argv[argument];
+            // The live keys that are flags are one generated table (`config/params_schema.yaml` ->
+            // app_config_gen.h): a switch is matched whole, a value flag carries everything after `<flag>=`, and its
+            // range check is the parser's own sentence. A refusal returns false, except where the hand-written branch
+            // recorded the error and kept parsing (the table returns ErrorSet for those).
+            if (const app_config_gen::LiveFlag* live = app_config_gen::find_live_flag(flag))
+            {
+                const app_config_gen::SetResult result =
+                    app_config_gen::apply_live_flag(*live, cfg, flag, error);
+                if (result == app_config_gen::SetResult::Refused) return false;
+                continue;
+            }
             if (flag == "--no-output")
                 cfg.discard_output = true;
             else if (flag.compare(0, kSymbolBPrefix.size(), kSymbolBPrefix) == 0)
@@ -593,50 +519,10 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 cfg.trades_b_path = flag.substr(kTradesBPrefix.size());
             else if (flag.compare(0, kDepthBPrefix.size(), kDepthBPrefix) == 0)
                 cfg.depth_b_path = flag.substr(kDepthBPrefix.size());
-            else if (flag.compare(0, kSnapshotOutPrefix.size(), kSnapshotOutPrefix) == 0)
-                cfg.snapshot_out_path = flag.substr(kSnapshotOutPrefix.size());
             else if (flag.compare(0, kSnapshotInPrefix.size(), kSnapshotInPrefix) == 0)
                 cfg.snapshot_in_path = flag.substr(kSnapshotInPrefix.size());
-            else if (flag.compare(0, kRecordOrdersPrefix.size(), kRecordOrdersPrefix) == 0)
-                cfg.order_log_path = flag.substr(kRecordOrdersPrefix.size());
             else if (flag.compare(0, kReplayOrdersPrefix.size(), kReplayOrdersPrefix) == 0)
                 cfg.order_replay_path = flag.substr(kReplayOrdersPrefix.size());
-            else if (flag == kLiveOrdersFlag)
-                cfg.live_orders = true;
-            else if (flag.compare(0, kVenueEndpointPrefix.size(), kVenueEndpointPrefix) == 0)
-                cfg.venue_endpoint = flag.substr(kVenueEndpointPrefix.size());
-            else if (flag.compare(0, kVenueMaxOrdersPrefix.size(), kVenueMaxOrdersPrefix) == 0)
-            {
-                if (!parse_unsigned(flag.substr(kVenueMaxOrdersPrefix.size()), cfg.venue_max_orders) ||
-                    cfg.venue_max_orders == 0)
-                {
-                    error = "--venue-max-orders must be a positive number of orders";
-                    return false;
-                }
-            }
-            else if (flag.compare(0, kVenueOrdersPerSecondPrefix.size(), kVenueOrdersPerSecondPrefix) == 0)
-            {
-                if (!parse_unsigned(flag.substr(kVenueOrdersPerSecondPrefix.size()),
-                                    cfg.venue_orders_per_second) ||
-                    cfg.venue_orders_per_second == 0)
-                {
-                    error = "--venue-orders-per-second must be a positive number of orders";
-                    return false;
-                }
-            }
-            else if (flag.compare(0, kVenueMaxNotionalPrefix.size(), kVenueMaxNotionalPrefix) == 0)
-            {
-                std::istringstream stream(flag.substr(kVenueMaxNotionalPrefix.size()));
-                double usd = 0.0;
-                if (!(stream >> usd) || !(usd > 0.0))
-                {
-                    error = "--venue-max-notional must be a positive number of USD";
-                    return false;
-                }
-                cfg.venue_max_notional_usd = usd;
-            }
-            else if (flag == kMarkoutCoverFlag)
-                cfg.markout_cover = true;
             else if (flag == kMetricsFlag)
                 cfg.metrics = true;
             else if (flag.compare(0, kMarkoutHorizonPrefix.size(), kMarkoutHorizonPrefix) == 0)
@@ -845,21 +731,6 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.ws_target = target;
             }
-            else if (flag.compare(0, kWebSocketSecondsPrefix.size(), kWebSocketSecondsPrefix) == 0)
-            {
-                if (cfg.mode != AppMode::WebSocket)
-                {
-                    error = "--ws-seconds is a ws flag: it bounds a live session, which a file replay "
-                            "does not need";
-                    return false;
-                }
-                std::istringstream stream(flag.substr(kWebSocketSecondsPrefix.size()));
-                if (!(stream >> cfg.ws_seconds) || !(cfg.ws_seconds > 0.0))
-                {
-                    error = "--ws-seconds must be a positive number of seconds";
-                    return false;
-                }
-            }
             else if (flag.compare(0, kWebSocketRingPrefix.size(), kWebSocketRingPrefix) == 0)
             {
                 if (cfg.mode != AppMode::WebSocket)
@@ -982,39 +853,6 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     return false;
                 }
             }
-            else if (flag.compare(0, kOrderSizePrefix.size(), kOrderSizePrefix) == 0)
-            {
-                if (!parse_unsigned(flag.substr(kOrderSizePrefix.size()), cfg.order_size_override) ||
-                    cfg.order_size_override == 0)
-                {
-                    error = "--order-size must be a positive integer";
-                    return false;
-                }
-            }
-            else if (flag.compare(0, kInventoryLimitPrefix.size(), kInventoryLimitPrefix) == 0)
-            {
-                uint64_t limit = 0;
-                if (!parse_unsigned(flag.substr(kInventoryLimitPrefix.size()), limit) || limit == 0)
-                {
-                    error = "--inventory-limit must be a positive integer";
-                    return false;
-                }
-                cfg.inventory_limit_override = static_cast<int64_t>(limit);
-            }
-            else if (flag.compare(0, kSkewLimitPrefix.size(), kSkewLimitPrefix) == 0)
-            {
-                // A separate number from the risk cap: the risk cap bounds the position, this only decides what the
-                // skew calls "fully loaded". A seat at a nineteen-contract cap quotes against fifty contracts of
-                // comfort, which is what keeps a two-contract position from being shed like an emergency.
-                uint64_t limit = 0;
-                if (!parse_unsigned(flag.substr(kSkewLimitPrefix.size()), limit) || limit == 0)
-                {
-                    error = "--skew-limit must be a positive integer, in engine units (0, the default, means "
-                            "--inventory-limit)";
-                    return false;
-                }
-                cfg.skew_limit = static_cast<int64_t>(limit);
-            }
             else if (flag.compare(0, kMaxPositionPrefix.size(), kMaxPositionPrefix) == 0)
             {
                 uint64_t limit = 0;
@@ -1024,82 +862,6 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     return false;
                 }
                 cfg.position_limit = static_cast<int64_t>(limit);
-            }
-            else if (flag.compare(0, kMaxExposurePrefix.size(), kMaxExposurePrefix) == 0)
-            {
-                double exposure = 0.0;
-                std::istringstream stream(flag.substr(kMaxExposurePrefix.size()));
-                if (!(stream >> exposure) || !(exposure > 0.0))
-                {
-                    error = "--max-exposure-usd must be a positive number of US dollars";
-                    return false;
-                }
-                cfg.max_exposure_usd = exposure;
-            }
-            else if (flag.compare(0, kStartingCashPrefix.size(), kStartingCashPrefix) == 0)
-            {
-                const std::string value = flag.substr(kStartingCashPrefix.size());
-                // The one non-numeric value this flag takes: the venue's own answer. It is a word rather than a magic
-                // number because a number that means "ask" cannot be told apart from an account that happens to hold it.
-                if (value == "venue")
-                {
-                    cfg.starting_cash_from_venue = true;
-                }
-                else
-                {
-                    double cash = 0.0;
-                    std::istringstream stream(value);
-                    if (!(stream >> cash) || !(cash > 0.0))
-                    {
-                        error = "--starting-cash is a positive number of US dollars, or `venue` for the equity the "
-                                "account holds at start";
-                        return false;
-                    }
-                    cfg.starting_cash_usd = cash;
-                }
-            }
-            else if (flag.compare(0, kKillSwitchPrefix.size(), kKillSwitchPrefix) == 0)
-            {
-                double loss = 0.0;
-                std::istringstream stream(flag.substr(kKillSwitchPrefix.size()));
-                if (!(stream >> loss) || !(loss > 0.0))
-                {
-                    error = "--kill-switch-loss-usd must be a positive number of US dollars";
-                    return false;
-                }
-                cfg.kill_switch_loss_usd = loss;
-            }
-            else if (flag.compare(0, kFatFingerPrefix.size(), kFatFingerPrefix) == 0)
-            {
-                double bps = 0.0;
-                std::istringstream stream(flag.substr(kFatFingerPrefix.size()));
-                if (!(stream >> bps) || !(bps > 0.0))
-                {
-                    error = "--fat-finger-bps must be a positive number of basis points";
-                    return false;
-                }
-                cfg.fat_finger_bps = bps;
-            }
-            else if (flag.compare(0, kMaxOrdersPerSecondPrefix.size(), kMaxOrdersPerSecondPrefix) == 0)
-            {
-                double orders = 0.0;
-                std::istringstream stream(flag.substr(kMaxOrdersPerSecondPrefix.size()));
-                if (!(stream >> orders) || !(orders > 0.0))
-                {
-                    error = "--max-orders-per-second must be a positive number";
-                    return false;
-                }
-                cfg.max_orders_per_second = orders;
-            }
-            else if (flag.compare(0, kOrderBurstPrefix.size(), kOrderBurstPrefix) == 0)
-            {
-                uint64_t burst = 0;
-                if (!parse_unsigned(flag.substr(kOrderBurstPrefix.size()), burst) || burst == 0)
-                {
-                    error = "--order-burst must be a positive integer";
-                    return false;
-                }
-                cfg.order_burst = burst;
             }
             else if (flag.compare(0, kParticipationLimitPrefix.size(), kParticipationLimitPrefix) == 0)
             {
@@ -1121,25 +883,6 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.time_in_force_set = true;
             }
-            else if (flag == kPostOnlyFlag)
-                cfg.post_only = true;
-            else if (flag == kCloseOutFlag)
-                cfg.close_out = true;
-            else if (flag.compare(0, kCloseOutCrossPrefix.size(), kCloseOutCrossPrefix) == 0)
-            {
-                double bps = 0.0;
-                std::istringstream stream(flag.substr(kCloseOutCrossPrefix.size()));
-                if (!(stream >> bps) || bps < 0.0)
-                {
-                    error = "--close-out-cross-bps must be a non-negative number of basis points";
-                    return false;
-                }
-                cfg.close_out_cross_bps = bps;
-            }
-            else if (flag == kReduceOnlyExitFlag)
-                cfg.reduce_only_exit = true;
-            else if (flag == kSettleResidualFlag)
-                cfg.settle_residual = true;
             else if (flag.compare(0, kSettleTakerPrefix.size(), kSettleTakerPrefix) == 0)
             {
                 double bps = 0.0;
@@ -1274,81 +1017,6 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     else cfg.trend_entry.cooldown_views = static_cast<uint64_t>(parsed);
                 }
             }
-            else if (flag.compare(0, kBaseSpreadPrefix.size(), kBaseSpreadPrefix) == 0)
-            {
-                double ticks = 0.0;
-                std::istringstream stream(flag.substr(kBaseSpreadPrefix.size()));
-                if (!(stream >> ticks) || !(ticks > 0.0))
-                {
-                    error = "--base-spread-ticks must be a positive number of ticks";
-                    return false;
-                }
-                if (cfg.base_spread_bps > 0.0)
-                {
-                    error = "--base-spread-ticks and --quote-distance-bps set one distance in two units; name one";
-                    return false;
-                }
-                cfg.base_spread_ticks = ticks;
-            }
-            else if (flag.compare(0, kInventoryShiftPrefix.size(), kInventoryShiftPrefix) == 0)
-            {
-                double ticks = 0.0;
-                std::istringstream stream(flag.substr(kInventoryShiftPrefix.size()));
-                if (!(stream >> ticks) || !(ticks > 0.0))
-                {
-                    error = "--inventory-shift-ticks must be a positive number of ticks";
-                    return false;
-                }
-                cfg.inventory_shift_ticks = ticks;
-            }
-            else if (flag.compare(0, kRefreshPrefix.size(), kRefreshPrefix) == 0)
-            {
-                uint64_t ticks = 0;
-                if (!parse_unsigned(flag.substr(kRefreshPrefix.size()), ticks) || ticks == 0)
-                {
-                    error = "--refresh-price-ticks must be a positive integer";
-                    return false;
-                }
-                cfg.refresh_price_ticks_override = ticks;
-            }
-            else if (flag.compare(0, kEdgeCoverPrefix.size(), kEdgeCoverPrefix) == 0)
-            {
-                double ticks = 0.0;
-                std::istringstream stream(flag.substr(kEdgeCoverPrefix.size()));
-                if (!(stream >> ticks) || ticks < 0.0)
-                {
-                    error = "--edge-cover-ticks must not be negative";
-                    return false;
-                }
-                cfg.edge_cover_ticks = ticks;
-            }
-            else if (flag.compare(0, kMinSpreadPrefix.size(), kMinSpreadPrefix) == 0)
-            {
-                double ticks = 0.0;
-                std::istringstream stream(flag.substr(kMinSpreadPrefix.size()));
-                if (!(stream >> ticks) || ticks < 0.0)
-                {
-                    error = "--min-spread-ticks must not be negative";
-                    return false;
-                }
-                cfg.min_spread_ticks = ticks;
-            }
-            else if (flag.compare(0, kQuoteDistanceBpsPrefix.size(), kQuoteDistanceBpsPrefix) == 0)
-            {
-                double bps = 0.0;
-                std::istringstream stream(flag.substr(kQuoteDistanceBpsPrefix.size()));
-                if (!(stream >> bps) || !(bps > 0.0))
-                {
-                    error = "--quote-distance-bps must be a positive number of basis points";
-                    return false;
-                }
-                if (cfg.base_spread_ticks > 0.0)
-                {
-                    error = "--base-spread-ticks and --quote-distance-bps set one distance in two units; name one";
-                    return false;
-                }
-                cfg.base_spread_bps = bps;
-            }
             else if (flag.compare(0, kThrottleAdversePrefix.size(), kThrottleAdversePrefix) == 0)
             {
                 std::istringstream stream(flag.substr(kThrottleAdversePrefix.size()));
@@ -1371,42 +1039,8 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.throttle_units = units;
             }
-            else if (flag.compare(0, kOnesidedInventoryPrefix.size(), kOnesidedInventoryPrefix) == 0)
-            {
-                double share = 0.0;
-                std::istringstream stream(flag.substr(kOnesidedInventoryPrefix.size()));
-                if (!(stream >> share) || !(share > 0.0) || share > 1.0)
-                {
-                    error = "--onesided-inventory-frac is a share of the inventory cap, so it is above 0 and at most 1";
-                    return false;
-                }
-                cfg.onesided_inventory_frac = share;
-            }
-            else if (flag.compare(0, kLayerStepBpsPrefix.size(), kLayerStepBpsPrefix) == 0)
-            {
-                double bps = 0.0;
-                std::istringstream stream(flag.substr(kLayerStepBpsPrefix.size()));
-                if (!(stream >> bps) || !(bps > 0.0))
-                {
-                    error = "--layer-step-bps must be a positive number of basis points";
-                    return false;
-                }
-                cfg.layer_step_bps = bps;
-            }
             else if (flag == kAmendInsteadOfCancelFlag)
                 cfg.amend_instead_of_cancel = true;
-            else if (flag.compare(0, kAmendDeadbandPrefix.size(), kAmendDeadbandPrefix) == 0)
-            {
-                std::istringstream stream(flag.substr(kAmendDeadbandPrefix.size()));
-                double value = 0.0;
-                if (!(stream >> value) || value < 1.0)
-                    error = "--amend-deadband-ticks must be at least one tick; the amend is for a retreat, and a "
-                            "sub-tick deadband amends on the noise every refresh";
-                else
-                    cfg.amend_deadband_ticks = value;
-            }
-            else if (flag == kAmendOnToxicityFlag)
-                cfg.amend_on_toxicity = true;
             else if (flag.compare(0, kToxicityImbalancePrefix.size(), kToxicityImbalancePrefix) == 0)
             {
                 double share = 0.0;
@@ -1418,68 +1052,6 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     return false;
                 }
                 cfg.toxicity_imbalance = share;
-            }
-            else if (flag.compare(0, kWindDownMinutesPrefix.size(), kWindDownMinutesPrefix) == 0)
-            {
-                uint64_t minutes = 0;
-                std::istringstream stream(flag.substr(kWindDownMinutesPrefix.size()));
-                if (!(stream >> minutes) || minutes == 0 || minutes > 60)
-                {
-                    error = "--wind-down-skew-minutes is how long the wind-down runs, so it is between 1 and 60 "
-                            "minutes";
-                    return false;
-                }
-                cfg.wind_down_skew_minutes = minutes;
-            }
-            else if (flag.compare(0, kWindDownEndPrefix.size(), kWindDownEndPrefix) == 0)
-            {
-                // The clock the wind-down counts back from: `HH:MM` of the UTC day the book is cut on. The strategy
-                // cannot see the session's end -- a replay's last event is only known when the replay ends -- so the end
-                // is named rather than inferred, and a wind-down without one would silently never start.
-                const std::string clock = flag.substr(kWindDownEndPrefix.size());
-                const auto colon = clock.find(':');
-                int hour = -1;
-                int minute = -1;
-                if (colon == std::string::npos ||
-                    !(std::istringstream(clock.substr(0, colon)) >> hour) ||
-                    !(std::istringstream(clock.substr(colon + 1)) >> minute) || hour < 0 || hour > 23 ||
-                    minute < 0 || minute > 59)
-                {
-                    error = "--wind-down-end is the UTC clock the wind-down counts back from, as HH:MM (15:30)";
-                    return false;
-                }
-                cfg.wind_down_end_minute = static_cast<double>(hour * 60 + minute);
-            }
-            else if (flag.compare(0, kWindDownTicksPrefix.size(), kWindDownTicksPrefix) == 0)
-            {
-                double ticks = 0.0;
-                std::istringstream stream(flag.substr(kWindDownTicksPrefix.size()));
-                // Zero is a setting, not a typo: the wind-down's two halves are "stop the adding side" and "walk the
-                // closing side in", and the first is what the measured arm wanted without the second (2026-11-28: at ten
-                // minutes the pair removed the handover -- settle 2.30 to 0.78 bps, the residual from 1.2 contracts to
-                // zero -- and cost the median, the worst day and 29 percent of the dollars). A negative value is refused.
-                if (!(stream >> ticks) || ticks < 0.0)
-                {
-                    error = "--wind-down-skew-ticks is how far the closing side walks in over the wind-down; zero means "
-                            "stop the adding side and leave the price alone, and a negative distance is not a distance";
-                    return false;
-                }
-                cfg.wind_down_skew_ticks = ticks;
-            }
-            else if (flag.compare(0, kWindDownAdversePrefix.size(), kWindDownAdversePrefix) == 0)
-            {
-                // The condition, in bps of the reference price: a tail marked in our favour is left to settle, because
-                // closing it gives up that mark (measured 2026-11-26 at ten contracts: settled +11.33 with no skew, -5.43
-                // with the unconditional one).
-                double bps = 0.0;
-                std::istringstream stream(flag.substr(kWindDownAdversePrefix.size()));
-                if (!(stream >> bps) || !(bps > 0.0))
-                {
-                    error = "--wind-down-adverse-bps is how far the tail has to be marked against us before the wind-down "
-                            "starts, so it is above zero";
-                    return false;
-                }
-                cfg.wind_down_adverse_bps = bps;
             }
             else if (flag.compare(0, kAsSkewPrefix.size(), kAsSkewPrefix) == 0)
             {
@@ -1511,30 +1083,6 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     return false;
                 }
                 cfg.session_start_minute = static_cast<double>(hour * 60 + minute);
-            }
-            else if (flag.compare(0, kMaxDepthRatioPrefix.size(), kMaxDepthRatioPrefix) == 0)
-            {
-                double ratio = 0.0;
-                std::istringstream stream(flag.substr(kMaxDepthRatioPrefix.size()));
-                if (!(stream >> ratio) || !(ratio > 0.0) || ratio > 1.0)
-                {
-                    error = "--max-depth-ratio is the share of the same side's displayed touch size one rung may take, "
-                            "so it is above 0 and at most 1";
-                    return false;
-                }
-                cfg.max_depth_ratio = ratio;
-            }
-            else if (flag.compare(0, kDepthLadderMaxPrefix.size(), kDepthLadderMaxPrefix) == 0)
-            {
-                uint64_t rungs = 0;
-                std::istringstream stream(flag.substr(kDepthLadderMaxPrefix.size()));
-                if (!(stream >> rungs) || rungs == 0 || rungs > 20)
-                {
-                    error = "--depth-ladder-max is how many rungs a quote above the depth cap is split into, between "
-                            "1 and 20";
-                    return false;
-                }
-                cfg.depth_ladder_max = rungs;
             }
             else if (flag.compare(0, kTrendSignalPrefix.size(), kTrendSignalPrefix) == 0)
             {
@@ -1596,24 +1144,6 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     }
                 }
             }
-            else if (flag.compare(0, kPauseTicksPerSecondPrefix.size(), kPauseTicksPerSecondPrefix) == 0)
-            {
-                std::istringstream stream(flag.substr(kPauseTicksPerSecondPrefix.size()));
-                double value = 0.0;
-                if (!(stream >> value) || value < 0.0)
-                    error = "--pause-ticks-per-second must be a speed in ticks a second, and a large one disables the halt";
-                else
-                    cfg.pause_ticks_per_second = value;
-            }
-            else if (flag.compare(0, kPauseBpsPerSecondPrefix.size(), kPauseBpsPerSecondPrefix) == 0)
-            {
-                std::istringstream stream(flag.substr(kPauseBpsPerSecondPrefix.size()));
-                double value = 0.0;
-                if (!(stream >> value) || value < 0.0)
-                    error = "--pause-bps-per-second must be a speed in basis points a second, and 0 leaves the tick form";
-                else
-                    cfg.pause_bps_per_second = value;
-            }
             else if (flag.compare(0, kInvAboveFracPrefix.size(), kInvAboveFracPrefix) == 0)
             {
                 // The reduction slice's boundary: a fraction of the inventory cap, sampled where the pipeline sees the
@@ -1652,15 +1182,6 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     return false;
                 }
             }
-            else if (flag.compare(0, kAdvanceDebouncePrefix.size(), kAdvanceDebouncePrefix) == 0)
-            {
-                if (!parse_unsigned(flag.substr(kAdvanceDebouncePrefix.size()),
-                                    cfg.advance_debounce_ms))
-                {
-                    error = "--advance-debounce-ms must be a non-negative integer";
-                    return false;
-                }
-            }
             else if (flag.compare(0, kCloseSidePrefix.size(), kCloseSidePrefix) == 0)
             {
                 double ticks = 0.0;
@@ -1671,14 +1192,6 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     return false;
                 }
                 cfg.close_side_ticks = ticks;
-            }
-            else if (flag.compare(0, kExtraLayersPrefix.size(), kExtraLayersPrefix) == 0)
-            {
-                if (!parse_unsigned(flag.substr(kExtraLayersPrefix.size()), cfg.extra_layers))
-                {
-                    error = "--extra-layers must be a non-negative integer";
-                    return false;
-                }
             }
             else if (flag.compare(0, kQueueChunksPrefix.size(), kQueueChunksPrefix) == 0)
             {
@@ -1709,22 +1222,6 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     return false;
                 }
                 cfg.arrival_share = share;
-            }
-            else if (flag.compare(0, kOrderLatencyPrefix.size(), kOrderLatencyPrefix) == 0)
-            {
-                if (!parse_unsigned(flag.substr(kOrderLatencyPrefix.size()), cfg.order_latency_us))
-                {
-                    error = "--order-latency-us must be a non-negative integer";
-                    return false;
-                }
-            }
-            else if (flag.compare(0, kCancelLatencyPrefix.size(), kCancelLatencyPrefix) == 0)
-            {
-                if (!parse_unsigned(flag.substr(kCancelLatencyPrefix.size()), cfg.cancel_latency_us))
-                {
-                    error = "--cancel-latency-us must be a non-negative integer";
-                    return false;
-                }
             }
             else if (flag.compare(0, kTraceOrderPrefix.size(), kTraceOrderPrefix) == 0)
             {

@@ -115,6 +115,24 @@ set(APP_SOURCES
     src/app/strategy_benchmark.cpp
     src/app/strategy_factory.cpp)
 
+# The 50 live keys' C++ parse table, range checks and `--help` paragraphs are generated from
+# `config/params_schema.yaml` at build time, so the schema is the only declaration and the header is never
+# committed. `tools/gate/params_schema_gen.py --cpp` writes it; `src/app/app_config.cpp` includes it from the
+# build directory, and the custom target is a dependency of every target that compiles that file.
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+set(APP_CONFIG_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set(APP_CONFIG_GEN_HEADER "${APP_CONFIG_GEN_DIR}/app_config_gen.h")
+add_custom_command(
+    OUTPUT "${APP_CONFIG_GEN_HEADER}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${APP_CONFIG_GEN_DIR}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/gate/params_schema_gen.py"
+            --cpp "${APP_CONFIG_GEN_HEADER}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/config/params_schema.yaml"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/gate/params_schema_gen.py"
+    COMMENT "Generating the live config parse table from config/params_schema.yaml"
+    VERBATIM)
+add_custom_target(app_config_gen DEPENDS "${APP_CONFIG_GEN_HEADER}")
+
 # Cross-platform threading library.
 find_package(Threads REQUIRED)
 find_package(ZLIB REQUIRED)
@@ -138,6 +156,8 @@ add_library(toy_app STATIC ${APP_SOURCES})
 target_include_directories(toy_core PUBLIC ${COMMON_INCLUDE_DIRS})
 target_include_directories(toy_lines PUBLIC ${COMMON_INCLUDE_DIRS})
 target_include_directories(toy_app PUBLIC ${COMMON_INCLUDE_DIRS})
+target_include_directories(toy_app PRIVATE "${APP_CONFIG_GEN_DIR}")
+add_dependencies(toy_app app_config_gen)
 if(BUILD_LEGACY_L1)
     # PUBLIC because the factory lives in toy_app and the tests link it: the define has to travel with the code.
     target_compile_definitions(toy_app PUBLIC TOYQUANT_LEGACY_L1=1)
@@ -162,7 +182,8 @@ if(NOT MSVC)
     add_executable(toy_quant_profile EXCLUDE_FROM_ALL src/main.cpp src/app/app_config.cpp
         src/app/application.cpp)
     target_sources(toy_quant_profile PRIVATE ${STACK_SOURCES})
-    target_include_directories(toy_quant_profile PRIVATE ${COMMON_INCLUDE_DIRS})
+    target_include_directories(toy_quant_profile PRIVATE ${COMMON_INCLUDE_DIRS} "${APP_CONFIG_GEN_DIR}")
+    add_dependencies(toy_quant_profile app_config_gen)
     target_link_libraries(toy_quant_profile PRIVATE Threads::Threads ZLIB::ZLIB)
     target_compile_options(toy_quant_profile PRIVATE -pg)
     target_link_options(toy_quant_profile PRIVATE -pg)

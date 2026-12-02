@@ -30,6 +30,9 @@ import sys
 from pathlib import Path
 
 FLAG_LITERAL = re.compile(r'"(--[\w-]+)=?"')
+# The live keys' flag strings are declared in the schema and generated into the build, so the parser
+# source no longer carries them; the declaration is the file this lint reads.
+PARAM_FLAG = re.compile(r'^\s+flag:\s+"(--[\w-]+)"', re.MULTILINE)
 MODEL_ENUM = re.compile(r"enum class QueueModel[^}]*\{(?P<body>[^}]*)\}", re.DOTALL)
 MODEL_NAME_CASE = re.compile(r'case QueueModel::\w+:\s*\n\s*return "(\w+)"')
 DOCUMENTED_FLAG = re.compile(r"`(--[\w-]+)")
@@ -191,6 +194,8 @@ def main():
                         help="documents, or directories of them, which are walked for *.md")
     parser.add_argument("--config", type=Path, default=Path("src/app/app_config.cpp"),
                         help="the main binary's parser, whose flags the documents have to cover")
+    parser.add_argument("--params", type=Path, default=Path("config/params_schema.yaml"),
+                        help="the live parameters whose flags are generated into the build")
     # The benchmark driver has a parser of its own, and a documented `--timeline` failed this check the
     # moment it grew one. Documents may mention this parser's flags; they do not have to cover all of them,
     # because the driver's own `--help` is the list and `docs/USER_GUIDE.md` points at it -- a paragraph per
@@ -211,6 +216,10 @@ def main():
     # Every flag literal in the parser, however it is matched: a prefix constant and a plain comparison
     # both end up as the same string, and looking for the constants alone missed the plain ones.
     declared = {flag for flag in FLAG_LITERAL.findall(config)}
+    if args.params.exists():
+        declared |= {flag for flag in PARAM_FLAG.findall(args.params.read_text())}
+    else:
+        problems.append(f"{args.params} does not exist, so the live keys' flags are unchecked")
     mentioned = declared | {flag for flag in FLAG_LITERAL.findall(args.driver_config.read_text())}
     models = {name.lower() for name in MODEL_NAME_CASE.findall(types)}
     if not declared or not models:
@@ -593,6 +602,11 @@ def main():
     # -- `--trace-order`, the two risk limits, the two latency knobs and the rest of what the L2 path takes
     # -- every one of them written up in a document and none of them discoverable from the binary.
     usage = usage_text(config)
+    try:
+        import params_schema_gen as params_generator
+        usage += "".join(text for _, text in params_generator.HELP_PARAGRAPHS.values())
+    except ImportError:  # pragma: no cover -- the file is tracked beside this one
+        problems.append("cannot import tools/gate/params_schema_gen.py for the generated help text")
     if not usage:
         problems.append(f"could not find the usage text in {args.config}")
     else:
