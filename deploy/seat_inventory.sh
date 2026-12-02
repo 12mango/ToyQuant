@@ -133,15 +133,16 @@ echo "sum: exposure ${sum:-0} USD across $(wc -l < "$CEILING_FILE" | tr -d ' ') 
 self_test() {
   local scratch status status2
   scratch=$(mktemp -d)
-  printf 'engine:\n  symbol: UP-USDT-SWAP\n  max_exposure_usd: 120\n' > "$scratch/live.yaml"
-  printf 'RELAY_MARKET_LISTEN=127.0.0.1:8765\nRELAY_ORDER_LISTEN=127.0.0.1:8766\n' > "$scratch/live.env"
+  printf 'engine:\n  symbol: UP-USDT-SWAP\n  max_exposure_usd: 120\n' > "$scratch/live-up.yaml"
+  printf 'RELAY_MARKET_LISTEN=127.0.0.1:8765\nRELAY_ORDER_LISTEN=127.0.0.1:8766\n' > "$scratch/live-up.env"
   printf 'engine:\n  symbol: NES-USDT-SWAP\n  max_exposure_usd: 100\n' > "$scratch/live-nes.yaml"
   printf 'RELAY_MARKET_LISTEN=127.0.0.1:8767\nRELAY_ORDER_LISTEN=127.0.0.1:8768\n' > "$scratch/live-nes.env"
-  printf 'nes\n' > "$scratch/seats"
+  printf 'up\nnes\n' > "$scratch/seats"
+  printf 'RELAY_ORDER_VENUE=wss://ws.okx.com:8443/ws/v5/private\n' > "$scratch/live.env"
   ETC_DIR=$scratch SYSTEMCTL=/bin/echo JOURNALCTL=/bin/echo RUNUSER=env PROBE=/bin/false \
     bash "$0" > "$scratch/out.txt" 2> "$scratch/err.txt"
   status=$?
-  for needle in "UP-USDT-SWAP" "NES-USDT-SWAP" "sum: exposure 220 USD across 2 seat(s)" "8767" "8768"; do
+  for needle in "UP-USDT-SWAP" "NES-USDT-SWAP" "sum: exposure 220 USD across 2 seat(s)" "8765" "8766" "8767" "8768"; do
     if ! grep -qF "$needle" "$scratch/out.txt"; then
       echo "self-test: missing '$needle'" >&2; cat "$scratch/out.txt" >&2; rm -rf "$scratch"; return 1
     fi
@@ -160,11 +161,12 @@ self_test() {
   # The run-time refusal (Phase 2): 220 over equity 100 is 2.2x, over the policy's 1.5x -- the inventory must fail, and
   # at 1.1x (equity 200) it must pass.
   scratch3=$(mktemp -d)
-  printf 'engine:\n  symbol: UP-USDT-SWAP\n  max_exposure_usd: 120\n' > "$scratch3/live.yaml"
-  printf 'RELAY_MARKET_LISTEN=127.0.0.1:8765\nRELAY_ORDER_LISTEN=127.0.0.1:8766\n' > "$scratch3/live.env"
+  printf 'engine:\n  symbol: UP-USDT-SWAP\n  max_exposure_usd: 120\n' > "$scratch3/live-up.yaml"
+  printf 'RELAY_MARKET_LISTEN=127.0.0.1:8765\nRELAY_ORDER_LISTEN=127.0.0.1:8766\n' > "$scratch3/live-up.env"
   printf 'engine:\n  symbol: NES-USDT-SWAP\n  max_exposure_usd: 100\n' > "$scratch3/live-nes.yaml"
   printf 'RELAY_MARKET_LISTEN=127.0.0.1:8767\nRELAY_ORDER_LISTEN=127.0.0.1:8768\n' > "$scratch3/live-nes.env"
-  printf 'nes\n' > "$scratch3/seats"
+  printf 'up\nnes\n' > "$scratch3/seats"
+  printf 'RELAY_ORDER_VENUE=wss://ws.okx.com:8443/ws/v5/private\n' > "$scratch3/live.env"
   printf 'max_total_ceiling_usd: 750\nmax_ceiling_to_equity: 1.5\n' > "$scratch3/account_policy.yaml"
   cat > "$scratch3/probe.py" <<PY
 #!/usr/bin/env python3
@@ -195,11 +197,6 @@ PY
     *"venue=wss://ws.okx.com:8443/ws/v5/private"*) ;;
     *) echo "self-test: --facts did not inherit the account's venue" >&2; rm -rf "$scratch" "$scratch2"; return 1 ;;
   esac
-  seat1=$(ETC_DIR=$scratch2 bash "$0" --facts 1 2>&1)
-  case "$seat1" in
-    *"instrument=UP-USDT-SWAP"*) ;;
-    *) echo "self-test: --facts 1 did not read seat 1's file" >&2; rm -rf "$scratch" "$scratch2"; return 1 ;;
-  esac
   # A seat that names its own venue trio is the per-seat isolation: --facts must report the seat's, not the shared one.
   printf 'RELAY_ORDER_VENUE=wss://wspap.okx.com:443/ws/v5/private\nRELAY_ORDER_LIVE=0\n' >> "$scratch2/live-nes.env"
   override=$(ETC_DIR=$scratch2 bash "$0" --facts nes 2>&1)
@@ -219,17 +216,11 @@ PY
 
 if [ "${1:-}" = "--facts" ]; then
   # One seat's facts, so a per-seat action asks the seat rather than the shared file: `RELAY_INSTRUMENT` lives in
-  # `live-<seat>.env`, while `live.env` names seat 1's. The venue is the account's, so it is inherited unless the seat
-  # names it. `1` selects the plain pair, the same convention `print_seat` uses.
+  # `live-<seat>.env`. The venue is the account's, so it is inherited from `live.env` unless the seat names it.
   seat=${2:-}
-  [ -n "$seat" ] || { echo "seat_inventory: --facts needs a seat (1 for seat 1)" >&2; exit 2; }
-  if [ "$seat" = "1" ]; then
-    envfile="$ETC_DIR/live.env"
-    unit="$UNIT_PREFIX"
-  else
-    envfile="$ETC_DIR/live-$seat.env"
-    unit="$UNIT_PREFIX@$seat"
-  fi
+  [ -n "$seat" ] || { echo "seat_inventory: --facts needs a seat" >&2; exit 2; }
+  envfile="$ETC_DIR/live-$seat.env"
+  unit="$UNIT_PREFIX@$seat"
   [ -f "$envfile" ] || { echo "seat_inventory: $envfile is missing" >&2; exit 1; }
   echo "seat=$seat"
   echo "instrument=$(env_value "$envfile" RELAY_INSTRUMENT)"
@@ -252,13 +243,12 @@ trap 'rm -f "$CEILING_FILE"' EXIT
 printf '%-6s %-14s %8s %-15s %-15s %-22s %-24s %s\n' \
   seat instrument ceiling market order unit state 'last [RECON] at=end'
 
-print_seat 1 "$ETC_DIR/live.yaml" "$ETC_DIR/live.env" "$UNIT_PREFIX"
 if [ -f "$ETC_DIR/seats" ]; then
   for seat in $(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$ETC_DIR/seats" | grep -v '^$'); do
     print_seat "$seat" "$ETC_DIR/live-$seat.yaml" "$ETC_DIR/live-$seat.env" "$UNIT_PREFIX@$seat"
   done
 else
-  echo "seats: no $ETC_DIR/seats -- seat 1 only"
+  echo "seats: no $ETC_DIR/seats -- no named seats"
 fi
 summary
 
