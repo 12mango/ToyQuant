@@ -186,16 +186,38 @@ if [ "$relays" -gt "$relays_expected" ]; then
 else
   ok "$relays relay process(es) for $relays_expected relay unit(s)"
 fi
-for endpoint in "$MARKET_ENDPOINT" "$ORDER_ENDPOINT"; do
-  port=${endpoint##*:}
-  what="the market-data socket"
-  [ "$endpoint" = "$ORDER_ENDPOINT" ] && what="the order socket"
-  if wait_listening "$endpoint" "$WAIT_LISTEN_S"; then
-    ok "$what is listening on 127.0.0.1:$port"
-  else
-    fail "nothing listens on 127.0.0.1:$port after ${WAIT_LISTEN_S}s -- $what the engine dials is closed"
-  fi
-done
+# Each seat's two sockets, read from its own env -- @up's 8765/8766 and @nes's 8767/8768 alike. The relay is always up,
+# so the sockets are checked whether or not the engine is inside its window. The plain pair's two defaults are the fallback
+# only when there is no /etc/toyquant/seats.
+if [ -f "$ETC_DIR/seats" ]; then
+  for seat in $(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$ETC_DIR/seats" | grep -v '^$'); do
+    env_file="$ETC_DIR/live-$seat.env"
+    market=$(sed -n 's/^RELAY_MARKET_LISTEN=//p' "$env_file" | tail -1)
+    order=$(sed -n 's/^RELAY_ORDER_LISTEN=//p' "$env_file" | tail -1)
+    for pair in "market-data:$market" "order:$order"; do
+      what=${pair%%:*}
+      endpoint=${pair#*:}
+      [ -n "$endpoint" ] || continue
+      port=${endpoint##*:}
+      if wait_listening "$endpoint" "$WAIT_LISTEN_S"; then
+        ok "seat $seat's $what socket is listening on 127.0.0.1:$port"
+      else
+        fail "nothing listens on 127.0.0.1:$port after ${WAIT_LISTEN_S}s -- seat $seat's $what socket the engine dials is closed"
+      fi
+    done
+  done
+else
+  for endpoint in "$MARKET_ENDPOINT" "$ORDER_ENDPOINT"; do
+    port=${endpoint##*:}
+    what="the market-data socket"
+    [ "$endpoint" = "$ORDER_ENDPOINT" ] && what="the order socket"
+    if wait_listening "$endpoint" "$WAIT_LISTEN_S"; then
+      ok "$what is listening on 127.0.0.1:$port"
+    else
+      fail "nothing listens on 127.0.0.1:$port after ${WAIT_LISTEN_S}s -- $what the engine dials is closed"
+    fi
+  done
+fi
 
 if [ ! -x "$PROGRAM" ]; then
   fail "$PROGRAM is missing or not executable -- the bundle was unpacked without the program"
