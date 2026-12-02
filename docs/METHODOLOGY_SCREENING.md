@@ -26,6 +26,23 @@ so a quote can pay its fee only from `k_min` ticks out, with `P` the mid and `ti
   one tick), `CT` (2 to 12) or `OL` (13 at three ticks, fees exactly 2.00 bps on all seven days) -- **those were refused on
   turnover**, which is what Stage 1's power requirement has to price.
 
+## Stage 0b: density first, then the instrument's own touch (registered 2026-12-02)
+
+Two gates come before Stage 1, and their order is the rule:
+
+1. **The density hard floor.** A symbol whose median trade rate is below **2.5 a second** over the sample is refused
+   before any replay. Measured on the first pool: `SSV` 0.082, `OL` 0.23, `GRVT` 0.68 and `ONE` 1.09 all died here;
+   `PIEVERSE` is the one that passed (6.77-6.97 trades a second, 7 of 7 days). A book that thin cannot pay the fee at
+   any distance, so no P&L reading rescues it.
+2. **The own-touch rank.** A candidate that passes is ranked by its capture **at the distance its own tick regime
+   allows** -- its touch -- never by a fixed tick count. The 3-tick distance was BTC's shape and it refused
+   `PIEVERSE` at 0.96 bps against the 2.00 bps fee; at its own touch the same tape captures **2.45 bps**. A
+   distance-dependent capture may **rank** a candidate and may **not refuse** one: the refusal is the fee against
+   the capture at the allowed distance.
+
+`tools/study/okx_halfhour_profile.py --gate-rate 2.5` prints the first number; the second is
+`tools/study/okx_download_rank.py`'s capture column read at the instrument's own touch.
+
 ## Stage 1: significance, with the multiple-testing hurdle
 
 The return of one seat on one day is its net dollars over the capital the seat was given **before** the run
@@ -176,7 +193,8 @@ verdict.
 - The first run is the table above: **0 of 49**, the live window at 0.181, and a ranking that disagrees with the recorded
   window verdict. That disagreement is the next measurement, and it is registered in `docs/ROADMAP.md` rather than
   settled here.
-- A candidate is adjudicated by this funnel once `alpha`, `N` and `Cap` are written in its ROADMAP card. Moving an
+- The pre-screen is two gates in a fixed order -- the density floor, then the own-touch rank (Stage 0b) --
+  and a symbol is adjudicated by this funnel once `alpha`, `N` and `Cap` are written in its ROADMAP card. Moving an
   **existing** verdict needs the divergence explained first, which is the rule the frontier map already carries.
 
 Sources: Glosten and Milgrom (1985); Avellaneda and Stoikov (2008); Lo (2002) and Mertens (2002) for the non-normal
