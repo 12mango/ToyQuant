@@ -701,6 +701,8 @@ tier1() {
   bash tools/ops/eod_sync.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The pre-replay hydrate: pull the raw layer's missing archives. Its self-test pins the pull direction.
   bash tools/ops/hydrate.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The data disk's floor: warn below 30 GB and name the audited eviction. Its self-test pins the threshold both ways.
+  bash tools/ops/disk_guard.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The wind-down's real price: the mid from the day's own book archive, the book's price for the quantity, and the
   # record's fill -- the measurement a static `--settle-taker-bps`/`--settle-slippage-ticks` assumption is replaced by.
   python3 tools/live/close_cost.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
