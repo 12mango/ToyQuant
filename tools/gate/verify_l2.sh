@@ -629,10 +629,14 @@ tier1() {
   # the digit, and its 13:30 label is the residue it now names as a `label_start` failure.
   python3 tools/ops/closeout_check.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   python3 deploy/order_summary.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
-  # The parameter registry and the coupling invariants: 48 live keys classified, the authority rule held against the
+  # The parameter registry and the coupling invariants: the live keys classified, the authority rule held against the
   # tool's own allowlist, and the relations a single-value check let drift -- a `$6` stop under a `$160` cap was one.
   python3 tools/gate/check_params.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   python3 tools/gate/check_params.py >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The generated schema against the three sources it is derived from: the registry's five fields, live_config.FLAGS'
+  # flag and allowlist, and the C++ AppConfig defaults and parse branches. A schema the sources no longer produce is a
+  # red gate, not a note -- the mirror is only worth something if drift fails the build.
+  python3 tools/gate/check_params.py --schema >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The L4 gate's decision table: pass, dead season, unmeasurable, and the promise that no reading can produce the
   # unit-failure code -- the difference between a skipped window and a failed unit is this file's whole contract.
   python3 tools/live/liquidity_gate.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1

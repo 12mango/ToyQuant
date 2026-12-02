@@ -1,0 +1,765 @@
+# The live parameters, one row a key, generated from the three places that carry them.
+#
+# `python3 tools/gate/params_schema_gen.py --write` writes this file and `--check` refuses a hand edit; a key is
+# derived, never typed: `flag` from tools/live/live_config.py's FLAGS, `type`/`default`/`range` from the AppConfig
+# member and the parse branch in src/app/app_config.*, and quadrant/kind/authority/unit/evidence_ref from
+# config/param_registry.json. `range` constrains a *named* value; `default` is what the engine holds when the flag is
+# absent, which is often 0/"" ("off") and outside a positive range. `live_tunable` is live_config.SETTABLE (what
+# `--set` may write); `live_required` is live_config.REQUIRED (a live file must name it).
+#
+# `python3 tools/gate/check_params.py --schema` proves every row against all three sources, key by key.
+schema: 1
+params:
+  engine.advance_debounce_ms:
+    name: engine.advance_debounce_ms
+    type: integer
+    default: 0  # app_config.h: advance_debounce_ms = 0
+    range: {min: 0}  # app_config.cpp: "--advance-debounce-ms must be a non-negative integer"
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--advance-debounce-ms"
+    cpp_field: advance_debounce_ms
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: milliseconds
+    evidence_ref: "ROADMAP Tier 1 #4 (40000 stands on 59 days)"
+  engine.amend_deadband_ticks:
+    name: engine.amend_deadband_ticks
+    type: number
+    default: 0.0  # app_config.h: amend_deadband_ticks = 0.0
+    range: {min: 1}  # app_config.cpp: "--amend-deadband-ticks must be at least one tick; the amend is for a retreat, and a sub-tick deadband amends on the noise every refresh"
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--amend-deadband-ticks"
+    cpp_field: amend_deadband_ticks
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: ticks
+    evidence_ref: none
+  engine.amend_on_toxicity:
+    name: engine.amend_on_toxicity
+    type: boolean
+    default: false  # app_config.h: amend_on_toxicity = false
+    range: {values: [true, false]}  # the flag's presence: it is a switch, not an argument
+    group: engine
+    live_tunable: false  # not in live_config.SETTABLE
+    live_required: false
+    flag: "--amend-on-toxicity"
+    cpp_field: amend_on_toxicity
+    quadrant: efficacy
+    kind: independent
+    authority: OWNER_ONLY
+    unit: switch
+    evidence_ref: "CHANGELOG 2026-11-25 amend-on-toxicity"
+  engine.base_spread_ticks:
+    name: engine.base_spread_ticks
+    type: number
+    default: 0.0  # app_config.h: base_spread_ticks = 0.0
+    range: {exclusive_min: 0}  # app_config.cpp: "--base-spread-ticks must be a positive number of ticks"
+    group: engine
+    live_tunable: false  # not in live_config.SETTABLE
+    live_required: false
+    flag: "--base-spread-ticks"
+    cpp_field: base_spread_ticks
+    quadrant: efficacy
+    kind: independent
+    authority: OWNER_ONLY
+    unit: ticks
+    evidence_ref: none
+  engine.close_out:
+    name: engine.close_out
+    type: boolean
+    default: false  # app_config.h: close_out = false
+    range: {values: [true, false]}  # the flag's presence: it is a switch, not an argument
+    group: engine
+    live_tunable: false  # not in live_config.SETTABLE
+    live_required: false
+    flag: "--close-out"
+    cpp_field: close_out
+    quadrant: boundary
+    kind: independent
+    authority: OWNER_ONLY
+    unit: switch
+    evidence_ref: "ROADMAP 2026-11-30 close calibration"
+  engine.close_out_cross_bps:
+    name: engine.close_out_cross_bps
+    type: number
+    default: 0.0  # app_config.h: close_out_cross_bps = 0.0
+    range: {min: 0}  # app_config.cpp: "--close-out-cross-bps must be a non-negative number of basis points"
+    group: engine
+    live_tunable: false  # not in live_config.SETTABLE
+    live_required: false
+    flag: "--close-out-cross-bps"
+    cpp_field: close_out_cross_bps
+    quadrant: boundary
+    kind: independent
+    authority: OWNER_ONLY
+    unit: bps
+    evidence_ref: "ROADMAP 2026-11-30 close calibration"
+  engine.depth_ladder_max:
+    name: engine.depth_ladder_max
+    type: integer
+    default: 0  # app_config.h: depth_ladder_max = 0
+    range: {min: 1, max: 20}  # app_config.cpp: "--depth-ladder-max is how many rungs a quote above the depth cap is split into, between 1 and 20"
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--depth-ladder-max"
+    cpp_field: depth_ladder_max
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: count
+    evidence_ref: none
+  engine.edge_cover_ticks:
+    name: engine.edge_cover_ticks
+    type: number
+    default: 0.0  # app_config.h: edge_cover_ticks = 0.0
+    range: {min: 0}  # app_config.cpp: "--edge-cover-ticks must not be negative"
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--edge-cover-ticks"
+    cpp_field: edge_cover_ticks
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: ticks
+    evidence_ref: none
+  engine.extra_layers:
+    name: engine.extra_layers
+    type: integer
+    default: 0  # app_config.h: extra_layers = 0
+    range: {min: 0}  # app_config.cpp: "--extra-layers must be a non-negative integer"
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--extra-layers"
+    cpp_field: extra_layers
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: count
+    evidence_ref: "CHANGELOG 2026-11-25 (what buys fills)"
+  engine.fat_finger_bps:
+    name: engine.fat_finger_bps
+    type: number
+    default: 0.0  # app_config.h: fat_finger_bps = 0.0
+    range: {exclusive_min: 0}  # app_config.cpp: "--fat-finger-bps must be a positive number of basis points"
+    group: engine
+    live_tunable: false  # not in live_config.SETTABLE
+    live_required: false
+    flag: "--fat-finger-bps"
+    cpp_field: fat_finger_bps
+    quadrant: boundary
+    kind: independent
+    authority: OWNER_ONLY
+    unit: bps
+    evidence_ref: "ROADMAP pre-trade risk"
+  engine.inventory_limit:
+    name: engine.inventory_limit
+    type: integer
+    default: 0  # app_config.h: inventory_limit_override = 0
+    range: {min: 1}  # app_config.cpp: "--inventory-limit must be a positive integer"
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--inventory-limit"
+    cpp_field: inventory_limit_override
+    quadrant: efficacy
+    kind: independent
+    authority: OWNER_ONLY
+    unit: contracts
+    evidence_ref: "ROADMAP 2026-11-30 (w50b 10/50)"
+  engine.inventory_shift_ticks:
+    name: engine.inventory_shift_ticks
+    type: number
+    default: 0.0  # app_config.h: inventory_shift_ticks = 0.0
+    range: {exclusive_min: 0}  # app_config.cpp: "--inventory-shift-ticks must be a positive number of ticks"
+    group: engine
+    live_tunable: false  # not in live_config.SETTABLE
+    live_required: false
+    flag: "--inventory-shift-ticks"
+    cpp_field: inventory_shift_ticks
+    quadrant: efficacy
+    kind: independent
+    authority: OWNER_ONLY
+    unit: ticks
+    evidence_ref: "RETROSPECTIVE continuous skew"
+  engine.kill_switch_loss_usd:
+    name: engine.kill_switch_loss_usd
+    type: number
+    default: 0.0  # app_config.h: kill_switch_loss_usd = 0.0
+    range: {exclusive_min: 0}  # app_config.cpp: "--kill-switch-loss-usd must be a positive number of US dollars"
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--kill-switch-loss-usd"
+    cpp_field: kill_switch_loss_usd
+    quadrant: boundary
+    kind: derived
+    authority: OWNER_ONLY
+    unit: usd
+    evidence_ref: "ROADMAP 2026-11-30 (stop clamp: beta*E)"
+    derived_from: "beta_eq * E, bounded below by k * Cap_eff * sigma_win (tools/study/window_sigma.py)"
+  engine.layer_step_bps:
+    name: engine.layer_step_bps
+    type: number
+    default: 0.0  # app_config.h: layer_step_bps = 0.0
+    range: {exclusive_min: 0}  # app_config.cpp: "--layer-step-bps must be a positive number of basis points"
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--layer-step-bps"
+    cpp_field: layer_step_bps
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: bps
+    evidence_ref: none
+  engine.live_orders:
+    name: engine.live_orders
+    type: boolean
+    default: false  # app_config.h: live_orders = false
+    range: {values: [true, false]}  # the flag's presence: it is a switch, not an argument
+    group: engine
+    live_tunable: false  # not in live_config.SETTABLE
+    live_required: false
+    flag: "--live-orders"
+    cpp_field: live_orders
+    quadrant: physical
+    kind: independent
+    authority: SYSTEM
+    unit: switch
+    evidence_ref: "ADR 0005"
+  engine.markout_cover:
+    name: engine.markout_cover
+    type: boolean
+    default: false  # app_config.h: markout_cover = false
+    range: {values: [true, false]}  # the flag's presence: it is a switch, not an argument
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--markout-cover"
+    cpp_field: markout_cover
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: switch
+    evidence_ref: "RETROSPECTIVE adverse-selection gate"
+  engine.max_depth_ratio:
+    name: engine.max_depth_ratio
+    type: number
+    default: 0.0  # app_config.h: max_depth_ratio = 0.0
+    range: {max: 1, exclusive_min: 0}  # app_config.cpp: "--max-depth-ratio is the share of the same side's displayed touch size one rung may take, so it is above 0 and at most 1"
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--max-depth-ratio"
+    cpp_field: max_depth_ratio
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: ratio
+    evidence_ref: none
+  engine.max_exposure_usd:
+    name: engine.max_exposure_usd
+    type: number
+    default: 0.0  # app_config.h: max_exposure_usd = 0.0
+    range: {exclusive_min: 0}  # app_config.cpp: "--max-exposure-usd must be a positive number of US dollars"
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--max-exposure-usd"
+    cpp_field: max_exposure_usd
+    quadrant: boundary
+    kind: derived
+    authority: OWNER_ONLY
+    unit: usd
+    evidence_ref: "ROADMAP 2026-11-30 (overshoot invariant)"
+    derived_from: "(inventory_limit + extra_layers * order_size) * P_ref * ctVal, rounded up"
+  engine.max_orders_per_second:
+    name: engine.max_orders_per_second
+    type: number
+    default: 0.0  # app_config.h: max_orders_per_second = 0.0
+    range: {exclusive_min: 0}  # app_config.cpp: "--max-orders-per-second must be a positive number"
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--max-orders-per-second"
+    cpp_field: max_orders_per_second
+    quadrant: boundary
+    kind: independent
+    authority: OWNER_ONLY
+    unit: orders_per_second
+    evidence_ref: "ROADMAP 2026-11-28 budget card (delegated)"
+  engine.min_spread_ticks:
+    name: engine.min_spread_ticks
+    type: number
+    default: 0.0  # app_config.h: min_spread_ticks = 0.0
+    range: {min: 0}  # app_config.cpp: "--min-spread-ticks must not be negative"
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--min-spread-ticks"
+    cpp_field: min_spread_ticks
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: ticks
+    evidence_ref: none
+  engine.onesided_inventory_frac:
+    name: engine.onesided_inventory_frac
+    type: number
+    default: 0.0  # app_config.h: onesided_inventory_frac = 0.0
+    range: {max: 1, exclusive_min: 0}  # app_config.cpp: "--onesided-inventory-frac is a share of the inventory cap, so it is above 0 and at most 1"
+    group: engine
+    live_tunable: false  # not in live_config.SETTABLE
+    live_required: false
+    flag: "--onesided-inventory-frac"
+    cpp_field: onesided_inventory_frac
+    quadrant: efficacy
+    kind: independent
+    authority: OWNER_ONLY
+    unit: ratio
+    evidence_ref: "RETROSPECTIVE one-sided retreat"
+  engine.order_burst:
+    name: engine.order_burst
+    type: integer
+    default: 1  # app_config.h: order_burst = 1
+    range: {min: 1}  # app_config.cpp: "--order-burst must be a positive integer"
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--order-burst"
+    cpp_field: order_burst
+    quadrant: boundary
+    kind: derived
+    authority: OWNER_ONLY
+    unit: count
+    evidence_ref: "CHANGELOG 2026-11-28 (order_burst from live.yaml, delegated)"
+    derived_from: "2 * (1 + extra_layers)"
+  engine.order_size:
+    name: engine.order_size
+    type: integer
+    default: 0  # app_config.h: order_size_override = 0
+    range: {min: 1}  # app_config.cpp: "--order-size must be a positive integer"
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--order-size"
+    cpp_field: order_size_override
+    quadrant: efficacy
+    kind: independent
+    authority: OWNER_ONLY
+    unit: contracts
+    evidence_ref: "ROADMAP 2026-11-30 (w50b 10/50)"
+  engine.pause_bps_per_second:
+    name: engine.pause_bps_per_second
+    type: number
+    default: 0.0  # app_config.h: pause_bps_per_second = 0.0
+    range: {min: 0}  # app_config.cpp: "--pause-bps-per-second must be a speed in basis points a second, and 0 leaves the tick form"
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--pause-bps-per-second"
+    cpp_field: pause_bps_per_second
+    quadrant: boundary
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: bps_per_second
+    evidence_ref: "ROADMAP Tier 1 #10"
+  engine.pause_ticks_per_second:
+    name: engine.pause_ticks_per_second
+    type: number
+    default: 0.0  # app_config.h: pause_ticks_per_second = 0.0
+    range: {min: 0}  # app_config.cpp: "--pause-ticks-per-second must be a speed in ticks a second, and a large one disables the halt"
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--pause-ticks-per-second"
+    cpp_field: pause_ticks_per_second
+    quadrant: boundary
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: ticks_per_second
+    evidence_ref: "ROADMAP Tier 1 #10 (the unit that must become bps)"
+  engine.post_only:
+    name: engine.post_only
+    type: boolean
+    default: false  # app_config.h: post_only = false
+    range: {values: [true, false]}  # the flag's presence: it is a switch, not an argument
+    group: engine
+    live_tunable: false  # not in live_config.SETTABLE
+    live_required: false
+    flag: "--post-only"
+    cpp_field: post_only
+    quadrant: analytic
+    kind: independent
+    authority: OWNER_ONLY
+    unit: switch
+    evidence_ref: "ROADMAP 2026-11-30 (post-only labels)"
+  engine.quantity_scale:
+    name: engine.quantity_scale
+    type: integer
+    default: 1000000  # app_config.h: quantity_scale = 1000000
+    range: {min: 1}  # app_config.cpp ws: "quantity scale must be a positive integer"
+    group: engine
+    live_tunable: false  # not in live_config.SETTABLE
+    live_required: false
+    flag: ''  # positional in ws mode
+    cpp_field: quantity_scale
+    quadrant: physical
+    kind: independent
+    authority: OWNER_ONLY
+    unit: units_per_coin
+    evidence_ref: src/instrument_spec
+  engine.queue_model:
+    name: engine.queue_model
+    type: enum
+    default: prorata  # app_config.h: queue_model = QueueModel::ProRata
+    range: {values: [conservative, prorata, lumpy, optimistic]}  # app_config.cpp ws: "queue model must be conservative, prorata, lumpy, or optimistic"
+    group: engine
+    live_tunable: false  # not in live_config.SETTABLE
+    live_required: false
+    flag: ''  # positional in ws mode
+    cpp_field: queue_model
+    quadrant: analytic
+    kind: independent
+    authority: OWNER_ONLY
+    unit: model
+    evidence_ref: "L2_FLAGS queue models"
+  engine.quote_distance_bps:
+    name: engine.quote_distance_bps
+    type: number
+    default: 0.0  # app_config.h: base_spread_bps = 0.0
+    range: {exclusive_min: 0}  # app_config.cpp: "--quote-distance-bps must be a positive number of basis points"
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--quote-distance-bps"
+    cpp_field: base_spread_bps
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: bps
+    evidence_ref: "RETROSPECTIVE fine-tick branch"
+  engine.record_orders:
+    name: engine.record_orders
+    type: string
+    default: ''  # app_config.h: order_log_path (default-constructed empty)
+    range: {pattern: absolute_path}  # live_config.py validate: a record prefix the service account writes is absolute
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--record-orders"
+    cpp_field: order_log_path
+    quadrant: physical
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: path_prefix
+    evidence_ref: "ROADMAP 2026-11-30 record dump"
+  engine.reduce_only_exit:
+    name: engine.reduce_only_exit
+    type: boolean
+    default: false  # app_config.h: reduce_only_exit = false
+    range: {values: [true, false]}  # the flag's presence: it is a switch, not an argument
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--reduce-only-exit"
+    cpp_field: reduce_only_exit
+    quadrant: boundary
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: switch
+    evidence_ref: "ROADMAP 2026-12-01 (the exit's settled line)"
+  engine.refresh_price_ticks:
+    name: engine.refresh_price_ticks
+    type: integer
+    default: 0  # app_config.h: refresh_price_ticks_override = 0
+    range: {min: 1}  # app_config.cpp: "--refresh-price-ticks must be a positive integer"
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--refresh-price-ticks"
+    cpp_field: refresh_price_ticks_override
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: ticks
+    evidence_ref: none
+  engine.settle_residual:
+    name: engine.settle_residual
+    type: boolean
+    default: false  # app_config.h: settle_residual = false
+    range: {values: [true, false]}  # the flag's presence: it is a switch, not an argument
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--settle-residual"
+    cpp_field: settle_residual
+    quadrant: boundary
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: switch
+    evidence_ref: "ROADMAP 2026-11-30 settle calibration"
+  engine.skew_limit:
+    name: engine.skew_limit
+    type: integer
+    default: 0  # app_config.h: skew_limit = 0
+    range: {min: 1}  # app_config.cpp: "--skew-limit must be a positive integer, in engine units (0, the default, means --inventory-limit)"
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--skew-limit"
+    cpp_field: skew_limit
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: contracts
+    evidence_ref: "ROADMAP 2026-12-01 (the skew decoupling)"
+  engine.starting_cash:
+    name: engine.starting_cash
+    type: number_or_word
+    default: 1000.0  # app_config.h: starting_cash_usd = 1000.0
+    range: {exclusive_min: 0, special_values: [venue]}  # app_config.cpp: "--starting-cash is a positive number of US dollars, or `venue` for the equity the account holds at start"
+    group: engine
+    live_tunable: false  # not in live_config.SETTABLE
+    live_required: false
+    flag: "--starting-cash"
+    cpp_field: starting_cash_usd
+    quadrant: boundary
+    kind: independent
+    authority: OWNER_ONLY
+    unit: venue_or_usd
+    evidence_ref: "CHANGELOG starting-cash=venue"
+  engine.strategy:
+    name: engine.strategy
+    type: enum
+    default: optimized  # app_config.h: strategy_name = "optimized"
+    range: {values: [optimized, naive, l1, passive_l1, inventory_aware_l1, flow_aware_l1, active_l1, l2, passive_l2, l2_baseline, l2_depth, l2_micro, l2_flow, flow_aware_l2, inventory_aware_l2, active_l2, adaptive_l2, trend_l2, execution_l2]}  # app_config.cpp: kStrategyNames, "unsupported strategy name"
+    group: engine
+    live_tunable: false  # not in live_config.SETTABLE
+    live_required: true
+    flag: ''  # positional in ws mode
+    cpp_field: strategy_name
+    quadrant: efficacy
+    kind: independent
+    authority: OWNER_ONLY
+    unit: line
+    evidence_ref: "L2_FLAGS strategy table"
+  engine.symbol:
+    name: engine.symbol
+    type: string
+    default: ''  # app_config.h: symbol (default-constructed empty)
+    range: {min_length: 1}  # app_config.cpp ws: "ws symbol cannot be empty"
+    group: engine
+    live_tunable: false  # not in live_config.SETTABLE
+    live_required: true
+    flag: ''  # positional in ws mode
+    cpp_field: symbol
+    quadrant: physical
+    kind: independent
+    authority: OWNER_ONLY
+    unit: instrument_id
+    evidence_ref: deploy/seats
+  engine.wind_down_adverse_bps:
+    name: engine.wind_down_adverse_bps
+    type: number
+    default: 0.0  # app_config.h: wind_down_adverse_bps = 0.0
+    range: {exclusive_min: 0}  # app_config.cpp: "--wind-down-adverse-bps is how far the tail has to be marked against us before the wind-down starts, so it is above zero"
+    group: engine
+    live_tunable: false  # not in live_config.SETTABLE
+    live_required: false
+    flag: "--wind-down-adverse-bps"
+    cpp_field: wind_down_adverse_bps
+    quadrant: boundary
+    kind: independent
+    authority: OWNER_ONLY
+    unit: bps
+    evidence_ref: "RETROSPECTIVE wind-down"
+  engine.wind_down_end:
+    name: engine.wind_down_end
+    type: clock
+    default: 0.0  # app_config.h: wind_down_end_minute = 0.0
+    range: {pattern: HH:MM}  # app_config.cpp: "--wind-down-end is the UTC clock the wind-down counts back from, as HH:MM (15:30)"
+    group: engine
+    live_tunable: false  # not in live_config.SETTABLE
+    live_required: false
+    flag: "--wind-down-end"
+    cpp_field: wind_down_end_minute
+    quadrant: boundary
+    kind: independent
+    authority: OWNER_ONLY
+    unit: hhmm_utc
+    evidence_ref: "RETROSPECTIVE wind-down"
+  engine.wind_down_skew_minutes:
+    name: engine.wind_down_skew_minutes
+    type: integer
+    default: 0  # app_config.h: wind_down_skew_minutes = 0
+    range: {min: 1, max: 60}  # app_config.cpp: "--wind-down-skew-minutes is how long the wind-down runs, so it is between 1 and 60 minutes"
+    group: engine
+    live_tunable: false  # not in live_config.SETTABLE
+    live_required: false
+    flag: "--wind-down-skew-minutes"
+    cpp_field: wind_down_skew_minutes
+    quadrant: boundary
+    kind: independent
+    authority: OWNER_ONLY
+    unit: minutes
+    evidence_ref: "RETROSPECTIVE wind-down"
+  engine.wind_down_skew_ticks:
+    name: engine.wind_down_skew_ticks
+    type: number
+    default: 1.0  # app_config.h: wind_down_skew_ticks = 1.0
+    range: {min: 0}  # app_config.cpp: "--wind-down-skew-ticks is how far the closing side walks in over the wind-down; zero means stop the adding side and leave the price alone, and a negative distance is not a distance"
+    group: engine
+    live_tunable: false  # not in live_config.SETTABLE
+    live_required: false
+    flag: "--wind-down-skew-ticks"
+    cpp_field: wind_down_skew_ticks
+    quadrant: boundary
+    kind: independent
+    authority: OWNER_ONLY
+    unit: ticks
+    evidence_ref: "RETROSPECTIVE wind-down"
+  engine.ws_seconds:
+    name: engine.ws_seconds
+    type: number
+    default: 0.0  # app_config.h: ws_seconds = 0.0
+    range: {exclusive_min: 0}  # app_config.cpp: "--ws-seconds must be a positive number of seconds"
+    group: engine
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--ws-seconds"
+    cpp_field: ws_seconds
+    quadrant: boundary
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: seconds
+    evidence_ref: "ROADMAP 2026-11-30 (the window)"
+  link.cancel_latency_us:
+    name: link.cancel_latency_us
+    type: integer
+    default: 0  # app_config.h: cancel_latency_us = 0
+    range: {min: 0}  # app_config.cpp: "--cancel-latency-us must be a non-negative integer"
+    group: link
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--cancel-latency-us"
+    cpp_field: cancel_latency_us
+    quadrant: analytic
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: microseconds
+    evidence_ref: "ROADMAP Tier 1 #7"
+  link.market_endpoint:
+    name: link.market_endpoint
+    type: string
+    default: ''  # app_config.h: ws_host (default-constructed empty)
+    range: {port_min: 1, port_max: 65535, pattern: host:port}  # app_config.cpp ws: "ws endpoint must be host:port" and "ws port must be an integer from 1 to 65535"
+    group: link
+    live_tunable: false  # not in live_config.SETTABLE
+    live_required: true
+    flag: ''  # positional in ws mode
+    cpp_field: ws_host
+    quadrant: physical
+    kind: independent
+    authority: SYSTEM
+    unit: host_port
+    evidence_ref: deploy/live.example.yaml
+  link.order_latency_us:
+    name: link.order_latency_us
+    type: integer
+    default: 0  # app_config.h: order_latency_us = 0
+    range: {min: 0}  # app_config.cpp: "--order-latency-us must be a non-negative integer"
+    group: link
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--order-latency-us"
+    cpp_field: order_latency_us
+    quadrant: analytic
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: microseconds
+    evidence_ref: "ROADMAP Tier 1 #7"
+  link.snapshot_out:
+    name: link.snapshot_out
+    type: string
+    default: ''  # app_config.h: snapshot_out_path (default-constructed empty)
+    range: {pattern: path}  # app_config.cpp stores any path; live_config.WS_REFUSED refuses it in a live file
+    group: link
+    live_tunable: false  # not in live_config.SETTABLE
+    live_required: false
+    flag: "--snapshot-out"
+    cpp_field: snapshot_out_path
+    quadrant: physical
+    kind: independent
+    authority: SYSTEM
+    unit: path
+    evidence_ref: "ADR 0006"
+  link.venue_endpoint:
+    name: link.venue_endpoint
+    type: string
+    default: ''  # app_config.h: venue_endpoint (default-constructed empty)
+    range: {min_length: 1, pattern: host:port}  # app_config.cpp live_orders: the relay's order channel is named, not guessed
+    group: link
+    live_tunable: false  # not in live_config.SETTABLE
+    live_required: false
+    flag: "--venue-endpoint"
+    cpp_field: venue_endpoint
+    quadrant: physical
+    kind: independent
+    authority: SYSTEM
+    unit: host_port
+    evidence_ref: deploy/live.example.yaml
+  link.venue_max_notional:
+    name: link.venue_max_notional
+    type: number
+    default: 0.0  # app_config.h: venue_max_notional_usd = 0.0
+    range: {exclusive_min: 0}  # app_config.cpp: "--venue-max-notional must be a positive number of USD"
+    group: link
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--venue-max-notional"
+    cpp_field: venue_max_notional_usd
+    quadrant: boundary
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: usd
+    evidence_ref: none
+  link.venue_max_orders:
+    name: link.venue_max_orders
+    type: integer
+    default: 0  # app_config.h: venue_max_orders = 0
+    range: {min: 1}  # app_config.cpp: "--venue-max-orders must be a positive number of orders"
+    group: link
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--venue-max-orders"
+    cpp_field: venue_max_orders
+    quadrant: boundary
+    kind: independent
+    authority: OWNER_ONLY
+    unit: count
+    evidence_ref: "ROADMAP 2026-11-28 budget card (delegated)"
+  link.venue_orders_per_second:
+    name: link.venue_orders_per_second
+    type: integer
+    default: 0  # app_config.h: venue_orders_per_second = 0
+    range: {min: 1}  # app_config.cpp: "--venue-orders-per-second must be a positive number of orders"
+    group: link
+    live_tunable: true  # live_config.SETTABLE
+    live_required: false
+    flag: "--venue-orders-per-second"
+    cpp_field: venue_orders_per_second
+    quadrant: boundary
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: orders_per_second
+    evidence_ref: "ROADMAP 2026-11-28 budget card"
