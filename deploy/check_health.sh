@@ -25,11 +25,10 @@ SERVICE_NAME=${SERVICE_NAME:-toyquant-live}
 RELAY_SERVICE_NAME=${RELAY_SERVICE_NAME:-toyquant-relay}
 PROGRAM=${PROGRAM:-/opt/toyquant/toy_quant}
 RELAY_PROGRAM=${RELAY_PROGRAM:-/opt/toyquant/tools/live/venue_relay.py}
-# **The seats.** Seat 1 is the plain unit above; any other instrument is an instance of the templated units
-# (`toyquant-live@<seat>.service`, `deploy/bootstrap_server.sh` enables one per line of `/etc/toyquant/seats`). The list is
-# asked of systemd's *active* units rather than read from the file, because the question this script answers is "is what
-# should be running running", and a seat that is enabled but outside its window is correctly not in it. On a one-seat host
-# the list is empty and every check below reads exactly as it did before the templates existed.
+# **The seats.** Every seat is an instance of the templated units (`toyquant-live@<seat>.service`,
+# `deploy/bootstrap_server.sh` enables one per line of `/etc/toyquant/seats`); the plain unit was seat 1 and is retired by
+# the fold. The list is asked of systemd's *active* units rather than read from the file, because the question this script
+# answers is "is what should be running running", and a seat that is enabled but outside its window is correctly not in it.
 seat_units() {
   systemctl list-units --type=service --state=active --no-legend 'toyquant-live@*.service' 2>/dev/null |
     awk '{ print $1 }' | sort
@@ -92,95 +91,18 @@ fail() {
 ok() { echo "health: ok $*"; }
 warn() { echo "health: warn $*"; }
 
-if ! systemctl is-active --quiet "$SERVICE_NAME"; then
-  if wait_active "$SERVICE_NAME"; then
-    ok "$SERVICE_NAME is active (after $WAIT_ACTIVE_S s or less)"
-  else
-    fail "$SERVICE_NAME is still $(systemctl is-active "$SERVICE_NAME" 2>&1 || true) after ${WAIT_ACTIVE_S}s"
-  fi
-else
-  ok "$SERVICE_NAME is active"
-fi
-
-# Why a unit is not running is a different question from whether it is, and systemd keeps the answer. `NRestarts` above
-# zero means it has restarted since the unit was last started by hand; `ExecMainStatus` is the number `journalctl` shows
-# as `status=N` (4 is SIGILL, 139 a segfault); `Result` names the class. One property a line, because `systemctl show`
-# prints several `--value`s in its *own* order and a single line of them cannot be labelled honestly.
-for property in ActiveState SubState Result NRestarts ExecMainStatus; do
-  printf 'health: ok %s %s=%s\n' "$SERVICE_NAME" "$property" \
-    "$(systemctl show -p "$property" --value "$SERVICE_NAME" 2>/dev/null)"
-done
-restarts=$(systemctl show -p NRestarts --value "$SERVICE_NAME" 2>/dev/null || echo 0)
-# A crash is not always an *error-severity* journal line -- systemd writes "Failed with result 'core-dump'" at its own
-# severity, and the first real deploy produced 35 of them while `-p err` showed none. The window is the last
-# `HEALTH_WINDOW_S` seconds rather than "since boot": a counter that only a reboot clears would keep a repaired unit red
-# forever, which is the same failure as a check that cannot go green.
-if command -v journalctl > /dev/null 2>&1; then
-  # Only from the unit's **last start**. A failure earlier in the window is history, and on a deploy it is this deploy's
-  # own stop: systemd reports `Failed with result 'timeout'` when a session needed longer than TimeoutStopSec to cancel,
-  # which counted as a crash and made a good deploy red (measured 2026-11-27, 07:16). What this check is for is a unit that
-  # is up now and failed *since it came up*.
-  since_start=$(journalctl -u "$SERVICE_NAME" --since "-${HEALTH_WINDOW_S}s" --no-pager -q 2>/dev/null |
-    awk -v unit="$SERVICE_NAME" '$0 ~ ("Started " unit) { buf = "" } { buf = buf $0 "\n" } END { printf "%s", buf }')
-  window_text=$(journalctl -u "$SERVICE_NAME" --since "-${HEALTH_WINDOW_S}s" --no-pager -q 2>/dev/null)
-  since_start=$(printf '%s\n' "$window_text" |
-    awk -v unit="$SERVICE_NAME" '$0 ~ ("Started " unit) { buf = "" } { buf = buf $0 "\n" } END { printf "%s", buf }')
-  crashed=$(printf '%s\n' "$since_start" | grep -c "Failed with result" || true)
-  started=$(printf '%s\n' "$window_text" | grep -c "Started $SERVICE_NAME" || true)
-  if [ "${crashed:-0}" -gt 0 ]; then
-    fail "$crashed 'Failed with result' line(s) since $SERVICE_NAME last started; last: $(printf '%s\n' "$since_start" | grep "Failed with result" | tail -1)"
-  elif [ "${started:-0}" -gt 2 ]; then
-    # A restart loop is several starts inside the window. One or two are the host's own recovery: the first attempt
-    # races the relay's port after a restart (measured 2026-12-01, 14:00Z), systemd brings it up again, and the current
-    # run is clean -- that is not a failure, and counting it as one made a recovered restart red.
-    fail "$SERVICE_NAME started ${started} time(s) in the last ${HEALTH_WINDOW_S}s: a restart loop"
-  elif [ "${restarts:-0}" -gt 0 ]; then
-    warn "$SERVICE_NAME has restarted ${restarts} time(s) since it was last started by hand; the current run is clean and the starts in the window are ${started:-0}, so this is the host's recovery, not a failure"
-  elif [ "${started:-0}" -eq 0 ]; then
-    ok "no 'Started' line in the last ${HEALTH_WINDOW_S}s and no 'Failed with result'"
-  else
-    ok "one start in the last ${HEALTH_WINDOW_S}s and no 'Failed with result'"
-  fi
-fi
-
-# One process, not one per deploy -- and the unit's own MainPID rather than a `/proc` scan: `pgrep` samples between two
-# restarts and reads zero, which is what the first real deploy's report said ("0 session process(es)") while the unit was
-# cycling on a refused connection. MainPID is systemd's answer to the same question.
-mainpid=$(systemctl show -p MainPID --value "$SERVICE_NAME" 2>/dev/null || echo 0)
-if [ "${mainpid:-0}" -gt 0 ] && ps -o args= -p "$mainpid" 2>/dev/null | grep -q 'toy_quant'; then
-  ok "one session process (pid $mainpid)"
-else
-  fail "the unit reports MainPID ${mainpid:-0}, which is not a running $PROGRAM"
-fi
 # Two of them on one account is a position neither sees, so the scan stays as the duplicate guard it is good at -- but "one
-# host may run one" is only true of one instrument. What the count is compared against is the number of engines that should
-# be running: seat 1 if its unit is active, plus one per active seat instance. A *third* `toy_quant` is the defect; a second
-# seat's `toy_quant` is the feature.
-engines_expected=0
-# `if` and not `systemctl ... && engines_expected=1`: under `set -e` a compound whose first command fails exits the script,
-# so on a host outside its window -- the engine down, which is its normal state at 05:39 -- the health check would die before
-# printing one line. Measured 2026-11-29: the deploy that first carried this block went red with no `health:` output at all.
-if systemctl is-active --quiet "$SERVICE_NAME"; then engines_expected=1; fi
-engines_expected=$((engines_expected + SEAT_COUNT))
+# The plain unit is retired by the fold, so the engines that should run are the active seats. The duplicate guard stays:
+# two engines on one account is a position neither sees.
+engines_expected=$SEAT_COUNT
 duplicates=$(pgrep -c -f "$PROGRAM" 2>/dev/null || true)
 if [ "${duplicates:-0}" -gt "$engines_expected" ]; then
-  fail "$duplicates processes run $PROGRAM; $engines_expected $PROGRAM unit(s) are active ($SERVICE_NAME plus $SEAT_COUNT seat instance(s))"
+  fail "$duplicates processes run $PROGRAM; $engines_expected $PROGRAM unit(s) are active ($SEAT_COUNT seat instance(s))"
 fi
 
-# The relay is the other half: without it the engine reads a closed port and its summary says so, but the failure reads
-# as an engine failure. Two questions, because the process can be up while its socket is not.
-if systemctl is-active --quiet "$RELAY_SERVICE_NAME" || wait_active "$RELAY_SERVICE_NAME"; then
-  ok "$RELAY_SERVICE_NAME is active"
-else
-  fail "$RELAY_SERVICE_NAME is still $(systemctl is-active "$RELAY_SERVICE_NAME" 2>&1 || true) after ${WAIT_ACTIVE_S}s"
-fi
-relay_restarts=$(systemctl show -p NRestarts --value "$RELAY_SERVICE_NAME" 2>/dev/null || echo 0)
-if [ "${relay_restarts:-0}" -gt 0 ]; then
-  fail "$RELAY_SERVICE_NAME has restarted $relay_restarts time(s): check its journal for the reason"
-fi
 relays=$(pgrep -c -f "$RELAY_PROGRAM" 2>/dev/null || true)
 relays=${relays:-0}
-relays_expected=$((1 + SEAT_COUNT))
+relays_expected=$SEAT_COUNT
 if [ "$relays" -gt "$relays_expected" ]; then
   fail "$relays relay process(es) run $RELAY_PROGRAM; $relays_expected relay unit(s) are active"
 else
@@ -225,27 +147,27 @@ else
   ok "$PROGRAM present ($(stat -c '%s bytes, %y' "$PROGRAM"))"
 fi
 
-# The journal is where a refused order or a rejected key lands. `-p err` is severity 3 and above, and the window is this
-# boot, because a line from last week is not this deploy's failure.
+# The journal is where a refused order or a rejected key lands, read per active seat (the plain unit is retired by the
+# fold). `-p err` is severity 3 and above, and the window is this boot, because a line from last week is not this deploy's
+# failure. A seat outside its window is correctly absent from $SEATS, so nothing is asked of it.
 if command -v journalctl > /dev/null 2>&1; then
-  errors=$(journalctl -u "$SERVICE_NAME" --since "-${HEALTH_WINDOW_S}s" -p err --no-pager -q 2>/dev/null | wc -l)
-  if [ "${errors:-0}" -gt 0 ]; then
-    fail "$errors error-severity journal line(s) in the last ${HEALTH_WINDOW_S}s:"
-    journalctl -u "$SERVICE_NAME" --since "-${HEALTH_WINDOW_S}s" -p err --no-pager -q 2>/dev/null | tail -5 | sed 's/^/health:   /' >&2
-  else
-    ok "no error-severity journal line in the last ${HEALTH_WINDOW_S}s"
-  fi
-fi
-
-# The engine's own first line, which is the only thing that proves a *session* started: a `ws` run prints `[Mode: ...]`
-# before it connects. The snapshot file is not this signal -- it is an l2_replay artifact, and a live config cannot name it
-# (measured 2026-11-27: `--snapshot-out` is refused in `ws`, which is what the fourth deploy's report was about).
-if command -v journalctl > /dev/null 2>&1; then
-  if journalctl -u "$SERVICE_NAME" --since "-${HEALTH_WINDOW_S}s" --no-pager -q 2>/dev/null | grep -q '\[Mode'; then
-    ok "the session reported its [Mode] line"
-  else
-    fail "no [Mode] line from $SERVICE_NAME in the last ${HEALTH_WINDOW_S}s: the engine has not started a session (its journal tail is below)"
-  fi
+  for unit in $SEATS; do
+    errors=$(journalctl -u "$unit" --since "-${HEALTH_WINDOW_S}s" -p err --no-pager -q 2>/dev/null | wc -l)
+    if [ "${errors:-0}" -gt 0 ]; then
+      fail "$errors error-severity journal line(s) in $unit in the last ${HEALTH_WINDOW_S}s:"
+      journalctl -u "$unit" --since "-${HEALTH_WINDOW_S}s" -p err --no-pager -q 2>/dev/null | tail -5 | sed 's/^/health:   /' >&2
+    else
+      ok "no error-severity journal line in $unit in the last ${HEALTH_WINDOW_S}s"
+    fi
+    # The engine's own first line, which is the only thing that proves a *session* started: a `ws` run prints
+    # `[Mode: ...]` before it connects. The snapshot file is not this signal -- it is an l2_replay artifact, and a live
+    # config cannot name it (measured 2026-11-27: `--snapshot-out` is refused in `ws`).
+    if journalctl -u "$unit" --since "-${HEALTH_WINDOW_S}s" --no-pager -q 2>/dev/null | grep -q '\[Mode'; then
+      ok "$unit reported its [Mode] line"
+    else
+      fail "no [Mode] line from $unit in the last ${HEALTH_WINDOW_S}s: the engine has not started a session (its journal tail is below)"
+    fi
+  done
 fi
 if [ -f "$SNAPSHOT" ]; then
   # Kept because a file that exists and does not parse is worth a red whatever wrote it; a live session writes none.
@@ -320,7 +242,7 @@ if [ "$failures" -ne 0 ]; then
   # answer, a traceback. Attached only on failure, because a green report with fifty journal lines under it is a report
   # nobody reads to the end.
   if command -v journalctl > /dev/null 2>&1; then
-    for unit in "$RELAY_SERVICE_NAME" "$SERVICE_NAME"; do
+    for unit in ${SEATS:-"$SERVICE_NAME"}; do
       echo "health: --- last ${HEALTH_JOURNAL_LINES} lines of $unit" >&2
       journalctl -u "$unit" -n "$HEALTH_JOURNAL_LINES" --no-pager -q 2>/dev/null | sed 's/^/health:   /' >&2
     done
@@ -329,7 +251,7 @@ if [ "$failures" -ne 0 ]; then
   # Both units carry a start limit, so a crash loop that has been fixed still refuses to start until the counter is
   # cleared -- and a refusal reads exactly like a fresh fault. Naming the command is cheaper than the reader's hour.
   echo "health: if this was a crash loop and the cause is fixed, clear the limit first:" >&2
-  echo "health:   sudo systemctl reset-failed $RELAY_SERVICE_NAME $SERVICE_NAME" >&2
+  echo "health:   sudo systemctl reset-failed ${SEATS:-"$SERVICE_NAME"}" >&2
   exit 1
 fi
 echo "health: OK"

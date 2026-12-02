@@ -98,8 +98,10 @@ SERVICE_NAME=${SERVICE_NAME:-toyquant-live}
 RELAY_SERVICE_NAME=${RELAY_SERVICE_NAME:-toyquant-relay}
 units=""
 # The notifier is a template unit (`name@.service`), so it is installed under the name it is instantiated from and never
-# enabled: `OnFailure=` in the two units above is its only caller.
-for unit in "$RELAY_SERVICE_NAME" "$SERVICE_NAME" toyquant-notify@ toyquant-report toyquant-window-stop; do
+# enabled: `OnFailure=` in the two units above is its only caller. The plain relay, session and window-stop oneshot were
+# seat 1 and are retired by the fold -- the seats are the `@`-units, enabled per `/etc/toyquant/seats` below -- so the
+# plain pair is no longer installed and can never be re-enabled by a later deploy (which would undo `fold_finish`).
+for unit in toyquant-notify@ toyquant-report; do
   if [ -f "$REPO_DIR/deploy/$unit.service" ]; then
     run "install $unit" install -m 0644 "$REPO_DIR/deploy/$unit.service" "/etc/systemd/system/$unit.service"
     units="$units $unit"
@@ -397,10 +399,8 @@ fi
 
 if [ "$DRY_RUN" = 0 ]; then
   echo
-  echo "bootstrap: done. The two files a session reads are the operator's:"
-  echo "  $ETC_DIR/live.yaml   the instrument, the size and the quoting shape (0640 root:$SERVICE_USER)"
-  echo "  $ETC_DIR/live.env    the three venue credentials (0640 root:$SERVICE_USER)"
-  echo "Start it with:  systemctl reset-failed $RELAY_SERVICE_NAME $SERVICE_NAME || true"
-  echo "                systemctl restart $RELAY_SERVICE_NAME $SERVICE_NAME"
-  echo "                bash $REPO_DIR/deploy/check_health.sh"
+  echo "bootstrap: done. The files a seat reads are the operator's:"
+  echo "  $ETC_DIR/live.env          the account's shared credentials (0640 root:$SERVICE_USER)"
+  echo "  $ETC_DIR/live-<seat>.yaml/.env  each seat's instrument, size and quoting shape (written by --ops seat)"
+  echo "The seats are the lines of $ETC_DIR/seats; each is the pair toyquant-live@<seat> / toyquant-relay@<seat>."
 fi
