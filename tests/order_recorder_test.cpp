@@ -189,7 +189,7 @@ bool row_is(const std::string& line, const std::string& first_fifteen, const std
     if (stamp.size() < 12) return false;
     for (const char digit : stamp)
         if (digit < '0' || digit > '9') return false;
-    return tail.substr(comma + 1) == mid;
+    return tail.substr(comma + 1) == mid + ",1";
 }
 }  // namespace
 
@@ -245,7 +245,7 @@ int main()
     assert(written.size() == 11);
     assert(written[0] ==
            "seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,reject_reason,liquidity_role,"
-           "fee,owner,tif,local_us,mid");
+           "fee,owner,tif,local_us,mid,clip");
     // Pinned rather than described: a column that moved would still parse, and these two lines are what say it
     // did not move. No quote was pushed in this block, so the mid is empty on every row -- a fact, not a zero.
     assert(row_is(written[1], "0,order,7,BTC-PERPETUAL,B,6421.5,10,100,,,,,,,gtc", ""));
@@ -352,10 +352,10 @@ int main()
         {
             std::ofstream out(interleaved);
             out << "seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,reject_reason,"
-                   "liquidity_role,fee,owner,tif,local_us,mid\n";
-            out << "0,order,7,BTC-PERPETUAL,B,6421.5,10,100,,,,,,,gtc,1700000000000001,\n";
-            out << "1,report,7,BTC-PERPETUAL,B,6421.5,10,200,resting,none,none,unknown,0,,,1700000000000011,\n";
-            out << "2,report,7,BTC-PERPETUAL,B,6421.5,5,150,trade,none,none,maker,0,,,1700000000000021,\n";
+                   "liquidity_role,fee,owner,tif,local_us,mid,clip\n";
+            out << "0,order,7,BTC-PERPETUAL,B,6421.5,10,100,,,,,,,gtc,1700000000000001,,1\n";
+            out << "1,report,7,BTC-PERPETUAL,B,6421.5,10,200,resting,none,none,unknown,0,,,1700000000000011,,1\n";
+            out << "2,report,7,BTC-PERPETUAL,B,6421.5,5,150,trade,none,none,maker,0,,,1700000000000021,,1\n";
         }
         RecordedVenue replay(interleaved);
         std::vector<ExecutionReport> replayed;
@@ -405,8 +405,8 @@ int main()
         {
             std::ofstream out(broken);
             out << "seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,reject_reason,"
-                   "liquidity_role,fee,owner,tif,local_us,mid\n"
-                << "0,fill,7,BTC-PERPETUAL,B,6421.5,10,100,,,,,0,,,1700000000000001,\n";
+                   "liquidity_role,fee,owner,tif,local_us,mid,clip\n"
+                << "0,fill,7,BTC-PERPETUAL,B,6421.5,10,100,,,,,0,,,1700000000000001,,1\n";
         }
         bool refused = false;
         try

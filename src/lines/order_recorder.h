@@ -110,6 +110,7 @@ class OrderRecorder
         uint64_t qty{0};
         std::string owner;
         TimeInForce time_in_force{TimeInForce::Gtc};
+        uint64_t clip{1};
     };
 
     std::string prefix_;

@@ -1052,9 +1052,15 @@ class L2MarketMakerBase : public Strategy
                 step = std::max(1.0, std::ceil(asked / config_.quote.tick_size)) * config_.quote.tick_size;
             }
             if (buy_quantity > 0 && bid_price - step > 0.0)
+            {
                 orders.emplace_back(Side::Buy, symbol, bid_price - step, buy_quantity, 0);
+                orders.back().clip = layer + 1;
+            }
             if (sell_quantity > 0)
+            {
                 orders.emplace_back(Side::Sell, symbol, ask_price + step, sell_quantity, 0);
+                orders.back().clip = layer + 1;
+            }
         }
         if (!orders.empty())
         {

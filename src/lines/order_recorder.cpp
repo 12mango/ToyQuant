@@ -15,8 +15,8 @@ namespace
 {
 constexpr std::string_view kHeader =
     "seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,reject_reason,liquidity_role,fee,"
-    "owner,tif,local_us,mid";
-constexpr std::size_t kColumns = 17;
+    "owner,tif,local_us,mid,clip";
+constexpr std::size_t kColumns = 18;
 
 // The writing process's own clock in microseconds since the Unix epoch. It is the only column two kinds can be
 // subtracted across: `ts` is the session's clock (an event time on a submission, the venue frame's market time on a
@@ -444,9 +444,9 @@ void OrderRecorder::record_submission(const exchange::Order& order)
                           price_text(order.price), unsigned_text(order.qty), unsigned_text(order.ts),
                           std::string{}, std::string{}, std::string{}, std::string{}, std::string{},
                           order.owner, tif_token(order.time_in_force), unsigned_text(local_now_us()),
-                          mid_text(last_mid_)));
+                          mid_text(last_mid_), unsigned_text(order.clip)));
     submitted_[order.id] = Submitted{order.symbol, order.side, order.price, order.qty, order.owner,
-                                     order.time_in_force};
+                                     order.time_in_force, order.clip};
     last_ts_ = order.ts;
     ++summary_.submissions;
 }
@@ -468,7 +468,8 @@ void OrderRecorder::record_cancel(uint64_t order_id)
                           std::string{}, std::string{},
                           what != nullptr ? what->owner : std::string{},
                           what != nullptr ? tif_token(what->time_in_force) : std::string{},
-                          unsigned_text(local_now_us()), mid_text(last_mid_)));
+                          unsigned_text(local_now_us()), mid_text(last_mid_),
+                          what != nullptr ? unsigned_text(what->clip) : std::string{}));
     ++summary_.cancels;
 }
 
@@ -486,7 +487,8 @@ void OrderRecorder::record_report(const ExecutionReport& report)
                               ? std::string(reject_reason_name(report.reject_reason))
                               : std::string(reject_reason_name(report.reject_reason)) + ":" + report.reject_detail,
                           role_token(report.liquidity_role), price_text(report.fee), report.owner,
-                          std::string{}, unsigned_text(local_now_us()), mid_text(last_mid_)));
+                          std::string{}, unsigned_text(local_now_us()), mid_text(last_mid_),
+                          unsigned_text(report.clip)));
     ++summary_.reports;
 }
 

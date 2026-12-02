@@ -31,6 +31,10 @@ struct StrategyOrder
     // order at the position instead of flipping it. The end-of-session close sets this on a live run only; a replay's
     // close keeps the limit behaviour every recorded number was taken with.
     bool reduce_only{false};
+    // Which quote layer the order is: 1 is the primary, 2..N are the extra passive layers behind it. The default is
+    // the primary, so an exit, a flatten or a depth-ladder rung carries 1 and the attribution reads "clip 1" as the
+    // paying rung apart from the added layers.
+    uint64_t clip{1};
 
     StrategyOrder() = default;
 

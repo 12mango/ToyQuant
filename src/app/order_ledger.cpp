@@ -71,6 +71,7 @@ exchange::Order OrderLedger::to_exchange_order(const StrategyOrder& strategy_ord
     order.time_in_force = strategy_order.time_in_force;
     order.post_only = strategy_order.post_only;
     order.reduce_only = strategy_order.reduce_only;
+    order.clip = strategy_order.clip;
     return order;
 }
 

@@ -120,6 +120,9 @@ struct ExecutionReport
     // relay's own token when it refused the order before the wire. The class above says *who* refused; this says
     // *why*, which is the difference between a record that names a band and one that names the venue.
     std::string reject_detail{};
+    // Which quote layer the filled order was (1 primary, 2..N extra layers). Carried from the order so the record's
+    // `clip` column separates the paying rung from the added layers.
+    uint64_t clip{1};
 
     uint64_t executed_quantity() const
     {

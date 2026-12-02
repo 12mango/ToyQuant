@@ -34,7 +34,8 @@ void MatchingEngine::report_trade(const exchange::Order& order, double price, ui
                                               fee_schedule_.quantity_scale) +
                                   schedule_fee_on_fill(fee_schedule_, price, quantity,
                                                        order.side == exchange::Side::Sell,
-                                                       liquidity_role == LiquidityRole::Maker)});
+                                                       liquidity_role == LiquidityRole::Maker),
+                           .clip = order.clip});
 }
 
 uint64_t MatchingEngine::queue_ahead_at(const std::string& symbol, const Side side,

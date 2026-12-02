@@ -30,6 +30,10 @@ struct Order {
     // A reduce-only order: the venue closes at most the position it holds, so an exit sized up to the contract grid
     // cannot flip the book. Only the live end-of-session close sets it; the in-process matcher ignores it.
     bool reduce_only{false};
+    // Which quote layer (1 primary, 2..N extra layers), carried through the fill so the attribution can read the
+    // paying rung apart from the added ones. Kept last with a default so every aggregate initializer written before
+    // this field still compiles.
+    uint64_t clip{1};
 };
 
 }  // namespace exchange
