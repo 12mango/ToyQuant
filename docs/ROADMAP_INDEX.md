@@ -199,3 +199,6 @@
 | 2026-12-01 | Change log | **The NES's 401 was the seat's own demo key, and an action now removes it.** | 1233 |
 | 2026-12-01 | Change log | **The account probe's last two defects, and the account it now reaches.** | 1235 |
 | 2026-12-02 | Change log | **D2 closes: PIEVERSE is refused on twenty-eight days, not on the retired three-tick ruler.** | 1237 |
+| 2026-12-02 | Change log | **Batch 3 Stage 1-3: the parameter schema is the one declaration the runtime, the docs and the engine read.** | 1238 |
+| 2026-12-02 | Change log | **A live window that stops quoting now says so while it is happening.** | 1240 |
+| 2026-12-02 | Change log | **The profile install reads the contract size the way the unit does.** | 1242 |
