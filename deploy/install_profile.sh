@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# One seat's config, written from a profile the tree carries: the file the unit reads is the profile, validated by the
-# same reader the unit's ExecStartPre runs, and the file it replaces is kept as `<name>.bak-profile`.
+# One seat's config, written from a profile the tree carries: the file the unit reads is a derived copy of the profile
+# (its `inventory_limit` solved at the live mark), validated by the same reader the unit's ExecStartPre runs, and the file
+# it replaces is kept as `<name>.bak-profile`. The profile it is given is never rewritten.
 #
 #   sudo bash /opt/toyquant/deploy/install_profile.sh nes /tmp/toyquant-profile.yaml
 #   sudo bash /opt/toyquant/deploy/install_profile.sh 1 /tmp/toyquant-profile.yaml   # seat 1: live.yaml/live.env
@@ -16,6 +17,11 @@ SERVICE_USER=${SERVICE_USER:-toyquant}
 OWNER_GROUP=${OWNER_GROUP-$SERVICE_USER}
 READER=${READER:-/opt/toyquant/tools/live/live_config.py}
 RUNUSER=${RUNUSER-runuser}
+# The file this process installs is a **derived copy**, never the operator's profile: the source may be a scp'd file the
+# install account cannot write (measured 2026-12-02: the in-place rewrite read it and then failed `open(..., "w")` with
+# EACCES), and a local run against `profiles/*.yaml` must not dirty a tracked file.
+DERIVED=""
+trap 'if [ -n "$DERIVED" ]; then rm -f "$DERIVED"; fi' EXIT
 
 check() {  # check <file>: the reader the unit's ExecStartPre runs, as the account that will read it
   local file=$1 out
@@ -114,10 +120,11 @@ if limit < 0:
 print(int(round(limit * ct_val * 1e6)))
 PY
   ) || return 1
-  python3 - "$profile" "$limit" <<'PY'
+  DERIVED=$(mktemp "${TMPDIR:-/tmp}/toyquant-profile.XXXXXX") || { echo "install_profile: could not make a derived-copy file" >&2; return 1; }
+  python3 - "$profile" "$DERIVED" "$limit" <<'PY'
 import re, sys
-path, limit = sys.argv[1], sys.argv[2]
-text = open(path, encoding="utf-8").read()
+src, dst, limit = sys.argv[1], sys.argv[2], sys.argv[3]
+text = open(src, encoding="utf-8").read()
 # A placeholder line may carry a trailing comment (`inventory_limit: 100000000      # ten contracts` in the template),
 # and the comment describes the placeholder, not the derived value: the whole line is replaced, the comment dropped.
 # Measured 2026-12-02: the old pattern required the digits to end the line, matched the template zero times, and the
@@ -125,10 +132,16 @@ text = open(path, encoding="utf-8").read()
 new, count = re.subn(r"(?m)^\s*inventory_limit:\s*\d+[ \t]*(?:#.*)?$",
                      lambda m: "  inventory_limit: " + limit, text)
 if count != 1:
-    sys.exit(f"{path}: {count} inventory_limit line(s); the derived limit needs exactly one")
-open(path, "w", encoding="utf-8").write(new)
+    sys.exit(f"{src}: {count} inventory_limit line(s); the derived limit needs exactly one")
+open(dst, "w", encoding="utf-8").write(new)
 PY
-  [ $? -eq 0 ] || return 1
+  if [ $? -ne 0 ]; then rm -f "$DERIVED"; DERIVED=""; return 1; fi
+  # The copy gets the mode and group the install will give the target, then the reader is run on it as the service user:
+  # validating the file that will be installed, not the placeholder it came from.
+  if [ -n "$OWNER_GROUP" ]; then
+    chgrp "$OWNER_GROUP" "$DERIVED" && chmod 0640 "$DERIVED" || { rm -f "$DERIVED"; DERIVED=""; return 1; }
+  fi
+  check "$DERIVED" || { rm -f "$DERIVED"; DERIVED=""; return 1; }
   echo "install_profile: inventory_limit=$limit derived at mark=$mark (ctVal=$ct_val, max_exposure_usd from the profile)"
 }
 
@@ -138,15 +151,14 @@ apply() {  # apply <seat> <profile>
   [ -f "$profile" ] || { echo "install_profile: $profile is missing" >&2; return 1; }
   check "$profile" || return 1
   derive "$seat" "$profile" || return 1
-  check "$profile" || return 1
   if [ -f "$target" ]; then
     cp -p "$target" "$target.bak-profile" || return 1
     echo "install_profile: kept $target.bak-profile"
   fi
   if [ -n "$OWNER_GROUP" ]; then
-    /usr/bin/install -m 0640 -g "$OWNER_GROUP" "$profile" "$target" || return 1
+    /usr/bin/install -m 0640 -g "$OWNER_GROUP" "$DERIVED" "$target" || return 1
   else
-    /usr/bin/install -m 0640 "$profile" "$target" || return 1
+    /usr/bin/install -m 0640 "$DERIVED" "$target" || return 1
   fi
   if ! check "$target"; then
     [ -f "$target.bak-profile" ] && cp -p "$target.bak-profile" "$target"
@@ -172,6 +184,7 @@ self_test() {
   # The line the log printed must be the line the file carries: the template's placeholder has a trailing comment, and the
   # old pattern silently failed to rewrite it (2026-12-02), so this assertion is the one that would have caught it.
   grep -q 'inventory_limit: 580000000' "$scratch/live-testseat.yaml" || { echo "self-test: the derived limit is not in the installed file" >&2; cat "$scratch/live-testseat.yaml" | head -25 >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'inventory_limit: 100000000' "$scratch/good.yaml" || { echo "self-test: the installer rewrote the source profile" >&2; rm -rf "$scratch"; return 1; }
   grep -q 'inventory_limit=580000000 derived at mark=0.3339' "$scratch/out.txt" || { echo "self-test: the limit was not derived at the mark" >&2; cat "$scratch/out.txt" >&2; rm -rf "$scratch"; return 1; }
   # Seat 1 is the plain unit's pair: the install must land on `live.yaml`, which `toyquant-live.service` reads, and read
   # the contract size from `live.env` -- never write a `live-1.yaml` that no unit reads.
@@ -184,6 +197,7 @@ self_test() {
   grep -q 'inventory_limit=580000000 derived at mark=0.3339' "$scratch/out1.txt" || { echo "self-test: seat 1's limit was not derived" >&2; cat "$scratch/out1.txt" >&2; rm -rf "$scratch"; return 1; }
   [ "$(stat -c '%a' "$scratch/live.yaml")" = "640" ] || { echo "self-test: seat 1's target is not 0640" >&2; rm -rf "$scratch"; return 1; }
   grep -q 'inventory_limit: 580000000' "$scratch/live.yaml" || { echo "self-test: seat 1's limit did not reach live.yaml" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'inventory_limit: 100000000' "$scratch/seat1.yaml" || { echo "self-test: seat 1's install rewrote the source profile" >&2; rm -rf "$scratch"; return 1; }
   [ ! -e "$scratch/live-1.yaml" ] || { echo "self-test: seat 1 wrote live-1.yaml, which its unit does not read" >&2; rm -rf "$scratch"; return 1; }
   # A mark with no room for the ladder is refused, and the profile is not installed.
   cp "$(dirname "$0")/../config/live.example.yaml" "$scratch/high.yaml"

@@ -979,8 +979,8 @@ beside a demo seat on one host -- while the default is still one shared copy. It
 | the route | `RELAY_VENUE`, `RELAY_ORDER_VENUE`, `RELAY_ORDER_REST`, `RELAY_ORDER_LIVE`, `RELAY_MARKET_LISTEN`, `RELAY_ORDER_LISTEN` | a simulated header on the live host, a live header on the demo host, or an engine reading a closed port |
 
 **A profile's size pair is solved at the apply, not shipped.** The profile carries the risk budget (`max_exposure_usd`)
-and the ladder's shape; its `inventory_limit` is a placeholder, and `deploy/install_profile.sh` overwrites it from the
-venue's **live mark** at the moment of the install:
+and the ladder's shape; its `inventory_limit` is a placeholder, and `deploy/install_profile.sh` solves it at the
+venue's **live mark** into the derived copy it installs:
 `limit_contracts = floor(cap / (mark * ctVal)) - (1 + extra_layers) * clip_contracts`, i.e. the largest ladder whose
 peak -- `limit` plus every resting clip -- still fits the budget. The mark is read from the venue's public endpoint (or
 `TOYQUANT_PROFILE_MARK` for an offline test), the contract size from the seat's own `RELAY_CONTRACT_SIZE`, and a mark
