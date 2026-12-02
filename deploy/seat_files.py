@@ -20,12 +20,13 @@ directory and asserts the refusals plus a clean `live_config.py --check`, so the
     python3 deploy/seat_files.py --seat nes \
         --key instrument,market_port,order_port,contract_size,tick,lot,max_exposure_usd \
         --value NES-USDT-SWAP,8767,8768,10,0.0001,1,100
-    python3 deploy/seat_files.py --seat nes --manifest --dry-run
+    python3 deploy/seat_files.py --seat nes --manifest config/seats/nes.yaml \
+        --profile profiles/nes_v1.yaml --dry-run
 #
-# Phase 1 Stage 2 renders from the manifest `config/seats/<seat>.yaml`: the seat's config is the profile it names (with the
-# order record pointed at the seat's own prefix) and the env is the manifest's facts. `--key/--value` is the pre-manifest
-# path and stays for compatibility. The two paths share one atomic install (`write_rendered`), so nothing is written by two
-# tools.
+# Phase 1 Stage 2 renders from the manifest: the seat's config is the profile it names (order record pointed at the seat's
+# own prefix, the inventory limit left for `install_profile.sh` to derive) and the env is the manifest's facts.
+# `--key/--value` is the pre-manifest path and stays for compatibility. The two paths share one atomic install
+# (`write_rendered`), so nothing is written by two tools.
 """
 
 import argparse
@@ -142,9 +143,9 @@ def render_env(seat, spec):
     return "\n".join(lines) + "\n"
 
 
-def load_manifest(repo, seat):
-    """A seat's one file, `config/seats/<seat>.yaml`, the single source the writer renders from (Phase 1 Stage 2)."""
-    path = Path(repo) / "config" / "seats" / f"{seat}.yaml"
+def load_manifest(manifest_path):
+    """A seat's one file (`config/seats/<seat>.yaml`), the single source the writer renders from (Phase 1 Stage 2)."""
+    path = Path(manifest_path)
     if not path.is_file():
         raise SystemExit(f"seat_files: no manifest {path}; a seat is one file, config/seats/<seat>.yaml")
     manifest = yaml.safe_load(path.read_text(errors="replace")) or {}
@@ -173,16 +174,20 @@ def manifest_to_spec(manifest):
     return spec
 
 
-def render_yaml_from_profile(repo, seat, manifest):
-    """The seat's config is the profile the manifest names, with one overlay: the order record is the seat's own prefix."""
-    profile_path = Path(repo) / manifest["profile"]
-    if not profile_path.is_file():
-        raise SystemExit(f"seat_files: {manifest['profile']} (named by config/seats/{seat}.yaml) is not a file")
-    text = profile_path.read_text()
+def render_yaml_from_profile(profile_path, seat):
+    """The seat's config is the profile, with one overlay: the order record is the seat's own prefix.
+
+    `inventory_limit` is left as the profile's placeholder: `install_profile.sh` derives it at the applying venue's mark
+    (the owner's rule of 2026-12-01), so the writer renders the strategy and the apply derives the size.
+    """
+    path = Path(profile_path)
+    if not path.is_file():
+        raise SystemExit(f"seat_files: {profile_path} (the seat's profile) is not a file")
+    text = path.read_text()
     text, count = re.subn(r"(?m)^(\s*)record_orders:.*$",
                           lambda m: f"{m.group(1)}record_orders: /var/lib/toyquant/live-{seat}", text)
     if count != 1:
-        raise SystemExit(f"seat_files: {profile_path} has {count} record_orders line(s); the seat prefix needs exactly one")
+        raise SystemExit(f"seat_files: {path} has {count} record_orders line(s); the seat prefix needs exactly one")
     return text
 
 
@@ -321,22 +326,23 @@ def write_rendered(etc, repo, seat, yaml_text, env_text, dry_run=False):
     return 0
 
 
-def install_from_manifest(etc, repo, seat, dry_run=False):
-    """Render one seat from its manifest, `config/seats/<seat>.yaml` (Phase 1 Stage 2).
+def install_from_manifest(etc, repo, seat, manifest_path, profile_path, dry_run=False):
+    """Render one seat from its manifest (Phase 1 Stage 2).
 
-    The config is the profile the manifest names (with the order record pointed at the seat's own prefix) and the env is
-    the manifest's facts -- so the manifest is the one place a seat is authored, and the profile is the one place its
-    strategy is. The ceiling/floor/port agreement is `tools/gate/check_seats.py`'s proof; here the ceiling and the ports
-    are only bounded against the template and the host, as in the `--key/--value` path.
+    The config is the profile (with the order record pointed at the seat's own prefix and the limit left as the
+    profile's placeholder for `install_profile.sh` to derive) and the env is the manifest's facts -- so the manifest is
+    the one place a seat is authored, and the profile is the one place its strategy is. The ceiling/floor/port agreement
+    is `tools/gate/check_seats.py`'s proof; here the ceiling and the ports are only bounded against the template and the
+    host, as in the `--key/--value` path.
     """
-    manifest = load_manifest(repo, seat)
+    manifest = load_manifest(manifest_path)
     spec = manifest_to_spec(manifest)
     template_path = Path(repo) / "config" / "live.example.yaml"
     ceiling_match = re.search(r"(?m)^\s*max_exposure_usd:\s*([0-9.]+)", template_path.read_text())
     ceiling = float(ceiling_match.group(1)) if ceiling_match else 200.0
     check_spec(seat, spec, ceiling)
     check_against_host(etc, seat, spec, ceiling)
-    yaml_text = render_yaml_from_profile(repo, seat, manifest)
+    yaml_text = render_yaml_from_profile(profile_path, seat)
     env_text = render_env(seat, spec)
     return write_rendered(etc, repo, seat, yaml_text, env_text, dry_run)
 
@@ -406,7 +412,8 @@ def self_test():
     # manifest's facts. The real config/seats/nes.yaml and profiles/nes_v1.yaml are the fixture, so the proof is the
     # byte-level agreement between the manifest, the profile and the rendered files.
     with tempfile.TemporaryDirectory() as etc3:
-        install_from_manifest(etc3, str(repo), "nes")
+        install_from_manifest(etc3, str(repo), "nes", str(repo / "config" / "seats" / "nes.yaml"),
+                              str(repo / "profiles" / "nes_v1.yaml"))
         rendered = (Path(etc3) / "live-nes.yaml").read_text()
         profile = (repo / "profiles" / "nes_v1.yaml").read_text()
         assert "symbol: NES-USDT-SWAP" in rendered, rendered
@@ -432,8 +439,8 @@ def main():
     parser.add_argument("--seat", help="the seat name: lower-case letters and digits")
     parser.add_argument("--key", help="comma-separated spec keys (the pre-manifest path)")
     parser.add_argument("--value", help="comma-separated values, zipped with --key")
-    parser.add_argument("--manifest", action="store_true",
-                        help="render from config/seats/<seat>.yaml -- its profile is the config, its facts the env")
+    parser.add_argument("--manifest", help="the seat's manifest file (config/seats/<seat>.yaml): its profile is the config, its facts the env")
+    parser.add_argument("--profile", help="the profile file the manifest names; required with --manifest")
     parser.add_argument("--etc", default="/etc/toyquant", help="where the host keeps live-<seat>.{yaml,env} and `seats`")
     parser.add_argument("--repo", default="/opt/toyquant", help="the deploy's tree (its config/live.example.yaml is the template)")
     parser.add_argument("--dry-run", action="store_true", help="print the two files and write nothing")
@@ -444,7 +451,9 @@ def main():
     if not args.seat:
         parser.error("--seat is required")
     if args.manifest:
-        return install_from_manifest(args.etc, args.repo, args.seat, args.dry_run)
+        if not args.profile:
+            parser.error("--profile is required with --manifest")
+        return install_from_manifest(args.etc, args.repo, args.seat, args.manifest, args.profile, args.dry_run)
     keys = args.key.split(",") if args.key else []
     values = args.value.split(",") if args.value else []
     spec = carry_over(args.etc, args.seat, parse_assignments(keys, values))

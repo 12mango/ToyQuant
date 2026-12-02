@@ -162,6 +162,20 @@ jobs:
             deploy/ops_remote.sh \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-ops-remote.sh"
 
+      # Phase 1 Stage 2: the seat action without --key/--value renders from the manifest. Send the manifest and the
+      # profile it names, so the host's writer has both -- the manifest is the spec, the profile is the config.
+      - name: Send the seat manifest and its profile
+        if: inputs.action == 'seat' && inputs.key == ''
+        run: |
+          set -euo pipefail
+          scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
+            "config/seats/${{ inputs.seat }}.yaml" \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-seat-manifest.yaml"
+          profile=$(sed -n 's/^[[:space:]]*profile:[[:space:]]*//p' "config/seats/${{ inputs.seat }}.yaml" | head -1)
+          scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
+            "$profile" \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-seat-profile.yaml"
+
       # One step, one SSH session, and the body is the tracked script this job sent: an action that needs `sudo`
       # gets it from the same account the deploy uses, and every branch prints what it did rather than exiting
       # silently. The body is `deploy/ops_remote.sh`; it is not inlined because a step's script is an expression to

@@ -951,9 +951,15 @@ two window timers for each name there. The files a seat needs are two, and the c
 
 | path | what lives there | who writes it |
 |---|---|---|
-| `/etc/toyquant/live-<seat>.yaml` | the seat's instrument and quoting shape, checked by the same `live_config.py` | `--ops seat` (the shipped template, rendered) |
+| `/etc/toyquant/live-<seat>.yaml` | the seat's instrument and quoting shape, checked by the same `live_config.py` | `--ops seat` -- `--key/--value` renders the shipped template; no `--key/--value` renders `config/seats/<seat>.yaml`'s profile (Phase 1) |
 | `/etc/toyquant/live-<seat>.env` | the instrument's `ctVal`, tick, lot and its two ports; optionally its own route (`RELAY_ORDER_VENUE`/`REST`/`LIVE`) and credentials, when it must not inherit the shared file's | `--ops seat` |
 | `/etc/toyquant/seats` | the seat names the bootstrap enables | `--ops seat` appends the name |
+
+A seat's one authoring file is the manifest `config/seats/<seat>.yaml` (instrument, profile, ceiling, floor, ports,
+contract/tick/lot, window, venue, bar): `tools/gate/check_seats.py` proves it reproduces the profile's symbol/ceiling/ports
+and the liquidity floor, and `--ops seat` without `--key/--value` renders the two files from it -- the profile is the
+config, the manifest's facts are the env, and `install_profile.sh` still derives the `inventory_limit` at the applying
+venue's mark.
 
 The bootstrap refuses a seat whose files are missing, whose name is not lower-case-and-digits, that is listed twice,
 whose `engine.symbol` disagrees with the relay's `RELAY_INSTRUMENT`, or whose venue override is **half named** (a seat

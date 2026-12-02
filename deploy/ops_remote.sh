@@ -342,11 +342,22 @@ case "$ACTION" in
     if [ -z "${SEAT:-}" ]; then
       echo "seat: name the seat (--seat)" >&2; exit 2
     fi
-    if [ -z "${KEY:-}" ] || [ -z "${VALUE:-}" ]; then
-      echo "seat: --key/--value carry the seat's spec (instrument,market_port,order_port,...)" >&2; exit 2
+    if [ -n "${KEY:-}" ] || [ -n "${VALUE:-}" ]; then
+      # The pre-manifest path: a --key/--value spec, rendered from the shipped template.
+      [ -n "${KEY:-}" ] && [ -n "${VALUE:-}" ] || { echo "seat: --key and --value go together" >&2; exit 2; }
+      sudo python3 /tmp/toyquant-seat-files.py --seat "$SEAT" --key "$KEY" --value "$VALUE" \
+        --etc /etc/toyquant --repo /opt/toyquant
+    else
+      # Phase 1 Stage 2: the manifest is the spec -- config/seats/<seat>.yaml and its profile, both scp'd by the workflow.
+      if [ ! -f /tmp/toyquant-seat-manifest.yaml ] || [ ! -f /tmp/toyquant-seat-profile.yaml ]; then
+        echo "seat: the manifest mode needs /tmp/toyquant-seat-manifest.yaml and /tmp/toyquant-seat-profile.yaml" >&2
+        echo "seat: (scp'd by ops.yml when the seat action runs without --key/--value)" >&2
+        exit 2
+      fi
+      sudo python3 /tmp/toyquant-seat-files.py --seat "$SEAT" \
+        --manifest /tmp/toyquant-seat-manifest.yaml --profile /tmp/toyquant-seat-profile.yaml \
+        --etc /etc/toyquant --repo /opt/toyquant
     fi
-    sudo python3 /tmp/toyquant-seat-files.py --seat "$SEAT" --key "$KEY" --value "$VALUE" \
-      --etc /etc/toyquant --repo /opt/toyquant
     SEAT_STATUS=$?
     echo "-- /etc/toyquant/seats now says"
     sudo cat /etc/toyquant/seats 2>&1 || true
