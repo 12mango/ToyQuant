@@ -9,7 +9,7 @@ given, checks both, and only then moves them into place.
 
 The three refusals are the ones that would otherwise be a 13:30 red:
 
-  * a port equal to seat 1's `8765`/`8766` -- two relays cannot bind one address, and the failure reads as a venue fault;
+  * a port another seat's files already hold -- the host's `live*.env` names them, and two relays cannot bind one address;
   * `max_exposure_usd` above the template's own ceiling -- one account carries both ledgers, so a seat may not raise the
     sum; halving it per seat is what keeps the old ceiling true of the pair;
   * a key it does not know, by name, rather than a line silently not written (the reason `live_config.py` exists).
@@ -58,7 +58,6 @@ WINDOW_KEYS = {"window_start": "WINDOW_START", "window_stop": "WINDOW_STOP"}
 # bootstrap does for seat 1, and this reader has to do the same or the seat is unreadable to the only account that
 # reads it.
 GROUP = os.environ.get("TOYQUANT_GROUP", "toyquant")
-SEAT_1_PORTS = ("8765", "8766")
 
 
 def parse_assignments(keys, values):
@@ -98,9 +97,6 @@ def check_spec(seat, spec, budget):
         port = spec.get(name, "")
         if port and not re.fullmatch(r"\d{2,5}", port):
             raise SystemExit(f"seat_files: {name} '{port}' is not a port")
-        if port in SEAT_1_PORTS:
-            raise SystemExit(f"seat_files: {name} {port} is seat 1's; a second seat needs its own pair (the relay cannot "
-                             f"bind an address seat 1 already holds)")
     market, order = spec.get("market_port"), spec.get("order_port")
     if market and order and market == order:
         raise SystemExit(f"seat_files: market_port and order_port are both {market}; the relay binds two addresses")
@@ -390,8 +386,7 @@ def self_test():
         install(etc, str(repo), "nes", dict(good, max_exposure_usd="40"))
         assert "nes" in (Path(etc) / "seats").read_text()
         (Path(etc) / "live.yaml").unlink()
-        (Path(etc) / "live.env").unlink()
-        for spec, needle in ((dict(good, market_port="8765"), "seat 1's"),
+        for spec, needle in ((dict(good, market_port="8765"), "already live.env's"),
                              (dict(good, max_exposure_usd="800"), "may not exceed"),
                              (dict(good, instrument="nes"), "not a venue perpetual"),
                              (dict(good, market_port="8768"), "both")):
