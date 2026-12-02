@@ -162,6 +162,11 @@ case "$ACTION" in
     # not touch the engine (the window timer runs that). The guard itself restarts the relay and waits for its ports.
     sudo python3 /tmp/toyquant-relay-restart-guard.py
     ;;
+  retire-seat1)
+    # The fold's first step: remove seat 1's facts from the shared env, keeping the credential, so `--ops seat --seat up`
+    # no longer sees 8765/8766 held by live.env. It backs up first and prints what it removed.
+    sudo bash /tmp/toyquant-retire-seat1.sh
+    ;;
   stop)
     # A graceful stop, not a kill: the engine answers SIGTERM by cancelling what it holds and confirming zero
     # (10 s), and the unit waits 12. Whatever is left afterwards is printed, because the decision to flatten is

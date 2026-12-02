@@ -625,6 +625,8 @@ tier1() {
   # The guarded Relay restart: the three guards (non-trading window, no live session, code changed) as pure logic. Its
   # self-test pins the window edges, the session states and the changed/unknown commit.
   python3 deploy/relay_restart_guard.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The fold's first step: remove seat 1's facts from the shared env and keep the credential. Its self-test pins that.
+  bash deploy/retire_seat1.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The report itself: its window's clock, its empty cells, the bar's five clauses and the ledger row one window a
   # file. It needs no network and no journal, so a change to the mail's arithmetic fails here instead of on the host.
   python3 deploy/daily_report.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
