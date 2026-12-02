@@ -675,15 +675,18 @@ tier1() {
   # repository root even when the caller started in `/tmp`.
   python3 tools/lib/roots.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   bash -c 'root=$1
-    ( cd /tmp && unset TQ_DATA_DIR TQ_OUT_DIR && . "$root/tools/lib/roots.sh" &&
-      [ "$TQ_DATA_DIR" = "$root/data" ] && [ "$TQ_OUT_DIR" = "$root/out" ] ) ||
+    ( cd /tmp && unset TQ_DATA_DIR TQ_OUT_DIR TQ_TMP_DIR && . "$root/tools/lib/roots.sh" &&
+      [ "$TQ_DATA_DIR" = "$root/data" ] && [ "$TQ_OUT_DIR" = "$root/out" ] && [ "$TQ_TMP_DIR" = "$root/tmp" ] ) ||
       { echo "roots.sh: defaults do not resolve under $root from /tmp"; exit 1; }
     ( cd /tmp && export TQ_DATA_DIR=relative-data && . "$root/tools/lib/roots.sh" &&
       [ "$TQ_DATA_DIR" = "$root/relative-data" ] ) ||
       { echo "roots.sh: a relative data override did not land under $root"; exit 1; }
     ( export TQ_OUT_DIR=/tmp/tq-absolute-out && . "$root/tools/lib/roots.sh" &&
       [ "$TQ_OUT_DIR" = /tmp/tq-absolute-out ] ) ||
-      { echo "roots.sh: an absolute out override did not win"; exit 1; }' _ "$PWD" \
+      { echo "roots.sh: an absolute out override did not win"; exit 1; }
+    ( cd /tmp && export TQ_TMP_DIR=relative-tmp && . "$root/tools/lib/roots.sh" &&
+      [ "$TQ_TMP_DIR" = "$root/relative-tmp" ] ) ||
+      { echo "roots.sh: a relative tmp override did not land under $root"; exit 1; }' _ "$PWD" \
     >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The queue's own table: a duplicate name refused, a failed job's exit recorded, the disk guard blocking instead of
   # filling `/tmp`, the artifact cell, and the status of a table whose last row carries no verdict -- the last one

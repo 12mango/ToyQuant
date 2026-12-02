@@ -26,6 +26,7 @@ import argparse
 import csv
 import io
 import json
+import os
 import sys
 import tempfile
 import time
@@ -40,6 +41,9 @@ HISTORY_URL = "https://www.okx.com/api/v5/public/market-data-history"
 HEADERS = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) toyquant-history/1.0"}
 # The file day is UTC+8, which is eight hours ahead of the timestamps inside it.
 FILE_DAY_OFFSET = timedelta(hours=8)
+# The venue-wide archive is staged here, not in /tmp's 7.7 GB tmpfs: one ~600 MB archive a day is downloaded and dropped
+# after slicing, so the scratch is a generated root (`TQ_TMP_DIR`, default `tmp/` beside `data/` and `out/`).
+SCRATCH = Path(os.environ.get("TQ_TMP_DIR") or "/tmp")
 
 
 def instrument_type(symbol):
@@ -153,7 +157,8 @@ def collect_day(date, symbol, output, max_rows, keep_zip):
     window would otherwise leave ~9.4 GB in `/tmp`.
     """
     url, filename = find_url(symbol, *day_bounds(date))
-    archive = Path("/tmp") / filename
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    archive = SCRATCH / filename
     if archive.exists() and not is_readable_zip(archive):
         print(f"discarding an incomplete download: {archive}")
         archive.unlink()
@@ -196,7 +201,8 @@ def collect_day_multi(date, symbols, output_dir, max_rows, keep_zip):
     `symbols` is never empty; `find_url` takes the first for the instrument type (all of a window's symbols share one).
     """
     url, filename = find_url(symbols[0], *day_bounds(date))
-    archive = Path("/tmp") / filename
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    archive = SCRATCH / filename
     if archive.exists() and not is_readable_zip(archive):
         print(f"discarding an incomplete download: {archive}")
         archive.unlink()

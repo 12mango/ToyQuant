@@ -16,9 +16,11 @@
 TQ_ROOT=${TQ_ROOT:-"$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"}
 TQ_DATA_DIR=${TQ_DATA_DIR:-"$TQ_ROOT/data"}
 TQ_OUT_DIR=${TQ_OUT_DIR:-"$TQ_ROOT/out"}
+TQ_TMP_DIR=${TQ_TMP_DIR:-"$TQ_ROOT/tmp"}
 
 # A relative override means "inside the checkout", the same rule the Python resolver applies.
 case "$TQ_DATA_DIR" in /*) ;; *) TQ_DATA_DIR="$TQ_ROOT/$TQ_DATA_DIR" ;; esac
 case "$TQ_OUT_DIR" in /*) ;; *) TQ_OUT_DIR="$TQ_ROOT/$TQ_OUT_DIR" ;; esac
+case "$TQ_TMP_DIR" in /*) ;; *) TQ_TMP_DIR="$TQ_ROOT/$TQ_TMP_DIR" ;; esac
 
-export TQ_ROOT TQ_DATA_DIR TQ_OUT_DIR
+export TQ_ROOT TQ_DATA_DIR TQ_OUT_DIR TQ_TMP_DIR

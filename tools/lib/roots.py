@@ -39,6 +39,11 @@ def out_dir():
     return _root("TQ_OUT_DIR", "out")
 
 
+def tmp_dir():
+    """The scratch root: `tmp/` unless `TQ_TMP_DIR` names another -- the venue-wide archives the trade fetch stages."""
+    return _root("TQ_TMP_DIR", "tmp")
+
+
 def data(*parts):
     """A path under the input root."""
     return data_dir().joinpath(*parts)
@@ -49,32 +54,40 @@ def out(*parts):
     return out_dir().joinpath(*parts)
 
 
+def tmp(*parts):
+    """A path under the scratch root."""
+    return tmp_dir().joinpath(*parts)
+
+
 def self_test():
     """The defaults are today's paths, an absolute override wins, and a relative one lands under the root."""
     import tempfile
 
     # The default is tested with the variables cleared: the gate may run with them named (the roots live outside the
     # checkout after the relocation), and a default asserted against an inherited override says nothing.
-    saved = os.environ.get("TQ_DATA_DIR"), os.environ.get("TQ_OUT_DIR")
-    for name in ("TQ_DATA_DIR", "TQ_OUT_DIR"):
+    saved = os.environ.get("TQ_DATA_DIR"), os.environ.get("TQ_OUT_DIR"), os.environ.get("TQ_TMP_DIR")
+    for name in ("TQ_DATA_DIR", "TQ_OUT_DIR", "TQ_TMP_DIR"):
         os.environ.pop(name, None)
     try:
         assert data_dir() == ROOT / "data", data_dir()
         assert out_dir() == ROOT / "out", out_dir()
-        with tempfile.TemporaryDirectory() as tmp:
-            os.environ["TQ_DATA_DIR"] = tmp
-            assert data_dir() == Path(tmp), data_dir()
-            assert data("v2", "crypto") == Path(tmp) / "v2" / "crypto", data("v2", "crypto")
+        assert tmp_dir() == ROOT / "tmp", tmp_dir()
+        with tempfile.TemporaryDirectory() as scratch:
+            os.environ["TQ_DATA_DIR"] = scratch
+            assert data_dir() == Path(scratch), data_dir()
+            assert data("v2", "crypto") == Path(scratch) / "v2" / "crypto", data("v2", "crypto")
+            os.environ["TQ_TMP_DIR"] = scratch + "/tmpdir"
+            assert tmp("archive.zip") == Path(scratch) / "tmpdir" / "archive.zip", tmp("archive.zip")
         os.environ["TQ_OUT_DIR"] = "elsewhere/out"
         assert out_dir() == ROOT / "elsewhere" / "out", out_dir()
         assert out("windows") == ROOT / "elsewhere" / "out" / "windows", out("windows")
     finally:
-        for env, value in zip(("TQ_DATA_DIR", "TQ_OUT_DIR"), saved):
+        for env, value in zip(("TQ_DATA_DIR", "TQ_OUT_DIR", "TQ_TMP_DIR"), saved):
             if value is None:
                 os.environ.pop(env, None)
             else:
                 os.environ[env] = value
-    print(f"roots self-test OK: root={ROOT} data={data_dir()} out={out_dir()}")
+    print(f"roots self-test OK: root={ROOT} data={data_dir()} out={out_dir()} tmp={tmp_dir()}")
 
 
 if __name__ == "__main__":
