@@ -208,3 +208,5 @@
 | 2026-12-02 | Change log | **The account ceiling is a policy, not a template number (Phase 2).** | 1250 |
 | 2026-12-02 | Change log | **One verdict per seat-day (Phase 3, first slice).** | 1252 |
 | 2026-12-02 | Change log | **The Google Drive lane's first pieces: one download per venue-wide archive, a queue post-hook, and the rclone wrapper.** | 1254 |
+| 2026-12-02 | Change log | **The lake's second half: the close's cloud tail, the hydrate, and the scratch root.** | 1256 |
+| 2026-12-02 | Change log | **'s verdict is durable.** | 1258 |

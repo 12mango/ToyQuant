@@ -1253,6 +1253,10 @@ reader needs for "why is the event a variant?" is a link they can send, and a ro
 
 | 2026-12-02 | **The Google Drive lane's first pieces: one download per venue-wide archive, a queue post-hook, and the rclone wrapper.** `fetch_okx_trades.py --symbol` takes a comma list and slices every symbol from one `allswap-trades-<day>.zip` (~600 MB) -- the four D3 survivors no longer re-download the same 28 archives four times (~8 h to ~2 h). `jobq` gains `--post-hook "<command>"`, run detached after a successful job (a failed job skips it). `tools/ops/cloud_sync.sh` wraps `copy`/`sync` with the pacer flags that stopped gdrive's `rateLimitExceeded` (a bare four-transfer run sat 3h25m). Both self-tests run in `code`. | `this commit` |
 
+| 2026-12-02 | **The lake's second half: the close's cloud tail, the hydrate, and the scratch root.** `tools/ops/eod_sync.sh` (scheduled daily at 04:40Z/15:40Z) syncs the generated record -- the ledger, the close-out verdicts, the study CSVs -- to `gdrive:ToyQuant/ops` and regenerates the content-addressed data manifest to `gdrive:ToyQuant/manifest`; `tools/ops/hydrate.sh` pulls the raw layer's missing archives back before a replay (`rclone copy` skips what is already here). Both ride `cloud_sync.sh`'s pacer flags. The trade fetch's venue-wide staging moved off `/tmp` onto the third generated root `TQ_TMP_DIR` (default `tmp/` beside `data/` and `out/`, `~/tq-roots/tmp` here). | `this commit` |
+
+| 2026-12-02 | **`seat_day`'s verdict is durable.** The `PASS|SKIP|DIRTY|UNKNOWN` line now appends (`--write`) to a seat-day ledger, one line per seat-day, so the mail and the EOD sync read a file rather than a transcript. The mail hand-off and the `bar`-gates-`RELAY_ORDER_LIVE` check remain, gated on the six-clause verdicts. | `this commit` |
+
 ### The next iteration (registered 2026-12-01)
 
 **The question.** The NES seat's first live window traded nothing for one named reason -- the venue refused fifteen of
