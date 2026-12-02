@@ -319,8 +319,10 @@ HEADER_TEXT = """\
 # range. `live_tunable` is what the tool's `SETTABLE` is; `live_required` is what a live file must name.
 #
 # `tools/live/live_config.py` reads this file at run time: its allowlist, flags, switches, required keys, positional
-# order and couplings are these rows. Until Stage 3 generates the C++ from it, `--check` holds every derived field to
-# its source, and `python3 tools/gate/check_params.py --schema` proves every row against the C++ side and the registry.
+# order and couplings are these rows. Since 2026-12-02 the C++ parser is generated from it too
+# (`params_schema_gen.py --cpp`), so the schema is the one declaration the runtime, the docs and the engine read;
+# `--check` still holds every derived field to its source, and `check_params --schema` proves every row against the
+# C++ side and the registry.
 schema: 1
 params:
 """
