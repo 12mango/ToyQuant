@@ -234,10 +234,8 @@ jobs:
           # which is a report that would raise on import rather than mail a row.
           install -m 0644 tools/live/calendar_gate.py tools/live/venue_context.py "$staging/tools/live/"
           install -m 0644 tools/live/sync_venue_calendar.py "$staging/tools/live/"
-          install -m 0644 deploy/toyquant-live.service deploy/toyquant-relay.service deploy/toyquant-notify@.service \
-            deploy/toyquant-report.service deploy/toyquant-report.timer \
-            deploy/toyquant-window-start.timer deploy/toyquant-window-stop.service \
-            deploy/toyquant-window-stop.timer "$staging/deploy/"
+          install -m 0644 deploy/toyquant-notify@.service \
+            deploy/toyquant-report.service deploy/toyquant-report.timer "$staging/deploy/"
           # The second seat's template family, shipped whether or not a seat is named in /etc/toyquant/seats: a file that
           # only arrives with the seat is a file whose first run is the seat's first run.
           install -m 0644 deploy/toyquant-relay@.service deploy/toyquant-live@.service \

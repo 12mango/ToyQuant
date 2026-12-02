@@ -332,21 +332,6 @@ else
   echo "bootstrap: $REPO_DIR/deploy/toyquant-report.timer is missing from the bundle" >&2
 fi
 
-# The window's own two moments, armed now: the open at 13:30 UTC and the close at 15:32 UTC. The timer files are installed
-# **by name and not by a loop that appends `.service`** -- measured 2026-11-27, the unit loop looked for
-# `toyquant-window-start.timer.service`, printed "missing from the bundle" for both timers and left `enable --now` with two
-# units that did not exist, so `list-timers` was empty and the window would not have opened itself. `enable` makes them
-# survive a reboot and `--now` starts them, so tonight's open fires on a host bootstrapped this afternoon.
-run "install toyquant-window-start.timer" install -m 0644 "$REPO_DIR/deploy/toyquant-window-start.timer" \
-  /etc/systemd/system/toyquant-window-start.timer
-run "install toyquant-window-stop.timer" install -m 0644 "$REPO_DIR/deploy/toyquant-window-stop.timer" \
-  /etc/systemd/system/toyquant-window-stop.timer
-if [ -f /etc/systemd/system/toyquant-window-start.timer ] && [ -f /etc/systemd/system/toyquant-window-stop.timer ]; then
-  run "arm the window timers" systemctl enable --now toyquant-window-start.timer toyquant-window-stop.timer
-else
-  echo "bootstrap: the window timers are not installed; arm them by hand or the session keeps whatever it was doing" >&2
-fi
-
 # The calendar's dynamic layer, on a daily timer: the venue's own scheduled maintenance is the one event that changes at
 # short notice, so it is fetched rather than written down. The directory is the gate's second input -- 0750 root:toyquant
 # like `/etc/toyquant` itself, so the unit (root) writes into it and the engine (toyquant) reads it -- and the timer is

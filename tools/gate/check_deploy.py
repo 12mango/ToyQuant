@@ -121,16 +121,15 @@ def rule_endpoints(texts):
 def rule_ordering(texts):
     """The relay before the engine, and the engine requiring it: a session with no relay dials two closed ports."""
     problems = []
-    if "Before=toyquant-live.service" not in texts["relay_unit"]:
-        problems.append("deploy/toyquant-relay.service: no `Before=toyquant-live.service`")
-    if "After=toyquant-relay.service" not in texts["live_unit"]:
-        problems.append("deploy/toyquant-live.service: no `After=toyquant-relay.service`")
-    if "Requires=toyquant-relay.service" not in texts["live_unit"]:
-        problems.append("deploy/toyquant-live.service: no `Requires=toyquant-relay.service`")
+    if "Before=toyquant-live@%i.service" not in texts["relay_unit_at"]:
+        problems.append("deploy/toyquant-relay@.service: no `Before=toyquant-live@%i.service`")
+    if "After=toyquant-relay@%i.service" not in texts["live_unit_at"]:
+        problems.append("deploy/toyquant-live@.service: no `After=toyquant-relay@%i.service`")
+    if "Requires=toyquant-relay@%i.service" not in texts["live_unit_at"]:
+        problems.append("deploy/toyquant-live@.service: no `Requires=toyquant-relay@%i.service`")
     # The config refusal is a unit line, not the engine's: an `ExecStartPre` edited away takes the refusal with it, so
     # the coupling is checked here (measured 2026-12-01: both engine units carry it and nothing said so).
-    for key, name in (("live_unit", "deploy/toyquant-live.service"),
-                      ("live_unit_at", "deploy/toyquant-live@.service")):
+    for key, name in (("live_unit_at", "deploy/toyquant-live@.service"),):
         if "live_config.py --check" not in texts.get(key, ""):
             problems.append(f"{name}: no ExecStartPre running `live_config.py --check`, so an unknown key starts the "
                             f"engine instead of being refused by name")
@@ -145,7 +144,7 @@ def rule_stop_window(texts):
     report. A unit that stops waiting at the engine's own deadline therefore SIGKILLs a session between the cancels and
     the close -- measured class, and the reason the shipped value moved from 12 to 25.
     """
-    stop = re.search(r"^TimeoutStopSec=(\d+)", texts["live_unit"], re.MULTILINE)
+    stop = re.search(r"^TimeoutStopSec=(\d+)", texts["live_unit_at"], re.MULTILINE)
     deadline = re.search(r"deadline_ms\{(\d+)", texts["shutdown_h"].replace("'", ""))
     if not stop or not deadline:
         return ["neither TimeoutStopSec nor deadline_ms was found to compare"]
@@ -161,7 +160,7 @@ def rule_bundled(texts):
     """Every program a unit names is in the package step, or the host gets a unit for a file it never received."""
     workflow = texts["workflow"]
     problems = []
-    for unit in ("live_unit", "relay_unit", "notify_unit"):
+    for unit in ("live_unit_at", "relay_unit_at", "notify_unit"):
         for path in sorted(set(UNIT_PATH.findall(texts[unit]))):
             if path in NOT_PACKAGED:
                 continue
@@ -171,7 +170,6 @@ def rule_bundled(texts):
     for script in ("preflight.sh", "check_health.sh", "bootstrap_server.sh", "rollback.sh", "notify.py",
                    "wait_for_ports.sh", "daily_report.py", "toyquant-report.service", "toyquant-report.timer",
                    "toyquant-notify@.service", "journald/toyquant.conf", "logrotate/toyquant",
-                   "toyquant-window-start.timer", "toyquant-window-stop.service", "toyquant-window-stop.timer",
                    "toyquant-relay@.service", "toyquant-live@.service", "toyquant-window-start@.timer",
                    "toyquant-window-stop@.service", "toyquant-window-stop@.timer", "wait_for_seat_ports.sh",
                    "live-seat.env.example", "seat_files.py", "report_seats.sh", "calendar.yaml",
@@ -198,15 +196,6 @@ def rule_seat_template(texts):
     for leaked in ("/etc/toyquant/live.yaml", "127.0.0.1:8765", "127.0.0.1:8766"):
         if leaked in unit:
             problems.append(f"the templated live unit names seat 1's {leaked}; a second seat must not dial it")
-    # The three settings that decide how a session ends. A template whose stop deadline is shorter than the plain unit's
-    # is a SIGKILL between the cancels and the close -- the defect `.clinerules` records in its fifth rule.
-    for key in ("KillSignal", "TimeoutStopSec", "Restart"):
-        plain = re.search(rf"^{key}=(\S+)", texts["live_unit"], re.MULTILINE)
-        seated = re.search(rf"^{key}=(\S+)", unit, re.MULTILINE)
-        if plain and not seated:
-            problems.append(f"the templated live unit has no {key}= and the plain one sets {key}={plain.group(1)}")
-        elif plain and seated.group(1) != plain.group(1):
-            problems.append(f"{key}={seated.group(1)} in the template against {plain.group(1)} in the unit a deploy proved")
     # The relay loads the shared credentials first and the seat's facts second: that order is what keeps one copy of the key.
     relay = texts["relay_unit_at"]
     order = [line.split("=", 1)[1].strip() for line in relay.splitlines() if line.startswith("EnvironmentFile=")]
@@ -231,7 +220,7 @@ def rule_calendar(texts):
     typo'd key is a gate that refuses the file on the host at 13:30 rather than in this repository.
     """
     problems = []
-    for unit in ("live_unit", "live_unit_at"):
+    for unit in ("live_unit_at",):
         if "calendar_gate.py" not in texts[unit]:
             problems.append(f"{unit} never runs the calendar gate: a seat starts its window unchecked")
         elif "/etc/toyquant/calendar.yaml" not in texts[unit]:
@@ -334,7 +323,7 @@ def rule_coupling(texts):
 def rule_notify_refs(texts):
     """An `OnFailure=` naming a unit that is not shipped is a failure nobody hears about."""
     problems = []
-    for unit in ("live_unit", "relay_unit"):
+    for unit in ("live_unit_at", "relay_unit_at"):
         for target in re.findall(r"^OnFailure=(\S+)", texts[unit], re.MULTILINE):
             if target != "toyquant-notify@%n.service":
                 problems.append(f"{unit}: OnFailure={target} is not the notifier template")
@@ -514,7 +503,7 @@ def rule_gate_condition(texts):
     reader noticing the unit colour.
     """
     problems = []
-    for name in ("live_unit", "live_unit_at"):
+    for name in ("live_unit_at",):
         if "liquidity_gate.py" not in texts[name]:
             problems.append(f"{FILES[name]}: no `ExecCondition=` names tools/live/liquidity_gate.py; a seat whose "
                             f"instrument is in a dead season has no gate at all")
@@ -538,8 +527,7 @@ def rule_report_clock(texts):
     session's. The zone in the line is what makes the file mean one moment wherever it runs.
     """
     problems = []
-    timers = (("report_timer", "deploy/toyquant-report.timer"), ("window_start", "deploy/toyquant-window-start.timer"),
-              ("window_stop", "deploy/toyquant-window-stop.timer"),
+    timers = (("report_timer", "deploy/toyquant-report.timer"),
               ("calendar_timer", "deploy/toyquant-calendar.timer"))
     for name, where in timers:
         calendar = [line for line in texts[name].splitlines() if line.startswith("OnCalendar=")]
@@ -562,15 +550,19 @@ def rule_timer_install(texts):
     A unit loop that appends `.service` cannot install `x.timer`: measured 2026-11-27, the window timers were in the list,
     the bootstrap looked for `toyquant-window-start.timer.service`, printed "missing from the bundle", `enable --now`
     answered `Unit file ... does not exist`, and `list-timers` was empty -- the window would not have opened itself. The
-    rule reads the bootstrap's `install` lines, so a timer that is only *named* somewhere does not count.
+    report and calendar timers are installed by a literal `install` line; the seat's window timers are installed by the
+    loop that names the template and writes `$unit.timer`.
     """
-    installs = "\n".join(line for line in texts["bootstrap"].splitlines() if "install " in line)
+    bootstrap = texts["bootstrap"]
+    installs = "\n".join(line for line in bootstrap.splitlines() if "install " in line)
     problems = []
-    for name in ("toyquant-report.timer", "toyquant-window-start.timer", "toyquant-window-stop.timer",
-                 "toyquant-calendar.timer"):
+    for name in ("toyquant-report.timer", "toyquant-calendar.timer"):
         if name not in installs:
             problems.append(f"deploy/bootstrap_server.sh has no `install` line for {name}: a packaged timer the bootstrap "
                             f"does not install is a moment the host does not have")
+    if "toyquant-window-start@ toyquant-window-stop@" not in bootstrap:
+        problems.append("deploy/bootstrap_server.sh has no loop over `toyquant-window-start@ toyquant-window-stop@`: "
+                        "the seat's window timers are packaged but never installed")
     return problems
 
 
@@ -719,7 +711,7 @@ def rule_state_dir(texts):
         return [f"engine.record_orders is {record}: the session writes it, so it belongs under /var/lib where the unit's "
                 f"StateDirectory= owns it -- anything under the program's own tree is replaced by the next deploy"]
     owner = record.split("/")[3]
-    if f"StateDirectory={owner}" not in texts["live_unit"]:
+    if f"StateDirectory={owner}" not in texts["live_unit_at"]:
         return [f"the template writes {record} and {owner}'s unit declares no StateDirectory={owner}: systemd creates that "
                 f"directory owned by User= only when the unit names it, so without it the session cannot open its record"]
     return []
@@ -772,8 +764,6 @@ RULES = (("env_names", rule_env_names), ("template_keys", rule_template_keys), (
 FILES = {"env": ".env.example",
          "live_yaml": "config/live.example.yaml",
          "relay_py": "tools/live/venue_relay.py",
-         "live_unit": "deploy/toyquant-live.service",
-         "relay_unit": "deploy/toyquant-relay.service",
          "live_unit_at": "deploy/toyquant-live@.service",
          "relay_unit_at": "deploy/toyquant-relay@.service",
          "seat_env_example": "deploy/live-seat.env.example",
@@ -784,8 +774,6 @@ FILES = {"env": ".env.example",
          "bootstrap": "deploy/bootstrap_server.sh",
          "preflight": "deploy/preflight.sh",
          "report_timer": "deploy/toyquant-report.timer",
-         "window_start": "deploy/toyquant-window-start.timer",
-         "window_stop": "deploy/toyquant-window-stop.timer",
          "calendar_timer": "deploy/toyquant-calendar.timer",
          "daily_report": "deploy/daily_report.py",
          "calendar": "deploy/calendar.yaml",
@@ -825,20 +813,10 @@ CLEAN = {
     "relay_py": "\n".join(f'os.environ["{name}"]' for name in (
         "TOYQUANT_API_KEY", "TOYQUANT_API_SECRET", "TOYQUANT_PASSPHRASE", "RELAY_INSTRUMENT",
         "RELAY_MARKET_LISTEN", "RELAY_ORDER_LISTEN", "RELAY_ORDER_VENUE", "RELAY_ORDER_LIVE")) + "\n",
-    "live_unit": "[Unit]\nAfter=toyquant-relay.service\nRequires=toyquant-relay.service\n"
-                 "OnFailure=toyquant-notify@%n.service\n[Service]\nStateDirectory=toyquant\nTimeoutStopSec=25\n"
-                 "ExecCondition=/usr/bin/python3 /opt/toyquant/tools/live/liquidity_gate.py"
-                 " --config /etc/toyquant/live.yaml --floor-usd 5000000\n"
-                 "ExecStartPre=/bin/bash -c 'python3 /opt/toyquant/tools/live/live_config.py --check x'\n"
-                 "ExecStartPre=/usr/bin/python3 /opt/toyquant/tools/live/calendar_gate.py --config /etc/toyquant/live.yaml"
-                 " --calendar /etc/toyquant/calendar.yaml\n"
-                 "ExecStart=/bin/bash -c 'exec /opt/toyquant/toy_quant ws'\n",
-    "relay_unit": "[Unit]\nBefore=toyquant-live.service\nOnFailure=toyquant-notify@%n.service\n[Service]\n"
-                  "ExecStart=/usr/bin/python3 /opt/toyquant/tools/live/venue_relay.py\n",
     "live_unit_at": "[Unit]\nAfter=toyquant-relay@%i.service\nRequires=toyquant-relay@%i.service\n"
                     "OnFailure=toyquant-notify@%n.service\n[Service]\n"
                     "EnvironmentFile=-/etc/toyquant/live.env\nEnvironmentFile=-/etc/toyquant/live-%i.env\n"
-                    "TimeoutStopSec=25\nKillSignal=SIGTERM\nRestart=on-failure\n"
+                    "TimeoutStopSec=25\nKillSignal=SIGTERM\nRestart=on-failure\nStateDirectory=toyquant\n"
                     "ExecCondition=/usr/bin/python3 /opt/toyquant/tools/live/liquidity_gate.py"
                     " --config /etc/toyquant/live-%i.yaml --floor-usd 5000000\n"
                     "ExecStartPre=/bin/bash -c 'python3 /opt/toyquant/tools/live/live_config.py --check"
@@ -860,8 +838,7 @@ CLEAN = {
                 " install tools/live/sync_venue_calendar.py deploy/toyquant-calendar.service deploy/toyquant-calendar.timer;"
                 " install config/liquidity_floors.json; install config/params_schema.yaml; install config/account_policy.yaml;"
                 " reverted_release; deploy-light:\n  run: rsync config\n"
-                "install deploy/toyquant-notify@.service deploy/toyquant-report.service deploy/toyquant-report.timer "
-                "deploy/toyquant-window-start.timer deploy/toyquant-window-stop.service deploy/toyquant-window-stop.timer; "
+                "install deploy/toyquant-notify@.service deploy/toyquant-report.service deploy/toyquant-report.timer; "
                 "install deploy/toyquant-relay@.service deploy/toyquant-live@.service "
                 "deploy/toyquant-window-start@.timer deploy/toyquant-window-stop@.service "
                 "deploy/toyquant-window-stop@.timer deploy/live-seat.env.example; install deploy/wait_for_seat_ports.sh; "
@@ -899,8 +876,7 @@ CLEAN = {
                  "usermod -aG systemd-journal toyquant\n"
                  "install -m 0640 deploy/calendar.yaml /etc/toyquant/calendar.yaml\n"
                  "install -m 0644 deploy/toyquant-report.timer /etc/systemd/system/\n"
-                 "install -m 0644 deploy/toyquant-window-start.timer /etc/systemd/system/\n"
-                 "install -m 0644 deploy/toyquant-window-stop.timer /etc/systemd/system/\n"
+                 "for unit in toyquant-window-start@ toyquant-window-stop@; do install \"$unit.timer\"; done\n"
                  "install -m 0644 deploy/toyquant-calendar.timer /etc/systemd/system/\n"
                  "state=$(systemctl show -p LoadState --value toyquant-relay)\n"
                  "case \"$unit\" in *@) continue ;; esac\n"
@@ -922,8 +898,6 @@ CLEAN = {
                     "LIGHT_UNIT = re.compile(r\"^deploy/[A-Za-z0-9_.@-]+\\.(service|timer)$\")\n"
                     "LIGHT_ENV = re.compile(r\"^deploy/[A-Za-z0-9_.@-]+\\.env\\.example$\")\n"
                     "PROGRAM = re.compile(r\"toy_quant\")\n",
-    "window_start": "[Timer]\nOnCalendar=*-*-* 13:30:00 UTC\nUnit=toyquant-live.service\n",
-    "window_stop": "[Timer]\nOnCalendar=*-*-* 15:32:00 UTC\nUnit=toyquant-window-stop.service\n",
     "calendar_timer": "[Timer]\nOnCalendar=*-*-* 01:00:00 UTC\nPersistent=true\n",
     "daily_report": "run([\"journalctl\", \"-u\", UNIT, \"--since\", start, \"--until\", end, \"--utc\"])\n"
                     "LEDGER = \"/opt/toyquant/data/runtime/window_ledger.csv\"\n",
@@ -940,11 +914,11 @@ def self_test():
         "env_names": ("env", "RELAY_TYPO_NAME=1\n"),
         "template_keys": ("live_yaml", "  not_a_setting: 1\n"),
         "endpoints": ("live_yaml", None),  # handled below: a value, not an appended line
-        "ordering": ("live_unit", ""),
-        "stop_window": ("live_unit", ""),
+        "ordering": ("live_unit_at", ""),
+        "stop_window": ("live_unit_at", ""),
         "bundled": ("workflow", ""),
         "coupling": ("env", "RELAY_ORDER_LIVE=1\n"),
-        "notify_refs": ("live_unit", ""),
+        "notify_refs": ("live_unit_at", ""),
     }
     def check(rule_name, mutate, needle):
         texts = dict(CLEAN)
@@ -956,17 +930,17 @@ def self_test():
     check("template_keys", lambda t: t.update(live_yaml=t["live_yaml"] + "  not_a_setting: 1\n"),
           "not_a_setting")
     check("endpoints", lambda t: t.update(live_yaml=t["live_yaml"].replace("8766", "9000")), "link.venue_endpoint")
-    check("ordering", lambda t: t.update(live_unit=t["live_unit"].replace("Requires=", "X=")), "Requires=")
-    check("ordering", lambda t: t.update(live_unit=t["live_unit"].replace("live_config.py --check", "live_config.py noop")), "no ExecStartPre running")
-    check("stop_window", lambda t: t.update(live_unit=t["live_unit"].replace("TimeoutStopSec=25",
+    check("ordering", lambda t: t.update(live_unit_at=t["live_unit_at"].replace("Requires=", "X=")), "Requires=")
+    check("ordering", lambda t: t.update(live_unit_at=t["live_unit_at"].replace("live_config.py --check", "live_config.py noop")), "no ExecStartPre running")
+    check("stop_window", lambda t: t.update(live_unit_at=t["live_unit_at"].replace("TimeoutStopSec=25",
                                                                               "TimeoutStopSec=5")), "close-out")
     check("bundled", lambda t: t.update(workflow=t["workflow"].replace("preflight.sh", "gone.sh")), "preflight.sh")
     check("coupling", lambda t: t.update(env=t["env"].replace("RELAY_ORDER_LIVE=0", "RELAY_ORDER_LIVE=1")), "demo host")
-    check("notify_refs", lambda t: t.update(live_unit=t["live_unit"].replace(
+    check("notify_refs", lambda t: t.update(live_unit_at=t["live_unit_at"].replace(
         "toyquant-notify@%n.service", "somebody-else@%n.service")), "not the notifier template")
     # The record's path: a template that writes one under `/var/lib` needs the unit to declare that directory, and a path
     # under the program's own tree is refused outright because the next deploy replaces it.
-    check("state_dir", lambda t: t.update(live_unit=t["live_unit"].replace("StateDirectory=toyquant\n", "")),
+    check("state_dir", lambda t: t.update(live_unit_at=t["live_unit_at"].replace("StateDirectory=toyquant\n", "")),
           "declares no StateDirectory")
     check("state_dir", lambda t: t.update(live_yaml=t["live_yaml"].replace(
         "/var/lib/toyquant/live", "/opt/toyquant/live")), "replaced by the next deploy")
@@ -995,7 +969,7 @@ def self_test():
     check("preflight_fatal", lambda t: t.update(activate=t["activate"].replace(" --no-restart", "")),
           "missing --no-restart")
     # A gate that says "not tonight" must not be a failed unit: `ExecCondition` skips it, `ExecStartPre` fails it.
-    check("gate_condition", lambda t: t.update(live_unit=t["live_unit"].replace(
+    check("gate_condition", lambda t: t.update(live_unit_at=t["live_unit_at"].replace(
         "ExecCondition=/usr/bin/python3 /opt/toyquant/tools/live/liquidity_gate.py",
         "ExecStartPre=/usr/bin/python3 /opt/toyquant/tools/live/liquidity_gate.py")),
         "must be an `ExecCondition=`")
@@ -1035,17 +1009,15 @@ def self_test():
           "host's own clock")
     check("report_clock", lambda t: t.update(daily_report=t["daily_report"].replace('"--until"', '"-n"')),
           "rolling `--since -24h`")
-    check("report_clock", lambda t: t.update(window_start=t["window_start"].replace("13:30:00 UTC", "13:30:00")),
-          "deploy/toyquant-window-start.timer fires on the host's own clock")
-    check("report_clock", lambda t: t.update(window_stop=t["window_stop"].replace("15:32:00 UTC", "15:32:00")),
-          "deploy/toyquant-window-stop.timer fires on the host's own clock")
+    check("report_clock", lambda t: t.update(report_timer=t["report_timer"].replace(" UTC", "")),
+          "deploy/toyquant-report.timer fires on the host's own clock")
     # The calendar's daily fetch is a clock too: a timer without a zone fires at whatever the host's clock says.
     check("report_clock", lambda t: t.update(calendar_timer=t["calendar_timer"].replace(" UTC", "")),
           "deploy/toyquant-calendar.timer fires on the host's own clock")
     # A timer that is packaged and named but never installed: the bootstrap's unit loop looked for `.timer.service`.
     check("timer_install", lambda t: t.update(bootstrap=t["bootstrap"].replace(
-        "install -m 0644 deploy/toyquant-window-start.timer /etc/systemd/system/\n", "")),
-        "no `install` line for toyquant-window-start.timer")
+        "for unit in toyquant-window-start@ toyquant-window-stop@; do install \"$unit.timer\"; done\n", "")),
+        "no loop over `toyquant-window-start@ toyquant-window-stop@`")
     # The sandbox: a report unit that writes a file behind `ProtectSystem=strict` and does not name it. Measured
     # 2026-11-27, the first live window's ledger row was never written for exactly this reason.
     check("report_sandbox", lambda t: t.update(report_unit=t["report_unit"].replace("ReadWritePaths", "X")),
@@ -1067,8 +1039,6 @@ def self_test():
     check("deploy_start", lambda t: t.update(activate=t["activate"].replace(
         "systemctl reset-failed toyquant-relay toyquant-live || true\n", "")), "without clearing its state first")
     check("seat_template", lambda t: t.update(live_unit_at=t["live_unit_at"].replace(
-        "TimeoutStopSec=25", "TimeoutStopSec=10")), "in the template against")
-    check("seat_template", lambda t: t.update(live_unit_at=t["live_unit_at"].replace(
         "/etc/toyquant/live-%i.yaml", "/etc/toyquant/live.yaml")),
           "does not name /etc/toyquant/live-%i.yaml")
     check("seat_template", lambda t: t.update(seat_env_example=t["seat_env_example"].replace(
@@ -1080,7 +1050,7 @@ def self_test():
         "EnvironmentFile=/etc/toyquant/live-%i.env\n")), "instead of the shared credentials")
     # The calendar: a gate on one unit and not the other, a host file nothing seeds, and a row the reader refuses --
     # the three ways a calendar is present and protects nothing.
-    check("calendar", lambda t: t.update(live_unit=t["live_unit"].replace("calendar_gate.py", "nothing.py")),
+    check("calendar", lambda t: t.update(live_unit_at=t["live_unit_at"].replace("calendar_gate.py", "nothing.py")),
           "never runs the calendar gate")
     check("calendar", lambda t: t.update(bootstrap=t["bootstrap"].replace("calendar.yaml", "elsewhere")),
           "never seeds")

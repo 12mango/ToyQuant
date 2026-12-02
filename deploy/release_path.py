@@ -50,7 +50,7 @@ def classify(paths):
 def self_test():
     cases = {
         "config/live.example.yaml": "light",
-        "deploy/toyquant-live.service": "light",
+        "deploy/toyquant-live@.service": "light",
         "deploy/toyquant-report.timer": "light",
         "deploy/notify.env.example": "light",
         "deploy/journald/toyquant.conf": "light",

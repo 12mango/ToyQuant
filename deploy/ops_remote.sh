@@ -145,8 +145,9 @@ case "$ACTION" in
       sudo bash /opt/toyquant/deploy/wait_for_ports.sh "$MKT" "$ORD"
       sudo systemctl restart "toyquant-live@$SEAT"
     else
-      sudo systemctl reset-failed toyquant-relay toyquant-live || true
-      sudo systemctl restart toyquant-relay
+      # The folded seat: no --seat means @up, which replaced the plain pair. The plain units are retired.
+      sudo systemctl reset-failed toyquant-relay@up toyquant-live@up || true
+      sudo systemctl restart toyquant-relay@up
       seat_market=$(sed -n 's/^RELAY_MARKET_LISTEN=//p' /etc/toyquant/live-up.env 2>/dev/null | tail -1)
       seat_order=$(sed -n 's/^RELAY_ORDER_LISTEN=//p' /etc/toyquant/live-up.env 2>/dev/null | tail -1)
       sudo bash /opt/toyquant/deploy/wait_for_ports.sh "${seat_market:-127.0.0.1:8765}" "${seat_order:-127.0.0.1:8766}"
@@ -154,7 +155,7 @@ case "$ACTION" in
       # service user (against 127.0.0.1:1, so the relay's single-client order channel is untouched) and compares
       # the endpoints, so a broken artifact is a red action rather than a crash loop.
       sudo bash /opt/toyquant/deploy/preflight.sh
-      sudo systemctl restart toyquant-live
+      sudo systemctl restart toyquant-live@up
       sudo bash /opt/toyquant/deploy/check_health.sh
     fi
     ;;
@@ -420,12 +421,12 @@ case "$ACTION" in
     systemctl --version 2>&1 | head -1
     systemd-detect-virt 2>&1 || true
     echo '-- what the file says (first eight lines)'
-    head -8 /etc/systemd/system/toyquant-relay.service 2>&1
+    head -8 /etc/systemd/system/toyquant-relay@up.service 2>&1
     echo '-- the report timer, and the zone it fires in'
     sudo systemctl list-timers --all toyquant-report.timer --no-pager 2>&1 | head -4
     timedatectl 2>&1 | head -4
     echo '-- the window timers'
-    sudo systemctl list-timers --all toyquant-window-start.timer toyquant-window-stop.timer --no-pager 2>&1 | head -5
+    sudo systemctl list-timers --all toyquant-window-start@up.timer toyquant-window-stop@up.timer --no-pager 2>&1 | head -5
     # The seats: the list the bootstrap reads, and every instance it enabled for it. A seat named here with no
     # loaded unit is the question this action exists to answer, one line each.
     echo '-- the seats named in /etc/toyquant/seats'

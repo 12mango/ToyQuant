@@ -8,7 +8,7 @@ echo "== timers"
 systemctl list-timers --all --no-pager 'toyquant*' 2>/dev/null | head -20
 
 echo "== window-start units"
-for unit in toyquant-window-start.timer toyquant-window-start@nes.timer toyquant-window-stop.timer toyquant-window-stop@nes.timer; do
+for unit in toyquant-window-start@up.timer toyquant-window-start@nes.timer toyquant-window-stop@up.timer toyquant-window-stop@nes.timer; do
   echo "-- $unit"
   if systemctl cat "$unit" >/dev/null 2>&1; then
     systemctl cat "$unit" 2>/dev/null | grep -E 'OnCalendar|Persistent|Unit=' | sed 's/^/   /'
@@ -19,7 +19,7 @@ for unit in toyquant-window-start.timer toyquant-window-start@nes.timer toyquant
 done
 
 echo "== env switches"
-for f in /etc/toyquant/live.env /etc/toyquant/live-nes.env; do
+for f in /etc/toyquant/live.env /etc/toyquant/live-up.env /etc/toyquant/live-nes.env; do
   echo "-- $f"
   if [ ! -f "$f" ]; then echo "   absent"; continue; fi
   grep -E '^[[:space:]]*(export[[:space:]]+)?RELAY_(ORDER_VENUE|ORDER_REST|ORDER_LIVE|INSTRUMENT)=' "$f" | sed 's/^/   /'
@@ -30,7 +30,7 @@ for f in /etc/toyquant/live.env /etc/toyquant/live-nes.env; do
 done
 
 echo "== relay logins (last 3 hours)"
-for unit in toyquant-relay toyquant-relay@nes; do
+for unit in toyquant-relay@up toyquant-relay@nes; do
   echo "-- $unit"
   journalctl -u "$unit" --since '-3 hours' --no-pager 2>/dev/null | grep -iE 'login|logon|401|error|auth' | tail -3 | sed 's/^/   /' || true
 done
