@@ -632,6 +632,9 @@ tier1() {
   # rather than a pass. The 2026-11-30 row is what it was built on -- its eleven decomposition clauses reconcile to
   # the digit, and its 13:30 label is the residue it now names as a `label_start` failure.
   python3 tools/ops/closeout_check.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The one-line seat-day verdict (PASS|SKIP|DIRTY|UNKNOWN) built on the close-out review: the N-seat plan's second item,
+  # it reads the same three artifacts and adds the skip classification. Same class -- a self-test no tier invokes is a wish.
+  python3 tools/ops/seat_day.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   python3 deploy/order_summary.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The parameter registry and the coupling invariants: the live keys classified, the authority rule held against the
   # tool's own allowlist, and the relations a single-value check let drift -- a `$6` stop under a `$160` cap was one.
