@@ -728,7 +728,7 @@ def main():
     subject, body = compose(groups, row=row)
     settings = notify.load_settings()
     if args.dry_run:
-        print(f"To: {settings['NOTIFY_TO'] or '<ALERT_EMAIL_TO is not set>'}\nSubject: {subject}\n\n{head}\n{body}")
+        print(f"To: {settings['NOTIFY_TO'] or '<ALERT_EMAIL_TO is not set>'}\nSubject: {subject}\n\n{body}")
         print(f"ledger: would append to {args.ledger}: {row}")
         return 0
     # The row is written before the mail, and the mail carries the outcome, because a ledger failure has to be visible
@@ -741,7 +741,9 @@ def main():
     groups["ledger"] = {"file": args.ledger, "result": ledger_status,
                         "row": " ".join(f"{name}={value}" for name, value in row.items() if value)}
     subject, body = compose(groups, row=row)
-    body = f"{head}\n{body}"
+    # Result first, then the three sections, then the series as the appendix: the built chart is the one block that can
+    # wrap on a narrow phone, and it reads as history rather than as the day's answer.
+    body = f"{verdict}\n\n{body}\n" + "\n".join(series)
     if args.no_mail:
         print(f"Subject: {subject}\n\n{body}")
         print(f"daily_report: ledger {ledger_status}; no mail sent (--no-mail)")
