@@ -654,6 +654,10 @@ tier1() {
   # `live-<seat>.*`. Its self-test existed and no tier ran it, which is how the 2026-12-02 install wrote an inert
   # `/etc/toyquant/live-1.yaml` while the window kept reading `live.yaml` -- a self-test no tier invokes is a wish.
   bash deploy/install_profile.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The seat writer's own proof: a seat rendered from the template and one rendered from its manifest (Phase 1 Stage 2),
+  # the refusals, the carry-over, and the manifest render byte-identical to its profile -- same class as install_profile's,
+  # a self-test that existed and no tier invoked.
+  python3 deploy/seat_files.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # Cut 4's resolver is one definition in two languages, and the gate ran neither half until this line: a shell that
   # resolved `TQ_DATA_DIR` differently from the Python reader would be a second definition, and the failure it hides is
   # the one the card's bar tests -- both roots pointed elsewhere. The Python half is its self-test; the shell half is

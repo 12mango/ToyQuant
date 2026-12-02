@@ -20,6 +20,12 @@ directory and asserts the refusals plus a clean `live_config.py --check`, so the
     python3 deploy/seat_files.py --seat nes \
         --key instrument,market_port,order_port,contract_size,tick,lot,max_exposure_usd \
         --value NES-USDT-SWAP,8767,8768,10,0.0001,1,100
+    python3 deploy/seat_files.py --seat nes --manifest --dry-run
+#
+# Phase 1 Stage 2 renders from the manifest `config/seats/<seat>.yaml`: the seat's config is the profile it names (with the
+# order record pointed at the seat's own prefix) and the env is the manifest's facts. `--key/--value` is the pre-manifest
+# path and stays for compatibility. The two paths share one atomic install (`write_rendered`), so nothing is written by two
+# tools.
 """
 
 import argparse
@@ -31,6 +37,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+import yaml
 
 # The keys a seat's spec may set, and the line each one lands on. Anything else is refused by name: `kill_switch_loss_usd`
 # or `starting_cash` are the operator's to set on seat 1 and to copy, not for a writer to invent.
@@ -134,6 +142,50 @@ def render_env(seat, spec):
     return "\n".join(lines) + "\n"
 
 
+def load_manifest(repo, seat):
+    """A seat's one file, `config/seats/<seat>.yaml`, the single source the writer renders from (Phase 1 Stage 2)."""
+    path = Path(repo) / "config" / "seats" / f"{seat}.yaml"
+    if not path.is_file():
+        raise SystemExit(f"seat_files: no manifest {path}; a seat is one file, config/seats/<seat>.yaml")
+    manifest = yaml.safe_load(path.read_text(errors="replace")) or {}
+    for key in ("instrument", "profile", "ceiling", "ports", "contract_size", "tick_size", "lot_size"):
+        if key not in manifest:
+            raise SystemExit(f"seat_files: {path} names no '{key}'; a seat manifest needs it")
+    return manifest
+
+
+def manifest_to_spec(manifest):
+    """The manifest's field names, into the spec dict `render_env` already consumes."""
+    window = manifest.get("window") or {}
+    spec = {
+        "instrument": manifest["instrument"],
+        "max_exposure_usd": str(manifest["ceiling"]),
+        "contract_size": str(manifest["contract_size"]),
+        "tick": str(manifest["tick_size"]),
+        "lot": str(manifest["lot_size"]),
+        "market_port": str(manifest["ports"]["market"]),
+        "order_port": str(manifest["ports"]["order"]),
+    }
+    if "start" in window:
+        spec["window_start"] = window["start"]
+    if "stop" in window:
+        spec["window_stop"] = window["stop"]
+    return spec
+
+
+def render_yaml_from_profile(repo, seat, manifest):
+    """The seat's config is the profile the manifest names, with one overlay: the order record is the seat's own prefix."""
+    profile_path = Path(repo) / manifest["profile"]
+    if not profile_path.is_file():
+        raise SystemExit(f"seat_files: {manifest['profile']} (named by config/seats/{seat}.yaml) is not a file")
+    text = profile_path.read_text()
+    text, count = re.subn(r"(?m)^(\s*)record_orders:.*$",
+                          lambda m: f"{m.group(1)}record_orders: /var/lib/toyquant/live-{seat}", text)
+    if count != 1:
+        raise SystemExit(f"seat_files: {profile_path} has {count} record_orders line(s); the seat prefix needs exactly one")
+    return text
+
+
 def existing_seats(etc):
     """What the host already carries: each seat's ceiling and its two ports, seat 1 included.
 
@@ -217,6 +269,11 @@ def install(etc, repo, seat, spec, dry_run=False):
     check_against_host(etc, seat, spec, float(ceiling_match.group(1)))
     yaml_text = render_yaml(template, seat, spec)
     env_text = render_env(seat, spec)
+    return write_rendered(etc, repo, seat, yaml_text, env_text, dry_run)
+
+
+def write_rendered(etc, repo, seat, yaml_text, env_text, dry_run=False):
+    """Install the two rendered files atomically (dry-run prints and writes nothing), and name the seat in `seats`."""
     yaml_path = Path(etc) / f"live-{seat}.yaml"
     env_path = Path(etc) / f"live-{seat}.env"
     if dry_run:
@@ -262,6 +319,26 @@ def install(etc, repo, seat, spec, dry_run=False):
     else:
         print(f"seat_files: {seats} already names '{seat}'")
     return 0
+
+
+def install_from_manifest(etc, repo, seat, dry_run=False):
+    """Render one seat from its manifest, `config/seats/<seat>.yaml` (Phase 1 Stage 2).
+
+    The config is the profile the manifest names (with the order record pointed at the seat's own prefix) and the env is
+    the manifest's facts -- so the manifest is the one place a seat is authored, and the profile is the one place its
+    strategy is. The ceiling/floor/port agreement is `tools/gate/check_seats.py`'s proof; here the ceiling and the ports
+    are only bounded against the template and the host, as in the `--key/--value` path.
+    """
+    manifest = load_manifest(repo, seat)
+    spec = manifest_to_spec(manifest)
+    template_path = Path(repo) / "config" / "live.example.yaml"
+    ceiling_match = re.search(r"(?m)^\s*max_exposure_usd:\s*([0-9.]+)", template_path.read_text())
+    ceiling = float(ceiling_match.group(1)) if ceiling_match else 200.0
+    check_spec(seat, spec, ceiling)
+    check_against_host(etc, seat, spec, ceiling)
+    yaml_text = render_yaml_from_profile(repo, seat, manifest)
+    env_text = render_env(seat, spec)
+    return write_rendered(etc, repo, seat, yaml_text, env_text, dry_run)
 
 
 def self_test():
@@ -325,15 +402,38 @@ def self_test():
         assert carried["max_exposure_usd"] == "40", carried
         assert carried["tick"] == "0.0001" and carried["contract_size"] == "10", carried
         assert carried["window_start"] == "01:00", carried
-    print("seat_files self-test OK (a seat rendered and checked, idempotent on seats, four refusals, one unknown key)")
+    # Phase 1 Stage 2: render a seat from its manifest -- the config is the profile (record prefix overlaid), the env the
+    # manifest's facts. The real config/seats/nes.yaml and profiles/nes_v1.yaml are the fixture, so the proof is the
+    # byte-level agreement between the manifest, the profile and the rendered files.
+    with tempfile.TemporaryDirectory() as etc3:
+        install_from_manifest(etc3, str(repo), "nes")
+        rendered = (Path(etc3) / "live-nes.yaml").read_text()
+        profile = (repo / "profiles" / "nes_v1.yaml").read_text()
+        assert "symbol: NES-USDT-SWAP" in rendered, rendered
+        assert "max_exposure_usd: 70" in rendered, rendered
+        assert "record_orders: /var/lib/toyquant/live-nes" in rendered, rendered
+        # The one overlay is the record prefix; the profile's strategy keys survive byte-for-byte.
+        assert "reduce_only_exit: true" in rendered and "skew_limit: 500000000" in rendered, rendered
+        env = (Path(etc3) / "live-nes.env").read_text()
+        assert "RELAY_INSTRUMENT=NES-USDT-SWAP" in env, env
+        assert "RELAY_CONTRACT_SIZE=10" in env and "RELAY_TICK_SIZE=0.0001" in env, env
+        assert "RELAY_MARKET_LISTEN=127.0.0.1:8767" in env and "RELAY_ORDER_LISTEN=127.0.0.1:8768" in env, env
+        assert "WINDOW_START=01:30" in env and "WINDOW_STOP=04:30" in env, env
+        # The manifest is the one author: the rendered config is the profile byte-for-byte, modulo the record prefix.
+        profile_norecord = re.sub(r"(?m)^(\s*)record_orders:.*$", lambda m: m.group(1) + "record_orders: /var/lib/toyquant/live-nes", profile)
+        assert rendered == profile_norecord, "rendered config diverged from the profile"
+    print("seat_files self-test OK (a seat rendered and checked, idempotent on seats, four refusals, one unknown key, "
+          "a manifest render byte-identical to its profile)")
     return 0
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--seat", help="the seat name: lower-case letters and digits")
-    parser.add_argument("--key", help="comma-separated spec keys")
+    parser.add_argument("--key", help="comma-separated spec keys (the pre-manifest path)")
     parser.add_argument("--value", help="comma-separated values, zipped with --key")
+    parser.add_argument("--manifest", action="store_true",
+                        help="render from config/seats/<seat>.yaml -- its profile is the config, its facts the env")
     parser.add_argument("--etc", default="/etc/toyquant", help="where the host keeps live-<seat>.{yaml,env} and `seats`")
     parser.add_argument("--repo", default="/opt/toyquant", help="the deploy's tree (its config/live.example.yaml is the template)")
     parser.add_argument("--dry-run", action="store_true", help="print the two files and write nothing")
@@ -343,6 +443,8 @@ def main():
         return self_test()
     if not args.seat:
         parser.error("--seat is required")
+    if args.manifest:
+        return install_from_manifest(args.etc, args.repo, args.seat, args.dry_run)
     keys = args.key.split(",") if args.key else []
     values = args.value.split(",") if args.value else []
     spec = carry_over(args.etc, args.seat, parse_assignments(keys, values))
