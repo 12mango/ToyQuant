@@ -690,6 +690,9 @@ tier1() {
   # returned 1 after printing until it was fixed, so the self-test pins it. It runs here because a self-test no tier
   # invokes is a wish (the record path's own two, 2026-11-30).
   bash tools/ops/jobq.sh self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The Google Drive lane's rclone wrapper: the pacer/tps flags that stop gdrive's rate limit (measured 2026-12-02, a
+  # bare --transfers 4 sat 3h25m on rateLimitExceeded). Its self-test pins that the flags and both verbs are in the command.
+  bash tools/ops/cloud_sync.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The wind-down's real price: the mid from the day's own book archive, the book's price for the quantity, and the
   # record's fill -- the measurement a static `--settle-taker-bps`/`--settle-slippage-ticks` assumption is replaced by.
   python3 tools/live/close_cost.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
