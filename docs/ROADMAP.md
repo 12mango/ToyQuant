@@ -1241,6 +1241,7 @@ reader needs for "why is the event a variant?" is a link they can send, and a ro
 
 | 2026-12-02 | **The profile install reads the contract size the way the unit does.** `--ops profile --seat 1` refused because `/etc/toyquant/live-1.env` has no `RELAY_CONTRACT_SIZE`; the install now reads the seat file, then the shared file, then the venue's instrument table (`15f2544`), and the retry installed UP at `inventory_limit=440000000 derived at mark=0.2477 (ctVal=10)` with `fat_finger_bps=200` in force. | `this commit` |
 
+| 2026-12-02 | **The N-seat plan, registered: a seat must be routine or it does not scale.** The evidence is the 2026-12-02 NES window: one unconfirmed cancel froze quoting for 65 minutes, and nothing in the system said so until the shutdown line. Three items, each with a bar: (1) **heartbeat** (`3bf2019`), `[HEARTBEAT]` every 60 s in ws mode, so one idle window is diagnosed from the last line alone -- done; (2) **`seat_day --seat X --day D`**, one `PASS|SKIP|DIRTY reason=` line from journal + order record + ledger, written to the ledger and used by the mail, so no routine check needs three `--ops` calls; (3) **one manifest per seat** (`config/seats/<seat>.yaml`: instrument, window, venue, profile, floor, ceiling, bar) rendered by one writer into env/unit/profile, so adding a seat is one file and one command and no file has two writers. | `this commit` |
 ### The next iteration (registered 2026-12-01)
 
 **The question.** The NES seat's first live window traded nothing for one named reason -- the venue refused fifteen of
