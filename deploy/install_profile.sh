@@ -42,7 +42,22 @@ PY
   [ -n "$symbol" ] || { echo "install_profile: $profile names no engine.symbol, so the mark cannot be read" >&2; return 1; }
   # The contract size is the seat's own fact (the relay's env), not a guess: the invariant is priced per contract.
   ct_val=$(sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}RELAY_CONTRACT_SIZE=//p' "$ETC_DIR/live-$seat.env" 2>/dev/null | tail -1)
-  [ -n "$ct_val" ] || { echo "install_profile: $ETC_DIR/live-$seat.env names no RELAY_CONTRACT_SIZE; the derived limit needs it" >&2; return 1; }
+  # The seat file is not the only place the fact may live: the units load the shared file first, and the venue's own
+  # instrument table carries the same number. Measured 2026-12-02: UP's live-1.env had no line, the install refused,
+  # and the fat-finger setting had to take the set-key path instead. Read the unit's order, then the venue.
+  [ -n "$ct_val" ] || ct_val=$(sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}RELAY_CONTRACT_SIZE=//p' "$ETC_DIR/live.env" 2>/dev/null | tail -1)
+  if [ -z "$ct_val" ]; then
+    ct_val=$(python3 - "$symbol" <<'PYCODE'
+import json, sys, urllib.request
+url = "https://www.okx.com/api/v5/public/instruments?instType=SWAP&instId=" + sys.argv[1]
+request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+with urllib.request.urlopen(request, timeout=15) as answer:
+    row = (json.loads(answer.read().decode()).get("data") or [{}])[0]
+print(row.get("ctVal", ""))
+PYCODE
+)
+  fi
+  [ -n "$ct_val" ] || { echo "install_profile: $symbol's contract size is in neither env file nor the venue's instrument table; the derived limit needs it" >&2; return 1; }
   if [ -n "${TOYQUANT_PROFILE_MARK:-}" ]; then
     mark=$TOYQUANT_PROFILE_MARK
   else
