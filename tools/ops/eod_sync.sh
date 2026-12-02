@@ -14,6 +14,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 . "$ROOT/tools/lib/roots.sh"
 
 CLOUD=${CLOUD:-gdrive:ToyQuant/ops}
+MANIFEST_CLOUD=${MANIFEST_CLOUD:-gdrive:ToyQuant/manifest}
 
 self_test() {
   local out
@@ -22,7 +23,11 @@ self_test() {
     || { echo "eod_sync self-test: the runtime sync is wrong: $out" >&2; return 1; }
   printf '%s' "$out" | grep -q "sync $TQ_OUT_DIR/study $CLOUD/study" \
     || { echo "eod_sync self-test: the study sync is wrong: $out" >&2; return 1; }
-  echo "eod_sync self-test OK (the runtime and study syncs both name the ops layer)"
+  printf '%s' "$out" | grep -q "write-manifest" \
+    || { echo "eod_sync self-test: the manifest write is missing: $out" >&2; return 1; }
+  printf '%s' "$out" | grep -q "copy $TQ_OUT_DIR/data_manifest.jsonl $MANIFEST_CLOUD/data_manifest.jsonl" \
+    || { echo "eod_sync self-test: the manifest push is wrong: $out" >&2; return 1; }
+  echo "eod_sync self-test OK (the runtime, study and manifest pushes all name their layer)"
   return 0
 }
 
@@ -39,3 +44,16 @@ for sub in runtime study; do
     bash "$ROOT/tools/ops/cloud_sync.sh" sync "$src" "$CLOUD/$sub" || echo "eod_sync: $sub sync failed" >&2
   fi
 done
+
+# The data manifest: a content-addressed listing of the raw layer, regenerated after the day's downloads so the hydrate
+# step knows which archives to pull without listing the whole remote.
+manifest="$TQ_OUT_DIR/data_manifest.jsonl"
+if [ "$dry" = "1" ]; then
+  echo "data_inventory $TQ_DATA_DIR/v2/crypto --write-manifest $manifest"
+  echo "cloud_sync copy $manifest $MANIFEST_CLOUD/data_manifest.jsonl"
+else
+  python3 "$ROOT/tools/fetch/data_inventory.py" "$TQ_DATA_DIR/v2/crypto" --write-manifest "$manifest" >/dev/null \
+    || echo "eod_sync: the manifest write failed" >&2
+  bash "$ROOT/tools/ops/cloud_sync.sh" copy "$manifest" "$MANIFEST_CLOUD/data_manifest.jsonl" \
+    || echo "eod_sync: the manifest push failed" >&2
+fi
