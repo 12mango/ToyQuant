@@ -204,3 +204,7 @@
 | 2026-12-02 | Change log | **The profile install reads the contract size the way the unit does.** | 1242 |
 | 2026-12-02 | Change log | **Seat 1's profile goes to the file its unit reads, and the engine unit is why 44 contracts reads 440000000.** | 1244 |
 | 2026-12-02 | Change log | **The N-seat plan, registered: a seat must be routine or it does not scale.** | 1246 |
+| 2026-12-02 | Change log | **The seat manifest is the single source a seat is authored from (Phase 1).** | 1248 |
+| 2026-12-02 | Change log | **The account ceiling is a policy, not a template number (Phase 2).** | 1250 |
+| 2026-12-02 | Change log | **One verdict per seat-day (Phase 3, first slice).** | 1252 |
+| 2026-12-02 | Change log | **The Google Drive lane's first pieces: one download per venue-wide archive, a queue post-hook, and the rclone wrapper.** | 1254 |
