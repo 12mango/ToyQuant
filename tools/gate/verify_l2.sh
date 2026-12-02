@@ -658,6 +658,9 @@ tier1() {
   # the refusals, the carry-over, and the manifest render byte-identical to its profile -- same class as install_profile's,
   # a self-test that existed and no tier invoked.
   python3 deploy/seat_files.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The host inventory's own proof: the seat table, the missing-file refusal, --facts per seat, and (Phase 2) the
+  # sum(ceiling)/equity refusal over the policy's max_ceiling_to_equity -- its self-test existed and no tier ran it.
+  bash deploy/seat_inventory.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # Cut 4's resolver is one definition in two languages, and the gate ran neither half until this line: a shell that
   # resolved `TQ_DATA_DIR` differently from the Python reader would be a second definition, and the failure it hides is
   # the one the card's bar tests -- both roots pointed elsewhere. The Python half is its self-test; the shell half is

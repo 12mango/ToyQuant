@@ -177,7 +177,7 @@ def rule_bundled(texts):
                    "live-seat.env.example", "seat_files.py", "report_seats.sh", "calendar.yaml",
                    "seat_inventory.sh", "start_seat.sh", "calendar_gate.py", "venue_context.py",
                    "sync_venue_calendar.py", "toyquant-calendar.service", "toyquant-calendar.timer",
-                   "config/liquidity_floors.json", "config/params_schema.yaml"):
+                   "config/liquidity_floors.json", "config/params_schema.yaml", "config/account_policy.yaml"):
         name = script.rsplit("/", 1)[-1]
         if script not in workflow and name not in workflow:
             problems.append(f"{script} is not in the deploy's package step")
@@ -858,7 +858,7 @@ CLEAN = {
                 " install tools/live/calendar_gate.py tools/live/venue_context.py; install deploy/calendar.yaml;"
                 " install deploy/seat_inventory.sh; install deploy/seat_files.py; install deploy/start_seat.sh;"
                 " install tools/live/sync_venue_calendar.py deploy/toyquant-calendar.service deploy/toyquant-calendar.timer;"
-                " install config/liquidity_floors.json; install config/params_schema.yaml;"
+                " install config/liquidity_floors.json; install config/params_schema.yaml; install config/account_policy.yaml;"
                 " reverted_release; deploy-light:\n  run: rsync config\n"
                 "install deploy/toyquant-notify@.service deploy/toyquant-report.service deploy/toyquant-report.timer "
                 "deploy/toyquant-window-start.timer deploy/toyquant-window-stop.service deploy/toyquant-window-stop.timer; "

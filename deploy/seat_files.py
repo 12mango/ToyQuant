@@ -73,7 +73,22 @@ def parse_assignments(keys, values):
     return spec
 
 
-def check_spec(seat, spec, template_ceiling):
+def account_budget(repo):
+    """The account's write-time budget: `config/account_policy.yaml`'s `max_total_ceiling_usd`.
+
+    Phase 2: the ceiling sum is checked against this, not against the template's example 200. The policy also carries
+    `max_ceiling_to_equity`, the run-time equity-scaled refusal that `seat_inventory.sh` enforces on the host.
+    """
+    path = Path(repo) / "config" / "account_policy.yaml"
+    if path.is_file():
+        policy = yaml.safe_load(path.read_text(errors="replace")) or {}
+        budget = policy.get("max_total_ceiling_usd")
+        if budget:
+            return float(budget)
+    return 200.0  # the template's example ceiling, before the policy existed
+
+
+def check_spec(seat, spec, budget):
     if not re.fullmatch(r"[a-z0-9]+", seat):
         raise SystemExit(f"seat_files: seat '{seat}' must be lower-case letters and digits: it becomes a unit name")
     instrument = spec.get("instrument", "")
@@ -95,9 +110,9 @@ def check_spec(seat, spec, template_ceiling):
             ceiling_value = float(ceiling)
         except ValueError:
             raise SystemExit(f"seat_files: max_exposure_usd '{ceiling}' is not a number")
-        if ceiling_value <= 0 or ceiling_value > template_ceiling:
-            raise SystemExit(f"seat_files: max_exposure_usd {ceiling} is outside (0, {template_ceiling:g}]; one account "
-                             f"carries every seat, so a seat may not raise the ceiling the template sets")
+        if ceiling_value <= 0 or ceiling_value > budget:
+            raise SystemExit(f"seat_files: max_exposure_usd {ceiling} is outside (0, {budget:g}]; one account "
+                             f"carries every seat, so a seat may not exceed the account policy's max_total_ceiling_usd")
     record = spec.get("record_orders")
     if record and not record.startswith("/"):
         raise SystemExit(f"seat_files: record_orders '{record}' must be an absolute path (the unit's StateDirectory owns it)")
@@ -208,17 +223,17 @@ def existing_seats(etc):
     return ceilings, ports
 
 
-def check_against_host(etc, seat, spec, template_ceiling):
+def check_against_host(etc, seat, spec, budget):
     """The two facts only the whole host can answer: what the seats' ceilings sum to, and which ports are taken."""
     ceilings, ports = existing_seats(etc)
     yaml_name, env_name = f"live-{seat}.yaml", f"live-{seat}.env"
     mine = float(spec.get("max_exposure_usd") or 0)
     total = sum(value for name, value in ceilings.items() if name != yaml_name) + mine
-    if total > template_ceiling:
+    if total > budget:
         detail = ", ".join(f"{name}={value:g}" for name, value in sorted(ceilings.items()) if name != yaml_name)
-        raise SystemExit(f"seat_files: the seats' ceilings would sum to {total:g} against the account's {template_ceiling:g} "
+        raise SystemExit(f"seat_files: the seats' ceilings would sum to {total:g} against the account policy's {budget:g} "
                          f"({detail + ', ' if detail else ''}{yaml_name}={mine:g}); one account carries every seat, so the sum "
-                         f"is the ceiling and each seat takes a share of it")
+                         f"is the budget and each seat takes a share of it")
     for name in ("market_port", "order_port"):
         port = spec.get(name)
         if not port:
@@ -267,11 +282,9 @@ def carry_over(etc, seat, spec):
 def install(etc, repo, seat, spec, dry_run=False):
     template_path = Path(repo) / "config" / "live.example.yaml"
     template = template_path.read_text()
-    ceiling_match = re.search(r"(?m)^\s*max_exposure_usd:\s*([0-9.]+)", template)
-    if not ceiling_match:
-        raise SystemExit(f"seat_files: {template_path} has no max_exposure_usd, so a seat's ceiling cannot be bounded")
-    check_spec(seat, spec, float(ceiling_match.group(1)))
-    check_against_host(etc, seat, spec, float(ceiling_match.group(1)))
+    budget = account_budget(repo)
+    check_spec(seat, spec, budget)
+    check_against_host(etc, seat, spec, budget)
     yaml_text = render_yaml(template, seat, spec)
     env_text = render_env(seat, spec)
     return write_rendered(etc, repo, seat, yaml_text, env_text, dry_run)
@@ -337,11 +350,9 @@ def install_from_manifest(etc, repo, seat, manifest_path, profile_path, dry_run=
     """
     manifest = load_manifest(manifest_path)
     spec = manifest_to_spec(manifest)
-    template_path = Path(repo) / "config" / "live.example.yaml"
-    ceiling_match = re.search(r"(?m)^\s*max_exposure_usd:\s*([0-9.]+)", template_path.read_text())
-    ceiling = float(ceiling_match.group(1)) if ceiling_match else 200.0
-    check_spec(seat, spec, ceiling)
-    check_against_host(etc, seat, spec, ceiling)
+    budget = account_budget(repo)
+    check_spec(seat, spec, budget)
+    check_against_host(etc, seat, spec, budget)
     yaml_text = render_yaml_from_profile(profile_path, seat)
     env_text = render_env(seat, spec)
     return write_rendered(etc, repo, seat, yaml_text, env_text, dry_run)
@@ -362,25 +373,26 @@ def self_test():
         # Idempotent: a second run does not duplicate the seat name.
         install(etc, str(repo), "nes", good)
         assert (Path(etc) / "seats").read_text().count("nes") == 1
-        # The whole-host facts: a second seat's ceiling and a seat 1 file that already exists.
-        (Path(etc) / "live.yaml").write_text("engine:\n  symbol: UP-USDT-SWAP\n  max_exposure_usd: 120\n")
+        # The whole-host facts: an existing seat 1 ceiling and a port another seat holds. The budget is the account
+        # policy's max_total_ceiling_usd (config/account_policy.yaml), not the template's example 200.
+        (Path(etc) / "live.yaml").write_text("engine:\n  symbol: UP-USDT-SWAP\n  max_exposure_usd: 700\n")
         (Path(etc) / "live.env").write_text("RELAY_MARKET_LISTEN=127.0.0.1:8765\nRELAY_ORDER_LISTEN=127.0.0.1:8766\n")
         (Path(etc) / "live-other.env").write_text("RELAY_MARKET_LISTEN=127.0.0.1:8769\n")
-        for extra, needle in ((dict(good, max_exposure_usd="100"), "sum to 220"),      # 120 + 100 > 200
-                              (dict(good, max_exposure_usd="80", market_port="8769"), "already live-other.env's")):
+        for extra, needle in ((dict(good, max_exposure_usd="100"), "sum to 800"),      # 700 + 100 > 750
+                              (dict(good, max_exposure_usd="40", market_port="8769"), "already live-other.env's")):
             try:
                 install(etc, str(repo), "nes", extra)
             except SystemExit as error:
                 assert needle in str(error), (needle, str(error))
             else:
                 raise AssertionError(f"seat_files accepted {extra} against the host's files")
-        # 120 + 80 is inside the account's 200, so this one is written.
-        install(etc, str(repo), "nes", dict(good, max_exposure_usd="80"))
+        # 700 + 40 is inside the policy's 750, so this one is written.
+        install(etc, str(repo), "nes", dict(good, max_exposure_usd="40"))
         assert "nes" in (Path(etc) / "seats").read_text()
         (Path(etc) / "live.yaml").unlink()
         (Path(etc) / "live.env").unlink()
         for spec, needle in ((dict(good, market_port="8765"), "seat 1's"),
-                             (dict(good, max_exposure_usd="500"), "may not raise the ceiling"),
+                             (dict(good, max_exposure_usd="800"), "may not exceed"),
                              (dict(good, instrument="nes"), "not a venue perpetual"),
                              (dict(good, market_port="8768"), "both")):
             try:

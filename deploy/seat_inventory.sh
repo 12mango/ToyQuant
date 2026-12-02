@@ -23,6 +23,9 @@ SYSTEMCTL=${SYSTEMCTL:-systemctl}
 JOURNALCTL=${JOURNALCTL:-journalctl}
 RUNUSER=${RUNUSER:-runuser}
 SERVICE_USER=${SERVICE_USER:-toyquant}
+# The account policy the run-time refusal reads (shipped beside the other config): its max_ceiling_to_equity is the
+# pre-open cap on sum(ceiling)/equity. The write-time budget (max_total_ceiling_usd) is seat_files.py's, not this script's.
+POLICY=${POLICY:-/opt/toyquant/config/account_policy.yaml}
 
 problems=0
 fail() { echo "seat_inventory: FAIL $*" >&2; problems=$((problems + 1)); }
@@ -110,15 +113,19 @@ echo "sum: exposure ${sum:-0} USD across $(wc -l < "$CEILING_FILE" | tr -d ' ') 
     return 0
   fi
   echo "account: equity $equity"
-  # The sum is *notional* exposure and the equity is cash, so `sum > equity` is a leverage statement rather than a
-  # breach: a perpetual can carry 1.6x on a 99 USDT account, and whether it should is the owner's policy, not this
-  # script's. Measured 2026-11-29 on the live pair: ceilings 60 + 100 = 160 against 99.29 equity. So the ratio is
-  # printed and named, and the exit status stays about facts (a missing file, an unreadable one, an unknown ceiling).
+  # The sum is *notional* exposure and the equity is cash, so the ratio is a leverage figure. The owner's policy of
+  # 2026-12-02 makes it a *refusal*, not a note: when the ceilings exceed max_ceiling_to_equity times the equity, the
+  # inventory fails (exit 1) so an over-leveraged book cannot open pre-market -- the write-time sum stays seat_files.py's
+  # max_total_ceiling_usd check, and this is its equity-scaled run-time half.
   if awk -v sum="$sum" -v equity="$equity" 'BEGIN { exit !(equity + 0 > 0) }'; then
     ratio=$(awk -v sum="$sum" -v equity="$equity" 'BEGIN { printf "%.2f", sum / equity }')
-    echo "account: ceilings are ${ratio}x the equity (notional vs cash; confirm the pair's leverage is inside the venue's)"
-    if awk -v sum="$sum" -v equity="$equity" 'BEGIN { exit !(sum > equity + 0) }'; then
-      echo "seat_inventory: note: the ceiling sum $sum is above the equity $equity -- a leverage figure, not a failure"
+    policy_ratio=$(sed -n 's/^[[:space:]]*max_ceiling_to_equity:[[:space:]]*//p' "$POLICY" 2>/dev/null | tail -1)
+    if [ -z "$policy_ratio" ]; then
+      echo "seat_inventory: no max_ceiling_to_equity in $POLICY; the equity refusal is not enforced (the write-time budget still is)"
+    elif awk -v ratio="$ratio" -v cap="$policy_ratio" 'BEGIN { exit !(ratio + 0 > cap + 0) }'; then
+      fail "ceilings are ${ratio}x the equity, over the policy's ${policy_ratio}x (sum $sum vs equity $equity) -- refusing an over-leveraged open"
+    else
+      echo "account: ceilings are ${ratio}x the equity, inside the policy's ${policy_ratio}x (notional vs cash)"
     fi
   fi
 }
@@ -150,6 +157,30 @@ self_test() {
   if [ "$status2" -eq 0 ]; then
     echo "self-test: a missing seat file exited 0" >&2; rm -rf "$scratch"; return 1
   fi
+  # The run-time refusal (Phase 2): 220 over equity 100 is 2.2x, over the policy's 1.5x -- the inventory must fail, and
+  # at 1.1x (equity 200) it must pass.
+  scratch3=$(mktemp -d)
+  printf 'engine:\n  symbol: UP-USDT-SWAP\n  max_exposure_usd: 120\n' > "$scratch3/live.yaml"
+  printf 'RELAY_MARKET_LISTEN=127.0.0.1:8765\nRELAY_ORDER_LISTEN=127.0.0.1:8766\n' > "$scratch3/live.env"
+  printf 'engine:\n  symbol: NES-USDT-SWAP\n  max_exposure_usd: 100\n' > "$scratch3/live-nes.yaml"
+  printf 'RELAY_MARKET_LISTEN=127.0.0.1:8767\nRELAY_ORDER_LISTEN=127.0.0.1:8768\n' > "$scratch3/live-nes.env"
+  printf 'nes\n' > "$scratch3/seats"
+  printf 'max_total_ceiling_usd: 750\nmax_ceiling_to_equity: 1.5\n' > "$scratch3/account_policy.yaml"
+  cat > "$scratch3/probe.py" <<PY
+#!/usr/bin/env python3
+print('{"cmd":"equity","eq":"' + open('$scratch3/eq').read().strip() + '"}')
+PY
+  echo 100 > "$scratch3/eq"
+  ETC_DIR=$scratch3 POLICY=$scratch3/account_policy.yaml SYSTEMCTL=/bin/echo JOURNALCTL=/bin/echo RUNUSER=env \
+    PROBE=$scratch3/probe.py bash "$0" > "$scratch3/out.txt" 2> "$scratch3/err.txt"
+  status3=$?
+  [ "$status3" -ne 0 ] || { echo "self-test: a 2.2x book was accepted" >&2; cat "$scratch3/err.txt" >&2; rm -rf "$scratch" "$scratch3"; return 1; }
+  grep -q "over the policy's 1.5x" "$scratch3/err.txt" || { echo "self-test: the equity refusal was not named" >&2; cat "$scratch3/err.txt" >&2; rm -rf "$scratch" "$scratch3"; return 1; }
+  echo 200 > "$scratch3/eq"
+  ETC_DIR=$scratch3 POLICY=$scratch3/account_policy.yaml SYSTEMCTL=/bin/echo JOURNALCTL=/bin/echo RUNUSER=env \
+    PROBE=$scratch3/probe.py bash "$0" > "$scratch3/out2.txt" 2> "$scratch3/err2.txt"
+  [ $? -eq 0 ] || { echo "self-test: a 1.1x book was refused" >&2; cat "$scratch3/err2.txt" >&2; rm -rf "$scratch" "$scratch3"; return 1; }
+  rm -rf "$scratch3"
   # --facts answers the seat's own instrument: the shared file names seat 1's, which is the defect this mode exists
   # for (measured 2026-12-01: `--ops status` probed UP-USDT-SWAP while the NES seat was the one running).
   scratch2=$(mktemp -d)
@@ -182,7 +213,7 @@ self_test() {
   esac
   rm -rf "$scratch2"
   rm -rf "$scratch"
-  echo "seat_inventory self-test OK (clean pair status $status, missing file status $status2, --facts reads the seat's own instrument)"
+  echo "seat_inventory self-test OK (clean pair status $status, missing file status $status2, --facts reads the seat's own instrument, the equity refusal at 2.2x and its pass at 1.1x)"
   return 0
 }
 
