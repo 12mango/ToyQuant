@@ -1257,6 +1257,8 @@ reader needs for "why is the event a variant?" is a link they can send, and a ro
 
 | 2026-12-02 | **`seat_day`'s verdict is durable.** The `PASS|SKIP|DIRTY|UNKNOWN` line now appends (`--write`) to a seat-day ledger, one line per seat-day, so the mail and the EOD sync read a file rather than a transcript. The mail hand-off and the `bar`-gates-`RELAY_ORDER_LIVE` check remain, gated on the six-clause verdicts. | `this commit` |
 
+| 2026-12-02 | **The lake's floor and the fetch's retry.** `tools/ops/disk_guard.sh` warns and exits nonzero when the data SSD has less than 30 GB free and names the audited eviction (`data_inventory --prune old --keep-days 60`), closing the Google Drive lane; `fetch_okx_trades.py` retries a failed day up to three times with a backoff, for the venue's transient network resets (measured 2026-12-02: ~8 of 28 days), so a flaky day lands in one pass. | `this commit` |
+
 ### The next iteration (registered 2026-12-01)
 
 **The question.** The NES seat's first live window traded nothing for one named reason -- the venue refused fifteen of
