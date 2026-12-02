@@ -110,7 +110,13 @@ def main(argv):
     reader = [sys.executable, str(ROOT / "tools" / "study" / "sim_vs_real.py"),
               "--record", args.record, "--ledger", args.ledger, "--baseline", str(out_csv),
               "--day", args.day, "--symbol", args.symbol, "--model", args.model]
-    subprocess.run(reader, check=True)
+    result = subprocess.run(reader, check=True, capture_output=True, text=True)
+    line = result.stdout.strip().splitlines()[-1]
+    print(line)
+    # The daily line lands beside the runtime the EOD sync pushes to the ops layer, one line per day.
+    ledger = Path(args.out) / "sim_vs_real.txt"
+    with open(ledger, "a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
     return 0
 
 
