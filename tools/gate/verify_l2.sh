@@ -619,6 +619,9 @@ tier1() {
   # The sim-vs-real gap: the queue model's error, read as the signed difference between a replay's fill rate/net and the
   # record's own. Its self-test pins the sign, the rounding and the unmeasured hole.
   python3 tools/study/sim_vs_real.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The daily driver: it starts the replay with the record's own latency and the profile's strategy keys. Its self-test
+  # pins the profile-to-flag mapping and the hole-is-dropped rule.
+  python3 tools/study/sim_vs_real_daily.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The report itself: its window's clock, its empty cells, the bar's five clauses and the ledger row one window a
   # file. It needs no network and no journal, so a change to the mail's arithmetic fails here instead of on the host.
   python3 deploy/daily_report.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
