@@ -105,15 +105,20 @@ set(LINE_SOURCES
 # layer rather than repeating what is in it.
 set(APP_SOURCES
     src/app/app_config.cpp
+    src/app/close_out_controller.cpp
     src/app/fill_accounting.cpp
+    src/app/l2_session.cpp
+    src/app/live_venue_driver.cpp
     src/app/multi_book.cpp
     src/app/order_ledger.cpp
     src/app/pipeline.cpp
+    src/app/replay_driver.cpp
     src/app/risk_pipeline.cpp
     src/app/run_accounting.cpp
     src/app/session_state.cpp
     src/app/strategy_benchmark.cpp
-    src/app/strategy_factory.cpp)
+    src/app/strategy_factory.cpp
+    src/app/tick_recorder.cpp)
 
 # The 50 live keys' C++ parse table, range checks and `--help` paragraphs are generated from
 # `config/params_schema.yaml` at build time, so the schema is the only declaration and the header is never

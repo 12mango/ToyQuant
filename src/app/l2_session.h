@@ -1,0 +1,139 @@
+#pragma once
+
+#include <cstdint>
+#include <fstream>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+
+#include "app/session_state.h"
+#include "common/funding.h"
+#include "market/l2_replay_feed.h"
+#include "market/market_data_validator.h"
+#include "utils/stage_profiler.h"
+
+struct AppConfig;
+struct InstrumentSpec;
+class CloseOutController;
+class Heartbeat;
+class IMatchingEngine;
+class L2OrderBook;
+class L2ReplayFeed;
+class LiveVenueDriver;
+class Logger;
+class OrderGateway;
+class PaperBroker;
+class Pipeline;
+class Portfolio;
+class ReplayDriver;
+class RecordedVenue;
+class Strategy;
+class ThreadedReplayFeed;
+class TickRecorder;
+
+// The shared core of one L2 session: the portfolio, the pipeline, the event consumer, the feed and the
+// heartbeat. A file replay and a live session differ only in where the readers come from, so this object is
+// what the two paths have in common; `ReplayDriver` and `LiveVenueDriver` supply the source, and
+// `CloseOutController` and `TickRecorder` are the two parts that run at the session's edges.
+class L2Session
+{
+   public:
+    L2Session(const AppConfig& cfg, const InstrumentSpec& instrument, Logger& logger,
+              L2OrderBook& book, std::ofstream& orders_out, std::ofstream& trades_out,
+              Strategy& strategy, IMatchingEngine& engine, LiveVenueDriver& live,
+              TickRecorder& recorder);
+    ~L2Session();
+
+    L2Session(const L2Session&) = delete;
+    L2Session& operator=(const L2Session&) = delete;
+
+    // The order leg above the raw engine, with the recorded venue and the broker, the order recorder and the
+    // gateway in the order they are documented to nest. Shared with a replay of a recorded leg, which is why
+    // it lives here rather than in `LiveVenueDriver`.
+    void build_order_path();
+
+    void open_portfolio(double starting_cash_usd);
+    Portfolio& portfolio();
+    const Portfolio& portfolio() const;
+
+    // A resumed session puts the account back where the previous process left it and resolves every order that
+    // snapshot listed against the venue, before this process quotes anything.
+    void resume_from_snapshot();
+
+    void build_pipeline();
+    Pipeline& pipeline();
+    const Pipeline& pipeline() const;
+
+    // Every setting the run gives its pipeline, in the order the flags are listed, plus the funding series the
+    // pipeline only borrows. `apply_limits` is the application's own risk-control mapping, called between the
+    // venue's settings and the accounting's.
+    void configure(const std::function<void(Pipeline&)>& apply_limits);
+
+    void start_heartbeat();
+    void set_close_out(CloseOutController& close_out);
+
+    // The delivery path: the consumer, the direct or threaded feed, the quiet drain, the summaries and the two
+    // recordings' own lines. The source is either the file readers or the live feed's reader.
+    void run(ReplayDriver& replay, ReplayPacing pacing);
+
+    // The last feed's validation counts, kept by value because the [L2 DATA] line is printed after the feed is
+    // gone: the close-out and the final mark happen first.
+    const MarketDataValidationSummary& validation_summary() const;
+
+    double final_mid() const;
+
+    // The run's own report lines, after the close-out has made the account final.
+    void log_summary();
+    void log_exposure();
+    void write_session_snapshot();
+    void log_gateway_broker();
+    void log_profiler_report();
+
+   private:
+    void heartbeat_tick(bool market_event);
+
+    const AppConfig& cfg_;
+    const InstrumentSpec& instrument_;
+    Logger& logger_;
+    L2OrderBook& book_;
+    std::ofstream& orders_out_;
+    std::ofstream& trades_out_;
+    Strategy& strategy_;
+    IMatchingEngine& engine_;
+    LiveVenueDriver& live_;
+    TickRecorder& recorder_;
+
+    // Per-stage timing is opt-in. The profiler allocates nothing until sampling starts, so a run without
+    // --profile-stages pays nothing beyond this construction. The threaded path brackets two of the eight stages
+    // on the feed thread and the other six on the consumer, so it needs one profiler per thread.
+    StageProfiler stage_profiler_;
+    StageProfiler feed_stage_profiler_;
+    StageProfiler* profiler_{nullptr};
+    bool split_profiler_{false};
+    StageProfiler* feed_profiler_{nullptr};
+
+    std::unique_ptr<Portfolio> portfolio_;
+    double starting_cash_usd_{0.0};
+    std::optional<SessionSnapshot> resumed_;
+
+    // The order leg, above the raw engine. The recorded venue is a replay source; the broker, the order recorder
+    // and the gateway are decorators shared by both paths.
+    std::unique_ptr<RecordedVenue> recorded_venue_;
+    std::unique_ptr<PaperBroker> broker_;
+    std::unique_ptr<OrderGateway> gateway_;
+    IMatchingEngine* venue_{nullptr};
+
+    std::unique_ptr<Pipeline> pipeline_;
+    MarketDataValidationConfig validation_config_;
+    MarketDataValidationSummary validation_summary_;
+    FundingRateSeries funding_series_;
+
+    CloseOutController* close_out_{nullptr};
+    std::unique_ptr<Heartbeat> heartbeat_;
+    bool market_event_seen_{false};
+    double final_mid_{0.0};
+
+    std::unique_ptr<L2ReplayFeed> feed_;
+    std::unique_ptr<ThreadedReplayFeed> threaded_feed_;
+};

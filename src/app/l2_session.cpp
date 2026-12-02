@@ -1,0 +1,498 @@
+#include "app/l2_session.h"
+
+#include <chrono>
+#include <iostream>
+#include <stdexcept>
+#include <thread>
+#include <type_traits>
+#include <utility>
+#include <variant>
+
+#include "accounting/portfolio.h"
+#include "app/app_config.h"
+#include "app/close_out_controller.h"
+#include "app/heartbeat.h"
+#include "app/live_venue_driver.h"
+#include "app/pipeline.h"
+#include "app/replay_driver.h"
+#include "app/tick_recorder.h"
+#include "common/instrument_spec.h"
+#include "common/market_event.h"
+#include "lines/live_venue.h"
+#include "lines/order_gateway.h"
+#include "lines/paper_broker.h"
+#include "lines/recorded_venue.h"
+#include "lines/reconciliation.h"
+#include "market/funding_rate.h"
+#include "market/threaded_l2_replay.h"
+#include "orderbook/l2_orderbook.h"
+#include "strategy/strategy.h"
+#include "utils/logger.h"
+
+namespace
+{
+uint64_t steady_ms()
+{
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::steady_clock::now().time_since_epoch())
+                                     .count());
+}
+}  // namespace
+
+L2Session::L2Session(const AppConfig& cfg, const InstrumentSpec& instrument, Logger& logger,
+                     L2OrderBook& book, std::ofstream& orders_out, std::ofstream& trades_out,
+                     Strategy& strategy, IMatchingEngine& engine, LiveVenueDriver& live,
+                     TickRecorder& recorder)
+    : cfg_(cfg),
+      instrument_(instrument),
+      logger_(logger),
+      book_(book),
+      orders_out_(orders_out),
+      trades_out_(trades_out),
+      strategy_(strategy),
+      engine_(engine),
+      live_(live),
+      recorder_(recorder),
+      stage_profiler_(cfg.profile_sample_interval > 0 ? cfg.profile_sample_interval
+                                                      : StageProfiler::kDefaultSampleInterval),
+      feed_stage_profiler_(cfg.profile_sample_interval > 0 ? cfg.profile_sample_interval
+                                                           : StageProfiler::kDefaultSampleInterval),
+      profiler_(cfg.profile_sample_interval > 0 ? &stage_profiler_ : nullptr),
+      split_profiler_(profiler_ != nullptr && cfg.feed_thread),
+      feed_profiler_(split_profiler_ ? &feed_stage_profiler_ : profiler_)
+{
+}
+
+L2Session::~L2Session() = default;
+
+void L2Session::build_order_path()
+{
+    // A recorded order leg as the venue: the same seam as the live adapter, with the answers read from the file
+    // `--record-orders` wrote and each one due on the clock it was recorded with. It replaces the in-process
+    // matcher, which is the point -- the fills are the session's, not the book's.
+    if (!cfg_.order_replay_path.empty())
+        recorded_venue_ = std::make_unique<RecordedVenue>(to_abs_path(cfg_.order_replay_path) + "_orders.csv");
+    IMatchingEngine* inner = &engine_;
+    if (live_.enabled()) inner = live_.venue();
+    else if (recorded_venue_) inner = recorded_venue_.get();
+    // The paper broker wraps the venue rather than replacing it: the strategy, the book and the
+    // accounting do not know it is there, and with no faults configured it forwards every call and every
+    // report, which is what makes a run with it comparable to one without.
+    if (cfg_.paper_broker)
+    {
+        broker_ = std::make_unique<PaperBroker>(
+            *inner, BrokerFaults{.reject_every = cfg_.broker_reject_every,
+                                 .partial_every = cfg_.broker_partial_every,
+                                 .drop_every = cfg_.broker_drop_every,
+                                 .outage_after = cfg_.broker_outage_after,
+                                 .outage_holds = cfg_.broker_outage_holds});
+    }
+    IMatchingEngine* venue = broker_ ? static_cast<IMatchingEngine*>(broker_.get()) : inner;
+    // The queries' answers share the socket with the reports, and a query can be asked before the pipeline exists (a
+    // resume) or while a caller is inside its own walk (the gateway's timeout sweep). So the pump applies the three
+    // query frames and leaves everything else queued, in order, for the drain the pipeline already performs: a fill
+    // delivered at a query would otherwise be applied with no callback to book it.
+    if (live_.enabled()) live_.install_query_pump();
+    // The order leg's recording, innermost of the decorators on purpose: it records what the venue itself was
+    // asked and what the venue itself answered. Outside the gateway it would record a retry as an order the venue
+    // never received, and outside the broker it would miss the refusals the broker invents. Off unless asked for,
+    // which is what every recorded run in the documents is.
+    venue = recorder_.wrap_orders(*venue);
+    // The gateway is the client's side of the order path, so it sits outside the broker: what it absorbs,
+    // times out or re-sends is decided before the broker or the venue sees anything. With every knob at
+    // zero it forwards every call and every report, and the run is the run without it.
+    if (cfg_.order_gateway)
+    {
+        gateway_ = std::make_unique<OrderGateway>(
+            *venue, GatewayConfig{.ack_timeout_us = cfg_.gateway_ack_timeout_us,
+                                  .retry_on_timeout = cfg_.gateway_retry_on_timeout});
+        venue = gateway_.get();
+    }
+    venue_ = venue;
+}
+
+void L2Session::open_portfolio(double starting_cash_usd)
+{
+    starting_cash_usd_ = starting_cash_usd;
+    portfolio_ = std::make_unique<Portfolio>(instrument_.quantity_scale, starting_cash_usd,
+                                             instrument_.unit_notional_usd, instrument_.multiplier);
+}
+
+Portfolio& L2Session::portfolio()
+{
+    return *portfolio_;
+}
+
+const Portfolio& L2Session::portfolio() const
+{
+    return *portfolio_;
+}
+
+void L2Session::resume_from_snapshot()
+{
+    // A resumed session puts the account back where the previous process left it and resolves every order that
+    // snapshot listed against the venue, before this process quotes anything. The venue is asked rather than
+    // believed: an order that filled while nobody was listening is exactly the state a snapshot cannot describe.
+    if (!cfg_.snapshot_in_path.empty())
+    {
+        SessionSnapshot snapshot;
+        std::string snapshot_error;
+        if (!read_snapshot(to_abs_path(cfg_.snapshot_in_path), snapshot, snapshot_error))
+            throw std::invalid_argument(snapshot_error);
+        if (snapshot.books.size() != 1 || snapshot.books.front().symbol != instrument_.symbol)
+        {
+            throw std::invalid_argument("session snapshot is for " +
+                                        (snapshot.books.empty() ? std::string("no book")
+                                                                : snapshot.books.front().symbol) +
+                                        ", not " + instrument_.symbol);
+        }
+        // A live resume asks the venue which orders it still holds before it resolves one, and refuses to start if
+        // the venue will not answer: a recovery that assumed "none working" would leave every inherited order alive.
+        if (live_.enabled() && !live_.venue()->refresh_pending())
+            throw std::runtime_error(
+                "--snapshot-in against a live venue needs the venue's pending-orders query: run the relay's order "
+                "leg with --order-rest (a simulated venue has no list to ask)");
+        for (const ResumeSummary& summary : resume_session(snapshot, *portfolio_, {{instrument_.symbol, venue_}}))
+        {
+            logger_.log("[RESUME] ", summary.to_log_string());
+            // Fail closed: an order the venue did not answer about is an order nobody has looked at, and a session that
+            // starts on top of one is managing a position it cannot see. Refusing here is cheaper than any recovery --
+            // the operator runs `tools/live/okx_probe.py all`, takes the account back to flat or confirms it, and starts
+            // again. Measured 2026-11-21: a relay that answered `PENDING unavailable` used to count every inherited
+            // order as gone, which is the same session starting blind.
+            if (summary.orders_unknown != 0)
+                throw std::runtime_error(
+                    "the venue did not answer about " + std::to_string(summary.orders_unknown) + " order(s) of " +
+                    summary.symbol +
+                    "; refusing to start on top of them -- check the account with tools/live/okx_probe.py and run again");
+        }
+        resumed_ = std::move(snapshot);
+    }
+    // The venue's account against the ledger's opening balance, before anything is quoted. A fresh run opens at
+    // `--starting-cash`; a resumed one opens at the snapshot, marked at the prices it recorded. Printing this at the
+    // start rather than only at the end is the difference between a run that reports a wrong base after an hour and
+    // one that says so in its first second.
+    if (resumed_ && !resumed_->marks.empty()) portfolio_->mark_to_market(resumed_->marks);
+}
+
+void L2Session::build_pipeline()
+{
+    pipeline_ = std::make_unique<Pipeline>(orders_out_, trades_out_, strategy_, *venue_, *portfolio_,
+                                           instrument_.tick_size);
+}
+
+Pipeline& L2Session::pipeline()
+{
+    return *pipeline_;
+}
+
+const Pipeline& L2Session::pipeline() const
+{
+    return *pipeline_;
+}
+
+void L2Session::configure(const std::function<void(Pipeline&)>& apply_limits)
+{
+    // The prints are scored against the book's own midpoint, with the same two limits the feed's validator uses: a
+    // run that changed them for the feed would otherwise measure its data with one pair of thresholds and report it
+    // with another. The config is built here rather than beside the feed because the pipeline is created first and
+    // both sides take their limits from it.
+    validation_config_.validate_incremental_update_fields = !cfg_.fast_validation;
+    pipeline_->set_trade_reference_limits(validation_config_);
+    if (resumed_)
+    {
+        // The id sequence continues where the snapshot stopped, because an id the venue has already seen is refused
+        // as a duplicate, and nothing is sent before the snapshot's own moment: the market is rebuilt from the
+        // file's first line, and the decisions are not repeated.
+        pipeline_->set_next_order_id(resumed_->books.front().next_order_id);
+        pipeline_->hold_submissions_until(resumed_->books.front().last_ts);
+    }
+    // The documented model is cash only and no margin, so the cash the run starts with is the
+    // exposure ceiling the summary measures against, and --max-position decides whether it is
+    // enforced. 0, the default, reports the ceiling without blocking anything. It is the same
+    // number the ledger opened with, so `--starting-cash=venue` moves the ceiling with the account.
+    pipeline_->set_collateral(starting_cash_usd_, instrument_.unit_notional_usd, instrument_.quantity_scale,
+                              instrument_.multiplier);
+    pipeline_->set_close_out_cross_bps(cfg_.close_out_cross_bps);
+    pipeline_->set_inv_above_limit(cfg_.inventory_limit_override, cfg_.inv_above_frac);
+    pipeline_->set_profiler(profiler_);
+    apply_limits(*pipeline_);
+    // The broker's own commission and its floor, which are the only schedule terms the fee model needs at order
+    // level rather than per fill: the floor is charged when an order ends, because that is when the order's own
+    // total is known.
+    pipeline_->set_schedule_terms(instrument_.fee_per_share, instrument_.min_commission_per_order);
+    // The adverse-selection gate needs the pipeline to measure what the venue's own prints were worth to a
+    // passive fill, and it is the only way the strategy can know it: it never sees the midpoint after a fill.
+    pipeline_->set_markout_cover(cfg_.markout_cover);
+    // The [GATE] line is printed when the run asked for either decision-layer diagnostic, so a run that asks
+    // for neither keeps the summary it had.
+    pipeline_->set_gate_diagnostics(cfg_.markout_cover || cfg_.flatten_band > 0);
+    // The equity series behind [PERFORMANCE], sampled where every path already advances the midpoint.
+    // Off unless --metrics named it, so a run that does not ask prints the summary it always printed.
+    pipeline_->set_metrics(cfg_.metrics);
+    // Where the round trip between a quote and its cost is measured, for the runs that asked for a horizon
+    // other than the default.
+    pipeline_->set_markout_horizon(cfg_.markout_horizon);
+    // The parent order is measured by the pipeline, not read back from the strategy: the [EXECUTION_ALGO]
+    // line has to describe the order the run was given, whatever the schedule did with it.
+    if (cfg_.has_parent)
+        pipeline_->set_parent_order(cfg_.parent_side, cfg_.parent_quantity, cfg_.parent_horizon_us);
+    // The funding history of the instrument being replayed, applied as the event clock passes each
+    // settlement. Optional, and owned here because the pipeline only borrows it.
+    if (!cfg_.funding_rates_path.empty())
+    {
+        funding_series_ = read_funding_rate_series(to_abs_path(cfg_.funding_rates_path), instrument_.symbol);
+        if (funding_series_.empty())
+            throw std::invalid_argument("no funding settlements for " + instrument_.symbol + " in " +
+                                        cfg_.funding_rates_path);
+        pipeline_->set_funding_rates(&funding_series_);
+    }
+}
+
+void L2Session::start_heartbeat()
+{
+    // The live session's one periodic line: what the engine is doing, printed on the clock the consumer and the
+    // idle hook already run on -- no thread, no timer. It is enabled by the mode fact this method already has
+    // (`live`, i.e. `AppMode::WebSocket`), so a replay never reaches the formatting and its output is unchanged.
+    // The values are read only when a beat is due, so the per-event cost is the submission-count comparison.
+    heartbeat_ = std::make_unique<Heartbeat>(cfg_.mode == AppMode::WebSocket, steady_ms());
+}
+
+void L2Session::set_close_out(CloseOutController& close_out)
+{
+    close_out_ = &close_out;
+}
+
+void L2Session::run(ReplayDriver& replay, ReplayPacing pacing)
+{
+    // The one consumer both delivery paths use. It runs on the calling thread either way, which is
+    // what makes the threaded path comparable with the direct one rather than merely similar.
+    const auto consume = [this](const MarketEvent& event)
+    {
+        // A live venue's replies first, so a fill that arrived between this event and the last one is in the
+        // account before the strategy's next decision reads it.
+        live_.drain();
+        // The graceful stop, on the thread that can see the venue: stop new orders, cancel what it still holds, and
+        // end the session only once it answers zero. A feed that never ends (a live socket) is stopped from here
+        // rather than waited out, and a replay that is signalled takes the same path -- nothing live, so `done` at
+        // once. A live session also reaches it from the feed's idle tick; a replay never has one.
+        close_out_->tick();
+        // The recorded venue answers on the recorded clock: a report is released once the run's own clock is past
+        // the time it was recorded at, which is why this is here rather than inside the venue.
+        if (recorded_venue_) recorded_venue_->advance_to(market_event_timestamp(event));
+        // With two profilers the feed's `start_event()` opens an event in its own instance, so this thread has to
+        // open the one its brackets belong to. On the direct path the feed already did it and doing it twice
+        // would commit two events per row.
+        if (split_profiler_) profiler_->start_event();
+        // The tap sits before the pipeline, so the file is what the feed delivered rather than
+        // what the strategy did with it, and a run that dies inside the strategy still holds
+        // everything that arrived before the failure.
+        recorder_.record(event);
+        std::visit(
+            [this](const auto& value)
+            {
+                using Event = std::decay_t<decltype(value)>;
+                if constexpr (std::is_same_v<Event, MarketTrade>)
+                    pipeline_->process_l2_market_trade(value);
+                else if constexpr (std::is_same_v<Event, MarketDepthSnapshot>)
+                {
+                    if (profiler_ != nullptr) profiler_->begin(Stage::BookApply);
+                    book_.apply_snapshot(value);
+                    if (profiler_ != nullptr) profiler_->end(Stage::BookApply);
+                    if (profiler_ != nullptr) profiler_->begin(Stage::MarketView);
+                    const auto view = book_.market_view();
+                    if (profiler_ != nullptr) profiler_->end(Stage::MarketView);
+                    // The last *valid* midpoint, not the last one: a book whose side emptied is not a mark,
+                    // and letting it overwrite a good price is what left a carried position unmarked at the
+                    // end of a session.
+                    if (const double mid = (view.top.bid_price + view.top.ask_price) / 2.0; mid > 0.0)
+                        final_mid_ = mid;
+                    pipeline_->process_l2_market_view(view);
+                }
+                else if constexpr (std::is_same_v<Event, IncrementalBookBatch>)
+                {
+                    if (profiler_ != nullptr) profiler_->begin(Stage::BookApply);
+                    book_.apply_incremental_batch(value);
+                    if (profiler_ != nullptr) profiler_->end(Stage::BookApply);
+                    if (profiler_ != nullptr) profiler_->begin(Stage::MarketView);
+                    const auto view = book_.market_view();
+                    if (profiler_ != nullptr) profiler_->end(Stage::MarketView);
+                    if (const double mid = (view.top.bid_price + view.top.ask_price) / 2.0; mid > 0.0)
+                        final_mid_ = mid;
+                    pipeline_->process_l2_market_view(view);
+                }
+            },
+            event);
+        // After the event's own effects, so the counters and the working set the beat reads are the ones
+        // this event left rather than the ones before it. A replay returns at the enabled check above.
+        heartbeat_tick(true);
+    };
+
+    // Either the direct path or the thread-and-ring one, built from the same readers and the same
+    // consumer, so the only thing a reader should be able to tell apart is the [LATENCY] line.
+    const std::size_t hand_off_capacity =
+        cfg_.ring_capacity == 0 ? ThreadedReplayFeed::kDefaultRingCapacity : cfg_.ring_capacity;
+    if (cfg_.feed_thread)
+    {
+        if (cfg_.mode == AppMode::WebSocket)
+            threaded_feed_ = std::make_unique<ThreadedReplayFeed>(
+                live_.take_events(), consume, pacing, validation_config_, hand_off_capacity);
+        else
+            threaded_feed_ = std::make_unique<ThreadedReplayFeed>(
+                replay.make_trade_reader(), replay.make_depth_reader(), consume, pacing, validation_config_,
+                hand_off_capacity);
+    }
+    else if (cfg_.mode == AppMode::WebSocket)
+    {
+        feed_ = std::make_unique<L2ReplayFeed>(live_.take_events(), consume, pacing,
+                                               validation_config_);
+    }
+    else
+    {
+        feed_ = std::make_unique<L2ReplayFeed>(replay.make_trade_reader(), replay.make_depth_reader(),
+                                               consume, pacing, validation_config_);
+    }
+    if (threaded_feed_)
+    {
+        threaded_feed_->set_profiler(feed_profiler_);
+        // A live session's own clock, on the consumer thread: a quiet market must not be able to postpone a stop. A
+        // replay never has one, so the blocking read and every recorded number stay exactly as they were. The
+        // heartbeat rides the same tick, because a quiet market is exactly the window it has to describe.
+        if (cfg_.mode == AppMode::WebSocket)
+            threaded_feed_->set_idle_hook(
+                [this] { live_.drain(); close_out_->tick(); heartbeat_tick(false); }, 100'000);
+        threaded_feed_->run();
+    }
+    else
+    {
+        feed_->set_profiler(profiler_);
+        if (cfg_.mode == AppMode::WebSocket)
+            feed_->set_idle_hook(
+                [this] { live_.drain(); close_out_->tick(); heartbeat_tick(false); }, 100'000);
+        feed_->run();
+    }
+    // The venue's fills do not stop when the feed does. A quote cancelled at the last moment can fill at the venue a
+    // few milliseconds later, and that report is still queued on the order leg: the demo's session ended short 0.44
+    // contracts with the engine believing it was flat, so the close never ran. Drain until the venue is quiet -- bounded,
+    // because a venue that keeps talking must not hold the run open -- and then price the end against what is booked.
+    live_.drain_until_quiet();
+    const PacingSummary& pacing_summary =
+        threaded_feed_ ? threaded_feed_->pacing_summary() : feed_->pacing_summary();
+    const MarketDataValidationSummary& validation =
+        threaded_feed_ ? threaded_feed_->validation_summary() : feed_->validation_summary();
+    validation_summary_ = validation;
+    // A depth input that delivered no depth is not a run that chose not to trade: it is a measurement of nothing, and
+    // every number below would be a zero that reads like a result. The file is required in this mode, so an empty or
+    // header-only one is an error. A live session is exempt, because "nothing yet" is a state a socket can be in.
+    replay.check_depth_delivered(validation);
+    if (pacing.enabled) logger_.log("[LIVE] ", pacing_summary.to_log_string());
+    if (threaded_feed_)
+        logger_.log("[LATENCY] ", threaded_feed_->latency_summary().to_log_string());
+    recorder_.flush_and_log(logger_);
+    if (recorded_venue_)
+    {
+        // Whatever is still held is released before [WIND-DOWN] and [PNL], so the account is what the session left
+        // it as. `flushed` in the line says the market data ended before the recording did.
+        recorded_venue_->flush();
+        logger_.log("[ORDER-REPLAY] path=", recorded_venue_->path(), " ",
+                    recorded_venue_->counters().to_log_string());
+    }
+}
+
+const MarketDataValidationSummary& L2Session::validation_summary() const
+{
+    return validation_summary_;
+}
+
+double L2Session::final_mid() const
+{
+    return final_mid_;
+}
+
+void L2Session::heartbeat_tick(bool market_event)
+{
+    // A finished session gets no more lines: the stop's own `[SHUTDOWN]` line is the end of the log.
+    if (!heartbeat_ || !heartbeat_->enabled() || close_out_->finished()) return;
+    if (market_event) market_event_seen_ = true;
+    const uint64_t now = steady_ms();
+    heartbeat_->observe_quote(now, pipeline_->submitted_orders());
+    if (!heartbeat_->due(now)) return;
+    const Strategy::QuoteState quote = strategy_.quote_state();
+    const StrategyMetrics metrics = strategy_.metrics();
+    HeartbeatTick tick;
+    tick.market_event_seen = market_event_seen_;
+    tick.risk_paused = quote.risk_paused;
+    tick.blocked = pipeline_->kill_switch_triggered();
+    tick.pending_cancel_orders = quote.pending_cancel_orders;
+    tick.risk_pause_count = metrics.risk_pause_count;
+    tick.fill_count = metrics.fill_count;
+    tick.position = strategy_.net_position();
+    logger_.log(heartbeat_->beat(now, tick));
+}
+
+void L2Session::log_summary()
+{
+    logger_.log(pipeline_->summary().to_log_string());
+}
+
+void L2Session::log_exposure()
+{
+    logger_.log("[EXPOSURE] ", pipeline_->exposure().to_log_string());
+}
+
+void L2Session::write_session_snapshot()
+{
+    // The session as this run leaves it, for a process that has to take over. Written last, after the account's
+    // final mark, so a snapshot and the summary above describe the same moment.
+    if (!cfg_.snapshot_out_path.empty())
+    {
+        const SessionSnapshot snapshot = capture_session(*pipeline_, *portfolio_, instrument_.symbol);
+        std::string snapshot_error;
+        if (!::write_snapshot(to_abs_path(cfg_.snapshot_out_path), snapshot, snapshot_error))
+            throw std::invalid_argument(snapshot_error);
+        const SessionBook& book = snapshot.books.front();
+        logger_.log("[SNAPSHOT] path=", to_abs_path(cfg_.snapshot_out_path), " symbol=", book.symbol,
+                    " last_ts=", book.last_ts, " orders=", book.working_orders.size(),
+                    " legs=", snapshot.account.positions.size(), " cash_usd=", snapshot.account.cash);
+    }
+}
+
+void L2Session::log_gateway_broker()
+{
+    if (gateway_ != nullptr)
+    {
+        // The client's own account of the order path: what it sent, what it absorbed as a retry, and
+        // what it never heard back about. Logged before the broker's line because it is the earlier
+        // layer, and a timeout here is the reason the broker below may see a second copy.
+        logger_.log("[GATEWAY] ", gateway_->summary().to_log_string());
+    }
+    if (broker_ != nullptr)
+    {
+        // The broker's own counts, then the two accounts compared: the statement is built from the
+        // reports the venue sent and the portfolio from the reports the strategy received, so a fill the
+        // strategy never heard about appears here as a disagreement between them.
+        logger_.log("[BROKER] ", broker_->summary().to_log_string());
+        logger_.log("[RECON] ", reconcile_positions(broker_->statement(), *portfolio_).to_log_string());
+    }
+}
+
+void L2Session::log_profiler_report()
+{
+    if (profiler_ == nullptr) return;
+    // Written straight to stdout rather than through the logger, because --no-output
+    // disables the logger and that is the recommended combination for profiling.
+    //
+    // On the threaded path each thread has its own instance and reports only the stages it brackets, so the two
+    // blocks are labelled and the ones a thread never sees print as zero samples. Read them as a split of one
+    // event, not as two events: the feed's `read+parse` and the consumer's stages add up to the same work the
+    // direct path measures in one block.
+    if (split_profiler_)
+        std::cout << "[PROFILE] thread=feed  (read+parse, validate)\n";
+    std::cout << (split_profiler_ ? feed_profiler_->report() : profiler_->report()) << std::flush;
+    if (split_profiler_)
+    {
+        std::cout << "[PROFILE] thread=consumer  (book-apply, market-view, top-booking, engine,"
+                     " queue-acct, strategy)\n";
+        std::cout << profiler_->report() << std::flush;
+    }
+}
