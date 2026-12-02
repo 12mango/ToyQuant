@@ -1,21 +1,26 @@
 #!/usr/bin/env python3
-"""Generate `config/params_schema.yaml` from the three places a live parameter is written.
+"""Write `config/params_schema.yaml`: the one declaration of the live keys, and the C++ side filled in around it.
 
-A live key is not one fact in one file. Its *name and flag* live in `tools/live/live_config.py`'s `FLAGS`, its
-*quadrant, kind, authority, unit and evidence* in `config/param_registry.json`, and its *type, default and legal range*
-in the C++ `AppConfig` member and the `parse_config` branch that validates it. Writing the 50 keys by hand would be a
-fourth copy, which is the drift this stage exists to end -- so the schema is generated:
+A live key is not one fact in one file. Its *name, flag, authority and live-file role* are the schema's own declaration;
+its *type, default and legal range* are still the C++ `AppConfig` member and the `parse_config` branch that validates
+them; and `quadrant`, `kind`, `authority`, `unit`, `evidence_ref` and `derived_from` remain in
+`config/param_registry.json`, where the classification is authored. The stages move in that order:
 
-  * `flag` and the positional/optional split come from `live_config.FLAGS` (a key whose flag is `""` is positional);
-  * `quadrant`, `kind`, `authority`, `unit`, `evidence_ref` and `derived_from` come from the registry, copied verbatim;
-  * `type` comes from the C++ member's type, `default` from its initializer, and `range` from the validation branch: the
-    parser's own refusal sentence is translated into a machine range, and the sentence is kept in the YAML as the
-    comment that says where the range came from. A key whose branch carries no value check (a path, an endpoint, the
-    strategy name) takes its range from the other validation site that does check it, named in the same comment.
+  * Stage 1 made the schema a mirror, generated from all three places;
+  * Stage 2 makes it the file `tools/live/live_config.py` reads at run time, so the authored fields are declared here
+    and the generator fills in the C++ side around them rather than owning the key set;
+  * Stage 3 will generate the C++ from this file and retire the last hand-written branch.
 
-The generator is deterministic and idempotent: `--write` rewrites the file, `--check` refuses a hand edit by
-re-rendering and comparing. `tools/gate/check_params.py --schema` is the gate: it reconciles the file against all
-three sources key by key and prints every difference.
+The authored fields are `name`, `flag`, `group`, `live_tunable`, `live_required`, `position` (the positional order `ws`
+reads), `cpp_field`, and the live-file couplings `live_refused`, `requires` and `required_with`. Everything else is
+derived: `type` from the member's C++ type, `default` from its initializer, `range` from the parser's refusal sentence
+(kept in the YAML as the comment that says where the range came from), and the five classification fields from the
+registry. A key whose branch carries no value check (a path, an endpoint, the strategy name) takes its range from the
+other validation site that does check it, named in the same comment.
+
+The generator is deterministic and idempotent: `--write` rewrites the file, `--check` refuses drift by re-rendering and
+comparing. `tools/gate/check_params.py --schema` is the gate: it reconciles the file against the C++ defaults and parse
+branches and the registry, key by key, and prints every difference.
 
     python3 tools/gate/params_schema_gen.py --write
     python3 tools/gate/params_schema_gen.py --check
@@ -27,17 +32,15 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tools" / "live"))
-import live_config as lc  # noqa: E402  (the flag map, one implementation)
-
 SCHEMA = ROOT / "config" / "params_schema.yaml"
 REGISTRY = ROOT / "config" / "param_registry.json"
 HEADER = ROOT / "src" / "app" / "app_config.h"
 CPP = ROOT / "src" / "app" / "app_config.cpp"
 
 REGISTRY_FIELDS = ("quadrant", "kind", "authority", "unit", "evidence_ref")
-# The fields one row carries, in the order the file writes them.
-ROW_FIELDS = ("name", "type", "default", "range", "group", "live_tunable", "live_required", "flag", "cpp_field",
+# The fields one row carries, in the order the file writes them. The first block is declared here; the rest is derived.
+ROW_FIELDS = ("name", "type", "default", "range", "group", "live_tunable", "live_required", "position", "flag",
+              "cpp_field", "live_refused", "requires", "required_with",
               "quadrant", "kind", "authority", "unit", "evidence_ref", "derived_from")
 
 INTEGER_TYPES = ("uint64_t", "int64_t", "std::size_t", "size_t", "uint16_t", "int")
@@ -59,26 +62,6 @@ TYPE_OVERRIDES = {
     "engine.starting_cash": "number_or_word",
     "engine.wind_down_end": "clock",
     "engine.strategy": "enum",
-}
-# The C++ member each key is written into. Most are the flag's own name with `-` -> `_`; these are the eight where the
-# flag and the member are named differently, and the five positionals, which have no flag at all.
-FIELD_OVERRIDES = {
-    "engine.order_size": "order_size_override",
-    "engine.inventory_limit": "inventory_limit_override",
-    "engine.refresh_price_ticks": "refresh_price_ticks_override",
-    "engine.quote_distance_bps": "base_spread_bps",
-    "engine.record_orders": "order_log_path",
-    "engine.starting_cash": "starting_cash_usd",
-    "engine.wind_down_end": "wind_down_end_minute",
-    "link.snapshot_out": "snapshot_out_path",
-    "link.venue_max_notional": "venue_max_notional_usd",
-}
-POSITIONAL_FIELDS = {
-    "link.market_endpoint": "ws_host",
-    "engine.symbol": "symbol",
-    "engine.strategy": "strategy_name",
-    "engine.quantity_scale": "quantity_scale",
-    "engine.queue_model": "queue_model",
 }
 # Keys whose C++ branch has no value check: the range is the other site that refuses a bad value. The comment is what
 # keeps "where did this come from" answerable, since the branch itself says nothing.
@@ -129,10 +112,30 @@ RANGE_RULES = (
     (r"must be a positive number", lambda m, cpp: {"exclusive_min": 0}),
     (r"above zero", lambda m, cpp: {"exclusive_min": 0}),
 )
+# The couplings the live reader evaluates, authored with the row that carries them. They are declarations of a relation
+# between keys, not a second copy of the allowlist; `live_config.validate` is the evaluator.
+COUPLING_FIELDS = ("live_refused", "requires", "required_with")
 
 
 def read(path):
     return path.read_text(encoding="utf-8")
+
+
+def read_schema():
+    """The authored rows: `name`, `flag`, `group`, the two live booleans, the position, the C++ member and couplings."""
+    try:
+        import yaml
+    except ImportError:  # pragma: no cover -- the gate and CI both carry PyYAML
+        raise SystemExit("params_schema_gen: needs PyYAML (python3 -c 'import yaml')")
+    if not SCHEMA.exists():
+        raise SystemExit(f"params_schema_gen: {SCHEMA} does not exist; the schema is the source this generator fills")
+    data = yaml.safe_load(read(SCHEMA))
+    if not isinstance(data, dict) or data.get("schema") != 1:
+        raise SystemExit(f"params_schema_gen: {SCHEMA} is not a schema: 1 document")
+    rows = data.get("params")
+    if not isinstance(rows, dict) or not rows:
+        raise SystemExit(f"params_schema_gen: {SCHEMA} has no non-empty `params` mapping")
+    return rows
 
 
 def registry():
@@ -244,40 +247,42 @@ def cpp_default(cpp_type, literal, name):
     raise SystemExit(f"params_schema_gen: AppConfig::{name} is a {cpp_type}, which this generator cannot type")
 
 
-def cpp_field_for(key, flag):
-    if key in FIELD_OVERRIDES:
-        return FIELD_OVERRIDES[key]
-    if not flag:
-        if key not in POSITIONAL_FIELDS:
-            raise SystemExit(f"params_schema_gen: {key} is positional and has no C++ member mapped")
-        return POSITIONAL_FIELDS[key]
-    return flag[2:].replace("-", "_")
-
-
-def live_tunable(key):
-    return key in lc.SETTABLE
-
-
 def build():
-    """The schema rows, derived from the three sources. Deterministic: no clock, no environment."""
+    """The whole rows: the declared fields, with type/default/range and the classification filled in from their sources."""
     specs = registry()
+    declared = read_schema()
     cpp_text = read(CPP)
     fields = cpp_header()
     constants = flag_constants(cpp_text)
     rows = {}
-    for (section, name), flag in lc.FLAGS.items():
-        key = f"{section}.{name}"
+    positions = {}
+    for key in sorted(declared):
+        row = declared[key]
+        section, dot, name = key.partition(".")
+        if not dot or not section or not name:
+            raise SystemExit(f"params_schema_gen: {key!r} is not `section.name`")
         if key not in specs:
             raise SystemExit(f"params_schema_gen: {key} is a live key the registry does not classify")
-        cpp_field = cpp_field_for(key, flag)
+        flag = row.get("flag")
+        if not isinstance(flag, str):
+            raise SystemExit(f"params_schema_gen: {key} has no `flag`; a positional declares `flag: ''`")
+        cpp_field = row.get("cpp_field")
+        if not cpp_field:
+            raise SystemExit(f"params_schema_gen: {key} has no `cpp_field`")
         if cpp_field not in fields:
             raise SystemExit(f"params_schema_gen: {key} maps to AppConfig::{cpp_field}, which does not exist")
+        for field in ("live_tunable", "live_required"):
+            if not isinstance(row.get(field), bool):
+                raise SystemExit(f"params_schema_gen: {key}: {field} is {row.get(field)!r}, not true/false")
         cpp_type = fields[cpp_field]["type"]
         declared_type = TYPE_OVERRIDES.get(key, TYPE_MAP.get(cpp_type))
         if declared_type is None:
             raise SystemExit(f"params_schema_gen: {key} has C++ type {cpp_type}, which has no schema type")
         default = cpp_default(cpp_type, fields[cpp_field]["literal"], cpp_field)
+        position = row.get("position")
         if flag:
+            if position is not None:
+                raise SystemExit(f"params_schema_gen: {key} is a flag and the schema gives it position {position}")
             constant = constants.get(flag)
             if constant is None:
                 raise SystemExit(f"params_schema_gen: {flag} has no C++ constant in {CPP.name}")
@@ -289,6 +294,11 @@ def build():
             else:
                 value_range, range_source = range_of(branch_messages(block), cpp_text)
         else:
+            if not isinstance(position, int):
+                raise SystemExit(f"params_schema_gen: {key} is positional and has no integer `position`")
+            if position in positions:
+                raise SystemExit(f"params_schema_gen: {key} and {positions[position]} both claim position {position}")
+            positions[position] = key
             if key == "engine.strategy":
                 value_range = {"values": strategy_names(cpp_text)}
                 range_source = 'app_config.cpp: kStrategyNames, "unsupported strategy name"'
@@ -296,22 +306,34 @@ def build():
                 value_range, range_source = KEY_RANGES[key]
             else:
                 raise SystemExit(f"params_schema_gen: positional {key} has no range source")
+        for field in COUPLING_FIELDS:
+            value = row.get(field)
+            if value is None:
+                continue
+            if not isinstance(value, str) or not value:
+                raise SystemExit(f"params_schema_gen: {key}: {field} is {value!r}, not a non-empty string")
+            if field in ("requires", "required_with") and value not in declared:
+                raise SystemExit(f"params_schema_gen: {key}: {field} names {value}, which the schema does not declare")
         if declared_type == "boolean":
             value_range = {"values": [True, False]}
             range_source = "the flag's presence: it is a switch, not an argument"
         if value_range is None:
             raise SystemExit(f"params_schema_gen: {key}'s parse branch has a refusal this generator cannot read into "
                              f"a range")
-        row = {
+        rows[key] = {
             "name": key,
             "type": declared_type,
             "default": default,
             "range": value_range,
             "group": section,
-            "live_tunable": live_tunable(key),
-            "live_required": (section, name) in lc.REQUIRED,
+            "live_tunable": row["live_tunable"],
+            "live_required": row["live_required"],
+            "position": position if not flag else None,
             "flag": flag,
             "cpp_field": cpp_field,
+            "live_refused": row.get("live_refused"),
+            "requires": row.get("requires"),
+            "required_with": row.get("required_with"),
             "quadrant": specs[key]["quadrant"],
             "kind": specs[key]["kind"],
             "authority": specs[key]["authority"],
@@ -322,12 +344,14 @@ def build():
                                if fields[cpp_field]["literal"] is not None
                                else f"app_config.h: {cpp_field} (default-constructed empty)",
             "_range_source": range_source,
-            "_tunable_source": "live_config.SETTABLE" if live_tunable(key) else "not in live_config.SETTABLE",
+            "_tunable_source": "the tool's SETTABLE is this field" if row["live_tunable"]
+                               else "not live-tunable",
         }
-        rows[key] = row
-    extra = sorted(set(specs) - set(rows))
+    if sorted(positions) != list(range(1, len(positions) + 1)):
+        raise SystemExit(f"params_schema_gen: the positional positions are {sorted(positions)}, not 1..{len(positions)}")
+    extra = sorted(set(specs) - set(declared))
     if extra:
-        raise SystemExit(f"params_schema_gen: the registry classifies keys that are not live keys: {', '.join(extra)}")
+        raise SystemExit(f"params_schema_gen: the registry classifies keys the schema does not declare: {', '.join(extra)}")
     return rows
 
 
@@ -363,16 +387,19 @@ def range_scalar(value_range):
 
 
 HEADER_TEXT = """\
-# The live parameters, one row a key, generated from the three places that carry them.
+# The live parameters, one row a key: what a live file may carry, and how the engine's parser reads it.
 #
-# `python3 tools/gate/params_schema_gen.py --write` writes this file and `--check` refuses a hand edit; a key is
-# derived, never typed: `flag` from tools/live/live_config.py's FLAGS, `type`/`default`/`range` from the AppConfig
-# member and the parse branch in src/app/app_config.*, and quadrant/kind/authority/unit/evidence_ref from
-# config/param_registry.json. `range` constrains a *named* value; `default` is what the engine holds when the flag is
-# absent, which is often 0/"" ("off") and outside a positive range. `live_tunable` is live_config.SETTABLE (what
-# `--set` may write); `live_required` is live_config.REQUIRED (a live file must name it).
+# `python3 tools/gate/params_schema_gen.py --write` writes this file and `--check` refuses drift; a key is declared, never
+# invented: `name`, `flag`, `group`, `live_tunable`, `live_required`, `position`, `cpp_field` and the couplings
+# (`live_refused`, `requires`, `required_with`) are the declaration this file owns, `type`/`default`/`range` are derived
+# from the AppConfig member and the parse branch in src/app/app_config.*, and
+# quadrant/kind/authority/unit/evidence_ref/derived_from from config/param_registry.json. `range` constrains a *named*
+# value; `default` is what the engine holds when the flag is absent, which is often 0/"" ("off") and outside a positive
+# range. `live_tunable` is what the tool's `SETTABLE` is; `live_required` is what a live file must name.
 #
-# `python3 tools/gate/check_params.py --schema` proves every row against all three sources, key by key.
+# `tools/live/live_config.py` reads this file at run time: its allowlist, flags, switches, required keys, positional
+# order and couplings are these rows. Until Stage 3 generates the C++ from it, `--check` holds every derived field to
+# its source, and `python3 tools/gate/check_params.py --schema` proves every row against the C++ side and the registry.
 schema: 1
 params:
 """
@@ -390,9 +417,14 @@ def render(rows):
         lines.append(f"    group: {scalar(row['group'])}")
         lines.append(f"    live_tunable: {scalar(row['live_tunable'])}  # {row['_tunable_source']}")
         lines.append(f"    live_required: {scalar(row['live_required'])}")
+        if row.get("position") is not None:
+            lines.append(f"    position: {scalar(row['position'])}")
         flag = scalar(row["flag"])
         lines.append(f"    flag: {flag}" if row["flag"] else "    flag: ''  # positional in ws mode")
         lines.append(f"    cpp_field: {scalar(row['cpp_field'])}")
+        for field in COUPLING_FIELDS:
+            if row.get(field):
+                lines.append(f"    {field}: {scalar(row[field])}")
         for field in REGISTRY_FIELDS:
             lines.append(f"    {field}: {scalar(row[field])}")
         if row["derived_from"]:
@@ -402,13 +434,14 @@ def render(rows):
 
 def check():
     text = read(SCHEMA) if SCHEMA.exists() else ""
-    expected = render(build())
+    rows = build()
+    expected = render(rows)
     if text == expected:
-        print(f"params_schema_gen: OK ({len(build())} keys, {SCHEMA.relative_to(ROOT)})")
+        print(f"params_schema_gen: OK ({len(rows)} keys, {SCHEMA.relative_to(ROOT)})")
         return 0
     import difflib
     diff = list(difflib.unified_diff(text.splitlines(), expected.splitlines(),
-                                     fromfile=str(SCHEMA.relative_to(ROOT)), tofile="the three sources", lineterm=""))
+                                     fromfile=str(SCHEMA.relative_to(ROOT)), tofile="the sources", lineterm=""))
     for line in diff[:60]:
         print(line)
     if len(diff) > 60:
@@ -432,8 +465,8 @@ def write():
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--write", action="store_true", help="write config/params_schema.yaml from the three sources")
-    mode.add_argument("--check", action="store_true", help="refuse a file the three sources do not produce")
+    mode.add_argument("--write", action="store_true", help="write config/params_schema.yaml from the sources")
+    mode.add_argument("--check", action="store_true", help="refuse a file the sources do not produce")
     args = parser.parse_args(argv)
     return write() if args.write else check()
 

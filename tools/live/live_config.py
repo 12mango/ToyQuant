@@ -16,171 +16,233 @@ Usage:
 """
 
 import argparse
+import json
 import os
 import shutil
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
-# Every key the engine's live path reads, and the flag it becomes. The mapping is deliberately explicit: a key that is not
-# here is refused, which is what makes the template a contract rather than a suggestion.
-FLAGS = {
-    # Positional in `ws` mode, listed here so the parser knows the keys; `POSITIONAL` below fixes their order.
-    ("link", "market_endpoint"): "",
-    ("engine", "symbol"): "",
-    ("engine", "strategy"): "",
-    # Optional positionals, after the strategy: the clip scale and the queue model.
-    ("engine", "quantity_scale"): "",
-    ("engine", "queue_model"): "",
-    # The session's own bound: a live window is two hours, so a session started at the open with `ws_seconds: 7200` ends
-    # itself at the close and exits 0 -- `Restart=on-failure` then leaves it down, which is what "the window closed" has
-    # to mean on a host nobody is watching. The engine's wind-down (`wind_down_*`) is the gentler half of the same end.
-    ("engine", "ws_seconds"): "--ws-seconds",
-    ("engine", "base_spread_ticks"): "--base-spread-ticks",
-    ("engine", "quote_distance_bps"): "--quote-distance-bps",
-    ("engine", "refresh_price_ticks"): "--refresh-price-ticks",
-    ("engine", "order_size"): "--order-size",
-    ("engine", "inventory_limit"): "--inventory-limit",
-    # The position the quote skew is normalized against, separate from the risk cap. It changes how eagerly a position is
-    # quoted away, not how large it may get, which is why it is the instrument's key and the cap stays the owner's.
-    ("engine", "skew_limit"): "--skew-limit",
-    ("engine", "inventory_shift_ticks"): "--inventory-shift-ticks",
-    ("engine", "onesided_inventory_frac"): "--onesided-inventory-frac",
-    ("engine", "extra_layers"): "--extra-layers",
-    ("engine", "layer_step_bps"): "--layer-step-bps",
-    ("engine", "edge_cover_ticks"): "--edge-cover-ticks",
-    ("engine", "min_spread_ticks"): "--min-spread-ticks",
-    ("engine", "max_depth_ratio"): "--max-depth-ratio",
-    ("engine", "depth_ladder_max"): "--depth-ladder-max",
-    ("engine", "post_only"): "--post-only",
-    ("engine", "advance_debounce_ms"): "--advance-debounce-ms",
-    ("engine", "pause_ticks_per_second"): "--pause-ticks-per-second",
-    # The same halt on the price's own ruler, in bps a second: one threshold that travels between instruments, because a
-    # tick speed does not (6 ticks a second is 31.6 bps/s on UP and 9 bps/s on a 1.5-bps-tick contract). The engine refuses
-    # a command line that names both forms, which is why a seat file carries one or the other and never both.
-    ("engine", "pause_bps_per_second"): "--pause-bps-per-second",
-    ("engine", "amend_on_toxicity"): "--amend-on-toxicity",
-    ("engine", "amend_deadband_ticks"): "--amend-deadband-ticks",
-    ("engine", "markout_cover"): "--markout-cover",
-    ("engine", "wind_down_skew_minutes"): "--wind-down-skew-minutes",
-    ("engine", "wind_down_end"): "--wind-down-end",
-    ("engine", "wind_down_skew_ticks"): "--wind-down-skew-ticks",
-    ("engine", "wind_down_adverse_bps"): "--wind-down-adverse-bps",
-    ("engine", "settle_residual"): "--settle-residual",
-    # The wind-down's closing leg as a reduce-only taker: the exit policy, not a size. The seat that measured it is NES's
-    # (2026-12-01: +3.07 bps on the settled line against the passive walk), and the live page carries its key.
-    ("engine", "reduce_only_exit"): "--reduce-only-exit",
-    # The per-order record: every submission, cancel and report with one timestamp each, which is the only way a live window
-    # can be decomposed after the fact -- a submission's `ts` and its ack's `ts` are the round trip, and without them a window
-    # leaves one summary line and no distribution (Tier 1 #8, 2026-11-28). The value is an absolute path prefix; the engine
-    # appends `_orders.csv`.
-    ("engine", "record_orders"): "--record-orders",
-    # The opt-in that makes the venue a socket instead of the in-process matcher, and the four `venue_*` keys below are
-    # part of it: the engine refuses them without it (`--venue-endpoint ... part of --live-orders`). Missing this key was
-    # the third deploy's failure -- the unit started, exited 1 on that message and was restarted, with both relay sockets
-    # listening and nothing to place an order with.
-    ("engine", "live_orders"): "--live-orders",
-    ("engine", "close_out"): "--close-out",
-    ("engine", "close_out_cross_bps"): "--close-out-cross-bps",
-    ("engine", "starting_cash"): "--starting-cash",
-    ("engine", "max_exposure_usd"): "--max-exposure-usd",
-    ("engine", "kill_switch_loss_usd"): "--kill-switch-loss-usd",
-    ("engine", "fat_finger_bps"): "--fat-finger-bps",
-    ("engine", "max_orders_per_second"): "--max-orders-per-second",
-    # The burst bucket that sits beside the rate. It became reachable from this file on 2026-11-28, when the order-budget
-    # card named it as one of the four values the next window needs: until then it existed only as a command-line flag, and
-    # a session started by a unit cannot pass one.
-    ("engine", "order_burst"): "--order-burst",
-    ("link", "order_latency_us"): "--order-latency-us",
-    ("link", "cancel_latency_us"): "--cancel-latency-us",
-    ("link", "venue_endpoint"): "--venue-endpoint",
-    ("link", "venue_max_orders"): "--venue-max-orders",
-    ("link", "venue_max_notional"): "--venue-max-notional",
-    ("link", "venue_orders_per_second"): "--venue-orders-per-second",
-    ("link", "snapshot_out"): "--snapshot-out",
-}
-
-# Keys the *instrument* owns. An agent may set these with `--set`: they change how a measurement is taken -- a debounce,
-# a ladder cap, a latency, the session's own length -- and not how much money is at risk.
+# The one declaration of what a live file may carry. `config/params_schema.yaml` is generated from the C++ defaults, the
+# parse branches and `config/param_registry.json`, and this reader trusts that file at run time: the allowlist, the
+# flags, the switch set, the required keys, the positional order and the live couplings are all derived from it below,
+# rather than written a second time here. The host runs this tool with a bare `python3`, so the generated file is read by
+# the small subset parser below instead of PyYAML; `tools/gate/check_params.py --schema` parses the same file with
+# PyYAML and compares the two readings, so a parser that drifts is a red gate rather than a live file that suddenly
+# reads differently.
 #
-# Everything else in `FLAGS` is the operator's, and `--set` refuses it by name: the seat (`symbol`, `strategy`), the two
-# loss limits, the exit (`close_out`, `close_out_cross_bps`), the opening balance, the order kind (`post_only`), and the
-# two endpoints. The list is deliberately explicit rather than derived from "not in AGENT_KEYS": a key added later is
-# denied until someone decides it is the instrument's.
-AGENT_KEYS = {
-    "engine.advance_debounce_ms",
-    "engine.amend_deadband_ticks",
-    "engine.depth_ladder_max",
-    "engine.edge_cover_ticks",
-    "engine.extra_layers",
-    "engine.layer_step_bps",
-    "engine.markout_cover",
-    "engine.max_depth_ratio",
-    "engine.min_spread_ticks",
-    "engine.pause_ticks_per_second",
-    "engine.pause_bps_per_second",
-    "engine.quote_distance_bps",
-    "engine.refresh_price_ticks",
-    "engine.record_orders",
-    "engine.skew_limit",
-    "engine.reduce_only_exit",
-    "engine.settle_residual",
-    "engine.ws_seconds",
-    "link.cancel_latency_us",
-    "link.order_latency_us",
-    "link.venue_max_notional",
-    "link.venue_orders_per_second",
-}
+# Why the keys are what they are, kept beside the reader that must not lose the reason:
+#
+#   * `engine.ws_seconds` bounds the session's own life: a live window started at the open with `ws_seconds: 7200` ends
+#     itself at the close and exits 0, and `Restart=on-failure` then leaves it down. The engine's `wind_down_*` is the
+#     gentler half of the same end.
+#   * `engine.pause_ticks_per_second` and `engine.pause_bps_per_second` are one halt on two rulers, and the engine
+#     refuses a command line that names both; a seat file carries one or the other, never both (6 ticks a second is
+#     31.6 bps/s on UP and 9 bps/s on a 1.5-bps-tick contract).
+#   * `engine.reduce_only_exit` is the wind-down's closing leg as a reduce-only taker: the exit policy, not a size. The
+#     seat that measured it is NES's (2026-12-01: +3.07 bps on the settled line against the passive walk).
+#   * `engine.record_orders` is the per-order record -- a submission's `ts` and its ack's `ts` are the round trip, and
+#     without them a window leaves one summary line and no distribution (Tier 1 #8, 2026-11-28). It is an absolute path
+#     prefix the service account writes; the engine appends `_orders.csv`.
+#   * `engine.live_orders` makes the venue a socket instead of the in-process matcher, and `link.venue_*` are part of it:
+#     the engine refuses them without it (`--venue-endpoint ... part of --live-orders`), and on a host that is a unit
+#     that exits 1 and is restarted every five seconds. Missing this key was the third deploy's failure (2026-11-27),
+#     with both relay sockets listening and nothing to place an order with.
+#   * `engine.order_burst` is the burst bucket beside the rate. It became reachable from this file on 2026-11-28, when
+#     the order-budget card named it as one of the four values the next window needs.
+#   * `engine.starting_cash` is US dollars or the one word `venue`, which reads the account's equity at start and
+#     therefore needs `engine.live_orders` -- a rehearsal has no account to ask.
+#   * `link.snapshot_out` is in the engine's flags but refused in a live file: this reader always emits a `ws` command
+#     line, and a `ws` session reconciles against the venue, not against a snapshot's clock (2026-11-27).
+#
+# The authority rows are what make a delegation visible: `--set` writes exactly the rows whose `live_tunable` is true.
+# `AGENT_KEYS` is the `AGENT_TUNABLE` rows (the instrument's own: a debounce, a ladder cap, a latency, the session's own
+# length). `OWNER_DELEGATED` is an `OWNER_ONLY` row the owner has handed over -- the order-budget trio on 2026-11-28,
+# the clip and the ceiling on 2026-11-30 (`w50b`: ten contracts into fifty, `--extra-layers=1`, a 160 USD cap), and the
+# brake, which is a *derived* boundary (`k * Cap_eff * sigma_win <= L_stop <= beta_eq * E`) rather than a tuning knob.
+# Undoing a delegation is one edit to that row's `live_tunable`; a key added later is denied until the row says so.
 
-# Keys the owner handed to the agent on 2026-11-28, in one message that confirmed the order-budget card's values and said
-# the operator's parameters are the agent's to manage. They are the three order-budget limits -- a rate, its burst bucket,
-# and the adapter's own cap -- and they are a set of their own rather than extra members of `AGENT_KEYS` so that a reader
-# can see exactly what was handed over, and undo it in one place, without re-reading a comment about the instrument's keys.
-OWNER_DELEGATED = {
-    "engine.max_orders_per_second",
-    "engine.order_burst",
-    "link.venue_max_orders",
-    # The clip. The owner's instruction of 2026-11-30 set it at ten contracts for the 12:30-15:30 window, and the handful
-    # of keys a size decision touches is exactly the set `OWNER_DELEGATED` exists for.
-    "engine.order_size",
-    # The ceiling and the exposure cap, by the owner's **second** instruction of the same day: he added 400 USDT to the
-    # account so the seat could run the `w50b` geometry -- ten contracts a clip into fifty, `--extra-layers=1`, a 160 USD
-    # exposure cap -- instead of the 1x ping-pong the ten-contract clip had made of a ten-contract ceiling. Both keys were
-    # refused by name until this line because a ceiling is the operator's; the instruction is the delegation, and undoing
-    # it is one `--set` and this line's removal. The loss limits stay refused: no size decision needs one, and the 6 USD
-    # switch is the operator's own brake at five times the size.
-    "engine.inventory_limit",
-    "engine.max_exposure_usd",
-    # The brake, by the owner's rule of 2026-11-30 rather than as a number: a stop is bounded below by the noise of a
-    # fully-loaded seat inside one window and above by the equity it may lose in a session --
-    # `k * Cap_eff * sigma_win <= L_stop <= beta_eq * E`. The value written here is the *derived* one (5 percent of the
-    # account's own equity at the time of writing), never a figure chosen by feel; `tools/study/window_sigma.py` measures
-    # the lower bound and `docs/ROADMAP.md`'s change-log rows carry the pair. What this delegation does NOT license is the
-    # brake as a tuning knob: `k_sigma` is a boundary parameter, and a stop moved to improve a window is window selection.
-    "engine.kill_switch_loss_usd",
-}
+SCHEMA_PATH = Path(__file__).resolve().parents[2] / "config" / "params_schema.yaml"
 
+
+def _pair(key):
+    """`engine.order_size` -> the `(section, key)` pair the live file parses into."""
+    section, _, name = key.partition(".")
+    return (section, name)
+
+
+def _truthy(value):
+    return str(value).strip().lower() in ("true", "yes", "on", "1")
+
+
+def _schema_value(text):
+    """One `field: value  # comment` value: a quote-aware comment cut, then a JSON string unquoted if it is one."""
+    out = []
+    quote = None
+    escaped = False
+    for index, char in enumerate(text):
+        if quote:
+            out.append(char)
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+            continue
+        if char in "\"'":
+            quote = char
+            out.append(char)
+            continue
+        # A `#` inside a quoted evidence_ref is data; a `#` after whitespace is the generator's source comment.
+        if char == "#" and (index == 0 or text[index - 1] in " \t"):
+            break
+        out.append(char)
+    value = "".join(out).strip()
+    if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value[1:-1]
+    if len(value) >= 2 and value[0] == "'" and value[-1] == "'":
+        return value[1:-1]
+    return value
+
+
+def load_schema(text=None, source=None):
+    """The generated schema's rows, keyed by `section.name`; a shape this reader cannot read exits naming the file.
+
+    The host has python3 and no PyYAML, and this file is generated: one row a key at two spaces, one `field: value` at
+    four. That is the whole format read here; a hand-written nested document is refused by line rather than guessed at.
+    """
+    source = source or str(SCHEMA_PATH)
+    if text is None:
+        try:
+            text = SCHEMA_PATH.read_text(encoding="utf-8")
+        except OSError as error:
+            raise SystemExit(f"live_config: cannot read the parameter schema {source}: {error}")
+    rows = {}
+    current = None
+    in_params = False
+    for number, raw in enumerate(text.splitlines(), start=1):
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        if indent == 0:
+            in_params = stripped == "params:"
+            current = None
+            continue
+        if not in_params:
+            continue
+        if indent == 2 and stripped.endswith(":"):
+            key = stripped[:-1].strip()
+            if not key or key in rows:
+                raise SystemExit(f"live_config: {source}:{number}: bad or duplicate key {key!r}")
+            rows[key] = {}
+            current = key
+            continue
+        if indent == 4 and ":" in stripped and current is not None:
+            field, _, value = stripped.partition(":")
+            rows[current][field.strip()] = _schema_value(value)
+            continue
+        if indent > 4:
+            continue  # a nested mapping this reader does not need (the generator writes ranges inline)
+        raise SystemExit(f"live_config: {source}:{number}: cannot read {stripped!r}")
+    if not rows:
+        raise SystemExit(f"live_config: {source} declares no parameters")
+    for key, row in rows.items():
+        if row.get("name") != key:
+            raise SystemExit(f"live_config: {source}: {key}: name is {row.get('name')!r}")
+        missing = [field for field in ("type", "group", "live_tunable", "live_required", "flag", "authority")
+                   if field not in row]
+        if missing:
+            raise SystemExit(f"live_config: {source}: {key}: missing {', '.join(missing)}")
+        for field in ("live_tunable", "live_required"):
+            if row[field] not in ("true", "false"):
+                raise SystemExit(f"live_config: {source}: {key}: {field} is {row[field]!r}, not true/false")
+            row[field] = row[field] == "true"
+        if "position" in row:
+            try:
+                row["position"] = int(row["position"])
+            except ValueError:
+                raise SystemExit(f"live_config: {source}: {key}: position is {row['position']!r}, not an integer")
+    return rows
+
+
+def derive(rows):
+    """The runtime structures from the schema rows: the allowlist and everything `parse`/`validate`/`--set` consult."""
+    flags = {}
+    switches = set()
+    agent_keys = set()
+    owner_delegated = set()
+    ws_refused = {}
+    requires = {}
+    required_with = {}
+    positionals = []
+    for key, row in rows.items():
+        section, dot, name = key.partition(".")
+        if not dot or not section or not name:
+            raise SystemExit(f"live_config: schema key {key!r} is not `section.name`")
+        pair = (section, name)
+        flags[pair] = row["flag"]
+        if row["type"] == "boolean":
+            switches.add(pair)
+        if row["authority"] == "AGENT_TUNABLE":
+            agent_keys.add(key)
+        if row["authority"] == "OWNER_ONLY" and row["live_tunable"]:
+            owner_delegated.add(key)
+        if row.get("live_refused"):
+            ws_refused[pair] = row["live_refused"]
+        if row.get("requires"):
+            requires[key] = row["requires"]
+        if row.get("required_with"):
+            required_with[key] = row["required_with"]
+        if row["flag"] == "":
+            positionals.append((row.get("position"), pair))
+    positions = sorted(position for position, _ in positionals)
+    if positions != list(range(1, len(positionals) + 1)):
+        raise SystemExit(f"live_config: schema: the positional positions are {positions}, not 1..{len(positionals)}")
+    positional_all = tuple(pair for _, pair in sorted(positionals))
+    for key, dependency in list(requires.items()) + list(required_with.items()):
+        if dependency not in rows:
+            raise SystemExit(f"live_config: schema: {key} names {dependency}, which is not a parameter")
+    required = tuple(pair for pair in positional_all if rows[f"{pair[0]}.{pair[1]}"]["live_required"]) + \
+        tuple(sorted(_pair(key) for key in rows if _pair(key) not in positional_all and rows[key]["live_required"]))
+    return {
+        "flags": flags,
+        "switches": switches,
+        "agent_keys": agent_keys,
+        "owner_delegated": owner_delegated,
+        "settable": {key for key, row in rows.items() if row["live_tunable"]},
+        "positional": positional_all,
+        "positional_optional": tuple(pair for pair in positional_all if pair not in required),
+        "required": required,
+        "ws_refused": ws_refused,
+        "requires": requires,
+        "required_with": required_with,
+    }
+
+
+SCHEMA_ROWS = load_schema()
+_DERIVED = derive(SCHEMA_ROWS)
+FLAGS = _DERIVED["flags"]
+SWITCHES = _DERIVED["switches"]
+AGENT_KEYS = _DERIVED["agent_keys"]
+OWNER_DELEGATED = _DERIVED["owner_delegated"]
 # What `--set` may change: the instrument's own keys and the ones the owner delegated. Anything else is refused by name.
-SETTABLE = AGENT_KEYS | OWNER_DELEGATED
+SETTABLE = _DERIVED["settable"]
 
-# Keys whose value is a switch rather than an argument: written as a bare flag when true and left out when false.
-SWITCHES = {
-    ("engine", "post_only"),
-    ("engine", "reduce_only_exit"),
-    ("engine", "settle_residual"),
-    ("engine", "live_orders"),
-    ("engine", "close_out"),
-    ("engine", "markout_cover"),
-    ("engine", "amend_on_toxicity"),
-}
-
-# The keys that are positional in `ws` mode, in the order the engine reads them: the relay's market-data endpoint, the
-# symbol, then the strategy, and -- only when the file names them -- the clip scale and the queue model. They are not
-# flags, and emitting them as flags would be a command line the parser refuses.
-POSITIONAL = (("link", "market_endpoint"), ("engine", "symbol"), ("engine", "strategy"))
-POSITIONAL_OPTIONAL = (("engine", "quantity_scale"), ("engine", "queue_model"))
-
-# A value that has to be present for the file to be a live configuration at all.
-REQUIRED = POSITIONAL
+# The keys that are positional in `ws` mode, in the order the engine reads them (`position` in the schema): the relay's
+# market-data endpoint, the symbol, then the strategy, and -- only when the file names them -- the clip scale and the
+# queue model. `REQUIRED` is the subset a live file must carry at all.
+POSITIONAL = tuple(pair for pair in _DERIVED["positional"] if pair in _DERIVED["required"])
+POSITIONAL_OPTIONAL = _DERIVED["positional_optional"]
+REQUIRED = _DERIVED["required"]
+# The couplings the engine enforces, carried by the schema rows (`live_refused`, `requires`, `required_with`).
+WS_REFUSED = _DERIVED["ws_refused"]
+REQUIRES = _DERIVED["requires"]
+REQUIRED_WITH = _DERIVED["required_with"]
 
 
 def parse(text, source="<text>"):
@@ -210,42 +272,33 @@ def parse(text, source="<text>"):
     return values
 
 
-VENUE_KEYS = (("link", "venue_endpoint"), ("link", "venue_max_orders"), ("link", "venue_orders_per_second"),
-              ("link", "venue_max_notional"))
-
-# Keys this reader can emit that the engine refuses in `ws` mode, with the engine's own reason. The reader always emits a
-# `ws` command line (`ws` is the only live mode), so a key here can never be part of a valid file -- and finding that out on
-# a host costs a unit that exits 1 and a round trip: measured 2026-11-27, `link.snapshot_out`, whose sentence is
-# `--snapshot-out ... a session is written and resumed against a replay's own clock`. A live session reconciles against the
-# venue (`[RECON]`), not against a snapshot file.
-WS_REFUSED = {
-    ("link", "snapshot_out"): "--snapshot-out is l2_replay only: a session is written and resumed against a replay's own "
-                              "clock, and a live session reconciles against the venue",
-}
-
-
 def validate(values, source="<text>"):
     """The couplings the engine enforces, checked where the file is read rather than on the host.
 
+    The rows' `live_refused`, `requires` and `required_with` fields are the declarations; this function is the evaluator.
     `--venue-endpoint` and its three neighbours are *part of* `--live-orders`: the engine refuses them without it, and on a
     host that refusal is a unit that exits 1 and is restarted every five seconds. Measured 2026-11-27, the third deploy:
     both relay sockets listening, `ExecMainStatus=1`, `MainPID=0`, and the sentence that explained it sitting in the
     journal unread because nothing in the report quoted the program's own words. One refusal here is cheaper than that.
     """
-    live = str(values.get(("engine", "live_orders"), "false")).strip().lower() in ("true", "yes", "on", "1")
-    refused = [f"{section}.{key}" for section, key in WS_REFUSED if (section, key) in values]
+    live = _truthy(values.get(("engine", "live_orders"), "false"))
+    refused = [f"{section}.{key}" for (section, key) in WS_REFUSED if (section, key) in values]
     if refused:
-        section, key = next(name for name in WS_REFUSED if f"{name[0]}.{name[1]}" in refused)
-        raise ValueError(f"{source}: {', '.join(refused)} cannot be part of a live file: {WS_REFUSED[(section, key)]}")
-    named = [f"{section}.{key}" for section, key in VENUE_KEYS if (section, key) in values]
-    if named and not live:
-        raise ValueError(f"{source}: {', '.join(named)} is part of --live-orders: add `engine.live_orders: true`, or "
-                         f"remove the venue keys (the engine refuses an endpoint that reaches no venue)")
-    if live:
-        missing = [f"{section}.{key}" for section, key in VENUE_KEYS[:2] if (section, key) not in values]
+        pair = next(name for name in WS_REFUSED if f"{name[0]}.{name[1]}" in refused)
+        raise ValueError(f"{source}: {', '.join(refused)} cannot be part of a live file: {WS_REFUSED[pair]}")
+    named = [key for key, dependency in REQUIRES.items() if _pair(key) in values
+             and not _truthy(values.get(_pair(dependency), "false"))]
+    if named:
+        dependency = REQUIRES[named[0]]
+        raise ValueError(f"{source}: {', '.join(named)} is part of {FLAGS[_pair(dependency)]}: add `{dependency}: true`, "
+                         f"or remove the venue keys (the engine refuses an endpoint that reaches no venue)")
+    for dependency in dict.fromkeys(REQUIRED_WITH.values()):
+        if not _truthy(values.get(_pair(dependency), "false")):
+            continue
+        missing = [key for key, need in REQUIRED_WITH.items() if need == dependency and _pair(key) not in values]
         if missing:
-            raise ValueError(f"{source}: engine.live_orders needs {', '.join(missing)}: the relay's order channel is "
-                             f"named, not guessed, and the adapter's own cap is the limit ADR 0005 decision 4 asks for")
+            raise ValueError(f"{source}: {dependency} needs {', '.join(missing)}: the relay's order channel is named, "
+                             f"not guessed, and the adapter's own cap is the limit ADR 0005 decision 4 asks for")
     # The opening balance is US dollars, or the one word `venue` -- which makes the engine read it off the account at
     # start instead of from this file. Refused here rather than on the host, where it is a unit that exits 1 and is
     # restarted: the engine's own sentence would be the first line of a journal nobody reads.
@@ -294,6 +347,113 @@ def flags(values):
 
 
 def self_test():
+    # The allowlist is the schema, so the reader of that file is itself under test: a five-row document with a flag, a
+    # switch, two positionals (one required), a refused key and a required-with coupling, and the derivations that follow
+    # from the rows rather than from anything written below them.
+    schema_sample = """
+schema: 1
+params:
+  engine.alpha:
+    name: engine.alpha
+    type: integer
+    range: {min: 0}  # a range this reader does not need
+    group: engine
+    live_tunable: true
+    live_required: false
+    flag: "--alpha"
+    cpp_field: alpha
+    authority: AGENT_TUNABLE
+  engine.beta:
+    name: engine.beta
+    type: boolean
+    range: {values: [true, false]}
+    group: engine
+    live_tunable: false
+    live_required: false
+    flag: "--beta"
+    cpp_field: beta
+    authority: OWNER_ONLY
+  engine.first:
+    name: engine.first
+    type: string
+    range: {min_length: 1}
+    group: engine
+    live_tunable: false
+    live_required: true
+    position: 1
+    flag: ''  # positional in ws mode
+    cpp_field: first
+    authority: SYSTEM
+  link.second:
+    name: link.second
+    type: string
+    range: {pattern: host:port}
+    group: link
+    live_tunable: false
+    live_required: false
+    position: 2
+    flag: ''  # positional in ws mode
+    cpp_field: second
+    authority: SYSTEM
+  link.refused:
+    name: link.refused
+    type: string
+    range: {pattern: path}
+    group: link
+    live_tunable: false
+    live_required: false
+    flag: "--refused"
+    cpp_field: refused
+    live_refused: "a replay writes it, a live window does not"
+    authority: SYSTEM
+  link.venue:
+    name: link.venue
+    type: string
+    range: {pattern: host:port}
+    group: link
+    live_tunable: false
+    live_required: false
+    flag: "--venue"
+    cpp_field: venue
+    requires: engine.fleet
+    required_with: engine.fleet
+    authority: SYSTEM
+  engine.fleet:
+    name: engine.fleet
+    type: boolean
+    range: {values: [true, false]}
+    group: engine
+    live_tunable: false
+    live_required: false
+    flag: "--fleet"
+    cpp_field: fleet
+    authority: SYSTEM
+"""
+    rows = load_schema(schema_sample, "sample schema")
+    derived = derive(rows)
+    assert derived["flags"][("engine", "alpha")] == "--alpha", derived["flags"]
+    assert derived["switches"] == {("engine", "beta"), ("engine", "fleet")}, derived["switches"]
+    assert derived["positional"] == (("engine", "first"), ("link", "second")), derived["positional"]
+    assert derived["positional_optional"] == (("link", "second"),), derived["positional_optional"]
+    assert derived["required"] == (("engine", "first"),), derived["required"]
+    assert derived["settable"] == {"engine.alpha"}, derived["settable"]
+    assert derived["agent_keys"] == {"engine.alpha"} and not derived["owner_delegated"], derived["agent_keys"]
+    assert derived["ws_refused"] == {("link", "refused"): "a replay writes it, a live window does not"}
+    assert derived["requires"] == {"link.venue": "engine.fleet"}, derived["requires"]
+    assert derived["required_with"] == {"link.venue": "engine.fleet"}, derived["required_with"]
+    # A positional with no position, and a key that names a coupling to a row that does not exist, are refused by name
+    # rather than read as zero or silently ignored.
+    for bad, expect in (("params:\n  engine.bad:\n    name: engine.bad\n    type: string\n    group: engine\n"
+                         "    live_tunable: false\n    live_required: true\n    flag: ''\n    cpp_field: x\n"
+                         "    authority: SYSTEM\n", "positions"),
+                        (schema_sample.replace("requires: engine.fleet", "requires: engine.nope"), "engine.nope")):
+        try:
+            derive(load_schema(bad, "bad schema"))
+        except SystemExit as error:
+            assert expect in str(error), (expect, str(error))
+        else:
+            raise AssertionError(f"a bad schema was accepted: {expect}")
+
     sample = """
 # a live configuration, with the demo endpoint and a size that costs nothing
 engine:

@@ -256,7 +256,7 @@ without it.
 
 ## The live configuration keys, rendered
 
-The registry's keys, their units and who may change them. `python3 tools/gate/check_params.py --flags-table` prints this table and `--check-document` refuses a page whose rows have drifted from it, so the table is generated and the registry is its source: change `config/param_registry.json`, not these rows.
+The live schema's keys, their units and who may change them. `python3 tools/gate/check_params.py --flags-table` prints this table and `--check-document` refuses a page whose rows have drifted from it, so the table is rendered from `config/params_schema.yaml`, whose `unit` and `authority` are copied from `config/param_registry.json`: change the registry and regenerate the schema, not these rows. The live reader (`tools/live/live_config.py`) reads that same schema at run time, so the unit and the authority here are the ones a session's own allowlist enforces.
 
 | key | unit | authority |
 |---|---|---|
