@@ -16,6 +16,7 @@ on:
           - restart     # preflight, then a graceful restart, then the health check
           - relay-restart-guarded  # restart the relay only off-window, with no live session and new code (the guard)
           - retire-seat1  # remove seat 1's facts from the shared env (the fold's first step), keep the credential
+          - fold-finish   # enable @up's timers and retire the plain unit's (the fold's last step)
           - stop        # graceful stop (the engine cancels what it holds), then show what is left
           - flatten     # close the venue's position at the market, reduceOnly, then show what is left
           - diagnose    # why systemd and this repository disagree: the units it knows, and what is on disk
@@ -171,6 +172,10 @@ jobs:
           scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             deploy/retire_seat1.sh \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-retire-seat1.sh"
+          # The fold's last step: enable @up's timers and retire the plain unit's.
+          scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
+            deploy/fold_finish.sh \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-fold-finish.sh"
 
       # Phase 1 Stage 2: the seat action without --key/--value renders from the manifest. Send the manifest and the
       # profile it names, so the host's writer has both -- the manifest is the spec, the profile is the config.
