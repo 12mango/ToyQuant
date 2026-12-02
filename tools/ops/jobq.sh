@@ -25,8 +25,8 @@
 # 7.7 GB tmpfs -- so the binding resource is the tmpfs, not the CPU, and one symbol's seven-day cut set is ~1.5 GB by the
 # gate's own note. Hence: **one job at a time** (a serial queue is the only shape that keeps two sweeps out of one cuts
 # directory, and `okx_maker_baseline.py` already refuses a second writer by name), **nice 10** so a foreground `fast` is
-# not starved, and a **disk guard** that refuses a job needing more free space than `/tmp` has and marks it `blocked`
-# instead of filling the slice. A foreground gate may run beside the queue; if tier0 goes red with only
+# not starved, and a **disk guard** that refuses a job needing more free space than the data filesystem has and marks it
+# `blocked` instead of filling the slice. A foreground gate may run beside the queue; if tier0 goes red with only
 # `venue_order_session_test` (#23) named while a job is running, that is the load-sensitive flake the handoff records --
 # re-run tier0 alone, do not debug it.
 set -u
@@ -37,7 +37,10 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 . "$ROOT/tools/lib/roots.sh"
 STATE=${JOBQ_ROOT:-$TQ_OUT_DIR/jobs}
 NICE_LEVEL=${JOBQ_NICE:-10}
-DISK_PATH=${JOBQ_DISK:-/tmp}
+# The guard measures the filesystem the data actually lands on, not `/tmp`'s tmpfs. Measured 2026-12-02: the depth
+# downloads write to `$TQ_DATA_DIR/v2/crypto`, and the old `/tmp` default blocked a 25 GB job while the data disk held
+# 866 GB free. `JOBQ_DISK` still overrides for a job that stages on another mount.
+DISK_PATH=${JOBQ_DISK:-$TQ_DATA_DIR}
 # The build tree is the compiler's output, not the evidence root, so it does **not** follow `TQ_OUT_DIR`: the digest a
 # job records has to name the binary `bash .run.sh build` wrote, or `status` would compare two different files.
 BINARY=$ROOT/out/build/linux-debug/toy_quant
