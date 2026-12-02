@@ -211,3 +211,4 @@
 | 2026-12-02 | Change log | **The lake's second half: the close's cloud tail, the hydrate, and the scratch root.** | 1256 |
 | 2026-12-02 | Change log | **'s verdict is durable.** | 1258 |
 | 2026-12-02 | Change log | **The lake's floor and the fetch's retry.** | 1260 |
+| 2026-12-03 | Change log | **The Sim-to-Real deviation report, and its first number.** | 1262 |
