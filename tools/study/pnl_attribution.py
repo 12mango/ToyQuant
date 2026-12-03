@@ -86,7 +86,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fill_decomposition as fd  # noqa: E402  (the record reader, the sweep reader, the window bounds: one implementation)
 
-HORIZONS_MS = (1000, 5000, 30000)   # 1s / 5s / 30s: the decision read at three horizons
+# 1s / 5s / 30s / 3m / 10m. The short horizons carry the hard identity (every fill has a mid that far ahead); the long
+# ones carry the macro shape -- a curve that recovers by 30s and turns back down by 10m is a slow trend, not reversion.
+HORIZONS_MS = (1000, 5000, 30000, 180000, 600000)
 TOLERANCE_USD = 0.01                # a cent: the tolerance fill_decomposition reconciles against
 QUANTITY_SCALE = fd.QUANTITY_SCALE
 TICK = 0.0001                       # UP-USDT-SWAP's price step, for the spread-width bucket
@@ -232,16 +234,32 @@ def attribute(fills, mid_at, end_mid, horizons=HORIZONS_MS):
     return capture, fees, markout, carry, markout_net
 
 
+def percentile(values, pct):
+    """The `pct`-th percentile by linear interpolation over the sorted series; empty reads 0.0."""
+    s = sorted(values)
+    if not s:
+        return 0.0
+    k = (len(s) - 1) * pct / 100.0
+    lo = int(math.floor(k))
+    hi = int(math.ceil(k))
+    if lo == hi:
+        return s[lo]
+    return s[lo] * (hi - k) + s[hi] * (k - lo)
+
+
 def terms_stats(values):
-    """The sum, mean per fill, and population per-fill variance/std-dev of one term's series."""
+    """The sum, mean per fill, population per-fill variance/std-dev, and the P10/P90 tail of one term's series.
+
+    The tail is what a mean hides: a maker that is calm almost always and loses a pulse on one fill reads a healthy mean
+    and a deep P10, which is the "pulse jump" a coin's tail has to catch."""
     n = len(values)
     if n == 0:
-        return {"sum": 0.0, "mean": 0.0, "median": 0.0, "variance": 0.0, "stddev": 0.0, "n": 0}
+        return {"sum": 0.0, "mean": 0.0, "median": 0.0, "variance": 0.0, "stddev": 0.0, "p10": 0.0, "p90": 0.0, "n": 0}
     total = sum(values)
     mean = total / n
     variance = sum((value - mean) ** 2 for value in values) / n
     return {"sum": total, "mean": mean, "median": statistics.median(values), "variance": variance,
-            "stddev": math.sqrt(variance), "n": n}
+            "stddev": math.sqrt(variance), "p10": percentile(values, 10.0), "p90": percentile(values, 90.0), "n": n}
 
 
 def reconcile(capture, markout, carry, fees, net_pnl_usd, tolerance=TOLERANCE_USD):
@@ -518,6 +536,12 @@ def self_test():
     # negative there is informed flow. Pinned on the two shapes the method distinguishes.
     assert classify_curve({1000: -2.0, 5000: +1.0, 30000: +3.0}, (1000, 5000, 30000)) == "mean-reverting"
     assert classify_curve({1000: -6.0, 5000: -6.5, 30000: +1.0}, (1000, 5000, 30000)) == "informed-flow"
+    # A curve that recovers by 30s and turns back down by 10m is a slow trend, not reversion.
+    slow = {1000: -1.0, 5000: +1.0, 30000: +2.0, 180000: +1.0, 600000: -3.0}
+    assert classify_curve(slow, (1000, 5000, 30000, 180000, 600000)) == "slow-trend"
+    # The tail: a series with one deep loser reads a healthy mean and a deep P10, which is the pulse the tail catches.
+    t = terms_stats([0.0, 0.0, 0.0, 0.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0])
+    assert t["mean"] == -0.6 and abs(t["p10"] - -1.0) < 1e-12 and abs(t["p90"] - 0.0) < 1e-12, t
 
     print("self-test OK: the four terms telescope at every horizon, markout_net + carry == net, the fee break is named, "
           "a term's variance is reported apart from its mean, the buckets are pinned, the clip/queue stubs refuse "
@@ -531,11 +555,15 @@ CLASSIFY_MIN_FILLS = 25
 
 
 def classify_curve(markout_net, horizons):
-    """Route a window by its aggregate markout-decay curve. `markout_net` maps each horizon to its summed value.
-    Positive at the middle horizon means the fill recovers by then (noise-driven, mean-reverting); still negative
-    means adverse selection persists (informed flow)."""
-    mid = horizons[len(horizons) // 2]
-    return "mean-reverting" if markout_net[mid] > 0.0 else "informed-flow"
+    """Route a window by its aggregate markout-decay curve, three ways. `markout_net` maps each horizon to its summed
+    value. Still negative at 5s = informed flow (adverse selection persists). Positive at 5s but negative again at 10m
+    = slow trend (reverts, then trends away). Positive at 5s and not turned down at 10m = mean-reverting."""
+    hs = set(horizons)
+    if 5000 in hs and markout_net[5000] <= 0.0:
+        return "informed-flow"
+    if 30000 in hs and 600000 in hs and markout_net[30000] > 0.0 and markout_net[600000] < 0.0:
+        return "slow-trend"
+    return "mean-reverting"
 
 
 def main():
@@ -578,8 +606,11 @@ def main():
     agg_fees = 0.0
     agg_markout = {tau: 0.0 for tau in horizons}
     agg_fills = 0
+    dimension = "halfhour" if args.classify else args.slice
+    agg_mn5 = []        # every per-fill markout_net at 5s, for the tail (P10/P90)
+    agg_halfhour = {}   # half-hour bucket -> {"fills": n, "mn5": sum}, for the tidal density
     for day in days:
-        payload, why = attribute_day(day, args.follower, args.records, horizons, args.tick, args.slice,
+        payload, why = attribute_day(day, args.follower, args.records, horizons, args.tick, dimension,
                                      args.start, args.end)
         if payload is None:
             print(why)
@@ -595,6 +626,12 @@ def main():
         for tau in horizons:
             agg_markout[tau] += sum(payload["markout"][tau])
         agg_fills += len(payload["capture"])
+        if 5000 in horizons:
+            agg_mn5.extend(payload["markout_net"][5000])
+            for key, mn in zip(payload["keys"], payload["markout_net"][5000]):
+                d = agg_halfhour.setdefault(key, {"fills": 0, "mn5": 0.0})
+                d["fills"] += 1
+                d["mn5"] += mn
         print(f"\n{day}: {len(payload['capture'])} fills joined (of {payload['total']} maker fills, "
               f"{payload['skipped']} without a mid) at end_mid={payload['end_mid']:.6f}")
         print(format_term_table(payload["capture"], payload["fees"], payload["markout"], payload["carry"], horizons))
@@ -641,8 +678,17 @@ def main():
         else:
             net_by_tau = {tau: agg_capture + agg_markout[tau] - agg_fees for tau in horizons}
             curve = ", ".join(f"{tau // 1000}s {net_by_tau[tau]:+.2f}" for tau in horizons)
+            tail = terms_stats(agg_mn5)
             print(f"\nclassification: {classify_curve(net_by_tau, horizons)} "
                   f"(markout_net {curve}; {agg_fills} fills)")
+            print(f"  tail (per-fill markout_net 5s): P10 {tail['p10']:+.4f} / median {tail['median']:+.4f} "
+                  f"/ P90 {tail['p90']:+.4f}")
+            if agg_halfhour:
+                print("  half-hour density + markout_net 5s mean:")
+                for key in sorted(agg_halfhour):
+                    d = agg_halfhour[key]
+                    print(f"    {halfhour_label(key):>5}: {d['fills']:>4} fills, "
+                          f"markout_net 5s {d['mn5'] / d['fills']:+.4f}")
     return 1 if refused else 0
 
 
