@@ -181,7 +181,12 @@ cmd_run() {
       case "$instant" in *[!0-9A-Za-z:.+-]*) echo "dispatch_deploy: --since/--until take ISO instants, not '$instant'" >&2; return 2 ;; esac
     done
   fi
-  if [ -n "$key" ] || [ -n "$value" ]; then
+  if [ "${action:-}" = unset-key ]; then
+    # `unset-key` names one env key to remove (a prefix pattern): it has no `--value` and no zipping.
+    [ -n "$key" ] || { echo "dispatch_deploy: --ops unset-key names the env key to remove (--key)" >&2; return 2; }
+    [ -z "$value" ] || { echo "dispatch_deploy: --value is set-key/seat's input, not unset-key's" >&2; return 2; }
+    case "$key" in *[!0-9A-Za-z_]*) echo "dispatch_deploy: --key takes an env key name, not '$key'" >&2; return 2 ;; esac
+  elif [ -n "$key" ] || [ -n "$value" ]; then
     if [ -z "$key" ] || [ -z "$value" ]; then
       echo "dispatch_deploy: --key and --value go together; one without the other is a setting nobody named" >&2
       return 2
