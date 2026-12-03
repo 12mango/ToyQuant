@@ -143,6 +143,10 @@ struct L2MarketMakerBaseConfig
         // which sits half a tick from the midpoint, and those are the fills that resolve negative, so the rule
         // refuses the situation instead of the price. Zero leaves it off, as every recorded run asks.
         double min_spread_ticks{0.0};
+        // The symmetric ceiling: quote only while the touch is narrower than this many ticks. The spread slice's
+        // 4+ tick bucket is the fill that resolves negative -- a book that has just widened is a book whose one-tick
+        // depth was swept, and quoting into it is taking the falling knife. Zero leaves it off, as every recorded run asks.
+        double max_spread_ticks{0.0};
         // The adverse-selection gate: a side is quoted only when the edge that fill would capture also covers what
         // passive fills at that distance from the midpoint have actually cost in this window, as the pipeline
         // measures it from the market's own prints. It is the second term of the inequality a maker lives by —
@@ -214,6 +218,7 @@ struct L2MarketMakerBaseConfig
         // Decision attribution: sides not quoted because the gate refused them.
         uint64_t edge_gate_skips{0};
         uint64_t min_spread_skips{0};
+        uint64_t max_spread_skips{0};
         // Sides held back by the rule above, so a run can say how often it refused to chase.
         uint64_t advance_skips{0};
         // Quotes that took the throttle, so an arm can say the rule fired rather than inferring it from the fills.
@@ -884,6 +889,15 @@ class L2MarketMakerBase : public Strategy
             buy_quantity = 0;
             sell_quantity = 0;
         }
+        // The same rule read the other way: a touch at or past the ceiling means the book just widened (the one-tick
+        // depth was swept), and the fill there resolves negative -- refuse the situation rather than the price.
+        if (config_.quote.max_spread_ticks > 0.0 &&
+            (top.ask_price - top.bid_price) / config_.quote.tick_size >= config_.quote.max_spread_ticks)
+        {
+            if (buy_quantity > 0 || sell_quantity > 0) ++config_.counters.max_spread_skips;
+            buy_quantity = 0;
+            sell_quantity = 0;
+        }
 
         // The expected-value gate, applied per side. The edge a fill would capture is the distance from the
         // reference price, and the cost it has to cover is the maker fee expressed in ticks at that price,
@@ -1118,6 +1132,7 @@ class L2MarketMakerBase : public Strategy
     // what it did. Exposed through accessors because the counters themselves live in the configuration.
     [[nodiscard]] uint64_t edge_gate_skips() const { return config_.counters.edge_gate_skips; }
     [[nodiscard]] uint64_t min_spread_skips() const { return config_.counters.min_spread_skips; }
+    [[nodiscard]] uint64_t max_spread_skips() const { return config_.counters.max_spread_skips; }
     [[nodiscard]] uint64_t advance_skips() const { return config_.counters.advance_skips; }
     [[nodiscard]] uint64_t markout_gate_skips() const override { return config_.counters.markout_gate_skips; }
     [[nodiscard]] uint64_t depth_capped_rungs() const { return config_.counters.depth_capped_rungs; }

@@ -302,6 +302,21 @@ params:
     authority: OWNER_ONLY
     unit: orders_per_second
     evidence_ref: "ROADMAP 2026-11-28 budget card (delegated)"
+  engine.max_spread_ticks:
+    name: engine.max_spread_ticks
+    type: number
+    default: 0.0  # app_config.h: max_spread_ticks = 0.0
+    range: {min: 0}  # "--max-spread-ticks must not be negative"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--max-spread-ticks"
+    cpp_field: max_spread_ticks
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: ticks
+    evidence_ref: none
   engine.min_spread_ticks:
     name: engine.min_spread_ticks
     type: number

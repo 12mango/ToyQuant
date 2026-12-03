@@ -99,6 +99,7 @@ struct StrategyFactoryConfig
     int64_t flatten_band_units = 0;
     // The conditional rule: quote only when the top of book is at least this many ticks wide. 0 leaves it off.
     double min_spread_ticks_override = 0.0;
+    double max_spread_ticks_override = 0.0;
     // The forced-flow cooldown: a mid-price range of `jump_ticks` inside `jump_window_ms` pulls the quotes and holds
     // them off for `jump_cooldown_ms`. Any of the three at zero leaves it off.
     uint64_t jump_window_ms = 0;

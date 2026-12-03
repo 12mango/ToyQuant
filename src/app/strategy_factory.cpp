@@ -128,6 +128,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.quote.multiplier = instrument ? instrument->multiplier : 1.0;
         base_config.quote.edge_cover_ticks = config.edge_cover_ticks_override;
         base_config.quote.min_spread_ticks = config.min_spread_ticks_override;
+        base_config.quote.max_spread_ticks = config.max_spread_ticks_override;
         base_config.quote.markout_cover = config.markout_cover;
         base_config.quote.advance_debounce_ms = config.advance_debounce_ms;
         base_config.risk.close_side_ticks = config.close_side_ticks_override;
@@ -183,6 +184,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.quote.multiplier = instrument ? instrument->multiplier : 1.0;
         base_config.quote.edge_cover_ticks = config.edge_cover_ticks_override;
         base_config.quote.min_spread_ticks = config.min_spread_ticks_override;
+        base_config.quote.max_spread_ticks = config.max_spread_ticks_override;
         base_config.quote.markout_cover = config.markout_cover;
         base_config.quote.advance_debounce_ms = config.advance_debounce_ms;
         base_config.risk.close_side_ticks = config.close_side_ticks_override;

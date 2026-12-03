@@ -206,6 +206,7 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .markout_cover = cfg_.markout_cover,
         .flatten_band_units = cfg_.flatten_band,
         .min_spread_ticks_override = cfg_.min_spread_ticks,
+        .max_spread_ticks_override = cfg_.max_spread_ticks,
         .jump_window_ms = cfg_.jump_window_ms,
         .jump_ticks = cfg_.jump_ticks,
         .jump_cooldown_ms = cfg_.jump_cooldown_ms,

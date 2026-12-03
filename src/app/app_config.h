@@ -373,6 +373,10 @@ struct AppConfig
     // The conditional rule: quote only when the top of book is at least this many ticks wide, and 0 leaves it
     // off, which is what every run recorded in the documents asks for.
     double min_spread_ticks = 0.0;
+    // Quote only while the touch is narrower than this many ticks; 0 leaves the ceiling off. The symmetric twin of
+    // `min_spread_ticks`: a book that has just widened is a book whose one-tick depth was swept, and quoting into
+    // it is taking the falling knife (the spread slice's 4+ tick bucket resolves negative).
+    double max_spread_ticks = 0.0;
     // The forced-flow cooldown on `active_l2`: a mid-price range of `jump_ticks` inside `jump_window_ms` pulls the
     // quotes and holds them off for `jump_cooldown_ms`. Any of the three at zero leaves it off, which is what every
     // run recorded in the documents asks for.
