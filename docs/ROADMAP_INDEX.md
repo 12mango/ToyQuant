@@ -217,3 +217,4 @@
 | 2026-12-03 | Change log | **NES is pulled from live (owner decision): the seat is archived and its reopen is gated on Stage 2.** | 1267 |
 | 2026-12-03 | Change log | **The inventory hold-timer is refused: compressing the holding time cuts the profit, not the risk.** | 1268 |
 | 2026-12-03 | Change log | **The candidate pool is tiered with reopen conditions, not deleted.** | 1269 |
+| 2026-12-03 | Change log | **The new-listing bonus window is archived: the local data predates no listing.** | 1271 |
