@@ -21,6 +21,7 @@ the sim/live fill rates are then not comparable by latency.
 import argparse
 import csv
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -40,14 +41,22 @@ def live_facts(record, ledger, day):
 
 
 def sim_facts(baseline, day, model="prorata"):
-    """The replay's row for one day and queue model, by the columns the baseline's own COLUMNS names."""
+    """The replay's row for one day and queue model, by the columns the baseline's own COLUMNS names.
+
+    The fill rate is `fills / submitted` (order count), the same metric the live side reads from the record
+    (`record_stats.py`'s `len(fills) / len(submits)`). The baseline's own `fill_rate` column is a *quantity* ratio
+    (`trade_report_quantity / submitted_quantity`), so reading it here compared orders against quantity and over-stated
+    the sim-vs-real gap ~2x (measured 2026-12-03: 0.022 quantity vs 0.060 orders read as a 2.7x under-fill that was
+    really ~1.35x)."""
     with open(baseline, newline="", encoding="utf-8") as handle:
         rows = [r for r in csv.DictReader(handle) if r.get("day") == day and r.get("model") == model]
     if not rows:
         raise SystemExit(f"sim_vs_real: no {day}/{model} row in {baseline}")
     row = rows[-1]
-    return {"fills": int(row["fills"]), "submitted": int(row["submitted"]),
-            "fill_rate": cc.number(row.get("fill_rate")), "net_usd": cc.number(row.get("net_usd"))}
+    submitted = int(row["submitted"])
+    return {"fills": int(row["fills"]), "submitted": submitted,
+            "fill_rate": (int(row["fills"]) / submitted if submitted else 0.0),
+            "net_usd": cc.number(row.get("net_usd"))}
 
 
 def gaps(sim, live):
@@ -87,6 +96,12 @@ def self_test():
     # A hole on either side is unmeasured, never a zero gap.
     assert gaps({**sim, "fill_rate": None}, live)["fill_rate"] is None
     assert gaps(sim, {**live, "net_pnl": None})["net"] is None
+    # sim_facts reads the order-count fill rate (fills/submitted), not the baseline's quantity column.
+    with tempfile.TemporaryDirectory() as room:
+        p = Path(room) / "b.csv"
+        p.write_text("day,model,fills,submitted,fill_rate,net_usd\n2026-12-01,prorata,30,100,0.0225,0.70\n")
+        facts = sim_facts(str(p), "2026-12-01")
+        assert facts["fill_rate"] == 0.30 and facts["fills"] == 30, facts
     print("sim_vs_real self-test OK (the gap is signed sim-minus-live, a hole is unmeasured, and the line names the latency)")
     return 0
 
