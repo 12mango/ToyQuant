@@ -72,6 +72,10 @@ rule, that page the case.
   `data/` never moves, and a moved claim moves everywhere.
 - **Work is ordered by priority, never by a calendar.** Sort by what the tree and the data can answer now; a
   *measurement* may name a safety window, not a schedule.
+- **A goal runs to completion without check-ins.** A long objective is a goal with a round cap high enough to finish;
+  time-consuming replays go to background jobq, and while one runs the next stage's foreground work is done instead of
+  polling it. Do not stop midway between stages and do not ask for a go-ahead: the pre-registered bar is the only gate
+  and the measured result the only answer. The owner names a stage; the agent runs every stage to its verdict.
 - **The answer "closed, and here is why" is a deliverable.** Do not manufacture work to avoid delivering it.
 - **Exploration has a buffer, and the guides are not it.** A rough note in `docs/archive/studies.md`; the guides
   wait for a working core path.
