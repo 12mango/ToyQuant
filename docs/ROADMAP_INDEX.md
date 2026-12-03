@@ -213,4 +213,4 @@
 | 2026-12-02 | Change log | **The lake's floor and the fetch's retry.** | 1260 |
 | 2026-12-03 | Change log | **The Sim-to-Real deviation report, and its first number.** | 1262 |
 | 2026-12-03 | Change log | **D3 closes: the atom scan's four survivors all fail the six-clause admission, so the expansion is not admitted.** | 1264 |
-| 2026-12-03 | Change log | **gates the just-widened book, and it pays.** | 1266 |
+| 2026-12-03 | Change log | **gates the just-widened book, and the paired check refutes the aggregate gain.** | 1266 |
