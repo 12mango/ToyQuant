@@ -626,6 +626,9 @@ tier1() {
   # markout, inventory_carry and fee must telescope to net_pnl_usd, the fee break is named, and a term's variance is
   # reported apart from its mean. The same class as the comment above -- a self-test no tier invokes is a wish.
   python3 tools/study/pnl_attribution.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The market physical quantities (tau_hold, sigma, kappa) the white-box derivation reads: the percentile
+  # interpolation and the two record readers, on a synthetic two-order record.
+  python3 tools/study/market_profile.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The guarded Relay restart: the three guards (non-trading window, no live session, code changed) as pure logic. Its
   # self-test pins the window edges, the session states and the changed/unknown commit.
   python3 deploy/relay_restart_guard.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
