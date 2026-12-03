@@ -394,6 +394,26 @@ inline InstrumentSpec micro_es_spec(const std::string& symbol = "MESZ6",
                           .fee_per_share = fee_per_contract};
 }
 
+// Bybit's TRUMPUSDT linear perpetual: the one free-data candidate whose one-tick book nearly pays the venue's
+// starter maker fee. The screen over 2026-11-25..12-01 read a half spread of 5.78-7.19 bps -- always a one-tick
+// book at the 0.001 tick, 11.5 bps -- against a 2 bps maker fee: 2.91x on the worst day and 3.12-3.59x on four
+// of seven, with 0.55-7.80 trade prints a second. Bybit quotes quantity in base coin on a 0.1 step, so engine
+// units are 1e-6 base (quantity_scale) and one quantity unit of the feed (one base token) carries contract_size
+// 1; the taker is 0.055 percent and the maker 0.02 percent, read from the venue's own instrument table and fee
+// schedule on 2026-12-04. Registered to be measured, not because the screen is a result.
+inline InstrumentSpec bybit_trump_perpetual_spec(uint64_t quantity_scale = 1000000)
+{
+    return InstrumentSpec{.exchange = "bybit",
+                          .symbol = "TRUMPUSDT",
+                          .tick_size = 0.001,
+                          .quantity_scale = quantity_scale,
+                          .lot_size = 1,
+                          .min_order_quantity = 100000,
+                          .contract_size = 1.0,
+                          .maker_fee_rate = 0.0002,
+                          .taker_fee_rate = 0.00055};
+}
+
 // The specification this repository carries for a symbol, looked up by the name the feeds, the instruments
 // and the funding files all use. False means nothing is registered for it, and a caller says what it was
 // looking for rather than getting a default that would price the wrong instrument.
@@ -545,6 +565,11 @@ inline bool instrument_spec_of(const std::string& symbol, InstrumentSpec& out)
     if (symbol == "MESZ6")
     {
         out = micro_es_spec(symbol);
+        return true;
+    }
+    if (symbol == "TRUMPUSDT")
+    {
+        out = bybit_trump_perpetual_spec();
         return true;
     }
     return false;
