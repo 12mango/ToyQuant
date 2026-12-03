@@ -219,3 +219,4 @@
 | 2026-12-03 | Change log | **The candidate pool is tiered with reopen conditions, not deleted.** | 1269 |
 | 2026-12-03 | Change log | **The new-listing bonus window is archived: the local data predates no listing.** | 1271 |
 | 2026-12-03 | Change log | **The strategy research line is closed: ten hypotheses falsified, UP is the only supported config.** | 1273 |
+| 2026-12-03 | Change log | **UP scaling balance point: Q* = 15/150 (the CE peak), the hard caps are not binding.** | 1275 |
