@@ -59,9 +59,32 @@ if [ "$started" = 0 ]; then
   systemctl cat "$RELAY" 2>&1 | head -6 || true
   journalctl -u "$RELAY" -n 8 --no-pager -q 2>&1 || true
 else
-  seat_market=$(sed -n 's/^RELAY_MARKET_LISTEN=//p' /etc/toyquant/live-up.env 2>/dev/null | tail -1)
-  seat_order=$(sed -n 's/^RELAY_ORDER_LISTEN=//p' /etc/toyquant/live-up.env 2>/dev/null | tail -1)
-  bash "$REPO_DIR/deploy/wait_for_ports.sh" "${seat_market:-127.0.0.1:8765}" "${seat_order:-127.0.0.1:8766}"
+  # The host may run the templated layout (one unit per seat, `toyquant-relay@<seat>`), where the plain unit does not
+  # exist and the start above has nothing to bring up. The schedule is the timer: a seat with a window-start timer is the
+  # one whose relay the preflight's ports belong to, so those relays are started here rather than assumed. Measured
+  # 2026-12-04: a deploy on a seat-only host waited on ports no unit had been asked to open, the preflight went red, and
+  # the release was rolled back for a missing start rather than for a bad binary.
+  seats=""
+  if [ -f /etc/toyquant/seats ]; then
+    for seat in $(sed -e 's/#.*//' -e 's/[[:space:]]//g' /etc/toyquant/seats | grep -v '^$'); do
+      if [ "$(systemctl show -p LoadState --value "toyquant-window-start@${seat}.timer" 2>/dev/null)" != "not-found" ]; then
+        seats="$seats $seat"
+      fi
+    done
+  fi
+  if [ -z "$seats" ]; then
+    echo "::warning::the plain relay did not start and no seat carries a window-start timer; the preflight's ports belong to no unit"
+  fi
+  for seat in $seats; do
+    if systemctl start "toyquant-relay@${seat}"; then
+      echo "activate: toyquant-relay@${seat} started"
+    else
+      echo "::warning::toyquant-relay@${seat} did not start; its ports are checked next"
+    fi
+    seat_market=$(sed -n 's/^RELAY_MARKET_LISTEN=//p' "/etc/toyquant/live-${seat}.env" 2>/dev/null | tail -1)
+    seat_order=$(sed -n 's/^RELAY_ORDER_LISTEN=//p' "/etc/toyquant/live-${seat}.env" 2>/dev/null | tail -1)
+    bash "$REPO_DIR/deploy/wait_for_ports.sh" "${seat_market:-127.0.0.1:8765}" "${seat_order:-127.0.0.1:8766}"
+  done
   # The preflight answers "would this start" in seconds, and points both of the engine's endpoints at 127.0.0.1:1 for
   # its own run, because the relay's order channel serves exactly one client and a check that took it would leave the
   # session without one (measured 2026-11-27).

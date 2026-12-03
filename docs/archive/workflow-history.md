@@ -409,3 +409,18 @@ before compose), and `report_seats.sh` now asks `LoadState` for seat 1's unit an
 timer before it reports, so a seats file that names a unit the manager does not load is skipped instead of
 mailed. The deploy that carries the guard is the fix -- the guard alone had been in the tree since 2026-12-03
 and had never reached the host.
+
+## A release path that starts what the host runs
+
+The rule: the release path starts the units the host actually runs, and a guard counts what should be running rather
+than asserting one topology.
+
+Measured 2026-12-04 16:43 UTC: a deploy on a host migrated to the templated layout (one unit per seat) failed at
+the preflight, not at the build. The activation tried the plain units, which the manager does not load, then
+waited on the seat's ports without ever asking any unit to open them; the preflight's sixth check read
+`nothing listens on 127.0.0.1:8765` -- the port the host opens for its window -- so the release was rolled back
+and latched. The rebuild itself was healthy: the binary, the config and the engine start were green; the red was
+a start nobody issued. The activation now reads the seats file, keeps the seats that carry a window-start timer,
+starts each one's relay and waits for the ports that seat's env names. A release path written for one topology
+has to be re-read when the host moves to another, and the tell is a rollback whose only failing check is a port
+no unit was asked to open.
