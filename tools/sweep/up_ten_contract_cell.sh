@@ -108,6 +108,8 @@ LATENCY=${LATENCY:-10000}
 # The L2 signal strategy: `active_l2` is the flow-aware default (micro-price + depth/trade imbalance); `l2_baseline`
 # is the plain-mid control the flow reference is judged against.
 STRATEGY=${STRATEGY:-active_l2}
+# The queue model the replay fills through: prorata is the uniform-cancel default; conservative/optimistic bound it.
+MODELS=${MODELS:-prorata}
 # The settle arm: the exit a replay cannot fill, priced at the far touch, one tick past it, plus a taker fee.
 SETTLE="--settle-residual --settle-taker-bps=5 --settle-slippage-ticks=1"
 
@@ -144,7 +146,7 @@ if [ -n "$PAUSE_BPS" ]; then BASE="$BASE --pause-bps-per-second=$PAUSE_BPS"; fi
 # Ten contracts a clip into a hundred-contract cap, two layers, post-only, the frozen forty-second suppression. Built after
 # the arguments so the symbol and the tick the caller named reach the engine; the defaults reproduce every recorded UP row
 # to the digit.
-CELL="--symbol $SYMBOL --days $DAYS --strategy $STRATEGY --models prorata
+CELL="--symbol $SYMBOL --days $DAYS --strategy $STRATEGY --models $MODELS
       --base-spread-grid 3 --refresh-grid 1 --latency-us $LATENCY --tick $TICK
       --start $START --end $END --order-size $SIZE --inv-limit $CAP"
 if [ -n "$CUTS" ]; then CELL="$CELL --cuts $CUTS"; fi
