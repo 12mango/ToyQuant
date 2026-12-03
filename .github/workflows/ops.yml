@@ -54,7 +54,7 @@ on:
         description: record only -- the window's end, ISO-8601 UTC, exclusive (empty = the record's last row)
         default: ""
       key:
-        description: set-key only -- a setting, e.g. engine.ws_seconds, or a comma-separated list zipped with `value`
+        description: set-key / unset-key -- a setting (e.g. engine.ws_seconds) for set-key, or the env key's name to remove for unset-key
         default: ""
       value:
         description: set-key only -- its new value, or a comma-separated list zipped with `key`

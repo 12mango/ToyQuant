@@ -149,7 +149,7 @@ cmd_run() {
   # for another workflow is refused here rather than arriving at a step that ignores them and reports a run that changed
   # nothing. Measured 2026-11-28: the card's four budget values were one dispatch away and the body had no room for them.
   if [ -n "$key$value" ] || [ "$add" = 1 ]; then
-    if [ "$workflow" != ops.yml ] || [ "${action:-}" != set-key ] && [ "${action:-}" != seat ]; then
+    if [ "$workflow" != ops.yml ] || [ "${action:-}" != set-key ] && [ "${action:-}" != seat ] && [ "${action:-}" != unset-key ]; then
       echo "dispatch_deploy: --key/--value/--add are '--ops set-key' inputs, not $workflow's (action '${action:-none}')" >&2
       return 2
     fi
