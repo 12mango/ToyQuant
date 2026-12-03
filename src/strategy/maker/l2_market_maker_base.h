@@ -1132,7 +1132,7 @@ class L2MarketMakerBase : public Strategy
     // what it did. Exposed through accessors because the counters themselves live in the configuration.
     [[nodiscard]] uint64_t edge_gate_skips() const { return config_.counters.edge_gate_skips; }
     [[nodiscard]] uint64_t min_spread_skips() const { return config_.counters.min_spread_skips; }
-    [[nodiscard]] uint64_t max_spread_skips() const { return config_.counters.max_spread_skips; }
+    [[nodiscard]] uint64_t max_spread_skips() const override { return config_.counters.max_spread_skips; }
     [[nodiscard]] uint64_t advance_skips() const { return config_.counters.advance_skips; }
     [[nodiscard]] uint64_t markout_gate_skips() const override { return config_.counters.markout_gate_skips; }
     [[nodiscard]] uint64_t depth_capped_rungs() const { return config_.counters.depth_capped_rungs; }

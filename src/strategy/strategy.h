@@ -256,4 +256,10 @@ class Strategy
     {
         return 0;
     }
+
+    // Views the max-spread ceiling refused, so the flag's activity is attributable rather than inferred from submissions.
+    virtual uint64_t max_spread_skips() const
+    {
+        return 0;
+    }
 };

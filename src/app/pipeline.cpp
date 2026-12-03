@@ -412,6 +412,7 @@ RunSummary Pipeline::summary() const
                      .market_sell_far_ticks = accounting_.print_markout_average_ticks()[2],
                      .market_samples = accounting_.print_samples(),
                      .markout_gate_skips = strategy_.markout_gate_skips(),
+                     .max_spread_skips = strategy_.max_spread_skips(),
                      .flatten_orders = strategy_.flatten_orders(),
                      .flatten_quantity = strategy_.flatten_quantity()},
             .trace_requested = ledger_.trace_requested(),

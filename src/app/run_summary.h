@@ -435,6 +435,8 @@ struct GateSummary
     uint64_t market_samples{0};
     // Sides the gate refused because the measured adverse selection was more than the quote could cover.
     uint64_t markout_gate_skips{0};
+    // Views the max-spread ceiling refused, so the flag's activity is attributable rather than inferred from submissions.
+    uint64_t max_spread_skips{0};
     // Orders sent to reduce a position that had grown past the flatten band, and the quantity they carried.
     uint64_t flatten_orders{0};
     uint64_t flatten_quantity{0};
@@ -827,6 +829,7 @@ struct RunSummary
                    << " market_markout_sell_far_ticks=" << gate.market_sell_far_ticks
                    << " market_markout_samples=" << gate.market_samples
                    << " markout_gate_skips=" << gate.markout_gate_skips
+                   << " max_spread_skips=" << gate.max_spread_skips
                    << " flatten_orders=" << gate.flatten_orders
                    << " flatten_quantity=" << gate.flatten_quantity;
         if (risk_controls_requested)
