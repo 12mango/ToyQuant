@@ -629,6 +629,9 @@ tier1() {
   # The market physical quantities (tau_hold, sigma, kappa) the white-box derivation reads: the percentile
   # interpolation and the two record readers, on a synthetic two-order record.
   python3 tools/study/market_profile.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The white-box derivation: the A-S half-spread (adverse-selection + inventory terms, fee floor), the decay fit
+  # and the skew slope, pinned on hand cases.
+  python3 tools/study/derive_params.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The guarded Relay restart: the three guards (non-trading window, no live session, code changed) as pure logic. Its
   # self-test pins the window edges, the session states and the changed/unknown commit.
   python3 deploy/relay_restart_guard.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
