@@ -341,7 +341,7 @@ case "$ACTION" in
     # fallback; the backup is kept and nothing else in the file is touched.
     seat=${SEAT:-1}
     if [ "$seat" = "1" ]; then envfile="/etc/toyquant/live.env"; else envfile="/etc/toyquant/live-$seat.env"; fi
-    [ -f "$envfile" ] || { echo "unset-key: $envfile is absent" >&2; exit 1; }
+    sudo test -f "$envfile" || { echo "unset-key: $envfile is absent" >&2; exit 1; }
     pattern=${KEY:-TOYQUANT_}
     removed=$(sudo grep -c "^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}${pattern}" "$envfile" 2>/dev/null || true)
     sudo cp -a "$envfile" "$envfile.bak-unset-key"
