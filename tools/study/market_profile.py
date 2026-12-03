@@ -21,7 +21,9 @@ The record is `rec_<day>_orders.csv` (submission rows `kind=order` carry `price`
         --records /tmp/tq/fill_state --cuts <cut-dir> --start 13:30 --end 15:30
 """
 import argparse
+import bisect
 import csv
+import json
 import math
 import statistics
 import sys
@@ -118,6 +120,50 @@ def pct(values, p):
     return s[lo] * (hi - k) + s[hi] * (k - lo)
 
 
+def ofi_beta(cut_path, horizon_ms=1000):
+    """The order-flow-imbalance -> markout coefficient (Cont-Kukanov-Stoikov's beta).
+
+    Reads the cut's book snapshots (`bids[0]`/`asks[0]` are `[price, size, orders]`), builds the OFI at each transition
+    -- the change in the best-level size, with a price move treated as the whole fresh size -- and regresses the mid
+    change over `horizon_ms` on the OFI. The slope is `beta`: the mid's expected move per unit of net buying pressure,
+    the coefficient the OFI/micro-price reference (Stage 2) tilts by. Returns `(beta, n)` or `(None, 0)` under two samples."""
+    ts_list, mid_list, ofi_list = [], [], []
+    prev = None
+    with open(cut_path) as fh:
+        for line in fh:
+            d = json.loads(line)
+            if d.get("action") != "snapshot":
+                continue
+            ts = int(d["ts"])
+            bpx, bsz = float(d["bids"][0][0]), float(d["bids"][0][1])
+            apx, asz = float(d["asks"][0][0]), float(d["asks"][0][1])
+            mid = (bpx + apx) / 2.0
+            if prev is None:
+                ofi = 0.0
+            else:
+                pts, pmid, pbid, pbsz, pask, pasz = prev
+                bid_delta = bsz - pbsz if bpx == pbid else bsz
+                ask_delta = asz - pasz if apx == pask else -asz
+                ofi = bid_delta - ask_delta
+            ts_list.append(ts)
+            mid_list.append(mid)
+            ofi_list.append(ofi)
+            prev = (ts, mid, bpx, bsz, apx, asz)
+    xs, ys = [], []
+    for i, ts in enumerate(ts_list):
+        j = bisect.bisect_left(ts_list, ts + horizon_ms)
+        if j >= len(ts_list):
+            break
+        xs.append(ofi_list[i])
+        ys.append(mid_list[j] - mid_list[i])
+    if len(xs) < 2:
+        return None, 0
+    mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+    num = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    den = sum((x - mx) ** 2 for x in xs)
+    return (num / den if den else 0.0), len(xs)
+
+
 def self_test():
     """The percentile interpolation and the two record readers, on a synthetic two-order record."""
     assert abs(pct([0, 1, 2, 3, 4, 5, 6, 7, 8, 9], 50) - 4.5) < 1e-12
@@ -140,7 +186,18 @@ def self_test():
         bins = fill_decay(room, ["2026-01-01"], 0.0001)
         # order 1 at 1 tick, order 2 at 3 ticks; both filled.
         assert bins == {"1": [1, 1], "3": [1, 1]}, bins
-    print("self-test OK: the percentile interpolation and the tau_hold/kappa readers on a synthetic record")
+    # The OFI -> markout coefficient: a synthetic cut with a static ask and a growing bid reads a constant mid, so
+    # beta is 0 and the two transitions with a horizon ahead are the sample.
+    with tempfile.TemporaryDirectory() as room:
+        cut = Path(room) / "okx_X_2026-01-01.jsonl"
+        cut.write_text("\n".join(json.dumps({
+            "instId": "X", "action": "snapshot", "ts": t,
+            "bids": [["1.0", str(100 + 10 * i), "1"]], "asks": [["1.002", "100", "1"]]})
+            for i, t in enumerate((0, 1000, 2000))))
+        beta, n = ofi_beta(str(cut), 1000)
+        assert n == 2 and abs(beta) < 1e-12, (n, beta)
+
+    print("self-test OK: the percentile interpolation, the tau_hold/kappa readers, and the OFI->markout beta on synthetic records")
     return 0
 
 
@@ -178,6 +235,17 @@ def main():
             subs, fills = bins[label]
             rate = fills / subs if subs else 0.0
             print(f"  {label:>2} tick: {subs:5d} submissions, {fills:4d} fills, fill rate {rate:.4f}")
+
+    betas = []
+    for day in days:
+        cut = pa.resolve_cut(Path(args.cuts), day, args.follower, args.start, args.end)
+        if cut is None:
+            continue
+        beta, n = ofi_beta(str(cut), 1000)
+        if beta is not None and n > 0:
+            betas.append(beta)
+    if betas:
+        print(f"beta_OFI: median {statistics.median(betas):.3e} mid-move per unit net OFI (1s markout; {len(betas)} day(s))")
     return 0
 
 
