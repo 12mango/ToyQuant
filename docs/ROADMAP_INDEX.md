@@ -214,3 +214,5 @@
 | 2026-12-03 | Change log | **The Sim-to-Real deviation report, and its first number.** | 1262 |
 | 2026-12-03 | Change log | **D3 closes: the atom scan's four survivors all fail the six-clause admission, so the expansion is not admitted.** | 1264 |
 | 2026-12-03 | Change log | **gates the just-widened book, and the paired check refutes the aggregate gain.** | 1266 |
+| 2026-12-03 | Change log | **NES is pulled from live (owner decision): the seat is archived and its reopen is gated on Stage 2.** | 1267 |
+| 2026-12-03 | Change log | **The inventory hold-timer is refused: compressing the holding time cuts the profit, not the risk.** | 1268 |
