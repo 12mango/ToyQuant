@@ -151,6 +151,10 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
             base_config.risk.wind_down_skew_ticks = config.wind_down_skew_ticks;
         // The condition: a tail marked in our favour is left to settle, so the skew only starts when it is against us.
         base_config.risk.wind_down_adverse_bps = config.wind_down_adverse_bps;
+        // The hold-timer: the age ceiling and the closing-side walk.
+        base_config.risk.max_hold_seconds = config.max_hold_seconds;
+        if (config.hold_skew_ticks > 0.0)
+            base_config.risk.hold_skew_ticks = config.hold_skew_ticks;
         // The time-decaying skew: its size and the clock it counts down from, zero when the run names neither.
         base_config.risk.as_skew_bps = config.as_skew_bps;
         base_config.risk.session_start_minute = config.session_start_minute;
@@ -209,6 +213,10 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
             base_config.risk.wind_down_skew_ticks = config.wind_down_skew_ticks;
         // The condition: a tail marked in our favour is left to settle, so the skew only starts when it is against us.
         base_config.risk.wind_down_adverse_bps = config.wind_down_adverse_bps;
+        // The hold-timer: the age ceiling and the closing-side walk.
+        base_config.risk.max_hold_seconds = config.max_hold_seconds;
+        if (config.hold_skew_ticks > 0.0)
+            base_config.risk.hold_skew_ticks = config.hold_skew_ticks;
         // The time-decaying skew: its size and the clock it counts down from, zero when the run names neither.
         base_config.risk.as_skew_bps = config.as_skew_bps;
         base_config.risk.session_start_minute = config.session_start_minute;

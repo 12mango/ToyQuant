@@ -189,6 +189,8 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .wind_down_end_minute = cfg_.wind_down_end_minute,
         .wind_down_skew_ticks = cfg_.wind_down_skew_ticks,
         .wind_down_adverse_bps = cfg_.wind_down_adverse_bps,
+        .max_hold_seconds = cfg_.max_hold_seconds,
+        .hold_skew_ticks = cfg_.hold_skew_ticks,
         .as_skew_bps = cfg_.as_skew_bps,
         .session_start_minute = cfg_.session_start_minute,
         .max_depth_ratio = cfg_.max_depth_ratio,

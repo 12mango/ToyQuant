@@ -68,6 +68,9 @@ struct StrategyFactoryConfig
     double wind_down_skew_ticks = 1.0;
     // From --wind-down-adverse-bps: the adverse mark the tail has to carry before the skew starts; 0 is unconditional.
     double wind_down_adverse_bps = 0.0;
+    // From --max-hold-seconds / --hold-skew-ticks: the hold-timer's age ceiling and the closing-side walk.
+    double max_hold_seconds = 0.0;
+    double hold_skew_ticks = 1.0;
     // From --as-skew-bps / --session-start: the time-decaying skew and the clock it counts down from.
     double as_skew_bps = 0.0;
     double session_start_minute = 0.0;

@@ -76,6 +76,12 @@ struct L2MarketMakerBaseConfig
         // on UP at ten contracts that arm cost +11.33 to -5.43 bps of settled median by clearing a tail the week had marked in
         // our favour. A run that names this keeps the favourable tail and works only the adverse one.
         double wind_down_adverse_bps{0.0};
+        // The hold-timer: once a position has been carried past `max_hold_seconds`, the side that closes it walks in by
+        // `hold_skew_ticks` towards the touch -- the same whole-tick walk the wind-down makes, but keyed to the position's
+        // age rather than the clock. This is the carry-variance cut: the attribution showed the inventory carry is the
+        // window's 10x term, and a stale position is the position whose carry is still open. Zero (the default) is off.
+        double max_hold_seconds{0.0};
+        double hold_skew_ticks{1.0};
         // Avellaneda-Stoikov's reservation price is `r = s - q*gamma*sigma^2*(T - t)`: the inventory skew is proportional to
         // the risk left, and the risk left is the time to the close. The two greeks are folded into **one measurable number** --
         // bps of price shift at full inventory and a full session remaining -- so the lever is one dimension rather than two
@@ -419,14 +425,21 @@ class L2MarketMakerBase : public Strategy
         const int64_t previous = position_;
         position_ += signed_quantity;
         if (previous == 0 || (previous > 0) != (position_ > 0))
+        {
             average_entry_ = report.price;
+            position_opened_ts_ = last_view_ts_;
+        }
         else if ((previous > 0 && signed_quantity > 0) || (previous < 0 && signed_quantity < 0))
         {
             const double before = static_cast<double>(previous < 0 ? -previous : previous);
             const double added = static_cast<double>(execution);
             average_entry_ = (average_entry_ * before + report.price * added) / (before + added);
         }
-        if (position_ == 0) average_entry_ = 0.0;
+        if (position_ == 0)
+        {
+            average_entry_ = 0.0;
+            position_opened_ts_ = 0;
+        }
         metrics_.filled_quantity += report.executed_quantity();
         ++metrics_.fill_count;
         metrics_.fees_paid += report.fee;
@@ -512,6 +525,17 @@ class L2MarketMakerBase : public Strategy
         if (position_ == 0 || average_entry_ <= 0.0 || mid <= 0.0) return 0.0;
         const double move = position_ > 0 ? mid - average_entry_ : average_entry_ - mid;
         return move / mid * 1e4;
+    }
+
+    // How long the carried position has been open, in seconds, on the view's own clock; 0 when flat or the timer is off.
+    // This is the hold-timer's age: a position past `max_hold_seconds` is a stale tail the closing side should shed.
+    double hold_age_seconds() const
+    {
+        if (config_.risk.max_hold_seconds <= 0.0 || position_ == 0 || position_opened_ts_ == 0 || last_view_ts_ == 0)
+            return 0.0;
+        const uint64_t units = clock_units_per_second(last_view_ts_);
+        if (units == 0) return 0.0;
+        return static_cast<double>(last_view_ts_ - position_opened_ts_) / static_cast<double>(units);
     }
 
    private:
@@ -673,6 +697,19 @@ class L2MarketMakerBase : public Strategy
                 else
                     targets.bid = std::min(passive_bid, targets.bid + step);
             }
+        }
+        // The hold-timer: a position older than `max_hold_seconds` sheds itself, the closing side walking in by
+        // `hold_skew_ticks` towards the touch. The same whole-tick walk as the wind-down, but keyed to the position's
+        // age instead of the clock, so a stale tail is closed before its carry keeps compounding.
+        const double hold_age = hold_age_seconds();
+        if (hold_age >= config_.risk.max_hold_seconds && config_.risk.max_hold_seconds > 0.0 &&
+            config_.risk.hold_skew_ticks > 0.0 && config_.quote.tick_size > 0.0 && position_ != 0)
+        {
+            const double step = config_.risk.hold_skew_ticks * config_.quote.tick_size;
+            if (position_ > 0)
+                targets.ask = std::max(passive_ask, targets.ask - step);
+            else
+                targets.bid = std::min(passive_bid, targets.bid + step);
         }
         targets.valid = std::isfinite(targets.bid) && std::isfinite(targets.ask) && targets.bid < targets.ask;
         return targets;
@@ -1111,6 +1148,8 @@ class L2MarketMakerBase : public Strategy
     // The carried position's volume-weighted entry and the mid of the last view: together they answer "is this tail marked
     // against us", which is the condition the conditional wind-down reads (`open_pnl_bps`).
     double average_entry_{0.0};
+    // The view timestamp at which the position last crossed zero: the hold-timer's age clock.
+    uint64_t position_opened_ts_{0};
     double last_view_mid_{0.0};
     bool cancel_pending_{false};
     uint64_t quote_age_{0};

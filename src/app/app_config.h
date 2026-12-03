@@ -166,6 +166,10 @@ struct AppConfig
     // From --wind-down-adverse-bps: start the skew only when the carried position is marked against us by at least this
     // many bps. 0, the default, is the unconditional skew every arm before 2026-11-26 ran.
     double wind_down_adverse_bps = 0.0;
+    // From --max-hold-seconds / --hold-skew-ticks: once a position is carried past this many seconds, the closing side
+    // walks in by this many ticks -- the hold-timer that sheds a stale tail before its carry keeps compounding.
+    double max_hold_seconds = 0.0;
+    double hold_skew_ticks = 1.0;
     // From --as-skew-bps / --session-start: Avellaneda-Stoikov's reservation-price skew, folded into one measurable
     // dimension -- bps of price shift at full inventory and a full session remaining -- and the session's start as the
     // clock it counts down from. Zero, the default, adds nothing and leaves every recorded row where it was.
