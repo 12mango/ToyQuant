@@ -292,13 +292,14 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
     if (strategy_name == "l2" || strategy_name == "passive_l2" ||
         strategy_name == "flow_aware_l2" || strategy_name == "l2_depth" ||
         strategy_name == "l2_baseline" || strategy_name == "l2_micro" ||
-        strategy_name == "l2_flow")
+        strategy_name == "l2_flow" || strategy_name == "l2_onesided")
     {
         L2SignalMode signal_mode = L2SignalMode::Flow;
         if (strategy_name == "passive_l2" || strategy_name == "l2_baseline")
             signal_mode = L2SignalMode::Baseline;
         if (strategy_name == "l2_depth") signal_mode = L2SignalMode::Depth;
         if (strategy_name == "l2_micro") signal_mode = L2SignalMode::Micro;
+        const bool one_sided = strategy_name == "l2_onesided";
         const bool public_flow_strategy = strategy_name == "l2" || strategy_name == "flow_aware_l2";
         if (public_flow_strategy)
         {
@@ -339,6 +340,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
                 .weak_flow_threshold = 0.9,
                 .weak_flow_quote_scale = 0.5,
                 .weak_flow_spread_shift_ticks = 1.0,
+                .one_sided_depth_imbalance = one_sided ? 0.3 : 0.0,
             },
         });
     }
