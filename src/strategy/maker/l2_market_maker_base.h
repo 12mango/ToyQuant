@@ -210,10 +210,12 @@ struct L2MarketMakerBaseConfig
         double weak_flow_threshold{0.9};
         double weak_flow_quote_scale{0.5};
         double weak_flow_spread_shift_ticks{1.0};
-        // The single-sided OFI bias: when the book's depth imbalance is at least this strong one-sided, the
-        // against-flow side is not quoted -- the upwind side captures the imbalance's edge, and the against-flow
-        // side is where the adverse sweep fills. Off at zero, so every recorded run stands.
-        double one_sided_depth_imbalance{0.0};
+        // The single-sided flow bias: when the recent trade imbalance reaches `single_sided_enter` one-sided, the
+        // against-flow side is not quoted, and it stays paused until the flow relaxes below `single_sided_exit` --
+        // a hysteresis band so a flow hovering near the threshold does not churn the side off and on. Both zero
+        // leaves every recorded run unchanged.
+        double single_sided_enter{0.0};
+        double single_sided_exit{0.0};
     };
 
     // The run's own counters: what each gate skipped, how many exits ran, what the wind-down saw. They are the summary's evidence, mutated by the session rather than set by a run.
@@ -269,7 +271,6 @@ class L2MarketMakerBase : public Strategy
         // event's own timestamp is when this decision was taken.
         last_view_ts_ = view.ts;
         last_view_mid_ = (view.top.bid_price + view.top.ask_price) / 2.0;
-        last_depth_imbalance_ = view.depth_imbalance;
         if (view.top.bid_price <= 0.0 || view.top.ask_price <= 0.0)
             return quote(view.symbol.str(), view.top, 0.0);
         return quote(view.symbol.str(), view.top, fair_price(view));
@@ -906,13 +907,23 @@ class L2MarketMakerBase : public Strategy
                     0.0, static_cast<double>(sell_quantity) * weak_scale));
             }
         }
-        // The single-sided OFI bias: when the book's depth imbalance is strongly one-sided, the against-flow side is
-        // not quoted -- the upwind side captures the imbalance's edge and the against-flow side is where the adverse
-        // sweep fills. Off at zero, so every recorded run stands.
-        if (config_.signal.one_sided_depth_imbalance > 0.0)
+        // The single-sided flow bias, with a hysteresis band: once the trade imbalance reaches `single_sided_enter`
+        // one-sided, the against-flow side is paused, and it stays paused until the flow relaxes below
+        // `single_sided_exit`. The band is what the depth-imbalance prototype lacked: a flow that hovers at the
+        // threshold re-quotes the side into churn, and the separation of the two thresholds stops that. Off when
+        // `single_sided_enter` is zero, so every recorded run stands.
+        if (config_.signal.single_sided_enter > 0.0)
         {
-            if (last_depth_imbalance_ > config_.signal.one_sided_depth_imbalance) sell_quantity = 0;
-            if (last_depth_imbalance_ < -config_.signal.one_sided_depth_imbalance) buy_quantity = 0;
+            const double flow = trade_imbalance();
+            const double exit = config_.signal.single_sided_exit > 0.0
+                                    ? config_.signal.single_sided_exit
+                                    : config_.signal.single_sided_enter;
+            if (flow > config_.signal.single_sided_enter) ask_single_sided_ = true;
+            else if (flow < exit) ask_single_sided_ = false;
+            if (flow < -config_.signal.single_sided_enter) bid_single_sided_ = true;
+            else if (flow > -exit) bid_single_sided_ = false;
+            if (ask_single_sided_) sell_quantity = 0;
+            if (bid_single_sided_) buy_quantity = 0;
         }
         // A scaled-down quote still has to be a size the venue accepts. Zero stays zero: that side is
         // deliberately paused, not shrunk.
@@ -1164,8 +1175,10 @@ class L2MarketMakerBase : public Strategy
     // The view timestamp at which the position last crossed zero: the hold-timer's age clock.
     uint64_t position_opened_ts_{0};
     double last_view_mid_{0.0};
-    // The book's depth imbalance from the last view, the signal the single-sided bias reads.
-    double last_depth_imbalance_{0.0};
+    // The single-sided pause state per side: once the flow pauses the against-flow side, it stays paused until the
+    // flow relaxes below the exit threshold, so a flow hovering at the band edge does not churn the side.
+    bool ask_single_sided_{false};
+    bool bid_single_sided_{false};
     bool cancel_pending_{false};
     uint64_t quote_age_{0};
     double last_fair_price_{0.0};

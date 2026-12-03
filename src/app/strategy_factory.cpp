@@ -340,7 +340,8 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
                 .weak_flow_threshold = 0.9,
                 .weak_flow_quote_scale = 0.5,
                 .weak_flow_spread_shift_ticks = 1.0,
-                .one_sided_depth_imbalance = one_sided ? 0.3 : 0.0,
+                .single_sided_enter = one_sided ? 0.5 : 0.0,
+                .single_sided_exit = one_sided ? 0.2 : 0.0,
             },
         });
     }
