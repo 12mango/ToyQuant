@@ -514,10 +514,28 @@ def self_test():
         (cuts / "okx_UP-USDT-SWAP_2026-11-28_1330.jsonl").unlink()
         assert resolve_cut(cuts, "2026-11-28", "UP-USDT-SWAP", "13:30", "15:30") is None
 
+    # The curve classification: a fill that recovers by the middle horizon is mean-reverting; one that is still
+    # negative there is informed flow. Pinned on the two shapes the method distinguishes.
+    assert classify_curve({1000: -2.0, 5000: +1.0, 30000: +3.0}, (1000, 5000, 30000)) == "mean-reverting"
+    assert classify_curve({1000: -6.0, 5000: -6.5, 30000: +1.0}, (1000, 5000, 30000)) == "informed-flow"
+
     print("self-test OK: the four terms telescope at every horizon, markout_net + carry == net, the fee break is named, "
           "a term's variance is reported apart from its mean, the buckets are pinned, the clip/queue stubs refuse "
           "by name, and the two-bound cut name wins over the legacy fallback")
     return 0
+
+
+# The minimum maker fills a window must have before its decay curve is classifiable -- the same floor the admission
+# rule's sparse-day clause uses, so a classification and an admission never part company on the sample size.
+CLASSIFY_MIN_FILLS = 25
+
+
+def classify_curve(markout_net, horizons):
+    """Route a window by its aggregate markout-decay curve. `markout_net` maps each horizon to its summed value.
+    Positive at the middle horizon means the fill recovers by then (noise-driven, mean-reverting); still negative
+    means adverse selection persists (informed flow)."""
+    mid = horizons[len(horizons) // 2]
+    return "mean-reverting" if markout_net[mid] > 0.0 else "informed-flow"
 
 
 def main():
@@ -538,6 +556,9 @@ def main():
                         help=f"the instrument's price step, for the spread-width bucket (default {TICK:g})")
     parser.add_argument("--tolerance", type=float, default=TOLERANCE_USD,
                         help=f"the reconciliation tolerance in USD (default {TOLERANCE_USD})")
+    parser.add_argument("--classify", action="store_true",
+                        help="after the days, print the aggregate markout-decay classification (mean-reverting vs "
+                             "informed-flow)")
     args = parser.parse_args()
 
     if args.self_test:
@@ -553,6 +574,10 @@ def main():
     days = [part.strip() for part in args.days.split(",") if part.strip()]
     net = fd.sweep_net_usd(args.sweep)
     refused = False
+    agg_capture = 0.0
+    agg_fees = 0.0
+    agg_markout = {tau: 0.0 for tau in horizons}
+    agg_fills = 0
     for day in days:
         payload, why = attribute_day(day, args.follower, args.records, horizons, args.tick, args.slice,
                                      args.start, args.end)
@@ -565,6 +590,11 @@ def main():
             print(f"{day}: the sweep has no net_usd row, so the identity cannot be checked")
             refused = True
             continue
+        agg_capture += sum(payload["capture"])
+        agg_fees += sum(payload["fees"])
+        for tau in horizons:
+            agg_markout[tau] += sum(payload["markout"][tau])
+        agg_fills += len(payload["capture"])
         print(f"\n{day}: {len(payload['capture'])} fills joined (of {payload['total']} maker fills, "
               f"{payload['skipped']} without a mid) at end_mid={payload['end_mid']:.6f}")
         print(format_term_table(payload["capture"], payload["fees"], payload["markout"], payload["carry"], horizons))
@@ -605,6 +635,14 @@ def main():
                     stats = row["horizons"][tau]
                     line += f" {stats['median']:>+12.4f} {stats['mean']:>+12.4f} {stats['variance']:>12.4f}"
                 print(line)
+    if args.classify:
+        if agg_fills < CLASSIFY_MIN_FILLS:
+            print(f"\nclassification: insufficient fills ({agg_fills} < {CLASSIFY_MIN_FILLS}), unclassifiable")
+        else:
+            net_by_tau = {tau: agg_capture + agg_markout[tau] - agg_fees for tau in horizons}
+            curve = ", ".join(f"{tau // 1000}s {net_by_tau[tau]:+.2f}" for tau in horizons)
+            print(f"\nclassification: {classify_curve(net_by_tau, horizons)} "
+                  f"(markout_net {curve}; {agg_fills} fills)")
     return 1 if refused else 0
 
 
