@@ -24,6 +24,7 @@ on:
           - set-key     # change one instrument-owned setting in live.yaml, with a backup and the flags re-read
           - timers      # read-only: the window timers, their OnCalendar lines, the seats' env switches and relay logins
           - unset-key   # remove a key's line from a seat's env file (its fallback becomes the shared file), with a backup
+          - set-env     # set one key=value on a seat's env file (overrides the shared file's fallback), with a backup
           - seat        # write or replace a second seat's two files (live-<seat>.yaml and live-<seat>.env), with a backup
           - seat-start  # repair one seat's file identity and start its pair (the unit's ExecStartPre does the config check)
           - orders      # the order record, summarised: counts by kind and by reason, then the last rows

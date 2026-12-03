@@ -348,6 +348,20 @@ case "$ACTION" in
     sudo sed -i "/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}${pattern}/d" "$envfile"
     echo "unset-key seat=$seat file=$envfile pattern=$pattern removed=${removed:-0} backup=$envfile.bak-unset-key"
     ;;
+  set-env)
+    # Set one env key to a value on a seat's own env file, so a seat can override the shared file's fallback (the NES
+    # seat inherits `RELAY_ORDER_LIVE=1` from `live.env`; `set-env RELAY_ORDER_LIVE 0` overrides it to simulated). The
+    # existing line is removed first and the new one appended, with a backup; nothing else in the file is touched.
+    seat=${SEAT:-1}
+    if [ "$seat" = "1" ]; then envfile="/etc/toyquant/live.env"; else envfile="/etc/toyquant/live-$seat.env"; fi
+    [ -n "${KEY:-}" ] && [ -n "${VALUE:-}" ] || { echo "set-env needs both --key and --value" >&2; exit 2; }
+    case "$KEY" in *[!0-9A-Za-z_]*) echo "set-env: --key takes an env key name, not '$KEY'" >&2; exit 2 ;; esac
+    sudo test -f "$envfile" || { echo "set-env: $envfile is absent" >&2; exit 1; }
+    sudo cp -a "$envfile" "$envfile.bak-set-env"
+    sudo sed -i "/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}${KEY}=/d" "$envfile"
+    printf '%s=%s\n' "$KEY" "$VALUE" | sudo tee -a "$envfile" >/dev/null
+    echo "set-env seat=$seat file=$envfile $KEY=$VALUE backup=$envfile.bak-set-env"
+    ;;
   seat)
     # A second seat's two files, written on the host rather than by hand. The writer is
     # `/opt/toyquant/deploy/seat_files.py`: it renders `live-<seat>.yaml` from the **shipped** template (so a seat
