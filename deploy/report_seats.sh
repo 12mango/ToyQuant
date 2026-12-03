@@ -13,9 +13,23 @@ set -uo pipefail
 here=$(dirname "$0")
 status=0
 python3="/usr/bin/python3"
-"$python3" "$here/daily_report.py" "$@" || status=$?
+# A unit the manager does not load has no journal to read, and a seat with no window-start timer never opens a session --
+# in both cases the report reads an empty journal and mails an ALERT about a window that never existed. Measured
+# 2026-12-03: a host whose seats file still listed a seat that no longer runs and a seat that is not scheduled mailed
+# three times, one of them an empty `[ALERT]` under the same label as the day's real report. The schedule is the timer:
+# no timer, no seat; no unit, no journal.
+unit_loaded() { [ "$(systemctl show -p LoadState --value "$1" 2>/dev/null)" != "not-found" ]; }
+if unit_loaded toyquant-live.service; then
+  "$python3" "$here/daily_report.py" "$@" || status=$?
+else
+  echo "report: seat 1's plain unit is not deployed; skipped (no journal to read)"
+fi
 if [ -f /etc/toyquant/seats ]; then
   for seat in $(sed -e 's/#.*//' -e 's/[[:space:]]//g' /etc/toyquant/seats | grep -v '^$'); do
+    if ! unit_loaded "toyquant-window-start@${seat}.timer"; then
+      echo "report: seat $seat has no window-start timer; skipped (not scheduled)"
+      continue
+    fi
     echo "report: seat $seat ($(date -u '+%H:%M:%SZ'))"
     # A seat may trade hours other than seat 1's, and its report has to name the window it actually ran: the
     # hours are the ones the bootstrap turns into timer drop-ins, read here from the same file.

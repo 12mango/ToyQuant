@@ -389,3 +389,23 @@ wait for its ports, run the preflight against that relay, restart the engine, th
 is not proof of a load: `daemon-reload` can miss a unit file written a moment before it (`enable` accepted the
 name while `restart` answered `Unit toyquant-relay.service not found`), so `deploy/bootstrap_server.sh` asks
 `LoadState` for every unit it installed, retries the reload, and names the one that did not load.
+
+## A report over a window that never opened
+
+The rule: an empty journal is a SKIP, not a failure, and the schedule is what says a seat is expected -- a unit the
+manager does not load and a seat with no window timer are named and skipped, never mailed as an ALERT.
+
+Measured 2026-12-03 15:35 UTC: one timer, one window, three mails. The host's seats file still named a seat whose
+unit had been removed in the migration to the templated layout, and a seat that carried no start timer at all, so
+the report wrapper ran a mail for each. Their journals were empty, every clause the verdict reads came back
+`missing`, and the verdict therefore read FAIL -- with a blank net and a blank residual, because there was no
+session to read them from: `[ALERT] ... n/a U | residual:n/a | FAIL`, one of them under the same label as the
+day's real PASS mail. The row the report wrote for the removed seat is the tell: `sessions=0` with every other
+cell blank and `verdict=FAIL` still queued for a mail. The tree's own `daily_report.py` already returns before
+compose on a `sessions=0` row (`skipped (no session); row written, no mail`), but the host's deployed copy
+predated that guard -- and its release file was absent, so the mail's build slot read `commit n/a` rather than
+naming the revision it ran. Two changes landed: the guard stays the first line (an empty journal must return
+before compose), and `report_seats.sh` now asks `LoadState` for seat 1's unit and for the seat's window-start
+timer before it reports, so a seats file that names a unit the manager does not load is skipped instead of
+mailed. The deploy that carries the guard is the fix -- the guard alone had been in the tree since 2026-12-03
+and had never reached the host.
