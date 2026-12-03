@@ -594,7 +594,7 @@ params:
     name: engine.strategy
     type: enum
     default: optimized  # app_config.h: strategy_name = "optimized"
-    range: {values: [optimized, naive, l1, passive_l1, inventory_aware_l1, flow_aware_l1, active_l1, l2, passive_l2, l2_baseline, l2_depth, l2_micro, l2_flow, flow_aware_l2, inventory_aware_l2, active_l2, adaptive_l2, trend_l2, execution_l2]}  # app_config.cpp: kStrategyNames, "unsupported strategy name"
+    range: {values: [optimized, naive, l1, passive_l1, inventory_aware_l1, flow_aware_l1, active_l1, l2, passive_l2, l2_baseline, l2_depth, l2_micro, l2_flow, flow_aware_l2, l2_onesided, inventory_aware_l2, active_l2, adaptive_l2, trend_l2, execution_l2]}  # app_config.cpp: kStrategyNames, "unsupported strategy name"
     group: engine
     live_tunable: false  # not live-tunable
     live_required: true
