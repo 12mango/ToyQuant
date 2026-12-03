@@ -23,11 +23,20 @@ import time
 from pathlib import Path
 
 # The two names this tree dials (`src/lines`), the one the proposal would switch to, and the REST edge the order path uses.
+# The three other venue families are here because the free-data screen found their books tight rather than their paths weak,
+# and the one claim that would reopen a maker line on them is a latency inside the ~10 ms band this tree's maker ends at:
+# the Tokyo host's TCP to the OKX edge is a few milliseconds, so a venue that matches in AWS ap-northeast-1 is measurable
+# from the same place and the numbers, not the geography, decide.
 TARGETS = (
     ("ws.okx.com", 8443, "/api/v5/public/time"),
     ("ws.okx.com", 443, "/api/v5/public/time"),
     ("wsaws.okx.com", 8443, "/api/v5/public/time"),
     ("www.okx.com", 443, "/api/v5/public/time"),
+    ("api.bybit.com", 443, "/v5/market/time"),
+    ("stream.bybit.com", 443, "/v5/public/linear"),
+    ("contract.mexc.com", 443, "/api/v1/contract/ping"),
+    ("contract.mexc.com", 443, "/edge"),
+    ("api.gateio.ws", 443, "/api/v4/spot/time"),
 )
 
 
