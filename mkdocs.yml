@@ -70,6 +70,7 @@ nav:
       - Glossary: GLOSSARY.md
   - The Vault (history and decisions):
       - Strategy retrospective: RETROSPECTIVE.md
+      - The research map (four quadrants): research_map.md
       - Engine retrospective: LOW_LATENCY.md
       - The screening methodology: METHODOLOGY_SCREENING.md
       - The expansion methodology: METHODOLOGY_EXPANSION.md
