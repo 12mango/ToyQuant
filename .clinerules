@@ -402,3 +402,14 @@ Two lanes, one engineered. **Core** -- `src/`, `tests/`, `deploy/`, `tools/gate`
 
 Why `tools/study/`'s forty-six scripts are not moved: **forty-four of them are named by a page** (measured
 2026-12-01: the marked blocks re-run them), so a clone would lack the published citations. They are exempt from *new* maintenance, not from being the evidence. A one-off no page quotes goes to `research/`.
+
+**The research discipline, approved 2026-12-04 (the Track B closure's three lessons):**
+- **The OOS is a budget, not a resource.** A line gets **one pre-registered out-of-sample read**; after it the line
+  either closes or waits for **forward** data, and a parameter is never retried on the read sample. A method closure
+  reopens only through a changed state, resolution, execution or holding with a new registered bar.
+- **The family significance is the default gate.** A family's best cell must clear the `N_eff`-corrected hurdle and
+  the deflated probability (`tools/study/significance.py`) before it can be called a candidate. A marginal pass is
+  reported as marginal, not as a pass.
+- **Forward paper trading precedes live.** A candidate that passed the IS runs two to four weeks on paper or recorded
+  data for the engineering and the signal's consistency before any live order; this is also the forward
+  out-of-sample the budget above names.
