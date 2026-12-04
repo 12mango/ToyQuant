@@ -30,6 +30,7 @@ new strategy.
 | the **cross-venue oracle** | UP is OKX-only (verified 2026-12-04), so the same-instrument oracle does not exist; the cross-asset lead-lag is 0.06 bps | restriction |
 | the **pre-window timing** | the amplitude proxy was refuted by the real P&L (the largest amplitude day was profitable); the weekend/holiday hypothesis was refuted by the money; only the N=1 blackout insurance remains | method |
 | the venue screens (**Binance TradFi**, **Hyperliquid HIP-3**, **OKX COIN-M**) | fee-free width exists but the flow and the adverse selection do not: every market's 5 s markout was negative or its flow below the floor | arithmetic |
+| the **daily pair line** (2026-12-04) | the pre-registered stationarity filter left **zero of eight** economically homogeneous pairs inside the two-week holding: the daily spreads' half-lives are 57-368 days; the feasibility floor of four missed, so no grid and no OOS read ran | method |
 
 ## 3. External wait queue
 
