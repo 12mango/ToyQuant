@@ -31,6 +31,10 @@ KillSignal=SIGTERM
 TimeoutStopSec=12
 Restart=on-failure
 RestartSec=5
+# Exit 2 is the relay's argument refusal (an invalid configuration), which a restart can never fix: retrying it is a
+# crash loop and a mail per attempt (measured 2026-12-04: five attempts, five mails). A transient failure keeps its
+# retry; a configuration error fails once and is reported once.
+RestartPreventExitStatus=2
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true

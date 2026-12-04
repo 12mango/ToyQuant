@@ -30,6 +30,8 @@ import os
 import socket
 import subprocess
 import sys
+import time
+from pathlib import Path
 
 ENV_FILE = os.environ.get("TOYQUANT_NOTIFY_ENV") or "/etc/toyquant/notify.env"
 # The host's live file is the second place, because the operator already keeps `SMTP_*` there: one file for the seat, the
@@ -38,6 +40,12 @@ ENV_FILE = os.environ.get("TOYQUANT_NOTIFY_ENV") or "/etc/toyquant/notify.env"
 # would have been silent on the host it was written for.
 ENV_FILES = (ENV_FILE, "/etc/toyquant/live.env")
 PROPERTIES = ("ActiveState", "SubState", "Result", "NRestarts", "ExecMainStatus")
+# One mail per failure episode, not one per restart attempt. Measured 2026-12-04: a relay in a crash loop was started
+# five times by its Restart= policy and `OnFailure=` mailed on every attempt -- five mails for one problem. The state
+# file is the episode's clock; a failure inside the cooldown is suppressed and the next mail (after it) carries the
+# unit's own NRestarts, so the count is still visible without the spam.
+COOLDOWN_SECONDS = float(os.environ.get("NOTIFY_COOLDOWN_SECONDS", "900"))
+STATE_DIR = Path(os.environ.get("NOTIFY_STATE_DIR", "/var/lib/toyquant/notify"))
 
 
 def load_settings():
@@ -118,6 +126,28 @@ def send(subject, body, settings):
     return f"mailed {settings['NOTIFY_TO']} via {settings['SMTP_HOST']}:{port}"
 
 
+def last_sent(unit):
+    try:
+        return float((STATE_DIR / f"{unit}.last").read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+
+
+def should_send(unit, now=None, cooldown=None):
+    now = time.time() if now is None else now
+    cooldown = COOLDOWN_SECONDS if cooldown is None else cooldown
+    last = last_sent(unit)
+    return last is None or now - last >= cooldown
+
+
+def mark_sent(unit, now=None):
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        (STATE_DIR / f"{unit}.last").write_text(f"{(time.time() if now is None else now):.0f}\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -154,7 +184,14 @@ def main():
         print(f"notify: {ENV_FILE} does not set SMTP_HOST and NOTIFY_TO; no mail sent for {args.unit}",
               file=sys.stderr)
         return 0
-    print(f"notify: {send(subject, body, settings)}", file=sys.stderr)
+    if args.event == "failure" and not should_send(args.unit):
+        print(f"notify: {args.unit} mailed within the {COOLDOWN_SECONDS:.0f}s cooldown; suppressed this attempt "
+              f"(the episode's count stays in the next mail's NRestarts)", file=sys.stderr)
+        return 0
+    result = send(subject, body, settings)
+    if result.startswith("mailed"):
+        mark_sent(args.unit)
+    print(f"notify: {result}", file=sys.stderr)
     return 0
 
 
@@ -174,6 +211,15 @@ def self_test():
     assert "could not be sent" in send("s", "b", {"SMTP_HOST": "127.0.0.1", "SMTP_PORT": "1",
                                                   "SMTP_USER": "", "SMTP_PASS": "",
                                                   "SMTP_FROM": "a@b", "NOTIFY_TO": "c@d"})
+    # The cooldown: a fresh episode mails, the same unit inside the window is suppressed, and it mails again after it.
+    import tempfile
+    globals()["STATE_DIR"] = Path(tempfile.mkdtemp())
+    globals()["COOLDOWN_SECONDS"] = 900.0
+    assert should_send("toyquant-relay.service", now=1000.0), "an episode with no history must mail"
+    mark_sent("toyquant-relay.service", now=1000.0)
+    assert not should_send("toyquant-relay.service", now=1001.0), "an attempt inside the cooldown must be suppressed"
+    assert should_send("toyquant-relay.service", now=2000.0), "the next episode must mail after the cooldown"
+    assert should_send("toyquant-live.service", now=1001.0), "another unit is its own episode"
     # Both operator files are consulted, and the recipient answers to two names: `ALERT_EMAIL_TO` is what the host's own
     # live file carries, `NOTIFY_TO` is this file's template.
     assert ENV_FILES == (ENV_FILE, "/etc/toyquant/live.env"), ENV_FILES

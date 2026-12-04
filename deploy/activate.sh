@@ -38,18 +38,36 @@ systemctl reset-failed "$RELAY" "$SESSION" 2>&1 || true
 # `LoadState=not-found`, `FragmentPath=` empty and `No files found for <unit>` while `show -p LoadState` had answered
 # `loaded` a moment before. A reload takes a moment to land, so the start is retried inside a bound and the attempt it
 # succeeded on is printed rather than assumed.
+# The layout decides the start, before anything is started. The host may run the templated layout (one relay per seat),
+# where the plain unit is *retired* by the fold but its old fragment can still be present and startable: measured
+# 2026-12-04, this script started it, its live.env no longer carries the order listen, the unit exited with
+# `--order-rest needs --order-listen`, and `Restart=on-failure` retried five times and mailed on every attempt. A seat's
+# window-start timer is the signal that the host runs the templated layout, and the plain unit is not started then.
+seats=""
+if [ -f /etc/toyquant/seats ]; then
+  for seat in $(sed -e 's/#.*//' -e 's/[[:space:]]//g' /etc/toyquant/seats | grep -v '^$'); do
+    if [ "$(systemctl show -p LoadState --value "toyquant-window-start@${seat}.timer" 2>/dev/null)" != "not-found" ]; then
+      seats="$seats $seat"
+    fi
+  done
+fi
 started=0
-for attempt in $(seq 1 "$ATTEMPTS"); do
-  if systemctl start "$RELAY"; then
-    echo "activate: $RELAY started on attempt $attempt"
-    started=1
-    break
-  fi
-  echo "activate: start answered not-found (attempt $attempt/$ATTEMPTS); reloading and waiting" >&2
-  systemctl daemon-reload
-  systemctl reset-failed "$RELAY" 2>&1 || true
-  sleep 1
-done
+if [ -n "$seats" ]; then
+  echo "activate: the templated layout owns the relays ($seats); the retired plain $RELAY is not started"
+  started=1
+else
+  for attempt in $(seq 1 "$ATTEMPTS"); do
+    if systemctl start "$RELAY"; then
+      echo "activate: $RELAY started on attempt $attempt"
+      started=1
+      break
+    fi
+    echo "activate: start answered not-found (attempt $attempt/$ATTEMPTS); reloading and waiting" >&2
+    systemctl daemon-reload
+    systemctl reset-failed "$RELAY" 2>&1 || true
+    sleep 1
+  done
+fi
 
 if [ "$started" = 0 ]; then
   echo "::warning::$RELAY did not start from this session; the files landed and the window starts it"

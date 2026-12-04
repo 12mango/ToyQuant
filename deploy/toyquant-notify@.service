@@ -11,6 +11,9 @@ SupplementaryGroups=systemd-journal
 EnvironmentFile=-/etc/toyquant/notify.env
 Environment=PYTHONUNBUFFERED=1
 WorkingDirectory=/opt/toyquant
+# The cooldown's episode clock: one file per unit under the state directory, which is the only writable path the
+# notifier needs (the mail's SMTP settings are read, the journal is read, nothing else is written).
+StateDirectory=toyquant
 ExecStart=/usr/bin/python3 /opt/toyquant/deploy/notify.py --unit %i
 TimeoutStartSec=60
 ProtectSystem=strict
