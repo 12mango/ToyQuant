@@ -59,8 +59,15 @@ def data_root():
         for line in roots.read_text(encoding="utf-8").splitlines():
             if "TQ_DATA_DIR" in line and "=" in line:
                 value = line.split("=", 1)[1].strip().strip('"')
-                value = value.replace("${HOME}", str(Path.home()))
-                return Path(value)
+                # The file writes `export TQ_DATA_DIR=${TQ_DATA_DIR:-$HOME/tq-roots/data}`: the value is a default
+                # expression, not a path. Reading it literally made the service create a directory named
+                # `${TQ_DATA_DIR:-$HOME` under the checkout and record there (measured 2026-12-04); take the
+                # default and expand the home, then fall through if it is still not a usable path.
+                if value.startswith("${") and ":-" in value:
+                    value = value.split(":-", 1)[1].rstrip("}")
+                value = value.replace("$HOME", str(Path.home())).replace("${HOME}", str(Path.home()))
+                if "$" not in value and value:
+                    return Path(value)
     return ROOT / "data"
 
 
