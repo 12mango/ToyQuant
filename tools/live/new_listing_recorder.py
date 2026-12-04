@@ -50,6 +50,12 @@ STOCK_TICKERS = {
     # token's book (measured 2026-12-04: IBIT-USDT-SWAP was listed and the recorder started it before this row).
     "IBIT", "FBTC", "BITB", "ARKB", "GBTC", "HODL", "BTCO", "EZBC", "BRRR", "BTCW", "ETHA", "FETH", "ETHV", "ETHE",
     "ETHW", "CETH", "ETHD", "ETHU", "BITX", "BITO", "BITU", "BITI",
+    # The TradFi perps the venue kept adding through December 2026 and the first USD-turnover universe picked up
+    # (measured 2026-12-04: QQQ/SNDK/ANTHROPIC/SAMSUNG/SKHYNIX/NBIS and the commodity tickers XAG/CL/BZ were all in
+    # the 60). The ambiguous AI/stock names (ZHONGJI/MINIMAX/PONS/BTW/DRAM) are treated as TradFi until the venue's
+    # announcement names them; a crypto token wrongly excluded here is restored with its announcement as the source.
+    "QQQ", "SNDK", "ANTHROPIC", "SAMSUNG", "SKHYNIX", "NBIS", "SKHY", "XAG", "CL", "BZ", "DRAM", "ZHONGJI", "MINIMAX",
+    "PONS", "BTW",
 }
 
 
