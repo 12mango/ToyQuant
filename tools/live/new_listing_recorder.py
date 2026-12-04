@@ -46,29 +46,20 @@ STOCK_TICKERS = {
     "STRC", "TENCENT", "TLT", "TQQQ", "TSLA", "TSM", "UNITREE", "URNM", "USAR", "US500", "USBOND", "USENERGY",
     "USOIL", "USTECH", "WDC", "WULF", "XBI", "XIAOMI", "XLE", "XYZ100", "ZHIPU", "ZM", "XAU", "XAUT", "GOLD",
     "SILVER", "WTI", "BRENTOIL", "NATGAS", "COPPER", "PLATINUM", "PALLADIUM", "SOY", "WHEAT", "EUR", "GBP", "JPY",
+    # The crypto ETFs and trusts the venue also lists as TradFi perps: their price is the ETF's net asset value, not a
+    # token's book (measured 2026-12-04: IBIT-USDT-SWAP was listed and the recorder started it before this row).
+    "IBIT", "FBTC", "BITB", "ARKB", "GBTC", "HODL", "BTCO", "EZBC", "BRRR", "BTCW", "ETHA", "FETH", "ETHV", "ETHE",
+    "ETHW", "CETH", "ETHD", "ETHU", "BITX", "BITO", "BITU", "BITI",
 }
 
 
 def data_root():
-    root = os.environ.get("TQ_DATA_DIR")
-    if root:
-        return Path(root)
-    # The roots file the shell tools source; read it rather than guess, because data/ moved outside the checkout.
-    roots = ROOT / ".roots"
-    if roots.exists():
-        for line in roots.read_text(encoding="utf-8").splitlines():
-            if "TQ_DATA_DIR" in line and "=" in line:
-                value = line.split("=", 1)[1].strip().strip('"')
-                # The file writes `export TQ_DATA_DIR=${TQ_DATA_DIR:-$HOME/tq-roots/data}`: the value is a default
-                # expression, not a path. Reading it literally made the service create a directory named
-                # `${TQ_DATA_DIR:-$HOME` under the checkout and record there (measured 2026-12-04); take the
-                # default and expand the home, then fall through if it is still not a usable path.
-                if value.startswith("${") and ":-" in value:
-                    value = value.split(":-", 1)[1].rstrip("}")
-                value = value.replace("$HOME", str(Path.home())).replace("${HOME}", str(Path.home()))
-                if "$" not in value and value:
-                    return Path(value)
-    return ROOT / "data"
+    """The input root, from `tools/lib/roots.py` -- the one reader definition, which also reads `.roots` when the
+    environment names nothing (the service unit runs with no environment). Measured 2026-12-04: a local copy of that
+    parser took the file's shell default expression literally and recorded under a directory named by it."""
+    sys.path.insert(0, str(ROOT / "tools" / "lib"))
+    import roots
+    return roots.data_dir()
 
 
 def fetch_json(url):

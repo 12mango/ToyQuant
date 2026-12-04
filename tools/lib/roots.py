@@ -21,8 +21,31 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _roots_file_value(env):
+    """The value `.roots` names when the environment does not: the file writes a shell default
+    (`export TQ_DATA_DIR=${TQ_DATA_DIR:-$HOME/tq-roots/data}`), so the *default* is the path and `$HOME` needs expanding.
+    Measured 2026-12-04: a reader that took the whole string literally created a directory named by the expression.
+    """
+    try:
+        lines = (ROOT / ".roots").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        line = line.strip()
+        if line.startswith("export "):
+            line = line[len("export "):]
+        if not line.startswith(env + "="):
+            continue
+        value = line.split("=", 1)[1].strip().strip('"').strip("'")
+        if value.startswith("${") and ":-" in value:
+            value = value.split(":-", 1)[1].rstrip("}")
+        value = value.replace("${HOME}", str(Path.home())).replace("$HOME", str(Path.home()))
+        return value or None
+    return None
+
+
 def _root(env, default):
-    value = os.environ.get(env)
+    value = os.environ.get(env) or _roots_file_value(env)
     if not value:
         return ROOT / default
     path = Path(value).expanduser()

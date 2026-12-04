@@ -122,6 +122,19 @@ if [ "$remote_commit" != "$commit" ]; then
     status=1
 fi
 
+# The other half of the hand-over: the Drive bundle is not the repository the deploy and the ops workflow read.
+# Measured 2026-12-04: the bundle synced while the git push timed out, three commits stayed local, and the next
+# dispatch ran the old tree. The line is printed whether or not the push landed, and it does not fail the sync --
+# the sync's job is the bundle, and the hook's detached push has its own log.
+remote_branch=""
+remote_branch=$(GIT_SSH_COMMAND="ssh -o ConnectTimeout=8 -o BatchMode=yes" timeout 25 \
+    git ls-remote origin refs/heads/main 2>/dev/null | cut -f1)
+if [ "$remote_branch" = "$commit" ]; then
+    echo "git-remote: pushed $commit"
+else
+    echo "git-remote: WARNING unpushed -- local $commit, origin/main ${remote_branch:-unreadable}" >&2
+fi
+
 if [ "$status" -eq 0 ]; then
     echo "synced $(git rev-parse --short HEAD) -> $DEST"
 fi
