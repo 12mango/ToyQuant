@@ -174,6 +174,13 @@ case "$ACTION" in
     # The fold's last step: enable @up's window timers and retire the plain unit's, so the next window opens the instance.
     sudo bash /tmp/toyquant-fold-finish.sh
     ;;
+  retire-seat)
+    # A seat retired as a command: the pair stopped, its two window timers disabled, and its line dropped from the
+    # operator's seats file (with a backup). A seat whose line stays in the file keeps having its relay started by every
+    # deploy and its stop timer fired at a window it cannot open.
+    if [ -z "${SEAT:-}" ]; then echo "retire-seat: name the seat (--seat)" >&2; exit 2; fi
+    sudo bash /tmp/toyquant-retire-seat.sh --seat "$SEAT"
+    ;;
   stop)
     # A graceful stop, not a kill: the engine answers SIGTERM by cancelling what it holds and confirming zero
     # (10 s), and the unit waits 12. Whatever is left afterwards is printed, because the decision to flatten is
