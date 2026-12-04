@@ -30,6 +30,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 RELAY = ROOT / "tools" / "live" / "venue_relay.py"
 OKX_INSTRUMENTS = "https://www.okx.com/api/v5/public/instruments?instType=SWAP"
+# The venue lists tokenised stocks/ADRs as SWAPs; they are not the crypto listing window this recorder exists for and
+# a stock's book is the external-price line the equity measurements already closed. A symbol whose base matches one of
+# these (or --exclude) is skipped and named.
+STOCK_TICKERS = {
+    "AAPL", "AMZN", "AMD", "AMDL", "APLD", "AVGO", "BABA", "BILI", "BMNR", "BRK", "CAR", "COIN", "COST", "CRCL",
+    "CRWV", "CVX", "DELL", "DIS", "DJT", "EBAY", "EWJ", "EWT", "EWY", "EWZ", "GME", "GLW", "GOOGL", "HOOD", "IBM",
+    "ICE", "ILMN", "INTC", "IONQ", "JD", "JIO", "JP225", "KORU", "KR200", "KSTR", "KUAISHOU", "KWEB", "LI", "LLY",
+    "LRCX", "MAGS", "MELI", "META", "MEITUAN", "MRVL", "MSFT", "MSTR", "MU", "NFLX", "NIFTY", "NOK", "NOW", "NVDA",
+    "NVDL", "OAI", "ORCL", "PANW", "PLTR", "QCOM", "QNT", "RBLX", "RDDT", "RELIANCE", "RIVN", "RKLB", "RTX",
+    "SHAZ", "SHEIN", "SMCI", "SMH", "SNOW", "SNXX", "SOFI", "SOFTBANK", "SOXL", "SOXS", "SP500", "SPCX", "SPY",
+    "STRC", "TENCENT", "TLT", "TQQQ", "TSLA", "TSM", "UNITREE", "URNM", "USAR", "US500", "USBOND", "USENERGY",
+    "USOIL", "USTECH", "WDC", "WULF", "XBI", "XIAOMI", "XLE", "XYZ100", "ZHIPU", "ZM", "XAU", "XAUT", "GOLD",
+    "SILVER", "WTI", "BRENTOIL", "NATGAS", "COPPER", "PLATINUM", "PALLADIUM", "SOY", "WHEAT", "EUR", "GBP", "JPY",
+}
 
 
 def data_root():
@@ -65,6 +79,9 @@ def discover(days, now=None):
         except (KeyError, TypeError, ValueError):
             continue
         if listed_ms < cutoff_ms:
+            continue
+        base = row["instId"].split("-")[0].upper()
+        if base in STOCK_TICKERS:
             continue
         out.append({
             "symbol": row["instId"],
@@ -118,10 +135,22 @@ def save_state(out_dir, state):
     tmp.replace(path)
 
 
-def tick(state, out_dir, entries, run_seconds, dry):
+def free_gb(path):
+    import shutil
+    usage = shutil.disk_usage(path)
+    return usage.free / 2**30
+
+
+def tick(state, out_dir, entries, run_seconds, dry, min_free_gb):
     """One poll: start what is missing, restart what died, retire what closed, print the plan when dry."""
     today = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d")
     live = state.setdefault("recorders", {})
+    if free_gb(out_dir) < min_free_gb:
+        # A full disk is exit 120 with an empty log (the record's own measured failure); a recorder that fills it is
+        # worse than a missed window, so the guard names the number and starts nothing.
+        print(f"new_listing: disk free {free_gb(out_dir):.1f} GiB below the {min_free_gb:g} GiB floor; no recorder "
+              f"started this poll", flush=True)
+        return
     wanted = set()
     for entry in entries:
         symbol = entry["symbol"]
@@ -161,6 +190,8 @@ def self_test():
          "tickSz": "0.1", "ctVal": "1", "lotSz": "1"},
         {"instId": "NEW-USD-SWAP", "listTime": str(int((now - dt.timedelta(days=1)).timestamp() * 1000)),
          "tickSz": "0.01", "ctVal": "10", "lotSz": "1"},
+        {"instId": "NVDA-USDT-SWAP", "listTime": str(int((now - dt.timedelta(days=2)).timestamp() * 1000)),
+         "tickSz": "0.01", "ctVal": "1", "lotSz": "1"},
     ]
     original = fetch_json
     globals()["fetch_json"] = lambda url: {"data": rows}
@@ -168,7 +199,7 @@ def self_test():
         found = discover(14, now=now)
     finally:
         globals()["fetch_json"] = original
-    assert [r["symbol"] for r in found] == ["NEW-USD-SWAP", "NEW-USDT-SWAP"], found
+    assert [r["symbol"] for r in found] == ["NEW-USD-SWAP", "NEW-USDT-SWAP"], found  # NVDA dropped as a stock row
     assert found[0]["tick"] == 0.01 and found[0]["ct_val"] == 10.0, found[0]
     print("new_listing_recorder self-test OK (the 14-day window keeps the two new swaps and drops the 40-day one)")
     return 0
@@ -181,6 +212,8 @@ def main():
     parser.add_argument("--run-seconds", type=float, default=86400.0,
                         help="one recorder's life; a UTC day by default, so a window is a time slice of one file pair")
     parser.add_argument("--out", default=None, help="the recording directory (default: $TQ_DATA_DIR/v2/crypto/newlist)")
+    parser.add_argument("--min-free-gb", type=float, default=50.0,
+                        help="refuse to start a recorder when the recording filesystem has less free space")
     parser.add_argument("--once", action="store_true", help="discover and print the plan, start nothing")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
@@ -197,7 +230,7 @@ def main():
             entries = None
         if entries is not None:
             print(f"new_listing: {len(entries)} swap(s) inside the {args.days:g}-day window", flush=True)
-            tick(state, out_dir, entries, args.run_seconds, args.once)
+            tick(state, out_dir, entries, args.run_seconds, args.once, args.min_free_gb)
         if args.once:
             return 0
         time.sleep(args.poll_seconds)
