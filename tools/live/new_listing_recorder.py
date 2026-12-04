@@ -34,7 +34,10 @@ OKX_INSTRUMENTS = "https://www.okx.com/api/v5/public/instruments?instType=SWAP"
 # a stock's book is the external-price line the equity measurements already closed. A symbol whose base matches one of
 # these (or --exclude) is skipped and named.
 STOCK_TICKERS = {
-    "AAPL", "AMZN", "AMD", "AMDL", "APLD", "AVGO", "BABA", "BILI", "BMNR", "BRK", "CAR", "COIN", "COST", "CRCL",
+    # AGPU is Axe Compute Inc. (NASDAQ: AGPU), listed by the venue as a "TradFi perpetual" beside DJT/KWEB/AMDL on
+    # 2026-11-24 (OKX announcement; the venue's public contract metadata does not mark stock vs crypto, so the
+    # announcement is the source of record).
+    "AGPU", "AAPL", "AMZN", "AMD", "AMDL", "APLD", "AVGO", "BABA", "BILI", "BMNR", "BRK", "CAR", "COIN", "COST", "CRCL",
     "CRWV", "CVX", "DELL", "DIS", "DJT", "EBAY", "EWJ", "EWT", "EWY", "EWZ", "GME", "GLW", "GOOGL", "HOOD", "IBM",
     "ICE", "ILMN", "INTC", "IONQ", "JD", "JIO", "JP225", "KORU", "KR200", "KSTR", "KUAISHOU", "KWEB", "LI", "LLY",
     "LRCX", "MAGS", "MELI", "META", "MEITUAN", "MRVL", "MSFT", "MSTR", "MU", "NFLX", "NIFTY", "NOK", "NOW", "NVDA",
