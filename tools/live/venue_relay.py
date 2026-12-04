@@ -340,16 +340,21 @@ class Recorder:
         self.trades.write(TRADE_HEADER)
         self.depth.write(DEPTH_HEADER)
         self.rows = 0
+        self.last_flush = time.monotonic()
 
     def write(self, row):
         # A trade row has seven fields, a depth row eight, which is how the reader tells them apart.
         (self.trades if row.count(",") == 6 else self.depth).write(row)
         self.rows += 1
         # A long recording is flushed as it goes, so a session that is stopped rather than closed loses
-        # at most this many rows instead of whatever the file object was holding.
-        if self.rows % 4096 == 0:
+        # at most this many rows instead of whatever the file object was holding. The count alone was not
+        # enough for a *slow* symbol: a new listing can write fewer than 4,096 rows a day, so a 24-hour
+        # capture stayed buffered until close (measured 2026-12-04: a recorder connected for 13 minutes had
+        # a zero-byte file). The time flush bounds the loss by thirty seconds whichever limit comes first.
+        if self.rows % 4096 == 0 or time.monotonic() - self.last_flush > 30.0:
             self.trades.flush()
             self.depth.flush()
+            self.last_flush = time.monotonic()
 
     def close(self):
         self.trades.close()
