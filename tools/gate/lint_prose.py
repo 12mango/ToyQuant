@@ -285,6 +285,10 @@ def main():
                         "--calendar", "--window-minutes", "--window-start", "--window-end", "--date",
                         "--list", "--days", "--row", "--csv", "--json",
                         "--sweep", "--cache", "--fetch", "--out", "--allow-missing",
+                        # `tools/live/blackout_gate.py` owns this one: print the same verdict for a past window's open
+                        # (the 12-03 backfill that skips). It is the owner's N = 1 insurance gate, named in
+                        # `docs/TOOLS.md` and in the private studies record, not an engine flag.
+                        "--at",
                         # The sweep's cut cache and its disk guard, and the cell's halt passthrough: three flags of the
                         # measurement tools rather than of the engine. `--cuts`/`--min-free-gb` are
                         # `okx_maker_baseline.py`'s (where the cuts go, and how much free space refuses a run), and

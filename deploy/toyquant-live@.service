@@ -34,6 +34,12 @@ ExecStartPre=/bin/bash -c 'python3 /opt/toyquant/tools/live/live_config.py --che
 # unit inactive; only 255 is an internal error). The floor is per-instrument data in `config/liquidity_floors.json`,
 # so one unit shape carries every seat and no number is typed into a unit line.
 ExecCondition=/usr/bin/python3 /opt/toyquant/tools/live/liquidity_gate.py --config /etc/toyquant/live-%i.yaml --row
+# The black-swan blackout: an insurance gate, not a timing rule. The owner approved it on 2026-12-04 (recorded in
+# private/docs/archive/studies.md): the one live loss day was the only day in 60 whose four hours before the open
+# carried an extreme BTC move, and the weekend/holiday hypothesis was refuted by the P&L. The threshold is a round
+# declared boundary, N = 1 evidence, so the journal line must never be read as a validated statistic. Skipped with
+# the window when the pre-window range is at or above eight percent; the in-window kill switch is unchanged.
+ExecCondition=/usr/bin/python3 /opt/toyquant/tools/live/blackout_gate.py --row
 ExecStartPre=/usr/bin/python3 /opt/toyquant/tools/live/calendar_gate.py --config /etc/toyquant/live-%i.yaml --calendar /etc/toyquant/calendar.yaml
 # The two addresses are the *seat's*, read from its environment rather than written into this line: a unit that named
 # 8765/8766 would wait for seat 1's relay and start against the wrong book. The script is tracked and testable for the same
