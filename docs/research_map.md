@@ -45,11 +45,14 @@ new strategy.
 
 - **Re-open the seat.** The owner's. The inputs: the 12-03 replay verdict, the capture's integrity, and the blackout
   gate's own log — the seat does not start itself while the lock names it.
-- **The mid-frequency line (Track B).** The registered bar, before any run: a double-side **taker** cost of 12-15 bps
-  including a slippage buffer (never a maker fee in a backtest); the last 6-12 months locked as unseen; no machine
-  learning; at most 2-3 parameters; a ±25-30% parameter plateau; and no profit concentrated in one or two coins or
-  days. Three white-box hypotheses are pre-registered (cross-sectional rotation, volatility-target breakout, funding/OI
-  crowding); a family that fails the bar stops — it is not tuned until it passes.
+- **The mid-frequency line (Track B): closed on its one OOS read (2026-12-04).** The registered bar was a double-side
+  **taker** cost of 12-15 bps including a slippage buffer (never a maker fee in a backtest), the last 12 months locked
+  as unseen, no machine learning, at most 2-3 parameters, a ±25-30% plateau and no concentration. The cross-sectional
+  momentum passed the IS bar and the significance gate; the one authorized OOS read then failed three of its four
+  clauses -- the returns were not positive under both costs and both funding tiers, the drawdown was about twice the
+  25 percent bar, and the tradeable sub-pool was negative -- because the IS return was the long-alt momentum of a bull
+  sample and the long leg reversed in the OOS. The line is closed as a **method** closure: a re-open needs a changed
+  state, resolution, execution or holding with a new registered bar, never a threshold retune.
 - **The N=1 blackout insurance.** BTC's four-hour range before the window at or above 8% skips the window. It is
   labelled common-sense insurance, not a validated rule: one day in sixty triggered it, and a sample of one is not
   evidence.
