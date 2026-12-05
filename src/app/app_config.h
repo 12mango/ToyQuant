@@ -163,6 +163,11 @@ struct AppConfig
     bool amend_on_toxicity = false;
     // From --toxicity-imbalance: how one-sided the recent flow has to be for that state. 0 leaves the strategy's 0.9.
     double toxicity_imbalance = 0.0;
+    // From --signal-mode: which reference price the active_l2 quote is built on -- `baseline` (the mid), `depth`
+    // (the mid plus the depth-imbalance shift), `micro` (the size-weighted microprice) or `flow` (the production
+    // default: the microprice plus the depth and trade shifts). "flow" is what the strategy hardcoded before the
+    // flag, so an absent flag leaves every recorded run unchanged.
+    std::string signal_mode = "flow";
     // From --wind-down-skew-minutes / --wind-down-end / --wind-down-skew-ticks: over the last minutes before a named
     // session end the closing side walks in by up to N ticks and the adding side stops opening. Zero minutes, the
     // default, leaves both sides quoting and every recorded number where it was.

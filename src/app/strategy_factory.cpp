@@ -178,6 +178,11 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.quote.min_order_quantity = instrument ? instrument->min_order_quantity : 1;
         base_config.risk.skew_limit = config.skew_limit;
         base_config.risk.reduce_only_exit = config.reduce_only_exit;
+        // The reference price: the flow config is the production default; the flag selects one of the other three
+        // signal modes on the same base configuration, so the arms differ only in the fair price.
+        if (config.signal_mode == "baseline") base_config.signal.signal_mode = L2SignalMode::Baseline;
+        else if (config.signal_mode == "depth") base_config.signal.signal_mode = L2SignalMode::Depth;
+        else if (config.signal_mode == "micro") base_config.signal.signal_mode = L2SignalMode::Micro;
         // The decision layer's expected-value gate lives on the strategy, so it is set here where the
         // instrument's fee schedule is in scope. A zero override leaves it off.
         base_config.quote.maker_fee_rate = instrument ? instrument->maker_fee_rate : 0.0;

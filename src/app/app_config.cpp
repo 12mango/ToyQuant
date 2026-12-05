@@ -74,6 +74,7 @@ constexpr std::string_view kTrendEntryPrefix = "--trend-entry=";
 constexpr std::string_view kThrottleAdversePrefix = "--throttle-adverse-bps=";
 constexpr std::string_view kThrottleUnitsPrefix = "--throttle-units=";
 constexpr std::string_view kAmendInsteadOfCancelFlag = "--amend-instead-of-cancel";
+constexpr std::string_view kSignalModePrefix = "--signal-mode=";
 constexpr std::string_view kToxicityImbalancePrefix = "--toxicity-imbalance=";
 // The time-decaying skew and the clock it counts down from: Avellaneda-Stoikov's `T - t` needs a session start, and the
 // wind-down's end is the same minute-of-day the rest of the tail logic reads.
@@ -1062,6 +1063,16 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             }
             else if (flag == kAmendInsteadOfCancelFlag)
                 cfg.amend_instead_of_cancel = true;
+            else if (flag.compare(0, kSignalModePrefix.size(), kSignalModePrefix) == 0)
+            {
+                const std::string mode = std::string(flag.substr(kSignalModePrefix.size()));
+                if (mode != "baseline" && mode != "depth" && mode != "micro" && mode != "flow")
+                {
+                    error = "--signal-mode is baseline, depth, micro or flow";
+                    return false;
+                }
+                cfg.signal_mode = mode;
+            }
             else if (flag.compare(0, kToxicityImbalancePrefix.size(), kToxicityImbalancePrefix) == 0)
             {
                 double share = 0.0;
@@ -1645,6 +1656,12 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         if (cfg.toxicity_imbalance > 0.0 && !cfg.amend_on_toxicity)
         {
             error = "--toxicity-imbalance is the threshold of --amend-on-toxicity, which this run does not ask for";
+            return false;
+        }
+        if (cfg.signal_mode != "flow" && cfg.strategy_name != "active_l2" &&
+            cfg.strategy_name != "adaptive_l2")
+        {
+            error = "--signal-mode is the active_l2 strategy's reference price: it needs --strategy active_l2";
             return false;
         }
         if (cfg.wind_down_skew_minutes > 0 && cfg.wind_down_end_minute <= 0.0)

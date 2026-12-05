@@ -61,6 +61,9 @@ struct StrategyFactoryConfig
     bool amend_on_toxicity = false;
     // From --toxicity-imbalance: how one-sided the recent flow must be for that state; 0 leaves the strategy's 0.9.
     double toxicity_imbalance = 0.0;
+    // From --signal-mode: the active_l2 reference price (baseline/depth/micro/flow); "flow" is the production default
+    // and an absent flag leaves every recorded run unchanged.
+    std::string signal_mode = "flow";
     // From --wind-down-skew-minutes / --wind-down-end / --wind-down-skew-ticks: the maker's own inventory skew over the
     // last minutes before a named session end. Zero minutes leaves both sides quoting.
     uint64_t wind_down_skew_minutes = 0;
