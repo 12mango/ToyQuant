@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# The workspace timers, as one installable command: the new-listing recorder (a systemd user unit) and the daily UP
-# capture (00:00-15:30 UTC, 15.5 hours). They run on the *workspace*, not the live host, and they were machine-local
-# files under ~/.config/systemd/user until 2026-12-04 -- a new workspace would have had to re-derive them.
+# The workspace timers, as one installable command: the new-listing recorder (a systemd user unit), the daily UP
+# capture (00:00-15:30 UTC, 15.5 hours) and the daily D-1 official-depth fetch (01:00 UTC). They run on the *workspace*,
+# not the live host, and they were machine-local files under ~/.config/systemd/user until 2026-12-04 -- a new
+# workspace would have had to re-derive them.
 #
 # Why 00:00 and not 12:30 (measured 2026-12-05). The day-level filter's signal is the 24 h mid RV ending at the 12:30
 # UTC open. The official daily archive is published only at **00:17-00:31 UTC of the next day** (Last-Modified of
@@ -29,6 +30,8 @@ CHECK=0
 newlisting=$UNIT_DIR/toyquant-newlisting.service
 capture_service=$UNIT_DIR/toyquant-upcapture.service
 capture_timer=$UNIT_DIR/toyquant-upcapture.timer
+depthfetch_service=$UNIT_DIR/toyquant-depthfetch.service
+depthfetch_timer=$UNIT_DIR/toyquant-depthfetch.timer
 
 render_newlisting() {
   cat <<UNIT
@@ -81,10 +84,46 @@ WantedBy=timers.target
 UNIT
 }
 
+# The D-1 official depth fetch (2026-12-05). The daily archive for day D is published at 00:17-00:31 UTC of D+1
+# (measured Last-Modified 2026-12-01..04), so a 01:00 UTC run fetches "yesterday" with a 30-minute margin and a
+# 10-minute randomized delay. `--skip-existing` makes a re-run free; the tool validates the member, the opening
+# snapshot and the day stamp before the file is kept. The default output of the tool is the checkout-relative data/,
+# which is not this workspace's data root, so the unit names the root explicitly.
+render_depthfetch_service() {
+  cat <<UNIT
+[Unit]
+Description=ToyQuant D-1 OKX depth fetch (UP-USDT-SWAP; the archive publishes 00:17-00:31 UTC of the next day)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=$ROOT
+ExecStart=/bin/bash -lc 'cd "$ROOT" && exec "$PYTHON" tools/fetch/fetch_okx_depth.py --symbol UP-USDT-SWAP --date "\$(date -u -d "yesterday" +%%F)" --skip-existing --min-free-gb 5 --output-dir "$DATA_ROOT/v2/crypto/UP-USDT-SWAP"'
+UNIT
+}
+
+render_depthfetch_timer() {
+  cat <<UNIT
+[Unit]
+Description=D-1 OKX depth fetch at 01:00 UTC daily (after the archive publishes at 00:17-00:31)
+
+[Timer]
+OnCalendar=*-*-* 01:00:00 UTC
+RandomizedDelaySec=600
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+}
+
 if [ "$CHECK" = 1 ]; then
   echo "# $newlisting"; render_newlisting
   echo "# $capture_service"; render_capture_service
   echo "# $capture_timer"; render_capture_timer
+  echo "# $depthfetch_service"; render_depthfetch_service
+  echo "# $depthfetch_timer"; render_depthfetch_timer
   exit 0
 fi
 
@@ -92,12 +131,17 @@ mkdir -p "$UNIT_DIR"
 render_newlisting > "$newlisting"
 render_capture_service > "$capture_service"
 render_capture_timer > "$capture_timer"
+render_depthfetch_service > "$depthfetch_service"
+render_depthfetch_timer > "$depthfetch_timer"
 systemctl --user daemon-reload
 systemctl --user enable --now toyquant-newlisting.service
 systemctl --user enable --now toyquant-upcapture.timer
+systemctl --user enable --now toyquant-depthfetch.timer
 # `enable --now` on a timer that is already active keeps its old in-memory schedule: measured 2026-12-05, a rewritten
 # 00:00 UTC timer read `NEXT -` until it was restarted. A restart of the *timer* does not touch the capture already
 # running, which is what makes re-running this installer safe during the window.
 systemctl --user restart toyquant-upcapture.timer
-echo "install_workspace_timers: wrote $newlisting, $capture_service, $capture_timer; both enabled"
-systemctl --user --no-pager status toyquant-newlisting.service toyquant-upcapture.timer 2>&1 | grep -E "^●|Active:|NEXT" || true
+# The same keep-the-old-schedule rule applies to the fetch timer.
+systemctl --user restart toyquant-depthfetch.timer
+echo "install_workspace_timers: wrote $newlisting, $capture_service, $capture_timer, $depthfetch_service, $depthfetch_timer; all enabled"
+systemctl --user --no-pager status toyquant-newlisting.service toyquant-upcapture.timer toyquant-depthfetch.timer 2>&1 | grep -E "^●|Active:|NEXT" || true
