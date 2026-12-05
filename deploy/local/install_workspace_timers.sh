@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# The workspace timers, as one installable command: the new-listing recorder (a systemd user unit), the daily UP
-# capture (00:00-15:30 UTC, 15.5 hours) and the daily D-1 official-depth fetch (01:00 UTC). They run on the *workspace*,
-# not the live host, and they were machine-local files under ~/.config/systemd/user until 2026-12-04 -- a new
-# workspace would have had to re-derive them.
+# The workspace timers and services, as one installable command: the new-listing recorder (a systemd user unit), the
+# daily UP capture (00:00-15:30 UTC, 15.5 hours), the daily D-1 official-depth fetch (01:00 UTC) and, where the research
+# lane is present, the Polymarket capture (a supervised always-on service). They run on the *workspace*, not the live
+# host, and they were machine-local files under ~/.config/systemd/user until 2026-12-04 -- a new workspace would have
+# had to re-derive them.
 #
 # Why 00:00 and not 12:30 (measured 2026-12-05). The day-level filter's signal is the 24 h mid RV ending at the 12:30
 # UTC open. The official daily archive is published only at **00:17-00:31 UTC of the next day** (Last-Modified of
@@ -32,6 +33,10 @@ capture_service=$UNIT_DIR/toyquant-upcapture.service
 capture_timer=$UNIT_DIR/toyquant-upcapture.timer
 depthfetch_service=$UNIT_DIR/toyquant-depthfetch.service
 depthfetch_timer=$UNIT_DIR/toyquant-depthfetch.timer
+polymarket_service=$UNIT_DIR/toyquant-polymarket.service
+# The Polymarket capture is a research-lane script and research/ is git-ignored: the unit is installed only where the
+# script is present, so a fresh clone without the research lane skips it instead of failing the installer.
+polymarket_script=$ROOT/research/polymarket_capture/capture.py
 
 render_newlisting() {
   cat <<UNIT
@@ -118,12 +123,37 @@ WantedBy=timers.target
 UNIT
 }
 
+# The Polymarket capture (2026-12-05): a continuous read-only recorder for the 14-day event-contract window. It was
+# started with `detach.sh` and a single background process is not supervision: a crash is silent and the window loses
+# hours (measured 2026-12-05: the process died at 08:52 UTC and the gap was 5.5 h before a manual restart). A
+# `Restart=always` unit restarts it within 10 s and leaves the crash in the journal.
+render_polymarket_service() {
+  cat <<UNIT
+[Unit]
+Description=ToyQuant Polymarket capture (continuous read-only; supervised, Restart=always)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=$ROOT
+ExecStart=$PYTHON $ROOT/research/polymarket_capture/capture.py --hours 0
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+UNIT
+}
+
 if [ "$CHECK" = 1 ]; then
   echo "# $newlisting"; render_newlisting
   echo "# $capture_service"; render_capture_service
   echo "# $capture_timer"; render_capture_timer
   echo "# $depthfetch_service"; render_depthfetch_service
   echo "# $depthfetch_timer"; render_depthfetch_timer
+  if [ -f "$polymarket_script" ]; then echo "# $polymarket_service"; render_polymarket_service
+  else echo "# $polymarket_service: skipped (the research-lane capture script is absent)"; fi
   exit 0
 fi
 
@@ -133,15 +163,23 @@ render_capture_service > "$capture_service"
 render_capture_timer > "$capture_timer"
 render_depthfetch_service > "$depthfetch_service"
 render_depthfetch_timer > "$depthfetch_timer"
+if [ -f "$polymarket_script" ]; then render_polymarket_service > "$polymarket_service"; fi
 systemctl --user daemon-reload
 systemctl --user enable --now toyquant-newlisting.service
 systemctl --user enable --now toyquant-upcapture.timer
 systemctl --user enable --now toyquant-depthfetch.timer
+if [ -f "$polymarket_script" ]; then systemctl --user enable --now toyquant-polymarket.service; fi
 # `enable --now` on a timer that is already active keeps its old in-memory schedule: measured 2026-12-05, a rewritten
 # 00:00 UTC timer read `NEXT -` until it was restarted. A restart of the *timer* does not touch the capture already
 # running, which is what makes re-running this installer safe during the window.
 systemctl --user restart toyquant-upcapture.timer
 # The same keep-the-old-schedule rule applies to the fetch timer.
 systemctl --user restart toyquant-depthfetch.timer
-echo "install_workspace_timers: wrote $newlisting, $capture_service, $capture_timer, $depthfetch_service, $depthfetch_timer; all enabled"
-systemctl --user --no-pager status toyquant-newlisting.service toyquant-upcapture.timer toyquant-depthfetch.timer 2>&1 | grep -E "^●|Active:|NEXT" || true
+echo "install_workspace_timers: wrote $newlisting, $capture_service, $capture_timer, $depthfetch_service, $depthfetch_timer; enabled"
+if [ -f "$polymarket_script" ]; then
+  echo "install_workspace_timers: wrote $polymarket_service (research lane present); enabled"
+  systemctl --user --no-pager status toyquant-newlisting.service toyquant-upcapture.timer toyquant-depthfetch.timer toyquant-polymarket.service 2>&1 | grep -E "^●|Active:|NEXT" || true
+else
+  echo "install_workspace_timers: Polymarket service skipped (the research-lane capture script is absent)"
+  systemctl --user --no-pager status toyquant-newlisting.service toyquant-upcapture.timer toyquant-depthfetch.timer 2>&1 | grep -E "^●|Active:|NEXT" || true
+fi
