@@ -86,11 +86,16 @@ def self_test():
     """The defaults are today's paths, an absolute override wins, and a relative one lands under the root."""
     import tempfile
 
-    # The default is tested with the variables cleared: the gate may run with them named (the roots live outside the
-    # checkout after the relocation), and a default asserted against an inherited override says nothing.
+    # The default is tested with **both** override channels cleared: the environment variables and the machine-local
+    # `.roots` file a relocated host writes. Measured 2026-12-05: with only the variables cleared, this module's own
+    # default assertion read the moved path from `.roots` and the code tier was red on every run of the gate -- a check
+    # that cannot pass on a relocated host says nothing about the default it claims to test.
     saved = os.environ.get("TQ_DATA_DIR"), os.environ.get("TQ_OUT_DIR"), os.environ.get("TQ_TMP_DIR")
     for name in ("TQ_DATA_DIR", "TQ_OUT_DIR", "TQ_TMP_DIR"):
         os.environ.pop(name, None)
+    global _roots_file_value
+    real_roots_file_value = _roots_file_value
+    _roots_file_value = lambda env: None
     try:
         assert data_dir() == ROOT / "data", data_dir()
         assert out_dir() == ROOT / "out", out_dir()
@@ -105,12 +110,16 @@ def self_test():
         assert out_dir() == ROOT / "elsewhere" / "out", out_dir()
         assert out("windows") == ROOT / "elsewhere" / "out" / "windows", out("windows")
     finally:
+        _roots_file_value = real_roots_file_value
         for env, value in zip(("TQ_DATA_DIR", "TQ_OUT_DIR", "TQ_TMP_DIR"), saved):
             if value is None:
                 os.environ.pop(env, None)
             else:
                 os.environ[env] = value
-    print(f"roots self-test OK: root={ROOT} data={data_dir()} out={out_dir()} tmp={tmp_dir()}")
+    # The `.roots` file is still the fallback a reader gets on this host: it must resolve, whatever it names.
+    from_file = _root("TQ_DATA_DIR", "data")
+    print(f"roots self-test OK: root={ROOT} data={data_dir()} out={out_dir()} tmp={tmp_dir()} "
+          f"file-fallback={from_file}")
 
 
 if __name__ == "__main__":
