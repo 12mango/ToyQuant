@@ -115,8 +115,19 @@ rule, that page the case.
   | a change under `docs/` | `bash tools/gate/verify_l2.sh docs <pages touched>` | ~6 s a page, ~107 s for the set |
   | finished, before the commit | `bash tools/gate/verify_l2.sh fast` | **~1.5-2.5 min on this host**, once |
   | accepting a change for good | `bash tools/gate/verify_l2.sh full` then `... asan` | ~26 s for the hash, ~10 s warm, ~10 min cold |
+  | a change under `tools/study/foundation.py` (the research foundation) | `python3 tools/study/foundation.py --self-test` per edit; `code` once at commit | ~1 s per edit |
 
   The `code` tier's sweep is cached in `/tmp/tq/gate_sweep`.
+
+- **The research foundation is the one tracked research code, so it gets its own light tier and the iteration budget
+  survives the refactor.** Approved 2026-12-05 with the four-layer foundation: a change to
+  `tools/study/foundation.py` (or a research tool that imports it) runs its `--self-test` per edit (~1 s); the `code`
+  tier checks it once at commit, and a batch of foundation plus ignored `private/`/`out/` edits rides that one run.
+  Scripts under `research/` (git-ignored) stay ungated; `private/` and `out/` are not the tree. The per-edit gate is
+  the self-test, never the full `fast` tier; the full gate remains the commit-time cost for `src/` changes only.
+  `publish` in the foundation emits `out/foundation/registry_patch.json` and never writes
+  `config/param_registry.json` -- the owner applies a green patch through the tracked-config path, so a research run
+  cannot silently move the engine's live parameters.
 - **Batch the edits, then verify.** All files in one pass, checks once at the end.
 - **A document edit is anchored inside the section, never on its first line.** An anchor that is
   the heading deletes it; use an interior line.

@@ -24,6 +24,10 @@ schema and the registry entry shape are the contracts a new experiment and a new
     python3 tools/study/foundation.py screen --gross-bps 4.2 --fee-bps 2
     python3 tools/study/foundation.py derive --sigma-bps-per-min 4 --tau-s 900 --gamma 0.1 --fee-bps 2
     python3 tools/study/foundation.py publish --params '{"inventory_limit": 25}' --prereg x --dsr 0.96 --switches 9
+
+publish emits `out/foundation/registry_patch.json`; it never writes `config/param_registry.json` (the owner applies a
+green patch through the normal tracked-config path). `load_book(day, loader, lane)` is the data-layer contract: the
+caller passes its loader and the foundation checks the PIT lane, so the tracked module stays portable.
 """
 from __future__ import annotations
 
@@ -31,6 +35,7 @@ import argparse
 import json
 import math
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -98,9 +103,26 @@ class Physics:
     taker_fee_bps: float = 5.0
     latency_p50_ms: float = 100.0
     latency_p99_ms: float = 250.0
+    # the measured taker-close crossing at the live price (S3a: 1 tick slippage + 1 tick half spread ~ 10.5 bps)
+    crossing_bps: float = 10.5
     # front/back fill probability at 1 s, 5 s, 30 s (the CME MBO calibration, 2026-12-01/02 RTH)
     front: tuple = (0.645, 0.868, 0.951)
     back: tuple = (0.214, 0.527, 0.808)
+
+    @classmethod
+    def from_calibration(cls, path):
+        """Read the measured front/back fill curves from the CME MBO session calibration CSV (RTH rows averaged)."""
+        import csv
+        p = Path(path)
+        if not p.exists():
+            raise FileNotFoundError(f"{p} (the queue calibration; the CME MBO session script writes it)")
+        rows = [r for r in csv.DictReader(p.open()) if "RTH" in (r.get("file") or "")]
+        if not rows:
+            raise ValueError(f"{p}: no RTH session rows to calibrate the fill curves")
+        def mean(key: str) -> float:
+            return sum(float(r[key]) for r in rows) / len(rows)
+        return cls(front=(mean("front_p1"), mean("front_p5"), mean("front_p30")),
+                   back=(mean("back_p1"), mean("back_p5"), mean("back_p30")))
 
     def fill_probability(self, horizon_s: float, position: str = "front") -> float:
         """P(fill within horizon) for a maker at the front/back of the touch queue, log-interpolated."""
@@ -118,8 +140,18 @@ class Physics:
         return float(min(1.0, max(0.0, y)))
 
     def close_cost_bps(self, position: str = "taker") -> float:
-        """The switch cost the close primitive must clear: taker fee + the touch crossing."""
-        return self.taker_fee_bps + (self.maker_fee_bps if position == "taker" else 0.0)
+        """The switch cost the close primitive must clear: the taker fee, plus the measured crossing for a taker."""
+        return self.taker_fee_bps + (self.crossing_bps if position == "taker" else 0.0)
+
+
+def load_book(day: str, loader, expected_lane: str = "cal"):
+    """The loader contract: validate the day's PIT lane, then call the caller's loader (sim.load_l2, a live reader,
+    ...). The foundation never imports the data layer, so the tracked module stays portable; the caller keeps its own
+    cleaning and time alignment."""
+    got = lane(day)
+    if expected_lane and got != expected_lane:
+        raise PermissionError(f"{day} is in the {got} lane; this load expects {expected_lane}")
+    return loader(day)
 
 
 def check_ledger_identity(row: dict, tol: float = 1e-6) -> float:
@@ -323,19 +355,21 @@ def publish_gates(prereg: str, oos_untouched: bool, switches: int, switch_bound:
     }
 
 
-def publish(params: dict, registry_path: Path, gates: dict, write: bool = False) -> dict:
-    """Merge a derived parameter set into the registry only if every gate is green."""
+def publish(params: dict, patch_path: Path, gates: dict, write: bool = False) -> dict:
+    """Emit a registry patch only if every gate is green. The foundation NEVER writes config/param_registry.json:
+    the patch lands in out/foundation/ and the owner applies it through the normal tracked-config path (decision
+    2026-12-05, so a research run cannot silently move the engine's live parameters)."""
     failed = [k for k, v in gates.items() if not v.get("ok")]
-    out = {"ok": not failed, "failed": failed, "written": False, "path": str(registry_path)}
+    out = {"ok": not failed, "failed": failed, "written": False, "patch": str(patch_path),
+           "target": "out/foundation/registry_patch.json (the owner applies / merges into config/param_registry.json)"}
     if failed:
         out["detail"] = f"refused: {', '.join(failed)} not green"
         return out
     if not write:
-        out["detail"] = "dry-run: all gates green, nothing written"
+        out["detail"] = "dry-run: all gates green, no patch written"
         return out
-    registry = json.loads(registry_path.read_text()) if registry_path.exists() else {}
-    registry.update(params)
-    registry_path.write_text(json.dumps(registry, indent=1, sort_keys=True) + "\n")
+    patch_path.parent.mkdir(parents=True, exist_ok=True)
+    patch_path.write_text(json.dumps({"params": params, "gates": gates}, indent=1, sort_keys=True) + "\n")
     out["written"] = True
     return out
 
@@ -402,6 +436,32 @@ def self_test() -> int:
                        write=False)["written"]; n += 1
     g_bad = publish_gates("prereg_x", True, 9, 10, 0.50)
     assert not publish({}, Path("/nonexistent/registry.json"), g_bad)["ok"]; n += 1
+    # the loader contract checks the lane before the caller's loader runs
+    assert load_book("2026-10-01", lambda d: {"day": d}, "cal")["day"] == "2026-10-01"; n += 1
+    try:
+        load_book("2026-12-06", lambda d: {}, "cal"); raise AssertionError("a forward day must not load as cal")
+    except PermissionError:
+        n += 1
+    # the measured calibration is read from the CSV, non-RTH rows excluded
+    import csv as _csv
+    with tempfile.TemporaryDirectory() as td:
+        cal_path = Path(td) / "queue.csv"
+        with cal_path.open("w", newline="") as fh:
+            w = _csv.writer(fh)
+            w.writerow(["file", "front_p1", "front_p5", "front_p30", "back_p1", "back_p5", "back_p30"])
+            w.writerow(["ES_RTH.dbn.zst", "0.64", "0.86", "0.95", "0.21", "0.52", "0.80"])
+            w.writerow(["ES_RTH2.dbn.zst", "0.66", "0.88", "0.95", "0.23", "0.54", "0.82"])
+            w.writerow(["ES_OVN.dbn.zst", "0.10", "0.10", "0.10", "0.10", "0.10", "0.10"])
+        cal = Physics.from_calibration(cal_path)
+        assert abs(cal.front[0] - 0.65) < 1e-9 and abs(cal.front[1] - 0.87) < 1e-9; n += 1
+        assert abs(cal.back[2] - 0.81) < 1e-9; n += 1
+        # publish emits a patch, not a registry write
+        patch = Path(td) / "registry_patch.json"
+        res = publish({"inventory_limit": 5}, patch, g_ok, write=True)
+        assert res["written"] and patch.exists(); n += 1
+        body = json.loads(patch.read_text())
+        assert body["params"] == {"inventory_limit": 5} and body["gates"]["deflated_sharpe"]["ok"]; n += 1
+    assert "config/param_registry.json" in publish({}, Path("/tmp/p.json"), g_ok)["target"]; n += 1
     print(f"foundation self-test OK: {n} checks")
     return 0
 
@@ -449,7 +509,7 @@ def main() -> int:
     if args.cmd == "publish":
         params = json.loads(args.params)
         gates = publish_gates(args.prereg, args.oos_untouched, args.switches, args.switch_bound, args.dsr)
-        path = (roots.out_dir() if roots else Path("out")) / "foundation" / "param_registry.json"
+        path = (roots.out_dir() if roots else Path("out")) / "foundation" / "registry_patch.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         print(json.dumps({"gates": gates, **publish(params, path, gates, write=args.write)}, indent=1))
         return 0
