@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -11,6 +12,11 @@
 #include "common/market_event.h"
 #include "orderbook/l2_market_view.h"
 #include "orderbook/top_of_book.h"
+
+namespace toyquant::calib
+{
+class CalibOracle;
+}
 
 struct StrategyOrder
 {
@@ -215,6 +221,11 @@ class Strategy
     // The running adverse-selection estimate, pushed by the pipeline as prints resolve. A strategy cannot
     // measure this itself: it never sees the midpoint after a fill, which is exactly what the number is. The
     // default returns nothing, so a strategy that does not ask for it pays nothing.
+    // The calibration oracle is attached after construction; the default no-op keeps every other strategy untouched.
+    virtual void set_calib_oracle(const toyquant::calib::CalibOracle* oracle) { (void)oracle; }
+    virtual uint64_t calib_decisions() const { return 0; }
+    virtual std::optional<double> calib_last_probability() const { return std::nullopt; }
+
     virtual void on_markout_estimate(const MarkoutEstimate& estimate)
     {
         (void)estimate;

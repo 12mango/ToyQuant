@@ -3,11 +3,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <deque>
+#include <optional>
 #include <string>
+#include <utility>
 #include <unordered_map>
 #include <vector>
 
 #include "common/clock_units.h"
+#include "calib/calib_oracle.h"
 #include "exchange/execution_report.h"
 #include "strategy/strategy.h"
 
@@ -91,6 +95,9 @@ class ExecutionL2Strategy : public Strategy
 
     std::vector<StrategyOrder> on_l2_market_view(const L2MarketView& view) override;
     void on_market_trade(const MarketTrade& trade) override;
+    void set_calib_oracle(const toyquant::calib::CalibOracle* oracle) override { calib_oracle_ = oracle; }
+    uint64_t calib_decisions() const override { return calib_decisions_; }
+    std::optional<double> calib_last_probability() const override { return calib_last_p_; }
     void on_order_submitted(const StrategyOrder& order) override;
     std::vector<uint64_t> cancel_requests() override;
     std::vector<AmendRequest> amend_requests() override;
@@ -175,6 +182,11 @@ class ExecutionL2Strategy : public Strategy
     uint64_t market_volume_{0};
     uint64_t last_view_ts_{0};
     int64_t position_{0};
+    const toyquant::calib::CalibOracle* calib_oracle_{nullptr};
+    uint64_t calib_decisions_{0};
+    std::optional<double> calib_last_p_;
+    std::deque<std::pair<uint64_t, uint64_t>> calib_flow_;
+    uint64_t calib_flow_sum_{0};
     // The slice being worked: what it still owes, and whether it has already fallen back to crossing.
     uint64_t slice_remaining_{0};
     bool slice_must_cross_{false};
@@ -317,6 +329,25 @@ inline std::vector<StrategyOrder> ExecutionL2Strategy::on_l2_market_view(const L
         next_slice_ts_ = view.ts;
     }
     if (view.ts > end_ts_ || filled_quantity_ >= config_.quantity) return orders;
+    // The calibration oracle is a read-only expectation at the quote decision: it never touches the order path.
+    if (calib_oracle_ != nullptr && calib_oracle_->enabled())
+    {
+        const bool buy = config_.side == Side::Buy;
+        const uint64_t units = clock_units_per_second(view.ts);
+        while (!calib_flow_.empty() && view.ts > calib_flow_.front().first + 5 * units)
+        {
+            calib_flow_sum_ -= calib_flow_.front().second;
+            calib_flow_.pop_front();
+        }
+        toyquant::calib::CalibInput input;
+        input.queue_contracts = static_cast<double>(buy ? view.top.bid_size : view.top.ask_size);
+        input.flow_contracts = static_cast<double>(calib_flow_sum_);
+        input.bid = view.top.bid_price;
+        input.ask = view.top.ask_price;
+        input.mid = (view.top.bid_price + view.top.ask_price) / 2.0;
+        calib_last_p_ = calib_oracle_->expected_fill_probability(input);
+        ++calib_decisions_;
+    }
 
     // A resting child is pulled once its slice's timeout expires, and what it has not filled is crossed on this
     // view: the fallback is the whole point of post-first, so it must not wait for the next slice. A crossing
@@ -377,6 +408,17 @@ inline void ExecutionL2Strategy::on_market_trade(const MarketTrade& trade)
     // before the parent starts belong to somebody else's order and are not counted.
     if (!started_) return;
     market_volume_ += trade.quantity;
+    if (calib_oracle_ != nullptr && calib_oracle_->enabled())
+    {
+        const uint64_t units = clock_units_per_second(trade.ts);
+        calib_flow_.emplace_back(trade.ts, trade.quantity);
+        calib_flow_sum_ += trade.quantity;
+        while (!calib_flow_.empty() && trade.ts > calib_flow_.front().first + 5 * units)
+        {
+            calib_flow_sum_ -= calib_flow_.front().second;
+            calib_flow_.pop_front();
+        }
+    }
 }
 
 inline void ExecutionL2Strategy::on_order_submitted(const StrategyOrder& order)

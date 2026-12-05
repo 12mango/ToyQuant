@@ -4,7 +4,9 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <immintrin.h>
+#include <iterator>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -31,7 +33,9 @@
 #include "app/live_venue_driver.h"
 #include "app/replay_driver.h"
 #include "app/tick_recorder.h"
+#include "calib/calib_oracle.h"
 #include "common/instrument_spec.h"
+#include "lines/venue_auth.h"
 #include "common/termination.h"
 #include "exchange/matching_engine.h"
 #include "lines/order_gateway.h"
@@ -541,6 +545,34 @@ void Application::run_l2_session_mode() const
     auto output_files = open_output_files(source, "source_l2_market_data");
     L2OrderBook l2_book(instrument.tick_size);
     auto strategy = make_strategy(cfg_.strategy_name, strategy_config(instrument));
+    // The calibration oracle: read-only, per symbol; a missing config disables it with a named reason. The config's
+    // sha256 is logged and, when --calib-hash names the deploy manifest's value, asserted at load.
+    toyquant::calib::CalibOracle calib_oracle;
+    std::string calib_sha;
+    {
+        const std::string calib_path =
+            cfg_.calib_config.empty() ? std::string("config/calib/") + cfg_.symbol + ".json" : cfg_.calib_config;
+        std::ifstream calib_file(calib_path, std::ios::binary);
+        if (calib_file)
+        {
+            const std::string bytes((std::istreambuf_iterator<char>(calib_file)), std::istreambuf_iterator<char>());
+            calib_sha = venue_auth::sha256_hex(bytes);
+        }
+        const toyquant::calib::CalibMode calib_mode = cfg_.calib_mode == "off" ? toyquant::calib::CalibMode::Off
+            : cfg_.calib_mode == "require" ? toyquant::calib::CalibMode::Require : toyquant::calib::CalibMode::Auto;
+        calib_oracle.load(calib_path, calib_mode, calib_sha, cfg_.calib_expected_hash);
+    }
+    strategy->set_calib_oracle(calib_oracle.enabled() ? &calib_oracle : nullptr);
+    if (calib_oracle.enabled())
+    {
+        const auto& p = calib_oracle.provenance();
+        logger.log("[CALIB] enabled symbol=", p.symbol, " cfg=", p.config_sha256.substr(0, 8),
+                   " win=", p.window_start, "..", p.window_end);
+    }
+    else
+    {
+        logger.log("[CALIB] disabled symbol=", cfg_.symbol, " reason=", calib_oracle.reason());
+    }
     MatchingEngine engine(instrument.tick_size, fee_schedule_of(instrument),
                           engine_config(instrument));
     // The live order leg: with --live-orders the venue is the relay's order channel instead of the in-process
@@ -600,6 +632,11 @@ void Application::run_l2_session_mode() const
     // still above the boundary when the feed stopped contributes its time and its PnL rather than vanishing.
     close_out.finalize_inventory_cap();
     session.log_summary();
+    if (calib_oracle.enabled())
+    {
+        const auto last = strategy->calib_last_probability();
+        logger.log("[CALIB] decisions=", strategy->calib_decisions(), " last_p=", last ? *last : 0.0);
+    }
     close_out.settle_residual();
     session.log_exposure();
     session.write_session_snapshot();

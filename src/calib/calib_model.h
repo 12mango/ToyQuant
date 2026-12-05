@@ -57,6 +57,9 @@ struct Spec
     std::array<double, 4> sd{0.0, 0.0, 0.0, 0.0};
     double intercept{0.0};
     std::array<double, 4> coef{0.0, 0.0, 0.0, 0.0};
+    std::string calibration_start;
+    std::string calibration_end;
+    std::string data_hash;
     std::vector<GoldenCase> golden;
 };
 

@@ -112,6 +112,16 @@ Spec load_spec(const std::string& path)
     for (std::size_t i = 0; i < coef.items.size(); ++i)
         spec.coef[i] = coef.items[i].as_double();
 
+    if (const Json* calibration = root.find("calibration"))
+    {
+        const Json& window = field(*calibration, "window");
+        if (!window.is_array() || window.items.size() != 2)
+            throw std::runtime_error("calib: calibration.window must be [start, end]");
+        spec.calibration_start = window.items[0].as_text();
+        spec.calibration_end = window.items[1].as_text();
+        spec.data_hash = text(*calibration, "data_hash");
+    }
+
     const Json& golden = array(root, "golden");
     for (const Json& entry : golden.items)
     {

@@ -93,6 +93,9 @@ constexpr std::string_view kArrivalSharePrefix = "--arrival-share=";
 constexpr std::string_view kTraceOrderPrefix = "--trace-order=";
 constexpr std::string_view kFundingRatesPrefix = "--funding-rates=";
 constexpr std::string_view kSymbolAPrefix = "--symbol-a=";
+constexpr std::string_view kCalibPrefix = "--calib=";
+constexpr std::string_view kCalibConfigPrefix = "--calib-config=";
+constexpr std::string_view kCalibHashPrefix = "--calib-hash=";
 constexpr std::string_view kSymbolBPrefix = "--symbol-b=";
 // The second book of an l2_replay run. `--symbol-b` is shared with the carry mode, which is why it is declared
 // above with the carry flags rather than here: one name, one symbol, one meaning.
@@ -213,6 +216,7 @@ void print_usage(const char* executable)
                      "skew is normalized against; default: --inventory-limit) | --base-spread-ticks=N "
                      "sets the quote half-spread, 1 being the venue touch\n";
         std::cerr << "   overrides: --inventory-shift-ticks=N shifts the inventory-aware quotes by N ticks "
+                     "--calib=auto|off|require (default auto) | --calib-config=PATH | --calib-hash=SHA256 | "
                      "at a full position, --refresh-price-ticks=N is how far the strategy's own fair price "
                      "has to move before its resting quotes are pulled and replaced, --edge-cover-ticks=N "
                      "requires a quote to cover N ticks on top of the maker fee before it is placed, and "
@@ -516,6 +520,20 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             }
             if (flag == "--no-output")
                 cfg.discard_output = true;
+            else if (flag.compare(0, kCalibPrefix.size(), kCalibPrefix) == 0)
+            {
+                const std::string value = flag.substr(kCalibPrefix.size());
+                if (value != "auto" && value != "off" && value != "require")
+                {
+                    error = "calib: --calib must be auto, off or require";
+                    return false;
+                }
+                cfg.calib_mode = value;
+            }
+            else if (flag.compare(0, kCalibConfigPrefix.size(), kCalibConfigPrefix) == 0)
+                cfg.calib_config = flag.substr(kCalibConfigPrefix.size());
+            else if (flag.compare(0, kCalibHashPrefix.size(), kCalibHashPrefix) == 0)
+                cfg.calib_expected_hash = flag.substr(kCalibHashPrefix.size());
             else if (flag.compare(0, kSymbolBPrefix.size(), kSymbolBPrefix) == 0)
                 cfg.symbol_b = flag.substr(kSymbolBPrefix.size());
             else if (flag.compare(0, kTradesBPrefix.size(), kTradesBPrefix) == 0)

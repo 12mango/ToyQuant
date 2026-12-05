@@ -50,6 +50,12 @@ struct AppConfig
     int64_t idle_wait_us = 0;
     int delay = 0;
     std::string strategy_name = "optimized";
+    // The calibration oracle: auto (load the per-symbol config if present), off, require (a missing config is an
+    // error). The config path defaults to config/calib/<symbol>.json; the hash is the deploy manifest's expected
+    // sha256 of that file (empty = no manifest assertion).
+    std::string calib_mode = "auto";
+    std::string calib_config;
+    std::string calib_expected_hash;
     uint64_t quantity_scale = 1000000;
     // The calibrated model, not the skeptical one. tools/study/calibrate_queue_model.py measures 99.96% of
     // the size that leaves a book level as cancel or amendment rather than trade, so the only free
