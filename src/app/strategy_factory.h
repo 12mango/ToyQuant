@@ -64,6 +64,9 @@ struct StrategyFactoryConfig
     // From --signal-mode: the active_l2 reference price (baseline/depth/micro/flow); "flow" is the production default
     // and an absent flag leaves every recorded run unchanged.
     std::string signal_mode = "flow";
+    // From --depth-shift-bps: the depth signal's shift as basis points of the reference price; 0 leaves the
+    // strategy's fixed 2-tick shift, so every recorded run is unchanged.
+    double depth_shift_bps = 0.0;
     // From --wind-down-skew-minutes / --wind-down-end / --wind-down-skew-ticks: the maker's own inventory skew over the
     // last minutes before a named session end. Zero minutes leaves both sides quoting.
     uint64_t wind_down_skew_minutes = 0;

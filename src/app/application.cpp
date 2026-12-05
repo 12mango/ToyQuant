@@ -190,6 +190,7 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .amend_on_toxicity = cfg_.amend_on_toxicity,
         .toxicity_imbalance = cfg_.toxicity_imbalance,
         .signal_mode = cfg_.signal_mode,
+        .depth_shift_bps = cfg_.depth_shift_bps,
         .wind_down_skew_minutes = cfg_.wind_down_skew_minutes,
         .wind_down_end_minute = cfg_.wind_down_end_minute,
         .wind_down_skew_ticks = cfg_.wind_down_skew_ticks,

@@ -198,6 +198,9 @@ struct L2MarketMakerBaseConfig
     {
         L2SignalMode signal_mode{L2SignalMode::Depth};
         double imbalance_shift{1.0};
+        // The depth shift as basis points of the reference price, from --depth-shift-bps; 0 leaves `imbalance_shift`
+        // (the fixed tick count) in force, so every recorded run is unchanged.
+        double imbalance_shift_bps{0.0};
         double trade_imbalance_shift{1.0};
         // Turns on the two flow guards. It sits next to the mode because it belongs to the signal choice,
         // and it used to be implied by `toxicity_flow_threshold <= 1.0`, a comparison that reads like
@@ -553,16 +556,22 @@ class L2MarketMakerBase : public Strategy
     {
         const double mid = (view.top.bid_price + view.top.ask_price) / 2.0;
         const double micro_price = view.micro_price > 0.0 ? view.micro_price : mid;
+        const auto depth_shift = [&](double reference)
+        {
+            if (config_.signal.imbalance_shift_bps > 0.0 && reference > 0.0)
+                return view.depth_imbalance * config_.signal.imbalance_shift_bps / 1e4 * reference;
+            return view.depth_imbalance * config_.signal.imbalance_shift;
+        };
         switch (config_.signal.signal_mode)
         {
             case L2SignalMode::Baseline:
                 break;
             case L2SignalMode::Depth:
-                return mid + view.depth_imbalance * config_.signal.imbalance_shift;
+                return mid + depth_shift(mid);
             case L2SignalMode::Micro:
                 return micro_price;
             case L2SignalMode::Flow:
-                return micro_price + view.depth_imbalance * config_.signal.imbalance_shift +
+                return micro_price + depth_shift(micro_price) +
                        trade_imbalance() * config_.signal.trade_imbalance_shift;
         }
         return mid;

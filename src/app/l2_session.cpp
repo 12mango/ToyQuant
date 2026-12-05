@@ -300,7 +300,7 @@ void L2Session::run(ReplayDriver& replay, ReplayPacing pacing)
                     book_.apply_snapshot(value);
                     if (profiler_ != nullptr) profiler_->end(Stage::BookApply);
                     if (profiler_ != nullptr) profiler_->begin(Stage::MarketView);
-                    const auto view = book_.market_view();
+                    const auto view = book_.market_view(cfg_.depth_levels);
                     if (profiler_ != nullptr) profiler_->end(Stage::MarketView);
                     // The last *valid* midpoint, not the last one: a book whose side emptied is not a mark,
                     // and letting it overwrite a good price is what left a carried position unmarked at the
@@ -315,7 +315,7 @@ void L2Session::run(ReplayDriver& replay, ReplayPacing pacing)
                     book_.apply_incremental_batch(value);
                     if (profiler_ != nullptr) profiler_->end(Stage::BookApply);
                     if (profiler_ != nullptr) profiler_->begin(Stage::MarketView);
-                    const auto view = book_.market_view();
+                    const auto view = book_.market_view(cfg_.depth_levels);
                     if (profiler_ != nullptr) profiler_->end(Stage::MarketView);
                     if (const double mid = (view.top.bid_price + view.top.ask_price) / 2.0; mid > 0.0)
                         final_mid_ = mid;

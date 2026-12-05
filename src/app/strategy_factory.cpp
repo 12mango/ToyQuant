@@ -183,6 +183,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         if (config.signal_mode == "baseline") base_config.signal.signal_mode = L2SignalMode::Baseline;
         else if (config.signal_mode == "depth") base_config.signal.signal_mode = L2SignalMode::Depth;
         else if (config.signal_mode == "micro") base_config.signal.signal_mode = L2SignalMode::Micro;
+        base_config.signal.imbalance_shift_bps = config.depth_shift_bps;
         // The decision layer's expected-value gate lives on the strategy, so it is set here where the
         // instrument's fee schedule is in scope. A zero override leaves it off.
         base_config.quote.maker_fee_rate = instrument ? instrument->maker_fee_rate : 0.0;

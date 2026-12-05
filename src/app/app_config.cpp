@@ -75,6 +75,8 @@ constexpr std::string_view kThrottleAdversePrefix = "--throttle-adverse-bps=";
 constexpr std::string_view kThrottleUnitsPrefix = "--throttle-units=";
 constexpr std::string_view kAmendInsteadOfCancelFlag = "--amend-instead-of-cancel";
 constexpr std::string_view kSignalModePrefix = "--signal-mode=";
+constexpr std::string_view kDepthLevelsPrefix = "--depth-levels=";
+constexpr std::string_view kDepthShiftBpsPrefix = "--depth-shift-bps=";
 constexpr std::string_view kToxicityImbalancePrefix = "--toxicity-imbalance=";
 // The time-decaying skew and the clock it counts down from: Avellaneda-Stoikov's `T - t` needs a session start, and the
 // wind-down's end is the same minute-of-day the rest of the tail logic reads.
@@ -265,6 +267,9 @@ void print_usage(const char* executable)
                      "the quotes are centred on -- the plain mid (baseline), the depth-imbalance-shifted mid "
                      "(depth), the size-weighted microprice (micro), or the production flow reference (flow, the "
                      "default: the microprice plus the depth and trade shifts)\n";
+        std::cerr << "   depth: --depth-levels=N (1-50, default 5) is how many book levels the depth imbalance sums; "
+                     "--depth-shift-bps=D replaces the fixed 2-tick depth shift with D basis points of the reference "
+                     "price, so one signal travels across tick regimes\n";
         app_config_gen::print_live_help("limits", std::cerr);
         app_config_gen::print_live_help("risk", std::cerr);
         std::cerr << "   capacity: --participation-limit=X caps one aggressive external-BBO fill at X of the "
@@ -1077,6 +1082,28 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.signal_mode = mode;
             }
+            else if (flag.compare(0, kDepthLevelsPrefix.size(), kDepthLevelsPrefix) == 0)
+            {
+                uint64_t levels = 0;
+                std::istringstream stream(flag.substr(kDepthLevelsPrefix.size()));
+                if (!(stream >> levels) || levels < 1 || levels > 50)
+                {
+                    error = "--depth-levels is a book-level count in [1, 50]";
+                    return false;
+                }
+                cfg.depth_levels = levels;
+            }
+            else if (flag.compare(0, kDepthShiftBpsPrefix.size(), kDepthShiftBpsPrefix) == 0)
+            {
+                double bps = 0.0;
+                std::istringstream stream(flag.substr(kDepthShiftBpsPrefix.size()));
+                if (!(stream >> bps) || bps < 0.0 || bps > 1000.0)
+                {
+                    error = "--depth-shift-bps is a non-negative basis-point distance (0 leaves the tick-count shift)";
+                    return false;
+                }
+                cfg.depth_shift_bps = bps;
+            }
             else if (flag.compare(0, kToxicityImbalancePrefix.size(), kToxicityImbalancePrefix) == 0)
             {
                 double share = 0.0;
@@ -1666,6 +1693,12 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             cfg.strategy_name != "adaptive_l2")
         {
             error = "--signal-mode is the active_l2 strategy's reference price: it needs --strategy active_l2";
+            return false;
+        }
+        if (cfg.depth_shift_bps > 0.0 && cfg.strategy_name != "active_l2" &&
+            cfg.strategy_name != "adaptive_l2")
+        {
+            error = "--depth-shift-bps is the active_l2 depth signal's shift: it needs --strategy active_l2";
             return false;
         }
         if (cfg.wind_down_skew_minutes > 0 && cfg.wind_down_end_minute <= 0.0)

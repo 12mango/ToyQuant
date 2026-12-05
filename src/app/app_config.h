@@ -168,6 +168,11 @@ struct AppConfig
     // default: the microprice plus the depth and trade shifts). "flow" is what the strategy hardcoded before the
     // flag, so an absent flag leaves every recorded run unchanged.
     std::string signal_mode = "flow";
+    // From --depth-levels: how many book levels the depth imbalance sums (default 5). From --depth-shift-bps: the
+    // depth shift in basis points of the reference price instead of a fixed tick count; 0 leaves the strategy's
+    // 2-tick shift, so every recorded run is unchanged.
+    uint64_t depth_levels = 5;
+    double depth_shift_bps = 0.0;
     // From --wind-down-skew-minutes / --wind-down-end / --wind-down-skew-ticks: over the last minutes before a named
     // session end the closing side walks in by up to N ticks and the adding side stops opening. Zero minutes, the
     // default, leaves both sides quoting and every recorded number where it was.
