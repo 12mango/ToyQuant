@@ -413,3 +413,16 @@ Why `tools/study/`'s forty-six scripts are not moved: **forty-four of them are n
 - **Forward paper trading precedes live.** A candidate that passed the IS runs two to four weeks on paper or recorded
   data for the engineering and the signal's consistency before any live order; this is also the forward
   out-of-sample the budget above names.
+- **A line opens with a one-page mechanism-and-literature baseline, not with a run.** Approved 2026-12-05 after the
+  UP filter / `w50b` round, where the order was reversed: the filter experiment ran, the verdict was written, and
+  only then was the literature read -- and the literature then said what the data had already shown (a volatility
+  forecast prices dispersion, not directional toxicity; a static 5 s cell is not the strategy). Before any code the
+  baseline names: the established model and its citation; the PnL/risk shape the model predicts (monotone,
+  inverted-U, regime switch); the column and formula in our data that computes the model's abstraction; and the
+  actions the model's lever set names (spread, skew, inventory cap, quiet window), which the line tests as a set
+  and not as a single switch. Two-layer validation stands: layer 1 tests the mechanism with a state-free
+  measurement, layer 2 the real engine's USD ledger, and a layer-1 fee line never decides layer 2. Every result is
+  attributed to exactly one of two causes and never mixed: **the premise does not hold in this market** (e.g. the
+  VIP0 fee wall) or **the proxy/implementation departs from the model** (e.g. `S2_1s_behind` standing in for the
+  `w50b` path). The map is `private/docs/research/method-map.md`; the one-page form is
+  `private/docs/research/mechanism-baseline-template.md`.
