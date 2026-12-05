@@ -1,7 +1,15 @@
 #!/usr/bin/env bash
 # The workspace timers, as one installable command: the new-listing recorder (a systemd user unit) and the daily UP
-# window capture (12:30 UTC, three hours). They run on the *workspace*, not the live host, and they were machine-local
+# capture (00:00-15:30 UTC, 15.5 hours). They run on the *workspace*, not the live host, and they were machine-local
 # files under ~/.config/systemd/user until 2026-12-04 -- a new workspace would have had to re-derive them.
+#
+# Why 00:00 and not 12:30 (measured 2026-12-05). The day-level filter's signal is the 24 h mid RV ending at the 12:30
+# UTC open. The official daily archive is published only at **00:17-00:31 UTC of the next day** (Last-Modified of
+# 2026-12-01..04: 00:19, 00:17, 00:30, 00:31), so at the open the official record stops at the previous midnight and the
+# current day's 00:00-12:30 mid series (12.5 h, the "< 1 day" gap) exists nowhere but our own recording. The record
+# therefore starts at 00:00 UTC and runs through the 12:30-15:30 window: one file pair a day supplies both the signal's
+# missing segment and the window experiment. The previous 12:30-15:30 span was the window only and could not be a
+# signal source.
 #
 #   bash deploy/local/install_workspace_timers.sh           # write the units, reload, enable and start them
 #   bash deploy/local/install_workspace_timers.sh --check   # print the units, change nothing
@@ -46,25 +54,26 @@ UNIT
 render_capture_service() {
   cat <<UNIT
 [Unit]
-Description=ToyQuant UP window data capture (record only; the live seat is locked)
+Description=ToyQuant UP data capture (00:00-15:30 UTC; pre-window signal + window; record only)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
 WorkingDirectory=$ROOT
-ExecStart=/bin/bash -lc 'cd "$ROOT" && exec "$PYTHON" tools/live/venue_relay.py --instrument UP-USDT-SWAP --record "$DATA_ROOT/v2/crypto/livecapture/UP-USDT-SWAP_\$(date -u +%%Y%%m%%d)" --listen "" --contract-size 10 --tick-size 0.0001 --lot-size 1 --max-seconds 10800'
-TimeoutStartSec=12000
+ExecStart=/bin/bash -lc 'cd "$ROOT" && exec "$PYTHON" tools/live/venue_relay.py --instrument UP-USDT-SWAP --record "$DATA_ROOT/v2/crypto/livecapture/UP-USDT-SWAP_\$(date -u +%%Y%%m%%d)" --listen "" --contract-size 10 --tick-size 0.0001 --lot-size 1 --max-seconds 55800'
+# The oneshot must outlive the record: 55800 s of capture plus connect/flush time.
+TimeoutStartSec=60000
 UNIT
 }
 
 render_capture_timer() {
   cat <<UNIT
 [Unit]
-Description=UP window data capture at 12:30 UTC daily
+Description=UP data capture at 00:00 UTC daily (pre-window signal + window)
 
 [Timer]
-OnCalendar=*-*-* 12:30:00 UTC
+OnCalendar=*-*-* 00:00:00 UTC
 Persistent=false
 
 [Install]
@@ -86,5 +95,9 @@ render_capture_timer > "$capture_timer"
 systemctl --user daemon-reload
 systemctl --user enable --now toyquant-newlisting.service
 systemctl --user enable --now toyquant-upcapture.timer
+# `enable --now` on a timer that is already active keeps its old in-memory schedule: measured 2026-12-05, a rewritten
+# 00:00 UTC timer read `NEXT -` until it was restarted. A restart of the *timer* does not touch the capture already
+# running, which is what makes re-running this installer safe during the window.
+systemctl --user restart toyquant-upcapture.timer
 echo "install_workspace_timers: wrote $newlisting, $capture_service, $capture_timer; both enabled"
 systemctl --user --no-pager status toyquant-newlisting.service toyquant-upcapture.timer 2>&1 | grep -E "^●|Active:|NEXT" || true
