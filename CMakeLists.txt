@@ -67,6 +67,7 @@ set(MARKET_READER_SOURCES
 set(CORE_SOURCES
     src/accounting/portfolio.cpp
     src/backtest/performance.cpp
+    src/calib/calib_model.cpp
     src/common/symbol.cpp
     src/exchange/matching_engine.cpp
     src/market/l2_replay_feed.cpp
@@ -318,6 +319,10 @@ add_toy_test(carry_ledger_test)
 add_toy_test(funding_rate_test)
 add_toy_test(pipeline_accounting_test)
 add_toy_test(multi_book_test)
+add_toy_test(calib_model_test)
+target_compile_definitions(calib_model_test PRIVATE
+    CALIB_CONFIG_PATH="${CMAKE_SOURCE_DIR}/config/calib/UP-USDT-SWAP.json"
+    CALIB_REPLAY_PATH="${CMAKE_SOURCE_DIR}/tests/fixtures/calib_replay_sample.csv")
 add_toy_test(session_state_test)
 add_toy_test(session_shutdown_test)
 if(BUILD_LEGACY_L1)

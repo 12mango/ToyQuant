@@ -11,6 +11,7 @@ kind of tool a file is:
 | `sweep/` | the measurements that vary one thing over a window and print a table | `risk_check.sh` |
 | `fetch/` | getting data in and cutting it down: five venue fetchers, `slice.py`, `inspect_source.py` | `slice.py window`, `fetch_iex_hist.py --self-test` |
 | `study/` | the studies: one question each, and the drivers that turn a window into a row | seven `--self-test`s, and `viability.py` |
+| `calib/` | the fill-probability calibration contract: the exporter that fits the model and writes the JSON, and the validator that re-derives its golden vectors | `validate.py` on acceptance, no gate tier |
 | `live/` | the tools that speak to a socket or a live config: relay, config reader, sender, soak, tracer, resume, the account probe, the **calendar gate** and the **context reader** | `venue_relay.py --self-test`, `live_config.py --self-test`, `calendar_gate.py --self-test`, `venue_context.py --self-test` |
 | `export/` | the bundle a reader that cannot clone the tree is given | no |
 | `bench/` | two harnesses for the performance line: the paired A/B runner and the libc call counter | no |
@@ -183,6 +184,8 @@ does not.
 | `tools/export/install_post_commit.sh` | the hook it wrote, or the one it repaired | hand |
 | `tools/bench/ab_bench.sh` | paired differences, their mean and t statistic | hand |
 | `tools/bench/count_libc_calls.c` | libc call counts, byte totals, a size histogram | hand |
+| `tools/calib/export.py` | fits the fill model on the USD observation table and writes `config/calib/<symbol>.json` with the four controlled feature IDs, the real instrument spec, the validation metrics and end-to-end golden vectors; also writes the sampled-day replay fixture | hand |
+| `tools/calib/validate.py` | re-derives a calibration config's golden vectors to 1e-9 and checks its schema, units, feature IDs, instrument spec and data hash | hand |
 | `tools/legacy/gen_ticks.py` | a reproducible synthetic tick CSV | hand |
 | `tools/legacy/udp_sender.py` | the rows it sent, at the CSV's own intervals | hand |
 
