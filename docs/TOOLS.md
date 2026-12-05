@@ -32,6 +32,7 @@ does not.
 
 | tool | what it prints | run by |
 |---|---|---|
+| `tools/study/foundation.py` | the research foundation's four layers as one contract -- the point-in-time lane classification (cal/val/oos/reserved/forward), the attribution ledger and its identity, the screening physics, the state measurements and the control primitives -- with `--self-test` pinning the arithmetic; `publish` emits `out/foundation/registry_patch.json` and never writes `config/param_registry.json` | `--self-test` |
 | `tools/gate/verify_l2.sh` | one line per tier, and the field that moved | is the gate |
 | `tools/gate/quiet.sh` | the first and last few lines of a command's output, and the log that holds the rest | hand |
 | `tools/study/okx_download_rank.py` | the archived screen re-ranked for the download decision, in the two shapes the measured instruments define | hand |

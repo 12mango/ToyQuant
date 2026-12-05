@@ -261,6 +261,10 @@ void print_usage(const char* executable)
                      "mutually exclusive -- a run names one ruler; --inv-above-frac=F samples the position against F of "
                      "the inventory cap on every event and prints how long it sat at or above it and the marked PnL it "
                      "accrued there (0, the default, measures nothing)\n";
+        std::cerr << "   signal: --signal-mode=baseline|depth|micro|flow (active_l2) picks the reference price "
+                     "the quotes are centred on -- the plain mid (baseline), the depth-imbalance-shifted mid "
+                     "(depth), the size-weighted microprice (micro), or the production flow reference (flow, the "
+                     "default: the microprice plus the depth and trade shifts)\n";
         app_config_gen::print_live_help("limits", std::cerr);
         app_config_gen::print_live_help("risk", std::cerr);
         std::cerr << "   capacity: --participation-limit=X caps one aggressive external-BBO fill at X of the "
