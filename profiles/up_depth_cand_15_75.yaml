@@ -19,7 +19,7 @@ engine:
   fat_finger_bps: 200
   order_burst: 4
   max_orders_per_second: 20
-  max_exposure_usd: 160
+  max_exposure_usd: 199.6
   kill_switch_loss_usd: 32
   settle_residual: true
   settle_slippage_ticks: 0.0

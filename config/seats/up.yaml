@@ -2,8 +2,8 @@
 # live-<seat>.yaml / live-<seat>.env from it and nothing else writes those files. This file is the Stage-1 mirror:
 # `tools/gate/check_seats.py` proves it reproduces the running seat's facts before the writer starts reading it.
 instrument: UP-USDT-SWAP
-profile: profiles/up_w50b_v1.yaml
-ceiling: 160                 # max_exposure_usd; must equal the profile's, checked
+profile: profiles/up_depth_cand_15_75.yaml
+ceiling: 199.6               # max_exposure_usd: the 0.41x share of 486.84; must equal the profile's, checked
 floor: 50000                 # L4 turnover_24h_usd floor; must equal config/liquidity_floors.json, checked
 ports:
   market: 8765

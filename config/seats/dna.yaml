@@ -4,7 +4,7 @@
 # WINDOW_START/WINDOW_STOP comma list. Not live: the D7 execution is the maintenance window; the forward sample is the OOS.
 instrument: DNA-USDT-SWAP
 profile: profiles/dna_v1.yaml
-ceiling: 97                  # max_exposure_usd: floor(486.84 x 0.20); must equal the profile's, checked
+ceiling: 97.37               # max_exposure_usd: 0.20 x 486.84; must equal the profile's, checked
 floor: 50000                 # L4 floor; must equal config/liquidity_floors.json, checked
 ports:
   market: 8775

@@ -19,7 +19,7 @@ engine:
   order_burst: 4
   max_orders_per_second: 20
   # A placeholder: install_profile derives floor(equity * EXPOSURE_SHARE) at install time (0.20x of 486.84 = 97.37).
-  max_exposure_usd: 97
+  max_exposure_usd: 97.37
   kill_switch_loss_usd: 24.9
   settle_residual: true
   settle_slippage_ticks: 0.0
