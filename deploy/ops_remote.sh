@@ -210,7 +210,7 @@ case "$ACTION" in
     ;;
   fold-finish)
     # The fold's last step: enable @up's window timers and retire the plain unit's, so the next window opens the instance.
-    sudo bash /tmp/toyquant-fold-finish.sh
+    sudo SEAT=${SEAT:-up} bash /tmp/toyquant-fold-finish.sh
     ;;
   retire-seat)
     # A seat retired as a command: the pair stopped, its two window timers disabled, and its line dropped from the
