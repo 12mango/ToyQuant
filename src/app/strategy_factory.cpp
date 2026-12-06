@@ -189,6 +189,8 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.signal.wall_gate_binary = config.wall_gate_binary;
         if (config.single_sided_enter > 0.0) base_config.signal.single_sided_enter = config.single_sided_enter;
         if (config.single_sided_exit > 0.0) base_config.signal.single_sided_exit = config.single_sided_exit;
+        if (config.hawkes_tau_ms > 0.0) base_config.signal.hawkes_tau_ms = config.hawkes_tau_ms;
+        if (config.hawkes_ratio > 0.0) base_config.signal.hawkes_ratio = config.hawkes_ratio;
         base_config.signal.flow_guard = config.flow_guard;
         // The live candidate's mode: the depth head with the flow guards off. The mode is a whole arm, so it sets the
         // guard after the flag (the mode wins when both name the guard); the replay's separate arms are the

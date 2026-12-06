@@ -82,6 +82,9 @@ constexpr std::string_view kWallGateBinaryPrefix = "--wall-gate-binary=";
 // The single-sided flow bias: the trade-imbalance thresholds of the hysteresis band (the side the flow hits is pulled).
 constexpr std::string_view kSingleSidedEnterPrefix = "--single-sided-enter=";
 constexpr std::string_view kSingleSidedExitPrefix = "--single-sided-exit=";
+// The Hawkes flow-nowcast arm: the intensity decay (ms) and the share above which the side the flow hits is pulled.
+constexpr std::string_view kHawkesTauPrefix = "--hawkes-tau-ms=";
+constexpr std::string_view kHawkesRatioPrefix = "--hawkes-ratio=";
 constexpr std::string_view kFlowGuardPrefix = "--flow-guard=";
 constexpr std::string_view kTradeWindowPrefix = "--trade-window=";
 constexpr std::string_view kToxicityFlowThresholdPrefix = "--toxicity-flow-threshold=";
@@ -278,6 +281,9 @@ void print_usage(const char* executable)
         std::cerr << "   depth: --depth-levels=N (1-50, default 5) is how many book levels the depth imbalance sums; "
                      "--depth-shift-bps=D replaces the fixed 2-tick depth shift with D basis points of the reference "
                      "price, so one signal travels across tick regimes\n";
+        std::cerr << "   flow nowcast: --hawkes-tau-ms=T sets the taker intensity's exponential decay (100-60000 ms), "
+                     "and --hawkes-ratio=R pulls the side the flow is hitting while its share exceeds R (0<R<=1; off by "
+                     "default)\n";
         std::cerr << "   flow bias: --single-sided-enter=W --single-sided-exit=W2 pause the side the recent trade "
                      "imbalance is hitting when it reaches W one-sided, and resume it below W2 (the hysteresis band; "
                      "off by default)\n";
@@ -1143,6 +1149,28 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.single_sided_exit = exit;
             }
+            else if (flag.compare(0, kHawkesTauPrefix.size(), kHawkesTauPrefix) == 0)
+            {
+                double tau = 0.0;
+                std::istringstream stream(flag.substr(kHawkesTauPrefix.size()));
+                if (!(stream >> tau) || tau < 100.0 || tau > 60000.0)
+                {
+                    error = "--hawkes-tau-ms is the taker intensity's decay in ms, 100 to 60000";
+                    return false;
+                }
+                cfg.hawkes_tau_ms = tau;
+            }
+            else if (flag.compare(0, kHawkesRatioPrefix.size(), kHawkesRatioPrefix) == 0)
+            {
+                double ratio = 0.0;
+                std::istringstream stream(flag.substr(kHawkesRatioPrefix.size()));
+                if (!(stream >> ratio) || ratio <= 0.0 || ratio > 1.0)
+                {
+                    error = "--hawkes-ratio is a flow-share threshold in (0, 1]";
+                    return false;
+                }
+                cfg.hawkes_ratio = ratio;
+            }
             else if (flag.compare(0, kFlowGuardPrefix.size(), kFlowGuardPrefix) == 0)
             {
                 const std::string mode = std::string(flag.substr(kFlowGuardPrefix.size()));
@@ -1772,6 +1800,17 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         if (cfg.single_sided_enter > 0 && cfg.single_sided_exit > cfg.single_sided_enter)
         {
             error = "--single-sided-exit must not exceed --single-sided-enter (the band would re-arm itself)";
+            return false;
+        }
+        if (cfg.hawkes_ratio > 0 && cfg.hawkes_tau_ms <= 0)
+        {
+            error = "--hawkes-ratio needs --hawkes-tau-ms (the decay the share is measured over)";
+            return false;
+        }
+        if ((cfg.hawkes_ratio > 0 || cfg.hawkes_tau_ms > 0) && cfg.strategy_name != "active_l2" &&
+            cfg.strategy_name != "adaptive_l2")
+        {
+            error = "--hawkes-tau-ms/--hawkes-ratio are the active_l2 flow nowcast: they need --strategy active_l2";
             return false;
         }
         if ((cfg.single_sided_enter > 0 || cfg.single_sided_exit > 0) && cfg.strategy_name != "active_l2" &&

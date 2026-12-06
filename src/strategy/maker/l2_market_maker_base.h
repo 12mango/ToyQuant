@@ -219,6 +219,13 @@ struct L2MarketMakerBaseConfig
         // leaves every recorded run unchanged.
         double single_sided_enter{0.0};
         double single_sided_exit{0.0};
+        // The Hawkes same-side flow nowcast's arm (the owner's A7 #8): the decay-weighted taker intensity's share. When
+        // the buyers' share exceeds `hawkes_ratio`, the ask (the side they would hit) is pulled; when the sellers' share
+        // does, the bid. `hawkes_tau_ms` is the decay (the layer-1's ACF scale, 1-3 s). Both 0 leave every recorded run
+        // unchanged. The layer-1 evidence: the branching ratio 0.402 (t +22.18), the high-state jump hazard lift
+        // +0.186 (t +9.63), the current cooldown intercepting 46.1 % of the jump's immediate volume.
+        double hawkes_tau_ms{0.0};
+        double hawkes_ratio{0.0};
         // The wall-persistence gate: when `wall_gate_ms > 0` the reference's depth term is built from the age-weighted
         // credible imbalance instead of the raw one, and `wall_gate_binary` zeroes a level younger than the window
         // instead of weighting it by its age. 0/off is every recorded run (the owner's A7 #3; offline separation
@@ -288,6 +295,20 @@ class L2MarketMakerBase : public Strategy
     void on_market_trade(const MarketTrade& trade) override
     {
         if (trade.aggressor_side != Side::Buy && trade.aggressor_side != Side::Sell) return;
+        if (config_.signal.hawkes_ratio > 0.0 && config_.signal.hawkes_tau_ms > 0.0)
+        {
+            const uint64_t ts = trade.ts;
+            if (intensity_ts_ > 0 && ts > intensity_ts_)
+            {
+                const double decay = std::exp(-static_cast<double>(ts - intensity_ts_) /
+                                              config_.signal.hawkes_tau_ms);
+                buy_intensity_ *= decay;
+                sell_intensity_ *= decay;
+            }
+            if (ts > intensity_ts_) intensity_ts_ = ts;
+            if (trade.aggressor_side == Side::Buy) buy_intensity_ += static_cast<double>(trade.quantity);
+            else sell_intensity_ += static_cast<double>(trade.quantity);
+        }
         recent_trades_.push_back({trade.aggressor_side, trade.quantity});
         if (trade.aggressor_side == Side::Buy)
             buy_volume_ += trade.quantity;
@@ -965,6 +986,18 @@ class L2MarketMakerBase : public Strategy
             if (ask_single_sided_) sell_quantity = 0;
             if (bid_single_sided_) buy_quantity = 0;
         }
+        // The Hawkes same-side flow nowcast's arm: the taker flow's decay-weighted intensity share. The side the flow
+        // is hitting is pulled while its share is above `hawkes_ratio`; both 0 leave every recorded run unchanged.
+        if (config_.signal.hawkes_ratio > 0.0)
+        {
+            const double total = buy_intensity_ + sell_intensity_;
+            if (total > 0.0)
+            {
+                const double buy_share = buy_intensity_ / total;
+                if (buy_share > config_.signal.hawkes_ratio) sell_quantity = 0;
+                else if (buy_share < 1.0 - config_.signal.hawkes_ratio) buy_quantity = 0;
+            }
+        }
         // A scaled-down quote still has to be a size the venue accepts. Zero stays zero: that side is
         // deliberately paused, not shrunk.
         const auto at_least_minimum = [this](uint64_t quantity)
@@ -1206,6 +1239,11 @@ class L2MarketMakerBase : public Strategy
     std::vector<AmendRequest> amend_requests_;
     SubmittedOrders submitted_orders_;
     std::deque<TradeVolume> recent_trades_;
+    // The decay-weighted same-side taker intensity (the Hawkes arm): the two sides' exponentially decayed quantity,
+    // and the clock the decay is measured from.
+    double buy_intensity_{0.0};
+    double sell_intensity_{0.0};
+    uint64_t intensity_ts_{0};
     uint64_t buy_volume_{0};
     uint64_t sell_volume_{0};
     int64_t position_{0};

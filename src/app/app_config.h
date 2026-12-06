@@ -418,6 +418,10 @@ struct AppConfig
     // replay arm. Both 0 leave every recorded run unchanged.
     double single_sided_enter = 0.0;
     double single_sided_exit = 0.0;
+    // The Hawkes same-side flow nowcast's arm (the owner's A7 #8): the decay of the taker intensity (ms) and the share
+    // above which the side the flow hits is pulled. Both 0 leave every recorded run unchanged.
+    double hawkes_tau_ms = 0.0;
+    double hawkes_ratio = 0.0;
     double jump_ticks = 0.0;
     uint64_t jump_cooldown_ms = 0;
     // The same cooldown written in basis points of the current mid: when `jump_bps > 0` the trigger compares the
