@@ -25,7 +25,7 @@ class L2OrderBook
     void apply_snapshot(const MarketDepthSnapshot& snapshot);
     void apply_incremental_batch(const IncrementalBookBatch& batch);
     TopOfBook top_of_book() const;
-    L2MarketView market_view(std::size_t levels = 5) const;
+    L2MarketView market_view(std::size_t levels = 5, uint64_t gate_ms = 0, bool gate_binary = false) const;
     DepthLevel level(Side side, std::size_t index) const;
     std::size_t depth(Side side) const;
     uint64_t sequence() const;

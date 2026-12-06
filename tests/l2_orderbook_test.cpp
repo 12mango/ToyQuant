@@ -122,4 +122,45 @@ int main()
         rejected_sequence = true;
     }
     assert(rejected_sequence);
+    // The wall-persistence gate's credible depth: a level enlarged inside the window counts 0 (binary) or its age
+    // share (smooth), and a snapshot rewrite carries the unchanged levels' ages instead of making the book young.
+    {
+        L2OrderBook gated;
+        gated.apply_snapshot(MarketDepthSnapshot{.ts = 100000,
+                                                 .symbol = "BTC-PERPETUAL",
+                                                 .sequence = 1000,
+                                                 .bids = {{100.0, 10}, {99.0, 20}},
+                                                 .asks = {{101.0, 11}, {102.0, 21}},
+                                                 .exchange = "deribit"});
+        gated.apply_incremental_batch(IncrementalBookBatch{
+            .ts = 100500,
+            .exchange_ts = 100500,
+            .local_ts = 100500,
+            .symbol = "BTC-PERPETUAL",
+            .updates = {{.exchange_ts = 100500,
+                         .local_ts = 100500,
+                         .side = Side::Buy,
+                         .price = 99.0,
+                         .amount = 40}},
+            .exchange = "deribit",
+        });
+        const auto gated_view = gated.market_view(5, 500, true);
+        assert(gated_view.bid_depth == 50);
+        assert(std::abs(gated_view.bid_depth_credible - 10.0) < 1e-9);
+        assert(std::abs(gated_view.ask_depth_credible - 32.0) < 1e-9);
+        const auto smooth_view = gated.market_view(5, 1000, false);
+        assert(std::abs(smooth_view.bid_depth_credible - 5.0) < 1e-9);
+        assert(std::abs(smooth_view.ask_depth_credible - 16.0) < 1e-9);
+        // A rewrite with the same sizes at a later timestamp keeps the ages: the enlarged 99 level stays young.
+        gated.apply_snapshot(MarketDepthSnapshot{.ts = 100600,
+                                                 .symbol = "BTC-PERPETUAL",
+                                                 .sequence = 1002,
+                                                 .bids = {{100.0, 10}, {99.0, 40}},
+                                                 .asks = {{101.0, 11}, {102.0, 21}},
+                                                 .exchange = "deribit"});
+        const auto carried = gated.market_view(5, 500, true);
+        assert(std::abs(carried.bid_depth_credible - 10.0) < 1e-9);
+        assert(std::abs(carried.ask_depth_credible - 32.0) < 1e-9);
+    }
+
 }

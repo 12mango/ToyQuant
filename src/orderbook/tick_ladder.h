@@ -40,8 +40,10 @@ class TickLadder
     // `descending` selects bids, where the best level is the highest tick.
     explicit TickLadder(bool descending);
 
-    // Sets the quantity at `tick`. Zero removes the level. The range grows to cover the tick.
-    void set(PriceTick tick, uint64_t quantity)
+    // Sets the quantity at `tick` at event time `ts`. Zero removes the level. The range grows to cover the tick.
+    // `ts` stamps the level's last *increase*: a wall placed now is young, and one being eaten keeps the age of the
+    // level it was -- a shrinking wall is credible, which is the wall-persistence gate's definition (2026-12-07).
+    void set(PriceTick tick, uint64_t quantity, uint64_t ts)
     {
         if (!in_range(tick)) grow_to_cover(tick);
         const std::size_t slot = slot_of(tick);
@@ -59,13 +61,22 @@ class TickLadder
             ++count_;
             if (best_ == kNoBest) best_ = tick;
             else if (descending_ ? (tick > best_) : (tick < best_)) best_ = tick;
+            increase_ts_[slot] = ts;
+        }
+        else if (quantity > previous)
+        {
+            increase_ts_[slot] = ts;
         }
     }
 
     void clear()
     {
         // A zero count means every slot is already zero, so only a populated ladder needs filling.
-        if (count_ > 0) std::fill(quantity_.begin(), quantity_.end(), uint64_t{0});
+        if (count_ > 0)
+        {
+            std::fill(quantity_.begin(), quantity_.end(), uint64_t{0});
+            if (!increase_ts_.empty()) std::fill(increase_ts_.begin(), increase_ts_.end(), uint64_t{0});
+        }
         count_ = 0;
         best_ = kNoBest;
     }
@@ -86,6 +97,31 @@ class TickLadder
         return best_;
     }
 
+    // The quantity at `tick` (0 when the level is empty) and the event time of its last increase (0 = never seen).
+    uint64_t quantity_at(PriceTick tick) const
+    {
+        return in_range(tick) ? quantity_[slot_of(tick)] : 0;
+    }
+
+    uint64_t increase_ts_at(PriceTick tick) const
+    {
+        return in_range(tick) && !increase_ts_.empty() ? increase_ts_[slot_of(tick)] : 0;
+    }
+
+    // Carries the old ladder's level ages onto a ladder a snapshot just rebuilt: an unchanged level keeps its age, a
+    // larger one is new (stamped `now_ts`), a smaller one keeps the age of the level that was there -- the same
+    // increase rule as `set()`, so a snapshot rewrite does not make the whole book young.
+    void carry_ages_from(const TickLadder& old, uint64_t now_ts)
+    {
+        for (std::size_t slot = 0; slot < quantity_.size(); ++slot)
+        {
+            if (quantity_[slot] == 0 || increase_ts_.empty()) continue;
+            const PriceTick tick = base_ + static_cast<PriceTick>(slot);
+            const uint64_t before = old.quantity_at(tick);
+            increase_ts_[slot] = quantity_[slot] > before ? now_ts : old.increase_ts_at(tick);
+        }
+    }
+
     // The touch and the summed depth of the best `levels` populated slots, produced by one walk.
     // Asking nth() for each level separately restarts the walk from the best slot every time, so a
     // five level view used to cross the near-touch slots about five times over.
@@ -94,9 +130,14 @@ class TickLadder
         PriceTick tick{kNoBest};
         uint64_t quantity{0};
         uint64_t depth{0};
+        // The same walk's depth with each level weighted by its age (`gate_ms == 0` leaves it equal to `depth`):
+        // smooth `clamp(age / gate_ms, 0, 1)`, binary 0 while `age < gate_ms` and 1 after. The wall-persistence gate
+        // reads this; every other caller reads `depth`.
+        double depth_credible{0.0};
     };
 
-    TopLevels top_levels(std::size_t levels) const
+    TopLevels top_levels(std::size_t levels, uint64_t now_ts = 0, uint64_t gate_ms = 0,
+                         bool gate_binary = false) const
     {
         TopLevels result;
         if (levels == 0 || best_ == kNoBest) return result;
@@ -112,6 +153,17 @@ class TickLadder
                 result.quantity = quantity;
             }
             result.depth += quantity;
+            double weight = 1.0;
+            if (gate_ms > 0 && !increase_ts_.empty())
+            {
+                const uint64_t increased = increase_ts_[slot];
+                const uint64_t age = now_ts > increased ? now_ts - increased : 0;
+                if (gate_binary)
+                    weight = age >= gate_ms ? 1.0 : 0.0;
+                else
+                    weight = std::min(1.0, static_cast<double>(age) / static_cast<double>(gate_ms));
+            }
+            result.depth_credible += static_cast<double>(quantity) * weight;
             return ++found == levels;
         };
 
@@ -205,5 +257,8 @@ class TickLadder
     PriceTick base_{0};
     std::size_t count_{0};
     std::vector<uint64_t> quantity_;
+    // The event time of each slot's last increase, parallel to `quantity_`; 0 means never increased since the book
+    // was created (an extremely old level, so fully credible).
+    std::vector<uint64_t> increase_ts_;
     PriceTick best_{kNoBest};
 };

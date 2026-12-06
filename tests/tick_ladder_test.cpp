@@ -53,7 +53,7 @@ void differential_against_map(bool descending, std::uint64_t seed, std::size_t s
     {
         const PriceTick tick = static_cast<PriceTick>(500 + rng() % 3000);
         const std::uint64_t quantity = (rng() % 4 == 0) ? 0 : (rng() % 1000 + 1);
-        ladder.set(tick, quantity);
+        ladder.set(tick, quantity, 0);
 
         PriceTick expected_best = TickLadder::kNoBest;
         std::size_t expected_size = 0;
@@ -93,13 +93,13 @@ int main()
     // anything. This is the property that lets the price window be learned instead of configured.
     {
         TickLadder ladder(true);
-        ladder.set(12842, 10);
+        ladder.set(12842, 10, 0);
         assert(ladder.size() == 1);
         assert(ladder.best() == 12842);
 
-        ladder.set(2000, 20);   // far below the window the first set() created
-        ladder.set(42000, 30);  // far above it
-        ladder.set(12843, 40);
+        ladder.set(2000, 20, 0);   // far below the window the first set() created
+        ladder.set(42000, 30, 0);  // far above it
+        ladder.set(12843, 40, 0);
         PriceTick tick = 0;
         std::uint64_t quantity = 0;
         assert(ladder.nth(0, tick, quantity) && tick == 42000 && quantity == 30);
@@ -110,9 +110,9 @@ int main()
         assert(ladder.size() == 4);
 
         // Setting the same value again is a no-op, and a zero removes the level.
-        ladder.set(12843, 40);
+        ladder.set(12843, 40, 0);
         assert(ladder.size() == 4);
-        ladder.set(12843, 0);
+        ladder.set(12843, 0, 0);
         assert(ladder.size() == 3);
         assert(ladder.nth(1, tick, quantity) && tick == 12842);
     }
@@ -121,19 +121,19 @@ int main()
     // empty slots, and back to kNoBest when the side empties.
     {
         TickLadder ladder(false);
-        ladder.set(100, 1);
-        ladder.set(104, 2);
-        ladder.set(110, 3);
+        ladder.set(100, 1, 0);
+        ladder.set(104, 2, 0);
+        ladder.set(110, 3, 0);
         assert(ladder.best() == 100);
-        ladder.set(100, 0);
+        ladder.set(100, 0, 0);
         assert(ladder.best() == 104);
-        ladder.set(104, 0);
+        ladder.set(104, 0, 0);
         assert(ladder.best() == 110);
-        ladder.set(110, 0);
+        ladder.set(110, 0, 0);
         assert(ladder.best() == TickLadder::kNoBest);
         assert(ladder.empty());
 
-        ladder.set(200, 7);
+        ladder.set(200, 7, 0);
         assert(ladder.best() == 200);
         ladder.clear();
         assert(ladder.empty());
@@ -144,15 +144,15 @@ int main()
     // The same on the descending side, where the hint walks toward lower ticks.
     {
         TickLadder ladder(true);
-        ladder.set(100, 1);
-        ladder.set(104, 2);
-        ladder.set(110, 3);
+        ladder.set(100, 1, 0);
+        ladder.set(104, 2, 0);
+        ladder.set(110, 3, 0);
         assert(ladder.best() == 110);
-        ladder.set(110, 0);
+        ladder.set(110, 0, 0);
         assert(ladder.best() == 104);
-        ladder.set(104, 0);
+        ladder.set(104, 0, 0);
         assert(ladder.best() == 100);
-        ladder.set(100, 0);
+        ladder.set(100, 0, 0);
         assert(ladder.best() == TickLadder::kNoBest);
     }
 

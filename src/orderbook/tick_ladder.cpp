@@ -46,6 +46,14 @@ void TickLadder::grow_to_cover(PriceTick tick)
             grown[slot + offset] = quantity_[slot];
     }
     quantity_.swap(grown);
+    std::vector<uint64_t> grown_ts(new_slots, uint64_t{0});
+    if (!increase_ts_.empty())
+    {
+        const std::size_t offset = static_cast<std::size_t>(base_ - new_base);
+        for (std::size_t slot = 0; slot < increase_ts_.size(); ++slot)
+            grown_ts[slot + offset] = increase_ts_[slot];
+    }
+    increase_ts_.swap(grown_ts);
     base_ = new_base;
 }
 

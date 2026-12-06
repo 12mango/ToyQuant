@@ -17,4 +17,10 @@ struct L2MarketView
     double depth_imbalance{0.0};
     uint64_t bid_depth{0};
     uint64_t ask_depth{0};
+    // The same two sums with each level weighted by its age (`L2OrderBook::market_view`'s wall-gate arguments). The
+    // imbalance over them is what the wall-persistence gate hands the strategy; 0/0 leaves the credible imbalance at
+    // zero, which the strategy reads as "no depth", i.e. the mid.
+    double bid_depth_credible{0.0};
+    double ask_depth_credible{0.0};
+    double depth_imbalance_credible{0.0};
 };

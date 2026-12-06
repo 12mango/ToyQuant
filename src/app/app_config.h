@@ -406,6 +406,12 @@ struct AppConfig
     // quotes and holds them off for `jump_cooldown_ms`. Any of the three at zero leaves it off, which is what every
     // run recorded in the documents asks for.
     uint64_t jump_window_ms = 0;
+    // The wall-persistence gate (the owner's sequence A7 #3): a book level counts as credible depth only after it has
+    // stood for `wall_gate_ms`, and `wall_gate_binary` zeroes a young level instead of weighting it by its age. 0
+    // leaves the gate off, which is every recorded run. Offline: the high-`wall_fade` fills' 5 s markout separation
+    // is -8.8..-11.0 bps, day-clustered t -4.0..-5.2 (2026-12-07).
+    uint64_t wall_gate_ms = 0;
+    bool wall_gate_binary = false;
     double jump_ticks = 0.0;
     uint64_t jump_cooldown_ms = 0;
     // The same cooldown written in basis points of the current mid: when `jump_bps > 0` the trigger compares the

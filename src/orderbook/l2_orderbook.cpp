@@ -31,7 +31,7 @@ void L2OrderBook::apply_snapshot(const MarketDepthSnapshot& snapshot)
         const PriceTick price = to_price_tick(level.price, tick_size_);
         if (price <= 0 || (have_previous && price >= previous))
             throw std::invalid_argument("L2 bids must be strictly descending");
-        next_bids.set(price, level.quantity);
+        next_bids.set(price, level.quantity, snapshot.ts);
         previous = price;
         have_previous = true;
     }
@@ -44,10 +44,13 @@ void L2OrderBook::apply_snapshot(const MarketDepthSnapshot& snapshot)
         const PriceTick price = to_price_tick(level.price, tick_size_);
         if (price <= 0 || (have_previous && price <= previous))
             throw std::invalid_argument("L2 asks must be strictly ascending");
-        next_asks.set(price, level.quantity);
+        next_asks.set(price, level.quantity, snapshot.ts);
         previous = price;
         have_previous = true;
     }
+    // A snapshot rewrite must not make the whole book young: the unchanged levels keep the age they had.
+    next_bids.carry_ages_from(bids_, snapshot.ts);
+    next_asks.carry_ages_from(asks_, snapshot.ts);
     if (next_bids.empty() || next_asks.empty())
         throw std::invalid_argument("L2 snapshot must contain both sides");
     if (next_bids.best() > next_asks.best())
@@ -110,8 +113,8 @@ void L2OrderBook::apply_incremental_batch(const IncrementalBookBatch& batch)
         const PriceTick price = to_price_tick(update.price, tick_size_);
         if (price <= 0) throw std::invalid_argument("invalid L2 incremental price");
         // A zero amount removes the level, which is what set() does with a zero quantity.
-        if (update.side == Side::Buy) bids_.set(price, update.amount);
-        else asks_.set(price, update.amount);
+        if (update.side == Side::Buy) bids_.set(price, update.amount, update.exchange_ts);
+        else asks_.set(price, update.amount, update.exchange_ts);
     }
 
     timestamp_ = batch.exchange_ts;
@@ -134,7 +137,7 @@ TopOfBook L2OrderBook::top_of_book() const
                      ask.quantity};
 }
 
-L2MarketView L2OrderBook::market_view(std::size_t levels) const
+L2MarketView L2OrderBook::market_view(std::size_t levels, uint64_t gate_ms, bool gate_binary) const
 {
     std::lock_guard<std::mutex> lock(mutex_);
     L2MarketView view{};
@@ -144,8 +147,8 @@ L2MarketView L2OrderBook::market_view(std::size_t levels) const
 
     // One bounded walk per side produces the touch and the depth sum together. The previous shape asked
     // nth() for each level separately, which restarted the walk from the best slot every time.
-    const TickLadder::TopLevels bid = bids_.top_levels(levels);
-    const TickLadder::TopLevels ask = asks_.top_levels(levels);
+    const TickLadder::TopLevels bid = bids_.top_levels(levels, timestamp_, gate_ms, gate_binary);
+    const TickLadder::TopLevels ask = asks_.top_levels(levels, timestamp_, gate_ms, gate_binary);
     if (bid.tick == TickLadder::kNoBest || ask.tick == TickLadder::kNoBest || bid.tick >= ask.tick)
         return view;
 
@@ -153,6 +156,12 @@ L2MarketView L2OrderBook::market_view(std::size_t levels) const
                          ask.quantity};
     view.bid_depth = bid.depth;
     view.ask_depth = ask.depth;
+    view.bid_depth_credible = bid.depth_credible;
+    view.ask_depth_credible = ask.depth_credible;
+    const double credible_total = view.bid_depth_credible + view.ask_depth_credible;
+    if (credible_total > 0.0)
+        view.depth_imbalance_credible =
+            view.bid_depth_credible / credible_total * 2.0 - 1.0;
 
     const uint64_t total_depth = view.bid_depth + view.ask_depth;
     if (total_depth > 0)
