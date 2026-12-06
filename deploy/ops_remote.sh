@@ -472,6 +472,13 @@ case "$ACTION" in
           --manifest "$manifest" --profile "$profile" --etc /etc/toyquant --repo /opt/toyquant || SEAT_STATUS=$?
       done
     fi
+    # A window change is armed with the render: the drop-ins come from the same env file, so the sync runs here and a
+    # window change costs one dispatch, not a deploy (2026-12-07).
+    if [ -f /tmp/toyquant-window-timers.sh ]; then
+      sudo bash /tmp/toyquant-window-timers.sh $(printf '%s' "$SEAT" | tr ',' ' ') || SEAT_STATUS=$?
+    else
+      echo "seat: /tmp/toyquant-window-timers.sh is missing; the window timers were not synced" >&2
+    fi
     echo "-- /etc/toyquant/seats now says"
     sudo cat /etc/toyquant/seats 2>&1 || true
     for seat in $(printf '%s' "$SEAT" | tr ',' ' '); do

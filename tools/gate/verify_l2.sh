@@ -594,6 +594,8 @@ tier1() {
   python3 tools/gate/check_deploy.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The rejection guard's wrapper: a seat that quotes all window and never trades is a fault; the timer runs this.
   bash deploy/reject_guard_seats.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The window-timer sync: the bootstrap and the seat action share it, so a broken one is a silent window.
+  bash deploy/window_timers.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   python3 tools/gate/check_deploy.py >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The live config is a contract: the template's keys are the engine's flags, and an unknown key is refused by name. That
   # is what keeps `config/live.yaml` from silently becoming a different run than its file says.

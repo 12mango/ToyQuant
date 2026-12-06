@@ -201,7 +201,8 @@ rule, that page the case.
   templates and `/opt/toyquant/profiles` (which `arm-seat`/`install_profile` reads). So a sizing change is
   commit -> `--ops seat`; a change that also touches floors/schema/units needs the deploy first. The seat action
   takes one name or a comma list (`--seat dna,ol`): one dispatch renders several seats, each with its own manifest and
-  profile.
+  profile, and the same action syncs each seat's window timers (`deploy/window_timers.sh`, 2026-12-07), so a window
+  change is one dispatch.
 - **The account's total share is 1.0x of the equity, and the tree's `check_params --seats` is its authority.** The
   account policy's 750 USD / 1.5x is the write-time and run-time backstop, not the target; every new seat's share must
   fit the 1.0x sum, and the gate runs `--seats` (owner decision 2026-12-07).

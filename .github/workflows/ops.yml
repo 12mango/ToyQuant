@@ -130,6 +130,11 @@ jobs:
           scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             deploy/start_seat.sh \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-start-seat.sh"
+          # The window-timer sync travels with the seat action for the same reason the writer does: a window change in a
+          # seat's env must be armed with the script this commit carries.
+          scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
+            deploy/window_timers.sh \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-window-timers.sh"
           scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             deploy/seat_inventory.sh \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-seat-inventory.sh"

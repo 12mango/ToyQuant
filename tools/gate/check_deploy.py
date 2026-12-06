@@ -170,7 +170,7 @@ def rule_bundled(texts):
     for script in ("preflight.sh", "check_health.sh", "bootstrap_server.sh", "rollback.sh", "notify.py",
                    "wait_for_ports.sh", "daily_report.py", "toyquant-report.service", "toyquant-report.timer",
                    "toyquant-notify@.service", "journald/toyquant.conf", "logrotate/toyquant",
-                   "toyquant-guard.service", "toyquant-guard.timer", "reject_guard_seats.sh",
+                   "toyquant-guard.service", "toyquant-guard.timer", "reject_guard_seats.sh", "window_timers.sh",
                    "toyquant-relay@.service", "toyquant-live@.service", "toyquant-window-start@.timer",
                    "toyquant-window-stop@.service", "toyquant-window-stop@.timer", "wait_for_seat_ports.sh",
                    "live-seat.env.example", "seat_files.py", "report_seats.sh", "calendar.yaml",
@@ -842,6 +842,7 @@ CLEAN = {
                 " install tools/live/liquidity_gate.py;"
                 " install tools/live/calendar_gate.py tools/live/venue_context.py; install deploy/calendar.yaml;"
                 " install deploy/seat_inventory.sh; install deploy/seat_ready.py; install deploy/seat_files.py; install deploy/start_seat.sh;"
+                " install deploy/window_timers.sh;"
                 " install tools/live/sync_venue_calendar.py deploy/toyquant-calendar.service deploy/toyquant-calendar.timer;"
                 " install config/liquidity_floors.json; install config/params_schema.yaml; install config/account_policy.yaml;"
                 " reverted_release; deploy-light:\n  run: rsync config\n"
