@@ -143,9 +143,9 @@ print(int(round(limit * ct_val * 1e6)))
 PY
   ) || return 1
   DERIVED=$(mktemp "${TMPDIR:-/tmp}/toyquant-profile.XXXXXX") || { echo "install_profile: could not make a derived-copy file" >&2; return 1; }
-  python3 - "$profile" "$DERIVED" "$limit" "$cap" <<'PY'
+  python3 - "$profile" "$DERIVED" "$limit" "$cap" "$seat" <<'PY'
 import re, sys
-src, dst, limit, cap = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+src, dst, limit, cap, seat = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 text = open(src, encoding="utf-8").read()
 # The placeholder lines carry comments; the whole line is replaced, the comment dropped. Measured 2026-12-02: a pattern
 # requiring the digits to end the line matched the template zero times and installed the placeholder.
@@ -155,6 +155,14 @@ if count != 1:
 new, count = re.subn(r"(?m)^\s*max_exposure_usd:\s*[0-9.]+[ \t]*(?:#.*)?$", lambda m: "  max_exposure_usd: " + cap, new)
 if count != 1:
     sys.exit(f"{src}: {count} max_exposure_usd line(s); the derived ceiling needs exactly one")
+# The order record is the seat's own file, never the profile's plain prefix: `seat_files.py`'s manifest render overlays it
+# the same way, and a profile installed without the overlay has every seat writing `/var/lib/toyquant/live_orders.csv`
+# (measured 2026-12-06: the re-opened UP seat wrote the plain file, so the `--seat up` record reader found nothing; the
+# 12-03 rows were in `live-up_orders.csv` from an earlier manifest install). Seat 1 is the plain unit's pair.
+record = "/var/lib/toyquant/live" if seat == "1" else f"/var/lib/toyquant/live-{seat}"
+new, count = re.subn(r"(?m)^\s*record_orders:\s*\S+[ \t]*(?:#.*)?$", lambda m: "  record_orders: " + record, new)
+if count != 1:
+    sys.exit(f"{src}: {count} record_orders line(s); the seat's record prefix needs exactly one")
 open(dst, "w", encoding="utf-8").write(new)
 PY
   if [ $? -ne 0 ]; then rm -f "$DERIVED"; DERIVED=""; return 1; fi
@@ -205,6 +213,10 @@ self_test() {
   # old pattern silently failed to rewrite it (2026-12-02), so this assertion is the one that would have caught it.
   grep -q 'inventory_limit: 100000000' "$scratch/live-testseat.yaml" || { echo "self-test: the derived limit is not in the installed file" >&2; cat "$scratch/live-testseat.yaml" | head -25 >&2; rm -rf "$scratch"; return 1; }
   grep -q 'inventory_limit: 100000000' "$scratch/good.yaml" || { echo "self-test: the installer rewrote the source profile" >&2; rm -rf "$scratch"; return 1; }
+  # The record prefix is the seat's own (2026-12-06): a profile installed without it has every seat writing the plain
+  # file, and the `--seat <name>` record reader then finds nothing.
+  grep -q 'record_orders: /var/lib/toyquant/live-testseat' "$scratch/live-testseat.yaml" || { echo "self-test: the seat's record prefix did not reach the installed file" >&2; cat "$scratch/live-testseat.yaml" | head -45 >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'record_orders: /var/lib/toyquant/live$' "$scratch/good.yaml" || { echo "self-test: the installer rewrote the source profile's record prefix" >&2; rm -rf "$scratch"; return 1; }
   printf 'RELAY_CONTRACT_SIZE=10\nEXPOSURE_SHARE=0.40\n' > "$scratch/live-testseat.env"
   ETC_DIR=$scratch OWNER_GROUP= RUNUSER= READER="$(dirname "$0")/../tools/live/live_config.py" \
     TOYQUANT_PROFILE_EQUITY=500 TOYQUANT_PROFILE_MARK=0.3339 bash "$0" testseat "$scratch/good.yaml" > "$scratch/out40.txt" 2>&1
@@ -223,6 +235,7 @@ self_test() {
   grep -q 'inventory_limit=100000000 max_exposure_usd=225.0 derived at mark=0.3339' "$scratch/out1.txt" || { echo "self-test: seat 1's limit was not derived" >&2; cat "$scratch/out1.txt" >&2; rm -rf "$scratch"; return 1; }
   [ "$(stat -c '%a' "$scratch/live.yaml")" = "640" ] || { echo "self-test: seat 1's target is not 0640" >&2; rm -rf "$scratch"; return 1; }
   grep -q 'inventory_limit: 100000000' "$scratch/live.yaml" || { echo "self-test: seat 1's limit did not reach live.yaml" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'record_orders: /var/lib/toyquant/live$' "$scratch/live.yaml" || { echo "self-test: seat 1's record prefix is not the plain file" >&2; rm -rf "$scratch"; return 1; }
   grep -q 'inventory_limit: 100000000' "$scratch/seat1.yaml" || { echo "self-test: seat 1's install rewrote the source profile" >&2; rm -rf "$scratch"; return 1; }
   [ ! -e "$scratch/live-1.yaml" ] || { echo "self-test: seat 1 wrote live-1.yaml, which its unit does not read" >&2; rm -rf "$scratch"; return 1; }
   # A mark with no room for the ladder is refused, and the profile is not installed.
@@ -238,7 +251,7 @@ self_test() {
   # The file the unit reads must still be the good one after the refusal restored it.
   grep -q 'not_a_key' "$scratch/live-testseat.yaml" && { echo "self-test: the refused profile reached the target" >&2; rm -rf "$scratch"; return 1; }
   rm -rf "$scratch"
-  echo "install_profile self-test OK (the limit derived at the mark, 0640 installed, seat 1 lands on live.yaml, a no-room mark refused, a bad profile refused and the target restored)"
+  echo "install_profile self-test OK (the limit derived at the mark, the seat record prefix overlaid, 0640 installed, seat 1 lands on live.yaml, a no-room mark refused, a bad profile refused and the target restored)"
 }
 
 if [ "${1:-}" = "--self-test" ]; then self_test; exit $?; fi
