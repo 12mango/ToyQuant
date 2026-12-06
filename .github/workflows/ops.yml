@@ -223,3 +223,25 @@ jobs:
           ssh -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
             "ACTION=$ACTION LINES=$LINES KEY=$KEY VALUE=$VALUE ADD=$ADD AT=$AT SINCE=$SINCE UNTIL=$UNTIL SEAT=$SEAT PROFILE=${{ inputs.profile }} PROBE_SECONDS=$PROBE_SECONDS bash /tmp/toyquant-ops-remote.sh"
+
+      # The record action's artefact: the remote branch prints the record to the job log, which is not a file a
+      # ledger can read. This step copies the host's file to the runner and uploads it, read-only -- it never writes
+      # the host, and it runs after the action, so a live window is untouched.
+      - name: Copy the order record to the runner
+        if: inputs.action == 'record'
+        run: |
+          set -euo pipefail
+          mkdir -p out/runtime
+          seat="${{ inputs.seat }}"
+          if [ -n "$seat" ]; then file="live-${seat}_orders.csv"; else file="live_orders.csv"; fi
+          scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/var/lib/toyquant/$file" \
+            "out/runtime/$file"
+          ls -la "out/runtime/$file"
+      - name: Upload the order record
+        if: inputs.action == 'record'
+        uses: actions/upload-artifact@v4
+        with:
+          name: order-record
+          path: out/runtime/*.csv
+          if-no-files-found: error
