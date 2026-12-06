@@ -67,14 +67,12 @@ constexpr std::string_view kMaxPositionPrefix = "--max-position=";
 constexpr std::string_view kParticipationLimitPrefix = "--participation-limit=";
 constexpr std::string_view kTimeInForcePrefix = "--time-in-force=";
 constexpr std::string_view kSettleTakerPrefix = "--settle-taker-bps=";
-constexpr std::string_view kSettleSlippagePrefix = "--settle-slippage-ticks=";
 constexpr std::string_view kTrendParamsPrefix = "--trend-params=";
 constexpr std::string_view kTrendEntryPrefix = "--trend-entry=";
 // The size throttle's two knobs: the adverse mark that arms it, and the size the adding side is cut to while armed.
 constexpr std::string_view kThrottleAdversePrefix = "--throttle-adverse-bps=";
 constexpr std::string_view kThrottleUnitsPrefix = "--throttle-units=";
 constexpr std::string_view kAmendInsteadOfCancelFlag = "--amend-instead-of-cancel";
-constexpr std::string_view kSignalModePrefix = "--signal-mode=";
 constexpr std::string_view kDepthLevelsPrefix = "--depth-levels=";
 constexpr std::string_view kDepthShiftBpsPrefix = "--depth-shift-bps=";
 constexpr std::string_view kFlowGuardPrefix = "--flow-guard=";
@@ -266,7 +264,8 @@ void print_usage(const char* executable)
                      "mutually exclusive -- a run names one ruler; --inv-above-frac=F samples the position against F of "
                      "the inventory cap on every event and prints how long it sat at or above it and the marked PnL it "
                      "accrued there (0, the default, measures nothing)\n";
-        std::cerr << "   signal: --signal-mode=baseline|depth|micro|flow (active_l2) picks the reference price "
+        std::cerr << "   signal: --signal-mode=baseline|depth|micro|flow|depth_noguard (active_l2) picks the reference "
+                     "price; depth_noguard is the depth head with the flow guards off, the forward candidate's mode "
                      "the quotes are centred on -- the plain mid (baseline), the depth-imbalance-shifted mid "
                      "(depth), the size-weighted microprice (micro), or the production flow reference (flow, the "
                      "default: the microprice plus the depth and trade shifts)\n";
@@ -931,17 +930,6 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.settle_taker_bps = bps;
             }
-            else if (flag.compare(0, kSettleSlippagePrefix.size(), kSettleSlippagePrefix) == 0)
-            {
-                double ticks = 0.0;
-                std::istringstream stream(flag.substr(kSettleSlippagePrefix.size()));
-                if (!(stream >> ticks) || ticks < 0.0)
-                {
-                    error = "--settle-slippage-ticks must be a non-negative number of ticks";
-                    return false;
-                }
-                cfg.settle_slippage_ticks = ticks;
-            }
             else if (flag.compare(0, kTrendParamsPrefix.size(), kTrendParamsPrefix) == 0)
             {
                 const std::string text = flag.substr(kTrendParamsPrefix.size());
@@ -1078,16 +1066,6 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             }
             else if (flag == kAmendInsteadOfCancelFlag)
                 cfg.amend_instead_of_cancel = true;
-            else if (flag.compare(0, kSignalModePrefix.size(), kSignalModePrefix) == 0)
-            {
-                const std::string mode = std::string(flag.substr(kSignalModePrefix.size()));
-                if (mode != "baseline" && mode != "depth" && mode != "micro" && mode != "flow")
-                {
-                    error = "--signal-mode is baseline, depth, micro or flow";
-                    return false;
-                }
-                cfg.signal_mode = mode;
-            }
             else if (flag.compare(0, kDepthLevelsPrefix.size(), kDepthLevelsPrefix) == 0)
             {
                 uint64_t levels = 0;
@@ -1737,6 +1715,15 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             cfg.strategy_name != "adaptive_l2")
         {
             error = "--depth-shift-bps is the active_l2 depth signal's shift: it needs --strategy active_l2";
+            return false;
+        }
+        // The generated parse writes the enum's string from the schema; the allowed values are checked here so a
+        // misspelt mode is refused instead of silently leaving the factory on its flow default (measured 2026-12-06:
+        // `--signal-mode=bad` exited 0 before this check).
+        if (cfg.signal_mode != "baseline" && cfg.signal_mode != "depth" && cfg.signal_mode != "micro" &&
+            cfg.signal_mode != "flow" && cfg.signal_mode != "depth_noguard")
+        {
+            error = "--signal-mode is baseline, depth, micro, flow or depth_noguard";
             return false;
         }
         if ((!cfg.flow_guard || cfg.trade_window > 0 || cfg.toxicity_flow_threshold > 0.0) &&

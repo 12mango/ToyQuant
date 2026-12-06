@@ -12,6 +12,9 @@
 engine:
   symbol: BTC-USDT-SWAP          # an example instrument; the seat a session trades belongs in config/live.yaml
   strategy: active_l2
+  # signal_mode: flow              # the reference-price arm on active_l2: flow (the production default), depth, micro,
+  #                                # baseline, or depth_noguard (the depth head with the flow guards off -- the forward
+  #                                # candidate's mode; the replay pair is --signal-mode=depth --flow-guard=off)
   # quantity_scale: 1000000       # optional positionals, when the file has to name them: 1e6 engine units per unit of
   #                               # the coin, which must equal RELAY_QUANTITY_SCALE in /etc/toyquant/live.env
   # queue_model: prorata
@@ -27,6 +30,7 @@ engine:
   live_orders: true
   advance_debounce_ms: 40000      # forty seconds of book time, the frozen configuration's suppression
   settle_residual: true
+  # settle_slippage_ticks: 1.0     # the settle's slippage in ticks; the aggressive close (S3a) names 0
   # Every submission, cancel and report this session makes, one row each with its own timestamp, to
   # `/var/lib/toyquant/live_orders.csv` (the engine appends `_orders.csv` to the prefix). The unit's `StateDirectory=` is what
   # makes that path the session's own; without a record a two-hour window leaves one summary line at the close and no way to

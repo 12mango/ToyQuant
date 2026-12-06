@@ -183,8 +183,13 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         if (config.signal_mode == "baseline") base_config.signal.signal_mode = L2SignalMode::Baseline;
         else if (config.signal_mode == "depth") base_config.signal.signal_mode = L2SignalMode::Depth;
         else if (config.signal_mode == "micro") base_config.signal.signal_mode = L2SignalMode::Micro;
+        else if (config.signal_mode == "depth_noguard") base_config.signal.signal_mode = L2SignalMode::Depth;
         base_config.signal.imbalance_shift_bps = config.depth_shift_bps;
         base_config.signal.flow_guard = config.flow_guard;
+        // The live candidate's mode: the depth head with the flow guards off. The mode is a whole arm, so it sets the
+        // guard after the flag (the mode wins when both name the guard); the replay's separate arms are the
+        // `--signal-mode=depth --flow-guard=off` pair, which the smoke holds to the same result.
+        if (config.signal_mode == "depth_noguard") base_config.signal.flow_guard = false;
         if (config.trade_window > 0) base_config.signal.trade_window = config.trade_window;
         if (config.toxicity_flow_threshold > 0.0)
             base_config.signal.toxicity_flow_threshold = config.toxicity_flow_threshold;

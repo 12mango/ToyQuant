@@ -560,6 +560,36 @@ params:
     authority: AGENT_TUNABLE
     unit: switch
     evidence_ref: "ROADMAP 2026-11-30 settle calibration"
+  engine.settle_slippage_ticks:
+    name: engine.settle_slippage_ticks
+    type: number
+    default: 1.0  # app_config.h: settle_slippage_ticks = 1.0
+    range: {min: 0}  # app_config.cpp: "--settle-slippage-ticks must be a non-negative number of ticks"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--settle-slippage-ticks"
+    cpp_field: settle_slippage_ticks
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: ticks
+    evidence_ref: "the full-chain 2026-12-06 (aggressive settle +1.32)"
+  engine.signal_mode:
+    name: engine.signal_mode
+    type: string
+    default: flow  # app_config.h: signal_mode = "flow"
+    range: {values: [baseline, depth, micro, flow, depth_noguard]}  # app_config.cpp: "--signal-mode is baseline, depth, micro, flow or depth_noguard"
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--signal-mode"
+    cpp_field: signal_mode
+    quadrant: efficacy
+    kind: independent
+    authority: OWNER_ONLY
+    unit: switch
+    evidence_ref: "the depth head and the forward candidate 2026-12-06"
   engine.skew_limit:
     name: engine.skew_limit
     type: integer

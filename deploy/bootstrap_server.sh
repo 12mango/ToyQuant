@@ -280,16 +280,24 @@ if [ -f "$SEATS_FILE" ]; then
         kind=${pair%%:*}
         when=${pair#*:}
         [ -n "$when" ] || continue
-        case "$when" in
-          [0-2][0-9]:[0-5][0-9]) : ;;
-          *) echo "bootstrap: seat '$seat' names WINDOW_${kind^^}=$when, which is not HH:MM" >&2; exit 1 ;;
-        esac
+        # A comma list opens more than one window on purpose: the UP seat runs 09:00 and 12:30 UTC from 2026-12-06 (two
+        # windows, one instrument, one session config). Each clock is validated on its own, so a typo names the entry.
+        IFS=',' read -r -a clocks <<< "$when"
+        lines=""
+        for clock in "${clocks[@]}"; do
+          case "$clock" in
+            [0-2][0-9]:[0-5][0-9]) : ;;
+            *) echo "bootstrap: seat '$seat' names WINDOW_${kind^^}=$when, which is not a comma list of HH:MM" >&2; exit 1 ;;
+          esac
+          lines+="OnCalendar=*-*-* $clock:00 UTC"$'\n'
+        done
         dir="/etc/systemd/system/toyquant-window-$kind@$seat.timer.d"
         run "seat $seat: $kind window at $when UTC" install -d "$dir"
         # The empty `OnCalendar=` first is the reset: a drop-in that only names a new clock *adds* a second one to the
         # template's, and on 2026-12-01 the NES seat fired at both 12:30 (the template's) and 01:30 (its own) -- two
-        # windows in one day for a seat that must have one. The reset line is what makes "a seat's own hours" true.
-        printf '[Timer]\nOnCalendar=\nOnCalendar=*-*-* %s:00 UTC\n' "$when" \
+        # windows in one day for a seat that must have one. The reset is what makes "a seat's own hours" true; a comma
+        # list then opens two windows deliberately.
+        printf '[Timer]\nOnCalendar=\n%s' "$lines" \
           | run "seat $seat: $kind drop-in" tee "$dir/10-seat-window.conf" >/dev/null
       done
       run "reload after seat $seat's window" systemctl daemon-reload
