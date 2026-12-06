@@ -1,4 +1,5 @@
-# Seat manifest: DNA. The D0-D5 assembly (2026-12-06): the depth reference at 3 ticks, the aggressive settle, the guards,
+# Seat manifest: DNA. The D0-D5 assembly (2026-12-06): the depth reference at 3 ticks (the 2-tick shift's asymmetric 1/5
+# quote geometry), the aggressive settle, the guards,
 # and the 0.20x cell clip 12 / cap 35 (the peak 59 contracts = 96.2 USD). The three structural windows (06-09, 09-12,
 # 15-18 UTC) are the two sessions 06:00-12:00 and 15:00-18:00 -- the first is this window, the second is the seat env's
 # WINDOW_START/WINDOW_STOP comma list. Not live: the D7 execution is the maintenance window; the forward sample is the OOS.

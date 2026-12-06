@@ -1,6 +1,7 @@
-# The DNA candidate, assembled from the D0-D5 map (2026-12-06): the depth reference at 3 ticks (the D2 risk-adjusted
-# winner), the template's aggressive settle and guards, the live 0.20x cell clip 12 / cap 35 (the peak 59 contracts =
-# 96.2 USD, inside the 0.20x share). The three structural windows (06-09, 09-12, 15-18 UTC) are the timers' hours; the
+# The DNA candidate, assembled from the D0-D5 map (2026-12-06): the depth reference at 3 ticks -- the mid plus the
+# strategy's 2-tick depth shift, which with the 3-tick base spread is the asymmetric 1/5 quote geometry (the D2
+# risk-adjusted winner) -- the template's aggressive settle and guards, the live 0.20x cell clip 12 / cap 35 (the peak
+# 59 contracts = 96.2 USD, inside the 0.20x share). The three structural windows (06-09, 09-12, 15-18 UTC) are the timers' hours; the
 # 12:30-15:30 UP window is negative on the DNA and is not run. The four lifecycle arms (amend/amend-tox/halt 9) were all
 # worse than this control, so none is carried.
 engine:
