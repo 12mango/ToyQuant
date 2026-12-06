@@ -82,6 +82,9 @@ case "$ACTION" in
     sudo bash /tmp/toyquant-install-profile.sh "$SEAT" /tmp/toyquant-profile.yaml
     ;;
   arm-seat)
+    # The arm-seat verb runs the preflight, whose seventh check needs the *relay listeners* up; between windows the pair
+    # is down and the dispatch fails on `nothing listens on 127.0.0.1:8765` (measured 2026-12-06 12:24 and 12:29 UTC).
+    # Dispatch it inside a live window, or start the relay first; the playbook is private/docs/research/ops-playbook.md.
     # One dispatch for a seat's whole launch: the profile installed (the shipped installer + the dispatch's profile),
     # the installed file checked by the unit's own reader, the six preflight checks, the dirty lock cleared, then the
     # window and the unit printed. The pieces are the same scripts the individual actions use; the combination is what

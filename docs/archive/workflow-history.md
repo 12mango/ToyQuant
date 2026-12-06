@@ -424,3 +424,13 @@ a start nobody issued. The activation now reads the seats file, keeps the seats 
 starts each one's relay and waits for the ports that seat's env names. A release path written for one topology
 has to be re-read when the host moves to another, and the tell is a rollback whose only failing check is a port
 no unit was asked to open.
+
+## 2026-12-06 -- the ops channel's three gaps a page would have caught
+
+The dispatcher refused `arm-seat` (its `--seat` allowlist drifted from the workflow's action list), the arm-seat's
+preflight needs the relay listeners up so two off-window dispatches failed on `nothing listens on 127.0.0.1:8765`, and
+`wait`/`logs` default to `deploy.yml` so a read of an `ops.yml` run first reported an old deploy. The host's verbs,
+their preconditions and the launch order now live in `private/docs/research/ops-playbook.md` (read first by a new
+session), the allowlist carries every seat-scoped action, and `deploy/ops_remote.sh`'s arm-seat case names the
+precondition with the measured tell.
+
