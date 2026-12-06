@@ -248,6 +248,7 @@ jobs:
           install -m 0755 deploy/seat_inventory.sh "$staging/deploy/"
           install -m 0755 deploy/start_seat.sh "$staging/deploy/"
           install -m 0755 deploy/install_profile.sh "$staging/deploy/"
+          install -m 0755 deploy/reject_guard.py "$staging/deploy/"
           install -m 0755 deploy/notify.py deploy/daily_report.py "$staging/deploy/"
           install -m 0755 deploy/report_seats.sh "$staging/deploy/"
           install -m 0644 deploy/notify.env.example "$staging/deploy/"
