@@ -250,6 +250,14 @@ PY
     *"live=0"*) ;;
     *) echo "self-test: --facts did not read the seat's own live flag" >&2; rm -rf "$scratch" "$scratch2"; return 1 ;;
   esac
+  # The engine shape: the jump cooldown keys are what the arming-state check reads.
+  printf 'engine:\n  symbol: NES-USDT-SWAP\n  jump_window_ms: 1000\n  jump_bps: 12\n  jump_cooldown_ms: 3000\n' \
+    > "$scratch2/live-nes.yaml"
+  shape=$(ETC_DIR=$scratch2 bash "$0" --facts nes 2>&1)
+  case "$shape" in
+    *"engine_jump_bps=12"*) ;;
+    *) echo "self-test: --facts did not read the engine jump keys" >&2; rm -rf "$scratch" "$scratch2"; return 1 ;;
+  esac
   rm -rf "$scratch2"
   rm -rf "$scratch"
   echo "seat_inventory self-test OK (clean pair status $status, missing file status $status2, --facts reads the seat's own instrument, the equity refusal at 2.2x and its pass at 1.1x)"
@@ -275,6 +283,16 @@ if [ "${1:-}" = "--facts" ]; then
   echo "venue=$venue"
   echo "live=$live"
   echo "unit=$unit"
+  # The engine's own shape, from the seat's yaml: what a flag change actually armed (the UP canary's question was "is
+  # the jump cooldown on", and the answer lives here -- the 2026-12-07 arming-state check).
+  cfg="$ETC_DIR/live-$seat.yaml"
+  echo "engine_signal_mode=$(yaml_number "$cfg" signal_mode)"
+  echo "engine_jump_window_ms=$(yaml_number "$cfg" jump_window_ms)"
+  echo "engine_jump_bps=$(yaml_number "$cfg" jump_bps)"
+  echo "engine_jump_cooldown_ms=$(yaml_number "$cfg" jump_cooldown_ms)"
+  echo "engine_base_spread_ticks=$(yaml_number "$cfg" base_spread_ticks)"
+  echo "engine_order_size=$(yaml_number "$cfg" order_size)"
+  echo "engine_inventory_limit=$(yaml_number "$cfg" inventory_limit)"
   exit 0
 fi
 
