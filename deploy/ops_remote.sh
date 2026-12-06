@@ -54,6 +54,11 @@ case "$ACTION" in
       done
     done
     echo '-- account'; probe position; probe pending; probe equity
+    if [ -n "${SEAT:-}" ]; then
+      # One seat's facts, including the engine shape a flag change armed: the question an arming-state check asks.
+      echo "-- seat $SEAT facts"
+      printf '%s\n' "$FACTS"
+    fi
     echo '-- last five lines each'
     for unit in toyquant-live toyquant-relay $SEAT_UNITS; do
       echo "-- $unit"
