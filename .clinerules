@@ -170,6 +170,14 @@ rule, that page the case.
   table; a tool-owned flag enters `tools/gate/lint_prose.py`'s list.
 - **Read with the file tools, write with a redirection, and never wait in the foreground.** The gate runs detached, the next edit during it, the
   exit file after (section 8).
+- **A long job never blocks the session; the next iteration runs while it does.** Start the job detached (`tools/gate/detach.sh`,
+  `jobq`, a managed background job), then continue with the next piece of work -- the exit file or the completion notice is
+  the answer. Blocking the session on one job while other work is runnable spends the wall clock twice; measured
+  2026-12-06, a 40-minute foreground wait on three already-detached window chains, with no work in flight, and the tell is
+  a wait whose only purpose is to be woken. **When nothing else is runnable**, register a watcher as a managed background
+  job that exits when the artifact appears and let its completion notice start the next turn; do not poll in the
+  foreground and do not `sleep` the session. A goal's rounds are subject to the same rule: a goal that is only waiting
+  must end its rounds on a registered event, never on a timer -- a round spent blocking is a round not spent iterating.
 - **Deleting a tool breaks a document, not the program.** Grep the documents and the gate; if nothing names it, say
   so in the commit.
 - **A window's numbers arrive through a tool, never through a paste.** `bash tools/ops/dispatch_deploy.sh window`
