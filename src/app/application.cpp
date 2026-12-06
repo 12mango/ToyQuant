@@ -220,6 +220,8 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .max_spread_ticks_override = cfg_.max_spread_ticks,
         .wall_gate_ms = cfg_.wall_gate_ms,
         .wall_gate_binary = cfg_.wall_gate_binary,
+        .single_sided_enter = cfg_.single_sided_enter,
+        .single_sided_exit = cfg_.single_sided_exit,
         .jump_window_ms = cfg_.jump_window_ms,
         .jump_ticks = cfg_.jump_ticks,
         .jump_cooldown_ms = cfg_.jump_cooldown_ms,

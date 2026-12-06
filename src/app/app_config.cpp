@@ -79,6 +79,9 @@ constexpr std::string_view kDepthShiftBpsPrefix = "--depth-shift-bps=";
 // whether a young level is zeroed (binary) or weighted by its age (smooth).
 constexpr std::string_view kWallGateMsPrefix = "--wall-gate-ms=";
 constexpr std::string_view kWallGateBinaryPrefix = "--wall-gate-binary=";
+// The single-sided flow bias: the trade-imbalance thresholds of the hysteresis band (the side the flow hits is pulled).
+constexpr std::string_view kSingleSidedEnterPrefix = "--single-sided-enter=";
+constexpr std::string_view kSingleSidedExitPrefix = "--single-sided-exit=";
 constexpr std::string_view kFlowGuardPrefix = "--flow-guard=";
 constexpr std::string_view kTradeWindowPrefix = "--trade-window=";
 constexpr std::string_view kToxicityFlowThresholdPrefix = "--toxicity-flow-threshold=";
@@ -275,6 +278,9 @@ void print_usage(const char* executable)
         std::cerr << "   depth: --depth-levels=N (1-50, default 5) is how many book levels the depth imbalance sums; "
                      "--depth-shift-bps=D replaces the fixed 2-tick depth shift with D basis points of the reference "
                      "price, so one signal travels across tick regimes\n";
+        std::cerr << "   flow bias: --single-sided-enter=W --single-sided-exit=W2 pause the side the recent trade "
+                     "imbalance is hitting when it reaches W one-sided, and resume it below W2 (the hysteresis band; "
+                     "off by default)\n";
         std::cerr << "   wall gate: --wall-gate-ms=N makes the depth reference count a book level only after it has "
                      "stood for N ms, and --wall-gate-binary=on|off zeroes a young level instead of weighting it by its "
                      "age; 0/off is every recorded run\n";
@@ -1115,6 +1121,28 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.wall_gate_binary = mode == "on";
             }
+            else if (flag.compare(0, kSingleSidedEnterPrefix.size(), kSingleSidedEnterPrefix) == 0)
+            {
+                double enter = 0.0;
+                std::istringstream stream(flag.substr(kSingleSidedEnterPrefix.size()));
+                if (!(stream >> enter) || enter <= 0.0 || enter > 1.0)
+                {
+                    error = "--single-sided-enter is a trade-imbalance threshold in (0, 1]";
+                    return false;
+                }
+                cfg.single_sided_enter = enter;
+            }
+            else if (flag.compare(0, kSingleSidedExitPrefix.size(), kSingleSidedExitPrefix) == 0)
+            {
+                double exit = 0.0;
+                std::istringstream stream(flag.substr(kSingleSidedExitPrefix.size()));
+                if (!(stream >> exit) || exit < 0.0 || exit > 1.0)
+                {
+                    error = "--single-sided-exit is a trade-imbalance threshold in [0, 1]";
+                    return false;
+                }
+                cfg.single_sided_exit = exit;
+            }
             else if (flag.compare(0, kFlowGuardPrefix.size(), kFlowGuardPrefix) == 0)
             {
                 const std::string mode = std::string(flag.substr(kFlowGuardPrefix.size()));
@@ -1739,6 +1767,17 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         {
             error = "--flow-guard / --trade-window / --toxicity-flow-threshold are the active_l2 guards: they need "
                     "--strategy active_l2";
+            return false;
+        }
+        if (cfg.single_sided_enter > 0 && cfg.single_sided_exit > cfg.single_sided_enter)
+        {
+            error = "--single-sided-exit must not exceed --single-sided-enter (the band would re-arm itself)";
+            return false;
+        }
+        if ((cfg.single_sided_enter > 0 || cfg.single_sided_exit > 0) && cfg.strategy_name != "active_l2" &&
+            cfg.strategy_name != "adaptive_l2")
+        {
+            error = "--single-sided-enter/--single-sided-exit are the active_l2 flow bias: they need --strategy active_l2";
             return false;
         }
         if ((cfg.wall_gate_ms > 0 || cfg.wall_gate_binary) && cfg.strategy_name != "active_l2" &&

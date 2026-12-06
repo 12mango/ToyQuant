@@ -116,6 +116,9 @@ struct StrategyFactoryConfig
     // The wall-persistence gate's two keys, passed to the signal block of the depth strategies (0 = off).
     uint64_t wall_gate_ms = 0;
     bool wall_gate_binary = false;
+    // The single-sided flow bias's hysteresis band (0 = off), passed to the active_l2 signal block.
+    double single_sided_enter = 0.0;
+    double single_sided_exit = 0.0;
     // The forced-flow cooldown: a mid-price range of `jump_ticks` inside `jump_window_ms` pulls the quotes and holds
     // them off for `jump_cooldown_ms`. Any of the three at zero leaves it off.
     uint64_t jump_window_ms = 0;

@@ -412,6 +412,12 @@ struct AppConfig
     // is -8.8..-11.0 bps, day-clustered t -4.0..-5.2 (2026-12-07).
     uint64_t wall_gate_ms = 0;
     bool wall_gate_binary = false;
+    // The single-sided flow bias (the Hawkes line's layer-2 first arm): when the recent trade imbalance reaches
+    // `single_sided_enter` one-sided, the side the flow would hit is not quoted, and it stays paused until the flow
+    // relaxes below `single_sided_exit` (the hysteresis band). The strategy code existed; the flags expose it to a
+    // replay arm. Both 0 leave every recorded run unchanged.
+    double single_sided_enter = 0.0;
+    double single_sided_exit = 0.0;
     double jump_ticks = 0.0;
     uint64_t jump_cooldown_ms = 0;
     // The same cooldown written in basis points of the current mid: when `jump_bps > 0` the trigger compares the
