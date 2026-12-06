@@ -120,7 +120,12 @@ except Exception as error:  # noqa: BLE001 -- the message is the point
 PY
     ) || { echo "install_profile: the account equity is unavailable; refusing a limit derived at another equity" >&2; return 1; }
   fi
-  cap=$(python3 -c 'import math,sys; print(int(math.floor(float(sys.argv[1])*0.45)))' "$equity") || return 1
+  # The per-seat share (the owner's 2026-12-06 split): the seat's env names it, the shared file is the fallback, and
+  # 0.45 is the single-seat default for a host that has not split yet.
+  share=$(sed -n 's/^EXPOSURE_SHARE=//p' "$(seat_env "$seat")" 2>/dev/null | tail -1)
+  [ -n "$share" ] || share=$(sed -n 's/^EXPOSURE_SHARE=//p' "$ETC_DIR/live.env" 2>/dev/null | tail -1)
+  [ -n "$share" ] || share=0.45
+  cap=$(python3 -c 'import math,sys; print(int(math.floor(float(sys.argv[1])*float(sys.argv[2]))))' "$equity" "$share") || return 1
   limit=$(python3 - "$READER" "$profile" "$mark" "$ct_val" "$cap" <<'PY'
 import math, sys
 sys.path.insert(0, __import__("os").path.dirname(sys.argv[1]))
@@ -157,7 +162,7 @@ PY
     chgrp "$OWNER_GROUP" "$DERIVED" && chmod 0640 "$DERIVED" || { rm -f "$DERIVED"; DERIVED=""; return 1; }
   fi
   check "$DERIVED" || { rm -f "$DERIVED"; DERIVED=""; return 1; }
-  echo "install_profile: inventory_limit=$limit max_exposure_usd=$cap derived at mark=$mark (ctVal=$ct_val, equity=$equity, 0.45x budget, no ladder deduction)"
+  echo "install_profile: inventory_limit=$limit max_exposure_usd=$cap derived at mark=$mark (ctVal=$ct_val, equity=$equity, share=$share, no ladder deduction)"
 }
 
 apply() {  # apply <seat> <profile>
@@ -200,6 +205,12 @@ self_test() {
   # old pattern silently failed to rewrite it (2026-12-02), so this assertion is the one that would have caught it.
   grep -q 'inventory_limit: 100000000' "$scratch/live-testseat.yaml" || { echo "self-test: the derived limit is not in the installed file" >&2; cat "$scratch/live-testseat.yaml" | head -25 >&2; rm -rf "$scratch"; return 1; }
   grep -q 'inventory_limit: 100000000' "$scratch/good.yaml" || { echo "self-test: the installer rewrote the source profile" >&2; rm -rf "$scratch"; return 1; }
+  printf 'RELAY_CONTRACT_SIZE=10\nEXPOSURE_SHARE=0.40\n' > "$scratch/live-testseat.env"
+  ETC_DIR=$scratch OWNER_GROUP= RUNUSER= READER="$(dirname "$0")/../tools/live/live_config.py" \
+    TOYQUANT_PROFILE_EQUITY=500 TOYQUANT_PROFILE_MARK=0.3339 bash "$0" testseat "$scratch/good.yaml" > "$scratch/out40.txt" 2>&1
+  [ $? -eq 0 ] || { echo "self-test: the 0.40 share run exited non-zero" >&2; cat "$scratch/out40.txt" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'share=0.40' "$scratch/out40.txt" || { echo "self-test: the seat share was not read" >&2; cat "$scratch/out40.txt" >&2; rm -rf "$scratch"; return 1; }
+  printf 'RELAY_CONTRACT_SIZE=10\n' > "$scratch/live-testseat.env"
   grep -q 'inventory_limit=100000000 max_exposure_usd=225 derived at mark=0.3339' "$scratch/out.txt" || { echo "self-test: the limit was not derived at the mark" >&2; cat "$scratch/out.txt" >&2; rm -rf "$scratch"; return 1; }
   # Seat 1 is the plain unit's pair: the install must land on `live.yaml`, which `toyquant-live.service` reads, and read
   # the contract size from `live.env` -- never write a `live-1.yaml` that no unit reads.

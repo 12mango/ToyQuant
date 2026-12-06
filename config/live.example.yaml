@@ -54,8 +54,9 @@ engine:
   # the convenience: `[RECON] at=start` then compares the venue with itself and is `ok` by construction (the line above
   # it says `source=venue-adopted`), so `[RECON] at=end` is the accounting check.
   starting_cash: venue
-  # `max_exposure_usd` in this file is a placeholder: `install_profile.sh` derives the ceiling as floor(equity * 0.45) at
-  # install time (the owner's 2026-12-06 model; the static 160 is retired). The number here is replaced on the seat.
+  # `max_exposure_usd` in this file is a placeholder: `install_profile.sh` derives the ceiling as
+  # floor(equity * the seat's EXPOSURE_SHARE) at install time (the owner's 2026-12-06 split: UP 0.40x + DNA 0.20x in
+  # config/seats_risk.json). The number here is replaced on the seat.
   max_exposure_usd: 200
   kill_switch_loss_usd: 50
   fat_finger_bps: 200

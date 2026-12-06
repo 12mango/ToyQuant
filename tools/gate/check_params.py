@@ -540,6 +540,35 @@ def invariants(values, equity, price, sigma, k, beta, ct_val):
 
 
 
+SEATS_RISK = ROOT / "config" / "seats_risk.json"
+
+
+def seat_invariants(path: Path) -> list[str]:
+    """The multi-seat ceiling: the shares sum to the total, and each seat's ladder peak fits its share x the equity.
+
+    The owner's 2026-12-06 split (config/seats_risk.json). A seat's peak is its inventory cap plus the ladder's resting
+    clips, the same shape the single-profile overshoot invariant uses; the share x equity is that seat's notional ceiling.
+    """
+    data = json.loads(Path(path).read_text())
+    equity = float(data["equity_usd"])
+    total = float(data["total_share"])
+    problems = []
+    shares = {name: float(row["share"]) for name, row in data["seats"].items()}
+    named = sum(shares.values())
+    if named > total + 1e-9:
+        problems.append(f"shares: {named:.3f} > the total {total:.3f}")
+    if total > 1.0 + 1e-9:
+        problems.append(f"total: {total:.3f} > 1.0")
+    for name, row in data["seats"].items():
+        share = float(row["share"])
+        peak_usd = float(row["peak_contracts"]) * float(row["ct_val"]) * float(row["mark"])
+        ceiling = share * equity
+        if peak_usd > ceiling + 1e-9:
+            problems.append(f"seat {name}: the peak {peak_usd:.2f} USD > the share's ceiling {ceiling:.2f} "
+                            f"({share:g} x {equity:.2f})")
+    return problems
+
+
 def self_test():
     """A clean profile, and the five mutations that are exactly the failures this file was written from."""
     clean = {("engine", "order_size"): "100000000", ("engine", "inventory_limit"): "500000000",
@@ -558,6 +587,21 @@ def self_test():
     for name, mutation, needle in cases:
         problems = invariants({**clean, **mutation}, **args)
         assert any(needle in problem for problem in problems), (name, mutation, problems)
+    # the multi-seat ceiling: a clean split, a sum over the total, and a seat peak over its share
+    import json as _json, tempfile
+    seat = {"equity_usd": 1000.0, "total_share": 0.60,
+            "seats": {"a": {"share": 0.40, "ct_val": 10.0, "peak_contracts": 50, "mark": 0.19},
+                      "b": {"share": 0.20, "ct_val": 10.0, "peak_contracts": 40, "mark": 0.16}}}
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+        _json.dump(seat, fh); seat_path = Path(fh.name)
+    assert seat_invariants(seat_path) == [], seat_invariants(seat_path)
+    seat["seats"]["b"]["share"] = 0.30
+    seat_path.write_text(_json.dumps(seat))
+    assert any("shares" in problem for problem in seat_invariants(seat_path))
+    seat["seats"]["b"]["share"] = 0.20; seat["seats"]["a"]["peak_contracts"] = 300
+    seat_path.write_text(_json.dumps(seat))
+    assert any("seat a" in problem for problem in seat_invariants(seat_path))
+    seat_path.unlink()
     # A derived money parameter with no formula is how a dollar figure outlives the derivation that sized it.
     specs = {"engine.x": {"quadrant": "boundary", "kind": "derived", "authority": "OWNER_ONLY", "unit": "usd",
                           "evidence_ref": "a row"}}
@@ -607,6 +651,9 @@ def main(argv):
     parser.add_argument("--ct-val", type=float, default=10.0, help="coins per contract, the venue's ctVal")
     parser.add_argument("--coverage", action="store_true", help="print the keys the registry has not classified")
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--seats", nargs="?", const=str(SEATS_RISK), default=None, metavar="JSON",
+                        help="check the multi-seat ceiling (config/seats_risk.json by default): the shares sum to the "
+                             "total and each seat's ladder peak fits its share x the equity")
     parser.add_argument("--flags-table", action="store_true",
                         help="print the schema as a markdown table the page carries")
     parser.add_argument("--check-document", metavar="PAGE",
@@ -615,6 +662,12 @@ def main(argv):
                         help="prove config/params_schema.yaml against the C++ defaults and parse branches, the registry and "
                              "the runtime reader")
     args = parser.parse_args(argv)
+    if args.seats:
+        problems = seat_invariants(Path(args.seats))
+        for problem in problems:
+            print(f"seats: {problem}")
+        print(f"[SEATS] {len(problems)} problem(s) in {args.seats}")
+        return 1 if problems else 0
     if args.self_test:
         return self_test()
     if args.flags_table:
