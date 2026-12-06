@@ -112,6 +112,9 @@ case "$ACTION" in
     sudo rm -f "/var/lib/toyquant/locks/$SEAT.dirty"
     echo "arm-seat: /var/lib/toyquant/locks/$SEAT.dirty removed"
     echo "-- 5/5 the window and the unit"
+    # The restart is the arming: an active timer whose OnCalendar was rewritten can keep an empty NextElapse (measured
+    # 2026-12-06: active/enabled with NEXT "-", the 09:00 window would not have opened). Restarting recomputes it.
+    sudo systemctl restart "toyquant-window-start@$SEAT.timer" "toyquant-window-stop@$SEAT.timer" || exit 1
     systemctl list-timers --all "toyquant-window-start@$SEAT.timer" --no-pager 2>/dev/null | head -2 || true
     echo "toyquant-live@$SEAT: $(systemctl is-active "toyquant-live@$SEAT" 2>&1 || true)"
     echo "arm-seat: armed"
