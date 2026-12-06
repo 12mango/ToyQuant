@@ -93,22 +93,40 @@ def clock(text):
         raise SystemExit(f"daily_report: '{text}' is not HH:MM (the window is named in UTC)")
 
 
+def parse_windows(start, end):
+    """The (open, close) pairs a seat's window lists name. A comma list is a seat that trades twice a day.
+
+    Measured 2026-12-06: the UP seat moved to 09:00-12:00 and 12:30-15:30 (`WINDOW_START=09:00,12:30`), report_seats.sh
+    passed the list whole and `clock()` refused it, so the report unit failed and the window's mail never arrived. The
+    lists are paired here instead, once, for every caller (the timer, `--ops report` and a backfill alike).
+    """
+    starts = [part.strip() for part in str(start).split(",") if part.strip()]
+    ends = [part.strip() for part in str(end).split(",") if part.strip()]
+    if len(starts) != len(ends):
+        raise SystemExit(f"daily_report: {len(starts)} window open(s) against {len(ends)} close(s): the lists are paired")
+    return [(clock(open_text), clock(close_text)) for open_text, close_text in zip(starts, ends)]
+
+
 def window_at(now, start=WINDOW_START, end=WINDOW_END):
     """The most recently completed window, as two UTC instants.
 
     A window that ends before it starts crosses UTC midnight (`23:00` to `01:00`), so the start belongs to the previous
-    day. A window that has not closed yet at `now` means yesterday's is the last complete one.
+    day. A window that has not closed yet at `now` means yesterday's is the last complete one. When the seat names more
+    than one window, the pair whose close is the latest at or before `now` is the one a report asks about -- the timer
+    fires five minutes after each possible close and this picks the window that just ended.
     """
-    start_at = clock(start)
-    end_at = clock(end)
-    end_utc = datetime.combine(now.date(), end_at, tzinfo=timezone.utc)
-    start_utc = datetime.combine(now.date(), start_at, tzinfo=timezone.utc)
-    if start_utc >= end_utc:
-        start_utc -= timedelta(days=1)
-    if now < end_utc:
-        start_utc -= timedelta(days=1)
-        end_utc -= timedelta(days=1)
-    return start_utc, end_utc
+    best = None
+    for start_at, end_at in parse_windows(start, end):
+        end_utc = datetime.combine(now.date(), end_at, tzinfo=timezone.utc)
+        start_utc = datetime.combine(now.date(), start_at, tzinfo=timezone.utc)
+        if start_utc >= end_utc:
+            start_utc -= timedelta(days=1)
+        if now < end_utc:
+            start_utc -= timedelta(days=1)
+            end_utc -= timedelta(days=1)
+        if best is None or end_utc > best[1]:
+            best = (start_utc, end_utc)
+    return best
 
 
 def zone_range(start_utc, end_utc):
@@ -739,6 +757,19 @@ def self_test():
     # Before the window has closed, the last complete one is yesterday's: 15:29Z is inside the window itself.
     start, end = window_at(datetime(2026, 11, 27, 15, 29, tzinfo=timezone.utc))
     assert start.date().isoformat() == "2026-11-26" and end.date().isoformat() == "2026-11-26", (start, end)
+    # A seat with two windows a day names both as comma lists, and the report is the pair that just closed: at 15:35
+    # the afternoon window, at 12:05 the morning one. Measured 2026-12-06: the whole list reached `clock()` and the
+    # report unit failed, so the window's mail never arrived.
+    start, end = window_at(datetime(2026, 11, 27, 15, 35, tzinfo=timezone.utc), "09:00,12:30", "12:00,15:30")
+    assert (start.hour, end.hour) == (12, 15), (start, end)
+    start, end = window_at(datetime(2026, 11, 27, 12, 5, tzinfo=timezone.utc), "09:00,12:30", "12:00,15:30")
+    assert (start.hour, end.hour) == (9, 12), (start, end)
+    # The lists must pair: a start without its close is refused by name rather than guessed.
+    try:
+        window_at(datetime(2026, 11, 27, 15, 35, tzinfo=timezone.utc), "09:00,12:30", "15:30")
+        raise AssertionError("an unpaired window list was accepted")
+    except SystemExit as error:
+        assert "paired" in str(error), error
     # A window that crosses UTC midnight keeps its start on the previous day.
     start, end = window_at(datetime(2026, 11, 27, 2, 0, tzinfo=timezone.utc), "23:00", "01:00")
     assert start.date().isoformat() == "2026-11-26" and end.date().isoformat() == "2026-11-27", (start, end)

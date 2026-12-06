@@ -30,9 +30,10 @@ if [ -f /etc/toyquant/seats ]; then
       echo "report: seat $seat has no window-start timer; skipped (not scheduled)"
       continue
     fi
-    echo "report: seat $seat ($(date -u '+%H:%M:%SZ'))"
-    # A seat may trade hours other than seat 1's, and its report has to name the window it actually ran: the
-    # hours are the ones the bootstrap turns into timer drop-ins, read here from the same file.
+    # A seat may trade hours other than seat 1's, and more than one window a day: the hours are the comma lists the
+    # bootstrap turns into timer drop-ins, and `daily_report.py` pairs them and picks the window that just closed.
+    # Measured 2026-12-06: the whole list `09:00,12:30` was handed to `--window-start`, `clock()` refused it, the report
+    # unit failed and the window's mail never arrived.
     seat_start=$(sed -n 's/^WINDOW_START=//p' "/etc/toyquant/live-$seat.env" 2>/dev/null | tail -1)
     seat_stop=$(sed -n 's/^WINDOW_STOP=//p' "/etc/toyquant/live-$seat.env" 2>/dev/null | tail -1)
     "$python3" "$here/daily_report.py" --seat "$seat" \

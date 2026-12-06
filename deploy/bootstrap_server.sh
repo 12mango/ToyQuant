@@ -352,6 +352,11 @@ if [ -f "$REPO_DIR/deploy/toyquant-report.timer" ]; then
   run "install the daily report timer" install -m 0644 "$REPO_DIR/deploy/toyquant-report.timer" \
     /etc/systemd/system/toyquant-report.timer
   run "start the daily report timer" systemctl enable --now toyquant-report.timer
+  # The **restart** is what makes a rewritten OnCalendar take effect: `enable --now` on an already-active timer is a
+  # no-op, and a timer keeps the elapse it was armed with (measured 2026-12-01 on the seat timers, and the same reload
+  # question). The report now fires after each possible window close (12:05, 15:35, 18:05), so the file and the armed
+  # elapse must agree or a window's mail is silently not scheduled.
+  run "reload the daily report timer" systemctl restart toyquant-report.timer
 else
   echo "bootstrap: $REPO_DIR/deploy/toyquant-report.timer is missing from the bundle" >&2
 fi
