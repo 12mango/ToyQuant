@@ -546,7 +546,7 @@ def self_test():
              ("engine", "extra_layers"): "1", ("engine", "order_burst"): "4",
              ("engine", "max_exposure_usd"): "160", ("engine", "kill_switch_loss_usd"): "24.9",
              ("engine", "pause_ticks_per_second"): "6", ("engine", "pause_bps_per_second"): "0"}
-    args = dict(equity=499.17, price=0.218, sigma=0.07455, k=2.0, beta=0.05, ct_val=10.0)
+    args = dict(equity=499.17, price=0.218, sigma=0.07455, k=2.0, beta=0.07, ct_val=10.0)
     assert invariants(clean, **args) == [], invariants(clean, **args)
     cases = (
         ("the $6 stop", {("engine", "kill_switch_loss_usd"): "6"}, "inside one window's noise"),
@@ -603,7 +603,7 @@ def main(argv):
     parser.add_argument("--sigma", type=float, default=0.0,
                         help="sigma_win as a fraction (tools/study/window_sigma.py prints it)")
     parser.add_argument("--k", type=float, default=2.0, help="the stop's multiple of sigma")
-    parser.add_argument("--beta", type=float, default=0.05, help="the equity fraction a session may lose")
+    parser.add_argument("--beta", type=float, default=0.07, help="the equity fraction a session may lose (owner 2026-12-06)")
     parser.add_argument("--ct-val", type=float, default=10.0, help="coins per contract, the venue's ctVal")
     parser.add_argument("--coverage", action="store_true", help="print the keys the registry has not classified")
     parser.add_argument("--self-test", action="store_true")
