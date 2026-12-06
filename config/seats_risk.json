@@ -1,13 +1,13 @@
 {
   "equity_usd": 486.84,
-  "note": "The owner's 2026-12-06 split, locked 0.41/0.20 (total 0.61x). Each seat's share x equity is its notional ceiling; a seat's ladder peak must fit inside it. The UP row: 0.41x = 199.60 >= the 105-contract peak 199.19. The DNA row: 0.20x = 97.37 >= the 59-contract peak 96.2.",
+  "note": "The owner's 2026-12-06 live decision: DNA 19/98 live on the three windows, so the DNA share is 0.456x (the 136-contract peak) and the account total is 0.41 + 0.456 = 0.866x (the UP and DNA overlap 09-12 and 15:00-15:30; the concurrent peak 199.6 + 221.7 = 421.3 <= the 486.84 equity). The DNA row: 0.456x = 222.0 >= the 221.68 peak. The UP row unchanged.",
   "seats": {
     "dna": {
       "ct_val": 10.0,
       "mark": 0.163,
-      "note": "the live 0.20x cell: clip 12 / cap 35 + ladder 24 = 59 contracts = 96.2 USD; the 0.20x ceiling 97.37",
-      "peak_contracts": 59,
-      "share": 0.2
+      "note": "the live 19/98: clip 19 / cap 98 + ladder 38 = 136 contracts = 221.68 USD; the 0.456x ceiling 222.0",
+      "peak_contracts": 136,
+      "share": 0.456
     },
     "up": {
       "ct_val": 10.0,
@@ -17,5 +17,5 @@
       "share": 0.41
     }
   },
-  "total_share": 0.61
+  "total_share": 0.866
 }
