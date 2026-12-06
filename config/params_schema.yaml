@@ -210,6 +210,81 @@ params:
     authority: OWNER_ONLY
     unit: ticks
     evidence_ref: "RETROSPECTIVE continuous skew"
+  engine.jump_bps:
+    name: engine.jump_bps
+    type: number
+    default: 0.0  # app_config.h: jump_bps = 0.0
+    range: {min: 0}  # app_config.cpp: "--jump-bps must not be negative"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--jump-bps"
+    cpp_field: jump_bps
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: bps
+    evidence_ref: "the 2026-12-06 12-03 cooldown ablation"
+  engine.jump_cooldown_ms:
+    name: engine.jump_cooldown_ms
+    type: integer
+    default: 0  # app_config.h: jump_cooldown_ms = 0
+    range: {min: 0}  # app_config.cpp: "--jump-cooldown-ms must be a non-negative integer"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--jump-cooldown-ms"
+    cpp_field: jump_cooldown_ms
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: ms
+    evidence_ref: "the 2026-12-06 12-03 cooldown ablation"
+  engine.jump_directional:
+    name: engine.jump_directional
+    type: boolean
+    default: false  # app_config.h: jump_directional = false
+    range: {values: [true, false]}  # the flag's presence: it is a switch, not an argument
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--jump-directional"
+    cpp_field: jump_directional
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: switch
+    evidence_ref: "the 2026-12-06 12-03 cooldown ablation"
+  engine.jump_ticks:
+    name: engine.jump_ticks
+    type: number
+    default: 0.0  # app_config.h: jump_ticks = 0.0
+    range: {min: 0}  # app_config.cpp: "--jump-ticks must not be negative"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--jump-ticks"
+    cpp_field: jump_ticks
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: ticks
+    evidence_ref: "the 2026-12-06 12-03 cooldown ablation"
+  engine.jump_window_ms:
+    name: engine.jump_window_ms
+    type: integer
+    default: 0  # app_config.h: jump_window_ms = 0
+    range: {min: 0}  # app_config.cpp: "--jump-window-ms must be a non-negative integer"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--jump-window-ms"
+    cpp_field: jump_window_ms
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: ms
+    evidence_ref: "the 2026-12-06 12-03 cooldown ablation"
   engine.kill_switch_loss_usd:
     name: engine.kill_switch_loss_usd
     type: number

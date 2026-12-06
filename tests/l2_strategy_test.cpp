@@ -737,6 +737,72 @@ int main()
     small_move.top.ask_price += 0.5;
     assert(drift.on_l2_market_view(small_move).size() == 2);
 
+    // The directional shield: the same jump in basis points (16 ticks on the 6421 fixture = 12.5 bps) freezes only the
+    // side the sweep hit, and the two sides carry their own clocks -- a down-sweep arms the bid and a later up-sweep arms
+    // the ask without the first freeze being overwritten. The other side keeps quoting, which is the whole point (the
+    // post-sweep refill).
+    ActiveL2MarketMaker directional(ActiveL2MarketMakerConfig{
+        .base = L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 2,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Flow,
+                .flow_guard = true,
+                .toxicity_flow_threshold = 0.65,
+            },
+        },
+        .volatility_alpha = 0.0,
+        .pause_after_ticks_per_second = 1.0e9,
+        .jump_window_ms = 40,
+        .jump_bps = 12.0,
+        .jump_cooldown_ms = 75,
+        .jump_directional = true});
+    L2MarketView dcalm = view;
+    dcalm.ts = 3000000;
+    assert(directional.on_l2_market_view(dcalm).size() == 2);
+    // One tick is 0.8 bps on this fixture: inside the 12 bps ruler, so no side is frozen.
+    L2MarketView small_jump = dcalm;
+    small_jump.ts += 10000;
+    small_jump.top.bid_price += 0.5;
+    small_jump.top.ask_price += 0.5;
+    assert(directional.on_l2_market_view(small_jump).size() == 2);
+    assert(!directional.side_frozen(Side::Buy, small_jump.ts));
+    assert(!directional.side_frozen(Side::Sell, small_jump.ts));
+    // Sixteen ticks down is 12.5 bps: only the bid freezes, so the returned quotes are the ask's alone.
+    L2MarketView down_jump = small_jump;
+    down_jump.ts += 20000;
+    down_jump.top.bid_price -= 8.0;
+    down_jump.top.ask_price -= 8.0;
+    const auto down_orders = directional.on_l2_market_view(down_jump);
+    assert(directional.side_frozen(Side::Buy, down_jump.ts));
+    assert(!directional.side_frozen(Side::Sell, down_jump.ts));
+    for (const auto& order : down_orders) assert(order.side == Side::Sell);
+    // A violent up-sweep inside the bid's cooldown arms the ask's own clock: both sides are frozen, neither overwrites
+    // the other, and a working bid is pulled by the side-specific cancel.
+    directional.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6400.0, 2, 91});
+    L2MarketView up_jump = down_jump;
+    up_jump.ts += 10000;
+    up_jump.top.bid_price += 16.0;
+    up_jump.top.ask_price += 16.0;
+    assert(directional.on_l2_market_view(up_jump).empty());
+    assert(directional.side_frozen(Side::Buy, up_jump.ts));
+    assert(directional.side_frozen(Side::Sell, up_jump.ts));
+    const auto side_cancels = directional.cancel_requests();
+    assert(side_cancels.size() == 1 && side_cancels[0] == 91);
+    directional.on_order_update(ExecutionReport{.order_id = 91, .side = exchange::Side::Buy,
+                                                .exec_type = ExecType::Cancelled,
+                                                .symbol = view.symbol.str()});
+    // Past both freezes the quotes return.
+    L2MarketView after_both = up_jump;
+    after_both.ts += 100000;
+    assert(directional.on_l2_market_view(after_both).size() == 2);
+
     // The asymmetric refresh: a requote that would move the bid *up* while the fair is still moving is held back,
     // and the ask that retreats goes out at once; once the fair has been still for the debounce, the bid follows.
     L2MarketMakerBase asymmetric(L2MarketMakerBaseConfig{

@@ -221,6 +221,8 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .jump_window_ms = cfg_.jump_window_ms,
         .jump_ticks = cfg_.jump_ticks,
         .jump_cooldown_ms = cfg_.jump_cooldown_ms,
+        .jump_bps = cfg_.jump_bps,
+        .jump_directional = cfg_.jump_directional,
         .advance_debounce_ms = cfg_.advance_debounce_ms,
         .close_side_ticks_override = cfg_.close_side_ticks,
         .extra_layers = cfg_.extra_layers,

@@ -408,6 +408,13 @@ struct AppConfig
     uint64_t jump_window_ms = 0;
     double jump_ticks = 0.0;
     uint64_t jump_cooldown_ms = 0;
+    // The same cooldown written in basis points of the current mid: when `jump_bps > 0` the trigger compares the
+    // window's range in bps rather than in ticks, so one setting means the same thing across instruments and mid levels.
+    // The parser refuses a run that names both rulers.
+    double jump_bps = 0.0;
+    // The directional shield: a downward jump freezes only the bid and an upward one only the ask, so the other side
+    // keeps quoting to catch the post-sweep refill. Off by default; it needs the window, a ruler and the cooldown.
+    bool jump_directional = false;
     // The asymmetric refresh: a quote that would move towards the market waits until the fair price has been still
     // for this long, while a quote that retreats goes out at once. 0 leaves the symmetric behaviour every recorded
     // run was measured with.

@@ -249,7 +249,9 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
             active_config.pause_after_bps_per_second = config.pause_bps_per_second;
         active_config.jump_window_ms = config.jump_window_ms;
         active_config.jump_ticks = config.jump_ticks;
+        active_config.jump_bps = config.jump_bps;
         active_config.jump_cooldown_ms = config.jump_cooldown_ms;
+        active_config.jump_directional = config.jump_directional;
         return std::make_unique<ActiveL2MarketMaker>(active_config);
     }
     if (strategy_name == "execution_l2")

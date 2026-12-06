@@ -87,9 +87,6 @@ constexpr std::string_view kTrendSignalPrefix = "--trend-signal=";
 constexpr std::string_view kTrendBurstPrefix = "--trend-burst=";
 // The reduction slice's boundary, as a fraction of the inventory cap.
 constexpr std::string_view kInvAboveFracPrefix = "--inv-above-frac=";
-constexpr std::string_view kJumpWindowPrefix = "--jump-window-ms=";
-constexpr std::string_view kJumpTicksPrefix = "--jump-ticks=";
-constexpr std::string_view kJumpCooldownPrefix = "--jump-cooldown-ms=";
 constexpr std::string_view kCloseSidePrefix = "--close-side-ticks=";
 constexpr std::string_view kQueueChunksPrefix = "--queue-chunks=";
 constexpr std::string_view kQueueSeedPrefix = "--queue-seed=";
@@ -226,9 +223,11 @@ void print_usage(const char* executable)
                      "requires a quote to cover N ticks on top of the maker fee before it is placed, and "
                      "--min-spread-ticks=N quotes only where the touch is at least N ticks wide, and "
                      "--max-spread-ticks=N quotes only where it is narrower than N; 0 leaves each of them at "
-                     "the strategy's own setting. --jump-window-ms=N, --jump-ticks=T and "
-                     "--jump-cooldown-ms=C pull the quotes when the mid moves T ticks inside N milliseconds "
-                     "and hold them off for C, and --advance-debounce-ms=D holds back only the side that would "
+                     "the strategy's own setting. --jump-window-ms=N, --jump-ticks=T (or --jump-bps=B, the same "
+                     "trigger in basis points; name one ruler) and --jump-cooldown-ms=C pull the quotes when the mid "
+                     "moves T ticks inside N milliseconds and hold them off for C, while --jump-directional pulls only "
+                     "the side the sweep hit (a downward jump freezes the bid, an upward one the ask) so the other side "
+                     "keeps quoting; and --advance-debounce-ms=D holds back only the side that would "
                      "move towards the market, for D milliseconds after the fair price last moved. "
                      "--close-side-ticks=N brings the side that reduces the position in to N ticks while the "
                      "position is not flat, leaving the adding side at its own distance, and --extra-layers=L quotes "
@@ -1234,33 +1233,6 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 else
                     cfg.inv_above_frac = value;
             }
-            else if (flag.compare(0, kJumpWindowPrefix.size(), kJumpWindowPrefix) == 0)
-            {
-                if (!parse_unsigned(flag.substr(kJumpWindowPrefix.size()), cfg.jump_window_ms))
-                {
-                    error = "--jump-window-ms must be a non-negative integer";
-                    return false;
-                }
-            }
-            else if (flag.compare(0, kJumpTicksPrefix.size(), kJumpTicksPrefix) == 0)
-            {
-                double ticks = 0.0;
-                std::istringstream stream(flag.substr(kJumpTicksPrefix.size()));
-                if (!(stream >> ticks) || ticks < 0.0)
-                {
-                    error = "--jump-ticks must not be negative";
-                    return false;
-                }
-                cfg.jump_ticks = ticks;
-            }
-            else if (flag.compare(0, kJumpCooldownPrefix.size(), kJumpCooldownPrefix) == 0)
-            {
-                if (!parse_unsigned(flag.substr(kJumpCooldownPrefix.size()), cfg.jump_cooldown_ms))
-                {
-                    error = "--jump-cooldown-ms must be a non-negative integer";
-                    return false;
-                }
-            }
             else if (flag.compare(0, kCloseSidePrefix.size(), kCloseSidePrefix) == 0)
             {
                 double ticks = 0.0;
@@ -1407,6 +1379,14 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         {
             error = "--pause-ticks-per-second and --pause-bps-per-second are one halt in two units: name one, because a "
                     "run has to say which ruler its number was measured on";
+            return false;
+        }
+        // The same rule for the forced-flow trigger: ticks and bps are one threshold on two rulers, and naming both would
+        // leave the run silently reading one.
+        if (cfg.jump_ticks > 0.0 && cfg.jump_bps > 0.0)
+        {
+            error = "--jump-ticks and --jump-bps are one trigger in two units: name one, because a run has to say which "
+                    "ruler its number was measured on";
             return false;
         }
         // The second book. Three flags that only mean anything together: a symbol with no files to replay, or

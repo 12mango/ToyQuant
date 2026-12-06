@@ -334,11 +334,18 @@ class L2MarketMakerBase : public Strategy
 
     std::vector<uint64_t> cancel_requests() override
     {
-        if (!cancel_pending_) return {};
+        const bool any_side = cancel_side_pending_bid_ || cancel_side_pending_ask_;
+        if (!cancel_pending_ && !any_side) return {};
         std::vector<uint64_t> order_ids;
         order_ids.reserve(open_orders_.size());
         for (const auto& entry : open_orders_)
         {
+            // The directional pull: only the side that is being shielded is cancelled, so the other side keeps its
+            // resting quotes and can still catch the refill after the sweep.
+            if (!cancel_pending_ &&
+                !(entry.second.side == Side::Buy && cancel_side_pending_bid_) &&
+                !(entry.second.side == Side::Sell && cancel_side_pending_ask_))
+                continue;
             // An order whose cancel this strategy has already asked for is not asked for again: the pipeline's
             // ledger refuses the duplicate (`begin_cancel` returns false until the order ends), so a second request
             // cannot reach the venue and only multiplies `cancel_count`. The live NES window of 2026-12-02 read
@@ -352,6 +359,8 @@ class L2MarketMakerBase : public Strategy
             if (!amended) order_ids.push_back(entry.first);
         }
         cancel_pending_ = false;
+        cancel_side_pending_bid_ = false;
+        cancel_side_pending_ask_ = false;
         for (const uint64_t order_id : order_ids) cancel_requested_.insert(order_id);
         metrics_.cancel_count += order_ids.size();
         return order_ids;
@@ -367,6 +376,18 @@ class L2MarketMakerBase : public Strategy
     void request_cancel_all()
     {
         cancel_pending_ = !open_orders_.empty();
+    }
+
+    // The directional pull: cancel the working orders on one side only, so the other side keeps quoting. The in-flight
+    // orders are in `open_orders_` from the submit, so a cancel asked before the venue ack is queued by the pipeline's
+    // ledger (`apply_pending_cancels`) instead of refused -- the shield must not leave a naked quote behind the ack.
+    void request_cancel_side(Side side)
+    {
+        if (open_orders_.empty()) return;
+        if (side == Side::Buy)
+            cancel_side_pending_bid_ = true;
+        else if (side == Side::Sell)
+            cancel_side_pending_ask_ = true;
     }
 
     int64_t net_position() const override
@@ -1189,6 +1210,9 @@ class L2MarketMakerBase : public Strategy
     bool ask_single_sided_{false};
     bool bid_single_sided_{false};
     bool cancel_pending_{false};
+    // The directional pull's two flags: one per side, so a bid freeze does not pull the ask.
+    bool cancel_side_pending_bid_{false};
+    bool cancel_side_pending_ask_{false};
     uint64_t quote_age_{0};
     double last_fair_price_{0.0};
     double last_market_mid_{0.0};

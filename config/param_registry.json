@@ -90,6 +90,41 @@
     "quadrant": "efficacy",
     "unit": "ticks"
   },
+  "engine.jump_bps": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "the 2026-12-06 12-03 cooldown ablation",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "bps"
+  },
+  "engine.jump_cooldown_ms": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "the 2026-12-06 12-03 cooldown ablation",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "ms"
+  },
+  "engine.jump_directional": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "the 2026-12-06 12-03 cooldown ablation",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "switch"
+  },
+  "engine.jump_ticks": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "the 2026-12-06 12-03 cooldown ablation",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "ticks"
+  },
+  "engine.jump_window_ms": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "the 2026-12-06 12-03 cooldown ablation",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "ms"
+  },
   "engine.kill_switch_loss_usd": {
     "authority": "OWNER_ONLY",
     "derived_from": "beta_eq * E with beta 0.07 (owner 2026-12-06), bounded below by k * Cap_eff * sigma_win (tools/study/window_sigma.py); the live stop is 32",

@@ -40,7 +40,15 @@ struct ActiveL2MarketMakerConfig
     // leaves the cooldown off, and that is what every recorded run asks for.
     uint64_t jump_window_ms{0};
     double jump_ticks{0.0};
+    // The same jump written in basis points: when `jump_bps > 0` the trigger compares the range in bps of the current mid
+    // rather than in ticks, so one setting means the same thing across instruments and mid levels (the tick ruler drifts:
+    // 2.28 ticks is 12 bps at 0.19 and 9 bps at 0.25). The parser refuses a run that names both rulers.
+    double jump_bps{0.0};
     uint64_t jump_cooldown_ms{0};
+    // The directional shield: instead of pulling both sides, a downward jump (the mid falls) freezes only the bid for the
+    // cooldown and an upward jump only the ask, so the other side keeps quoting and can catch the post-sweep refill. The
+    // freeze is per side and per trigger: a down-sweep does not overwrite an ask freeze and vice versa.
+    bool jump_directional{false};
     uint64_t warmup_trades{0};
     uint64_t warmup_views{0};
 };
@@ -75,7 +83,23 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         if (view.top.bid_price > 0.0 && view.top.ask_price > 0.0) ++valid_views_;
         if (!warmup_complete()) return {};
         if (should_pause(view.ts)) return pause();
-        return L2MarketMakerBase::on_l2_market_view(view);
+        std::vector<StrategyOrder> orders = L2MarketMakerBase::on_l2_market_view(view);
+        if (!config_.jump_directional) return orders;
+        // The directional shield: pull the frozen side only (a cancel queued by the ledger if the order is still in
+        // flight) and drop its new quotes; the other side stays in the book to catch the post-sweep refill.
+        const bool bid_frozen = side_frozen(Side::Buy, view.ts);
+        const bool ask_frozen = side_frozen(Side::Sell, view.ts);
+        if (!bid_frozen && !ask_frozen) return orders;
+        if (bid_frozen) request_cancel_side(Side::Buy);
+        if (ask_frozen) request_cancel_side(Side::Sell);
+        orders.erase(std::remove_if(orders.begin(), orders.end(),
+                                    [bid_frozen, ask_frozen](const StrategyOrder& order)
+                                    {
+                                        return (bid_frozen && order.side == Side::Buy) ||
+                                               (ask_frozen && order.side == Side::Sell);
+                                    }),
+                     orders.end());
+        return orders;
     }
 
     void on_market_trade(const MarketTrade& trade) override
@@ -113,7 +137,16 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     // observable of the window's unit, and a test that cannot see it cannot pin the millisecond arithmetic.
     bool jump_range_active() const
     {
+        if (config_.jump_bps > 0.0) return jump_range_bps_ >= config_.jump_bps;
         return config_.jump_ticks > 0.0 && jump_range_ticks_ >= config_.jump_ticks;
+    }
+
+    // The directional shield's state per side: a freeze armed by a downward jump covers only the bid, and the ask keeps
+    // quoting (and vice versa). Both can be armed at once in a violent two-way tape, which is why there are two clocks.
+    bool side_frozen(Side side, uint64_t ts) const
+    {
+        if (!config_.jump_directional || ts == 0) return false;
+        return side == Side::Buy ? ts < bid_cooldown_until_ : ts < ask_cooldown_until_;
     }
 
    private:
@@ -138,6 +171,7 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         return ts > 0 && ts < jump_cooldown_until_;
     }
 
+
     // The jump detector: how far the mid has travelled inside the last `jump_window_ms`, compared against
     // `jump_ticks`. A range rather than a rate, because a speed over this feed's gaps measures the gaps (see the note
     // on `pause_after_ticks_per_second`), and a range over a fixed window is the measurement the rule asks for.
@@ -149,7 +183,7 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     // kills the flow (0-1 fills)" was measured through that defect and is re-measured rather than quoted.
     void update_jump(const TopOfBook& top, uint64_t ts)
     {
-        if (config_.jump_window_ms == 0 || config_.jump_ticks <= 0.0 || ts == 0)
+        if (config_.jump_window_ms == 0 || (config_.jump_ticks <= 0.0 && config_.jump_bps <= 0.0) || ts == 0)
             return;
         if (top.bid_price <= 0.0 || top.ask_price <= 0.0 || config_.base.quote.tick_size <= 0.0) return;
         const uint64_t units = clock_units_per_second(ts);
@@ -169,11 +203,28 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
             high = std::max(high, sample.second);
         }
         jump_range_ticks_ = (high - low) / config_.base.quote.tick_size;
-        if (jump_range_ticks_ < config_.jump_ticks) return;
+        const double mid_now = (top.bid_price + top.ask_price) / 2.0;
+        jump_range_bps_ = mid_now > 0.0 ? (high - low) / mid_now * 1.0e4 : 0.0;
+        const bool triggered = config_.jump_bps > 0.0 ? jump_range_bps_ >= config_.jump_bps
+                                                      : jump_range_ticks_ >= config_.jump_ticks;
+        if (!triggered) return;
         // Without a cooldown the detector is a state rather than a pull: the toxicity switch reads the range and keeps
         // the quotes up, and the pause is what a cooldown asks for.
         if (config_.jump_cooldown_ms == 0) return;
         const uint64_t until = ts + config_.jump_cooldown_ms * units / 1'000ULL;
+        if (config_.jump_directional)
+        {
+            // The direction is the window's net move: the mid below where the window opened is a downward sweep (the
+            // bid was hit), above is an upward one. Each side has its own freeze clock, so a down-then-up tape arms the
+            // bid and then the ask instead of one overwriting the other.
+            const bool downward = mid_now < jump_samples_.front().second;
+            if (downward)
+                bid_cooldown_until_ = std::max(bid_cooldown_until_, until);
+            else
+                ask_cooldown_until_ = std::max(ask_cooldown_until_, until);
+            ++jump_pauses_;
+            return;
+        }
         if (until > jump_cooldown_until_)
         {
             jump_cooldown_until_ = until;
@@ -239,10 +290,15 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     uint64_t risk_pause_count_{0};
     // The cooldown's own state: the samples inside the window, when it ends, and how often it was armed.
     std::deque<std::pair<uint64_t, double>> jump_samples_;
+    // The directional freezes: one clock per side, armed by the jump in that direction (the shield's whole state).
+    uint64_t bid_cooldown_until_{0};
+    uint64_t ask_cooldown_until_{0};
     uint64_t jump_cooldown_until_{0};
     uint64_t jump_pauses_{0};
     // The range the last window held, in ticks: the state the toxicity switch reads, kept even when no cooldown is set.
     double jump_range_ticks_{0.0};
+    // The same range in bps of the current mid, the ruler `jump_bps` reads.
+    double jump_range_bps_{0.0};
     uint64_t market_trades_{0};
     uint64_t valid_views_{0};
 };
