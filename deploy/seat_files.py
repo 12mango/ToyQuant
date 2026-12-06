@@ -24,8 +24,9 @@ directory and asserts the refusals plus a clean `live_config.py --check`, so the
         --profile profiles/nes_v1.yaml --dry-run
 #
 # Phase 1 Stage 2 renders from the manifest: the seat's config is the profile it names (order record pointed at the seat's
-# own prefix, the inventory limit left for `install_profile.sh` to derive) and the env is the manifest's facts.
-# `--key/--value` is the pre-manifest path and stays for compatibility. The two paths share one atomic install
+# own prefix, the inventory limit left for `install_profile.sh` to derive) and the env is the manifest's facts **plus the
+# seat's own lines, preserved** (a re-render no longer drops `EXPOSURE_SHARE`, the instrument code or an operator
+# override). `--key/--value` is the pre-manifest path and stays for compatibility. The two paths share one atomic install
 # (`write_rendered`), so nothing is written by two tools.
 """
 
@@ -137,7 +138,26 @@ def render_yaml(template, seat, spec):
     return text
 
 
-def render_env(seat, spec):
+def render_env(seat, spec, existing=""):
+    """The env a seat reads: its rendered facts, plus every line this writer does not own, unchanged.
+
+    The writer owns the instrument, contract, ports and window lines. A seat's other env -- `EXPOSURE_SHARE`, the
+    per-seat `RELAY_ORDER_INST_CODE`, an operator's venue override, a comment -- belongs to the seat, and until
+    2026-12-07 a render rewrote the whole file and dropped them: the 2026-12-07 live batch paid six `--ops set-env`
+    dispatches after three renders for exactly those two keys, which were then set by hand and could drift from the
+    manifest. Keeping the non-managed lines makes a re-render one step and leaves the seat's own facts where its owner
+    put them.
+    """
+    managed = {"RELAY_INSTRUMENT", "RELAY_CONTRACT_SIZE", "RELAY_TICK_SIZE", "RELAY_LOT_SIZE",
+               "RELAY_QUANTITY_SCALE", "RELAY_ORDER_INST_TYPE", "RELAY_MARKET_LISTEN",
+               "RELAY_ORDER_LISTEN", "WINDOW_START", "WINDOW_STOP"}
+    kept = []
+    for line in existing.splitlines():
+        if not line.strip() or line.startswith("# Seat "):
+            continue
+        if line.split("=", 1)[0].strip() in managed:
+            continue
+        kept.append(line)
     lines = [f'# Seat "{seat}": the instrument\'s facts and its two ports, no credential -- the templates load live.env first.']
     for key, name in (("instrument", "RELAY_INSTRUMENT"), ("contract_size", "RELAY_CONTRACT_SIZE"),
                       ("tick", "RELAY_TICK_SIZE"), ("lot", "RELAY_LOT_SIZE")):
@@ -151,6 +171,7 @@ def render_env(seat, spec):
     for key, name in WINDOW_KEYS.items():
         if key in spec:
             lines.append(f"{name}={spec[key]}")
+    lines += kept
     return "\n".join(lines) + "\n"
 
 
@@ -288,7 +309,9 @@ def install(etc, repo, seat, spec, dry_run=False):
     check_spec(seat, spec, budget)
     check_against_host(etc, seat, spec, budget)
     yaml_text = render_yaml(template, seat, spec)
-    env_text = render_env(seat, spec)
+    env_path = Path(etc) / f"live-{seat}.env"
+    existing = env_path.read_text(errors="replace") if env_path.is_file() else ""
+    env_text = render_env(seat, spec, existing)
     return write_rendered(etc, repo, seat, yaml_text, env_text, dry_run)
 
 
@@ -356,7 +379,9 @@ def install_from_manifest(etc, repo, seat, manifest_path, profile_path, dry_run=
     check_spec(seat, spec, budget)
     check_against_host(etc, seat, spec, budget)
     yaml_text = render_yaml_from_profile(profile_path, seat)
-    env_text = render_env(seat, spec)
+    env_path = Path(etc) / f"live-{seat}.env"
+    existing = env_path.read_text(errors="replace") if env_path.is_file() else ""
+    env_text = render_env(seat, spec, existing)
     return write_rendered(etc, repo, seat, yaml_text, env_text, dry_run)
 
 
@@ -375,6 +400,16 @@ def self_test():
         # Idempotent: a second run does not duplicate the seat name.
         install(etc, str(repo), "nes", good)
         assert (Path(etc) / "seats").read_text().count("nes") == 1
+        # A re-render keeps the seat's own env lines: the 2026-12-07 batch lost EXPOSURE_SHARE and the per-seat
+        # instrument code to a render and then paid six set-env dispatches to put them back.
+        env_path = Path(etc) / "live-nes.env"
+        env_path.write_text(env_path.read_text() + "EXPOSURE_SHARE=0.2\nRELAY_ORDER_INST_CODE=514294\n# a note\n")
+        install(etc, str(repo), "nes", good)
+        env_text = env_path.read_text()
+        assert "EXPOSURE_SHARE=0.2" in env_text and "RELAY_ORDER_INST_CODE=514294" in env_text, env_text
+        assert "# a note" in env_text, env_text
+        assert env_text.count("RELAY_MARKET_LISTEN=") == 1, env_text
+        assert env_text.count("EXPOSURE_SHARE=") == 1, env_text
         # The whole-host facts: an existing seat 1 ceiling and a port another seat holds. The budget is the account
         # policy's max_total_ceiling_usd (config/account_policy.yaml), not the template's example 200.
         (Path(etc) / "live.yaml").write_text("engine:\n  symbol: UP-USDT-SWAP\n  max_exposure_usd: 700\n")

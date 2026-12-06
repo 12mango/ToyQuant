@@ -190,12 +190,12 @@ rule, that page the case.
   --artifact=<path> --consumer="<tool>" --bar="<bar>" -- <command>` writes `out/jobs/`; `run` is serial;
   `status`, `tail`, `stop`. It runs at `nice 10`, and a `--needs-gb=<n>` over `/tmp` is marked `blocked`, not left to exit 120 with an empty
   log. A tier0 red naming only `venue_order_session_test` (#23) is the known flake: re-run tier0.
-- **A seat render rewrites its env, and the writer counts only a seat's yaml+env pair.** `--ops seat` writes
-  `live-<s>.yaml` from the profile and `live-<s>.env` from the manifest's fixed facts, so a seat's other env lines
-  (`EXPOSURE_SHARE`, `RELAY_ORDER_INST_CODE`) are dropped and must be re-applied with `--ops set-env` in the same pass
-  (measured 2026-12-07: six set-env dispatches followed three renders). A leftover yaml with no env beside it is a
-  retired seat's file, not a seat, and must not spend the writer's ceiling budget (`f07f53e`). Until the writer
-  preserves the env, a render is a two-step action.
+- **A seat render preserves the env lines it does not own; it used to rewrite the whole file.** `--ops seat` writes
+  `live-<s>.yaml` from the profile and `live-<s>.env` from the manifest's fixed facts, and keeps every other env line
+  (`EXPOSURE_SHARE`, `RELAY_ORDER_INST_CODE`, an operator's override, a comment). Until 2026-12-07 it dropped them, and
+  the live batch paid six `--ops set-env` dispatches after three renders to put two keys back (fixed in the writer's
+  `render_env`; the self-test pins a re-render keeping them). A leftover yaml with no env beside it is a retired seat's
+  file, not a seat, and must not spend the writer's ceiling budget (`f07f53e`).
 - **A profile/manifest-only change does not need a deploy.** The `seat` action scp's the manifest and the profile from
   the dispatched commit and renders the live files from them; the deploy ships the binary, schema, floors, timer
   templates and `/opt/toyquant/profiles` (which `arm-seat`/`install_profile` reads). So a sizing change is
