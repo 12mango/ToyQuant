@@ -75,6 +75,10 @@ constexpr std::string_view kThrottleUnitsPrefix = "--throttle-units=";
 constexpr std::string_view kAmendInsteadOfCancelFlag = "--amend-instead-of-cancel";
 constexpr std::string_view kDepthLevelsPrefix = "--depth-levels=";
 constexpr std::string_view kDepthShiftBpsPrefix = "--depth-shift-bps=";
+// The wall-persistence gate: how long a book level must stand before its quantity counts as credible depth, and
+// whether a young level is zeroed (binary) or weighted by its age (smooth).
+constexpr std::string_view kWallGateMsPrefix = "--wall-gate-ms=";
+constexpr std::string_view kWallGateBinaryPrefix = "--wall-gate-binary=";
 constexpr std::string_view kFlowGuardPrefix = "--flow-guard=";
 constexpr std::string_view kTradeWindowPrefix = "--trade-window=";
 constexpr std::string_view kToxicityFlowThresholdPrefix = "--toxicity-flow-threshold=";
@@ -271,6 +275,9 @@ void print_usage(const char* executable)
         std::cerr << "   depth: --depth-levels=N (1-50, default 5) is how many book levels the depth imbalance sums; "
                      "--depth-shift-bps=D replaces the fixed 2-tick depth shift with D basis points of the reference "
                      "price, so one signal travels across tick regimes\n";
+        std::cerr << "   wall gate: --wall-gate-ms=N makes the depth reference count a book level only after it has "
+                     "stood for N ms, and --wall-gate-binary=on|off zeroes a young level instead of weighting it by its "
+                     "age; 0/off is every recorded run\n";
         std::cerr << "   guards: --flow-guard=on|off, --trade-window=N and --toxicity-flow-threshold=X set the trade-flow "
                      "guards on active_l2; the defaults are on/16/0.65, so a run that names none reproduces the recorded "
                      "set\n";
@@ -1087,6 +1094,27 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.depth_shift_bps = bps;
             }
+            else if (flag.compare(0, kWallGateMsPrefix.size(), kWallGateMsPrefix) == 0)
+            {
+                uint64_t ms = 0;
+                std::istringstream stream(flag.substr(kWallGateMsPrefix.size()));
+                if (!(stream >> ms) || ms > 600000ULL)
+                {
+                    error = "--wall-gate-ms is a level age in milliseconds (0 turns the gate off)";
+                    return false;
+                }
+                cfg.wall_gate_ms = ms;
+            }
+            else if (flag.compare(0, kWallGateBinaryPrefix.size(), kWallGateBinaryPrefix) == 0)
+            {
+                const std::string mode = std::string(flag.substr(kWallGateBinaryPrefix.size()));
+                if (mode != "on" && mode != "off")
+                {
+                    error = "--wall-gate-binary is on or off";
+                    return false;
+                }
+                cfg.wall_gate_binary = mode == "on";
+            }
             else if (flag.compare(0, kFlowGuardPrefix.size(), kFlowGuardPrefix) == 0)
             {
                 const std::string mode = std::string(flag.substr(kFlowGuardPrefix.size()));
@@ -1711,6 +1739,12 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         {
             error = "--flow-guard / --trade-window / --toxicity-flow-threshold are the active_l2 guards: they need "
                     "--strategy active_l2";
+            return false;
+        }
+        if ((cfg.wall_gate_ms > 0 || cfg.wall_gate_binary) && cfg.strategy_name != "active_l2" &&
+            cfg.strategy_name != "adaptive_l2")
+        {
+            error = "--wall-gate-ms / --wall-gate-binary are the active_l2 depth gate: they need --strategy active_l2";
             return false;
         }
         if (cfg.wind_down_skew_minutes > 0 && cfg.wind_down_end_minute <= 0.0)

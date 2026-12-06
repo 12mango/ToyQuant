@@ -219,6 +219,12 @@ struct L2MarketMakerBaseConfig
         // leaves every recorded run unchanged.
         double single_sided_enter{0.0};
         double single_sided_exit{0.0};
+        // The wall-persistence gate: when `wall_gate_ms > 0` the reference's depth term is built from the age-weighted
+        // credible imbalance instead of the raw one, and `wall_gate_binary` zeroes a level younger than the window
+        // instead of weighting it by its age. 0/off is every recorded run (the owner's A7 #3; offline separation
+        // -8.8..-11.0 bps, day-clustered t -4.0..-5.2, 2026-12-07).
+        uint64_t wall_gate_ms{0};
+        bool wall_gate_binary{false};
     };
 
     // The run's own counters: what each gate skipped, how many exits ran, what the wind-down saw. They are the summary's evidence, mutated by the session rather than set by a run.
@@ -579,9 +585,13 @@ class L2MarketMakerBase : public Strategy
         const double micro_price = view.micro_price > 0.0 ? view.micro_price : mid;
         const auto depth_shift = [&](double reference)
         {
+            // The wall gate swaps the depth term's source, nothing else: the same shift, built on the age-weighted
+            // imbalance. With the gate off the expression is the recorded one, character for character.
+            const double imbalance =
+                config_.signal.wall_gate_ms > 0 ? view.depth_imbalance_credible : view.depth_imbalance;
             if (config_.signal.imbalance_shift_bps > 0.0 && reference > 0.0)
-                return view.depth_imbalance * config_.signal.imbalance_shift_bps / 1e4 * reference;
-            return view.depth_imbalance * config_.signal.imbalance_shift;
+                return imbalance * config_.signal.imbalance_shift_bps / 1e4 * reference;
+            return imbalance * config_.signal.imbalance_shift;
         };
         switch (config_.signal.signal_mode)
         {

@@ -185,6 +185,8 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         else if (config.signal_mode == "micro") base_config.signal.signal_mode = L2SignalMode::Micro;
         else if (config.signal_mode == "depth_noguard") base_config.signal.signal_mode = L2SignalMode::Depth;
         base_config.signal.imbalance_shift_bps = config.depth_shift_bps;
+        base_config.signal.wall_gate_ms = config.wall_gate_ms;
+        base_config.signal.wall_gate_binary = config.wall_gate_binary;
         base_config.signal.flow_guard = config.flow_guard;
         // The live candidate's mode: the depth head with the flow guards off. The mode is a whole arm, so it sets the
         // guard after the flag (the mode wins when both name the guard); the replay's separate arms are the
