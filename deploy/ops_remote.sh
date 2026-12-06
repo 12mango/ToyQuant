@@ -81,6 +81,41 @@ case "$ACTION" in
     fi
     sudo bash /tmp/toyquant-install-profile.sh "$SEAT" /tmp/toyquant-profile.yaml
     ;;
+  arm-seat)
+    # One dispatch for a seat's whole launch: the profile installed (the shipped installer + the dispatch's profile),
+    # the installed file checked by the unit's own reader, the six preflight checks, the dirty lock cleared, then the
+    # window and the unit printed. The pieces are the same scripts the individual actions use; the combination is what
+    # makes a launch one dispatch instead of ten (2026-12-06: a launch took ~20 dispatches and 35-45 minutes).
+    if [ -z "${SEAT:-}" ] || [ -z "${PROFILE:-}" ]; then
+      echo "arm-seat needs a seat and a profile" >&2
+      exit 2
+    fi
+    case "$SEAT" in
+      1) arm_cfg=/etc/toyquant/live.yaml; arm_env=/etc/toyquant/live.env ;;
+      *) arm_cfg="/etc/toyquant/live-$SEAT.yaml"; arm_env="/etc/toyquant/live-$SEAT.env" ;;
+    esac
+    echo "arm-seat: seat=$SEAT profile=$PROFILE file=$arm_cfg"
+    echo "-- 1/5 install the profile"
+    sudo bash /tmp/toyquant-install-profile.sh "$SEAT" /tmp/toyquant-profile.yaml || exit 1
+    echo "-- 2/5 the unit's reader on the installed file"
+    sudo python3 /tmp/toyquant-live-config.py --check "$arm_cfg" || exit 1
+    echo "-- 3/5 preflight (the relay, the ports, the six checks)"
+    case "$SEAT" in
+      1) sudo systemctl start toyquant-relay 2>/dev/null || true ;;
+      *) sudo systemctl start "toyquant-relay@$SEAT" 2>/dev/null || true ;;
+    esac
+    arm_market=$(sed -n 's/^RELAY_MARKET_LISTEN=//p' "$arm_env" 2>/dev/null | tail -1)
+    arm_order=$(sed -n 's/^RELAY_ORDER_LISTEN=//p' "$arm_env" 2>/dev/null | tail -1)
+    sudo bash /opt/toyquant/deploy/wait_for_ports.sh "${arm_market:-127.0.0.1:8765}" "${arm_order:-127.0.0.1:8766}"
+    sudo bash /opt/toyquant/deploy/preflight.sh || exit 1
+    echo "-- 4/5 clear the dirty lock"
+    sudo rm -f "/var/lib/toyquant/locks/$SEAT.dirty"
+    echo "arm-seat: /var/lib/toyquant/locks/$SEAT.dirty removed"
+    echo "-- 5/5 the window and the unit"
+    systemctl list-timers --all "toyquant-window-start@$SEAT.timer" --no-pager 2>/dev/null | head -2 || true
+    echo "toyquant-live@$SEAT: $(systemctl is-active "toyquant-live@$SEAT" 2>&1 || true)"
+    echo "arm-seat: armed"
+    ;;
   seat-start)
     # One seat's pair, after the identity of its two files is repaired: `root:root 0640` is a window that
     # never opens, and the unit's own `ExecStartPre` is what discovers it at 13:30. The script is the tree's,
@@ -328,17 +363,24 @@ case "$ACTION" in
       ITEM="${SET_KEYS[$i]}=${SET_VALUES[$i]}"
       ASSIGNMENT="${ASSIGNMENT:+$ASSIGNMENT,}$ITEM"
     done
-    echo "set-key: $ASSIGNMENT"
+    # The seat's own file, by the same mapping the units and install_profile use: seat 1 is the plain live.yaml, every
+    # other seat is live-<seat>.yaml. Measured 2026-12-06: the hard-coded live.yaml wrote seat 1's file for every seat.
+    set_seat=${SEAT:-1}
+    case "$set_seat" in
+      1) set_cfg=/etc/toyquant/live.yaml ;;
+      *) set_cfg="/etc/toyquant/live-$set_seat.yaml" ;;
+    esac
+    echo "set-key: $ASSIGNMENT seat=$set_seat file=$set_cfg"
     if [ "${ADD:-false}" = "true" ]; then
-      sudo python3 /tmp/toyquant-live-config.py --set "$ASSIGNMENT" --add --file /etc/toyquant/live.yaml
+      sudo python3 /tmp/toyquant-live-config.py --set "$ASSIGNMENT" --add --file "$set_cfg"
     else
-      sudo python3 /tmp/toyquant-live-config.py --set "$ASSIGNMENT" --file /etc/toyquant/live.yaml
+      sudo python3 /tmp/toyquant-live-config.py --set "$ASSIGNMENT" --file "$set_cfg"
     fi
     SET_STATUS=$?
     echo "-- the file now says"
-    sudo python3 /tmp/toyquant-live-config.py --check /etc/toyquant/live.yaml
+    sudo python3 /tmp/toyquant-live-config.py --check "$set_cfg"
     echo "-- and the next session would run with"
-    sudo python3 /tmp/toyquant-live-config.py --flags /etc/toyquant/live.yaml 2>&1 | head -30
+    sudo python3 /tmp/toyquant-live-config.py --flags "$set_cfg" 2>&1 | head -30
     exit "$SET_STATUS"
     ;;
   unset-key)
