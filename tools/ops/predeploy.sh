@@ -60,6 +60,7 @@ PY
 }
 
 check "deploy.yml parses"            parse_workflow .github/workflows/deploy.yml
+check "ci.yml parses"                  python3 -c 'import yaml; yaml.safe_load(open(".github/workflows/ci.yml"))'
 check "ops.yml parses"               parse_workflow .github/workflows/ops.yml
 check "deploy.yml's remote script"   parse_remote
 check "shell scripts parse"          parse_shell deploy/*.sh tools/ops/*.sh

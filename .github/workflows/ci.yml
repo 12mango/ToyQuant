@@ -9,7 +9,31 @@ on:
   workflow_dispatch:
 
 jobs:
+  # What a change touches decides what runs. A seat's sizing (`profiles/`, `config/seats/`), a config or a document needs
+  # the static checks and not a C++ build; the build is the expensive part of this workflow, and a sizing change happens
+  # in this repository far more often than a source one. The classifier is its own job so every later job reads the same
+  # answer, and `ci.yml` counts as code: a change to this workflow takes the full path, so a broken build gate cannot hide
+  # behind its own edit.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            code:
+              - 'src/**'
+              - 'tests/**'
+              - 'CMakeLists.txt'
+              - 'CMakePresets.json'
+              - '.github/workflows/ci.yml'
+
   build:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -44,16 +68,19 @@ jobs:
       - name: Unit tests
         run: ctest --test-dir out/build/linux-debug --output-on-failure
 
-      # The two checks that need no market data. The replay tiers of tools/gate/verify_l2.sh read a 1.5 GB depth
-      # file that is not in the repository, so they stay local; everything that can run on source alone runs
-      # here, which is the part that catches a stale flag, a missing tool path or a summary field that
-      # nothing computes.
+  checks:
+    # The static checks need the tree and nothing else, so they run on **every** change: a config-only commit is exactly
+    # the one whose checks the classifier must not skip. They read source alone -- the replay tiers of
+    # tools/gate/verify_l2.sh read a 1.5 GB depth file that is not in the repository, so they stay local.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
       - name: Every summary field is written
         run: python3 tools/gate/check_written_fields.py
 
       - name: Every documented flag, queue model and tool path exists
-        run: |
-          python3 tools/gate/lint_prose.py docs
+        run: python3 tools/gate/lint_prose.py docs
 
       - name: Every link and anchor resolves
         run: python3 tools/gate/check_links.py
@@ -84,4 +111,3 @@ jobs:
       # documentation drift, which is the class this workflow exists to catch.
       - name: Every decision record agrees with the index
         run: python3 tools/gate/check_adr.py
-

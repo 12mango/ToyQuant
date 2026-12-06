@@ -146,7 +146,9 @@ rule, that page the case.
   tiers also refuse a stale build**: `verify_l2.sh` names the file older than `src/`, with `run: bash .run.sh
   build`.
 - **CI runs only what needs no market data** (`check_written_fields.py`, `lint_prose.py docs`, `check_links.py`,
-  `mkdocs build --strict`); data-backed tiers stay local.
+  `mkdocs build --strict`); data-backed tiers stay local. The C++ build and ctest run only when a commit touches
+  `src/`, `tests/`, `CMakeLists.txt`, `CMakePresets.json` or `ci.yml` itself -- a config-only or docs-only commit runs the
+  static checks and skips the build (the `changes` job's classifier, 2026-12-07); the checks themselves never skip.
 - **A flag that names its unit is read twice, and the number is written in that unit.** `--latency-us=80` is eighty
   microseconds: write `80000`, and say "80 ms" only in prose.
 - **A heavy run is detached, registered, and closed by the tool that consumes its output.** Its `.handoff.md` row
