@@ -102,7 +102,28 @@ case "$ACTION" in
     sudo bash /tmp/toyquant-install-profile.sh "$SEAT" /tmp/toyquant-profile.yaml || exit 1
     echo "-- 2/5 the unit's reader on the installed file"
     sudo env TOYQUANT_LIVE_SCHEMA=/tmp/toyquant-params-schema.yaml python3 /tmp/toyquant-live-config.py --check "$arm_cfg" || exit 1
-    echo "-- 3/5 preflight (the relay, the ports, the six checks)"
+    echo "-- 3/6 seat ready (floors row, instrument vs relay, order instrument code)"
+    case "$SEAT" in
+      1) : ;;
+      *)
+        if [ -f /tmp/toyquant-seat-ready.py ]; then
+          # The status is saved before the test: inside `if ! cmd; then` the `$?` is the negation's, so a 255 would
+          # read as 0 and an inconsistency would pass as a warning.
+          sudo python3 /tmp/toyquant-seat-ready.py --seat "$SEAT" --etc-dir /etc/toyquant --repo-dir /opt/toyquant
+          rc=$?
+          if [ "$rc" = 255 ]; then
+            echo "arm-seat: seat '$SEAT' is inconsistent -- fix it before arming; arming it now would open a window" >&2
+            echo "arm-seat: that trades the wrong instrument or fails its gate" >&2
+            exit 1
+          elif [ "$rc" -ne 0 ]; then
+            echo "arm-seat: seat '$SEAT' could not be fully verified; the window's own check will decide" >&2
+          fi
+        else
+          echo "arm-seat: /tmp/toyquant-seat-ready.py is absent; the pre-window checks did not run" >&2
+        fi
+        ;;
+    esac
+    echo "-- 4/6 preflight (the relay, the ports, the six checks)"
     case "$SEAT" in
       1) sudo systemctl start toyquant-relay 2>/dev/null || true ;;
       *) sudo systemctl start "toyquant-relay@$SEAT" 2>/dev/null || true ;;
@@ -111,10 +132,10 @@ case "$ACTION" in
     arm_order=$(sed -n 's/^RELAY_ORDER_LISTEN=//p' "$arm_env" 2>/dev/null | tail -1)
     sudo bash /opt/toyquant/deploy/wait_for_ports.sh "${arm_market:-127.0.0.1:8765}" "${arm_order:-127.0.0.1:8766}"
     sudo bash /opt/toyquant/deploy/preflight.sh || exit 1
-    echo "-- 4/5 clear the dirty lock"
+    echo "-- 5/6 clear the dirty lock"
     sudo rm -f "/var/lib/toyquant/locks/$SEAT.dirty"
     echo "arm-seat: /var/lib/toyquant/locks/$SEAT.dirty removed"
-    echo "-- 5/5 the window and the unit"
+    echo "-- 6/6 the window and the unit"
     # The restart is the arming: an active timer whose OnCalendar was rewritten can keep an empty NextElapse (measured
     # 2026-12-06: active/enabled with NEXT "-", the 09:00 window would not have opened). Restarting recomputes it.
     sudo systemctl restart "toyquant-window-start@$SEAT.timer" "toyquant-window-stop@$SEAT.timer" || exit 1

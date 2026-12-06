@@ -14,6 +14,8 @@
 #                                                 # deploy.yml**, so reading an ops run means naming it -- measured
 #                                                 # 2026-11-28, five reads of the wrong run before the default was noticed
 #   tools/ops/dispatch_deploy.sh wait             # block until the newest run finishes
+#   tools/ops/dispatch_deploy.sh health         # every seat's readiness, units, timers and record in one dispatch;
+#                                                # run it first when a window behaves oddly or before a launch
 #   tools/ops/dispatch_deploy.sh window [--seat NAME] [save] [target]
 #                                                 # dispatch `--ops ledger`, wait, and save the series into
 #                                                 # `$TQ_OUT_DIR/runtime/window_ledger[-NAME].csv` (default
@@ -85,6 +87,10 @@ if not raw:
     raise SystemExit
 d = json.loads(raw); r=(d.get("workflow_runs") or [{}])[0];
 print(r.get("id",0), r.get("status","none"), r.get("conclusion") or "-", r.get("html_url",""))'
+}
+
+dispatched_id() {  # dispatched_id <workflow>: the run this shell dispatched; empty when none was recorded
+  [ -f "/tmp/tq/dispatch-$1.id" ] && cat "/tmp/tq/dispatch-$1.id" 2>/dev/null || true
 }
 
 run_state() {  # run_state <id>: "state conclusion url" for one run, so a wait cannot land on a previous one
@@ -208,11 +214,22 @@ cmd_run() {
       return 2
     fi
   fi
-  if [ "${ALLOW_DIRTY:-0}" != 1 ]; then require_clean_tree || return 1; fi
+  # **A read installs nothing, so the deploy's clean-tree rule does not bind it.** Measured 2026-12-06: a window read
+  # was refused while the tree was mid-edit, and a read is exactly what a session needs during work. The static checks
+  # still run (they catch a broken workflow or script before the round trip); only the dirty-tree refusal is dropped,
+  # and `--no-predeploy` still skips both.
+  local read_only=0
+  case " ${READER_ACTIONS} " in *" ${action:-status} "*) read_only=1 ;; esac
+  if [ "${ALLOW_DIRTY:-0}" != 1 ] && [ "$read_only" = 0 ]; then require_clean_tree || return 1; fi
   # Fail-fast, locally, in about three seconds: a fault found on the host costs a runner start, a build, an upload and a
   # journal round trip (measured 2026-11-27, several of four to five minutes each).
   if [ "${SKIP_PREDEPLOY:-0}" != 1 ] && [ "$DRY_RUN" = 0 ]; then
-    if ! bash tools/ops/predeploy.sh; then
+    if [ "$read_only" = 1 ]; then
+      if ! TOYQUANT_PREDEPLOY_READ_ONLY=1 bash tools/ops/predeploy.sh; then
+        echo "dispatch_deploy: predeploy refused; nothing was dispatched" >&2
+        return 1
+      fi
+    elif ! bash tools/ops/predeploy.sh; then
       echo "dispatch_deploy: predeploy refused; nothing was dispatched" >&2
       return 1
     fi
@@ -368,9 +385,17 @@ cmd_logs() {
   # The point of this verb is the *text* a job printed: the ops actions report their result there, and a deploy's failure
   # is a sentence in it. The API hands a job's log as a redirect to a zip, so it is fetched and unpacked -- a list of steps
   # says which step failed and never why.
-  local workflow=${1:-deploy.yml} lines=${TAIL_LINES:-40} id jobs job
-  read -r id _ _ html <<<"$(newest_run "$workflow")"
-  echo "run $id: $html"
+  local workflow=${1:-deploy.yml} lines=${TAIL_LINES:-40} id jobs job html
+  # **The run this shell dispatched first.** "The newest" is a different question, and on a morning of back-to-back
+  # actions it answers with a later dispatch's log -- measured 2026-12-06: a window read's record run was followed by a
+  # timers read, and the reader answered "no recorder header in that log". The id is saved by cmd_run.
+  id=$(dispatched_id "$workflow")
+  if [ -n "$id" ] && [ "$id" != 0 ]; then
+    read -r _ _ html <<<"$(run_state "$id")"
+  else
+    read -r id _ _ html <<<"$(newest_run "$workflow")"
+  fi
+  echo "run $id: ${html:-}"
   # The harness gives every shell call a fresh `/tmp`, so the directory the download names has to exist before curl
   # writes into it: without this, `-o /tmp/tq/joblog.zip` fails silently and the reader reports an absent log for a
   # run that has one (measured 2026-12-01, the first failed ops dispatch after the body moved to a tracked script).
@@ -461,13 +486,24 @@ cmd_window() {
   [ -n "$seat" ] && args+=(--seat "$seat")
   cmd_run "${args[@]}" || return 1
   cmd_wait ops.yml || return 1
-  read -r id _ _ html <<<"$(newest_run ops.yml)"
-  echo "run $id: $html"
+  id=$(dispatched_id ops.yml)
+  if [ -z "$id" ]; then read -r id _ _ html <<<"$(newest_run ops.yml)"; fi
+  echo "run $id: ${html:-}"
   fetch_job_log "$id" || return 1
   # `--from-log` refuses a log with no CSV in it rather than writing an empty file: a pull that reports success over
   # nothing is the failure this whole path exists to prevent.
   python3 "$ROOT/tools/ops/window_ledger.py" --from-log /tmp/tq/joblog.txt --save "$save" \
     --table --progress "$target"
+}
+
+cmd_health() {
+  # **The verb to run first.** One dispatch answers every seat: the L4 floor row, the symbol the engine and relay
+  # name, the order instrument code against the venue's spec, the units, the timers and the record. On 2026-12-06 the
+  # same answer cost five dispatches and forty minutes, each of them a round trip through the Actions queue and a log
+  # that had to be read by hand.
+  cmd_run --ops seats || return 1
+  cmd_wait ops.yml || return 1
+  TAIL_LINES=${HEALTH_LINES:-160} cmd_logs ops.yml
 }
 
 cmd_record() {
@@ -489,8 +525,9 @@ cmd_record() {
   [ -n "$until" ] && args+=(--until "$until")
   cmd_run "${args[@]}" || return 1
   cmd_wait ops.yml || return 1
-  read -r id _ _ html <<<"$(newest_run ops.yml)"
-  echo "run $id: $html"
+  id=$(dispatched_id ops.yml)
+  if [ -z "$id" ]; then read -r id _ _ html <<<"$(newest_run ops.yml)"; fi
+  echo "run $id: ${html:-}"
   fetch_job_log "$id" || return 1
   if [ -z "$save" ]; then save="$TQ_OUT_DIR/runtime/record-${seat:+$seat-}$(date -u +%Y%m%dT%H%MZ).csv"; fi
   python3 "$ROOT/tools/live/record_dump.py" --from-log /tmp/tq/joblog.txt --save "$save" || return 1
@@ -507,13 +544,17 @@ main() {
     status) [ "${1:-}" = "--dry-run" ] && DRY_RUN=1; cmd_status ;;
     wait) cmd_wait "$@" ;;
     logs) cmd_logs "$@" ;;
+    health) cmd_health ;;
     window) cmd_window "$@" ;;
     record) cmd_record "$@" ;;
     check) cmd_check ;;
     -h|--help|help) usage ;;
-    *) echo "dispatch_deploy: unknown command $command (check|run|status|wait|logs|window|record)" >&2; return 2 ;;
+    *) echo "dispatch_deploy: unknown command $command (check|run|status|wait|logs|health|window|record)" >&2; return 2 ;;
   esac
 }
+
+# The actions that only read: no file is installed, no unit is started, so they are allowed on a dirty tree (cmd_run).
+READER_ACTIONS="${READER_ACTIONS:-status seats seats-check timers orders record report ledger tail-logs journal account diagnose}"
 
 SLUG=${TOYQUANT_REPO:-$(repo_slug)}
 if [ -z "$SLUG" ]; then

@@ -258,6 +258,22 @@ if [ -f "$SEATS_FILE" ]; then
       echo "bootstrap: seat '$seat' asks the engine for '$symbol' while its relay serves '$relay_instrument'" >&2
       exit 1
     fi
+    # The seat's own wiring, by the same script the unit's ExecCondition runs: the floors file this deploy just
+    # installed, an order instrument code that belongs to this instrument, and a symbol the relay serves. An
+    # inconsistency is fatal -- a green deploy that enables a seat which then trades the wrong instrument is the
+    # 2026-12-06 DNA failure, and it cost a window.
+    if [ -x "$REPO_DIR/deploy/seat_ready.py" ]; then
+      ready_out=$(python3 "$REPO_DIR/deploy/seat_ready.py" --seat "$seat" --etc-dir "$ETC_DIR" --repo-dir "$REPO_DIR" 2>&1)
+      ready_rc=$?
+      case "$ready_rc" in
+        0) echo "bootstrap: seat '$seat' is ready (floors row, instrument, order instrument code)" ;;
+        255) echo "bootstrap: seat '$seat' is inconsistent; fixing it is the operator's, and enabling it now would" >&2
+             echo "bootstrap: open a window that trades the wrong instrument or fails its gate:" >&2
+             printf '%s\n' "$ready_out" >&2
+             exit 1 ;;
+        *) echo "bootstrap: seat '$seat' could not be fully verified (the window's own check will decide): $ready_out" >&2 ;;
+      esac
+    fi
     for unit in "toyquant-relay@$seat.service" "toyquant-live@$seat.service"; do
       run "enable $unit at boot" systemctl enable "$unit"
       state=$(systemctl show -p LoadState --value "$unit" 2>/dev/null || true)

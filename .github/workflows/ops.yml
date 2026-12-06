@@ -133,6 +133,12 @@ jobs:
           scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             deploy/seat_inventory.sh \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-seat-inventory.sh"
+          # The pre-window check travels with the workflow for the same reason the starter does: arming a seat must run
+          # the checks this commit carries (2026-12-06: a seat was armed on a host whose floors file and order
+          # instrument code were both stale, and the failure cost a window).
+          scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
+            deploy/seat_ready.py \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-seat-ready.py"
           scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             deploy/seat_timers.sh \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-seat-timers.sh"

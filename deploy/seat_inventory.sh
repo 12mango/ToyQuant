@@ -26,6 +26,10 @@ SERVICE_USER=${SERVICE_USER:-toyquant}
 # The account policy the run-time refusal reads (shipped beside the other config): its max_ceiling_to_equity is the
 # pre-open cap on sum(ceiling)/equity. The write-time budget (max_total_ceiling_usd) is seat_files.py's, not this script's.
 POLICY=${POLICY:-/opt/toyquant/config/account_policy.yaml}
+REPO_DIR=${REPO_DIR:-/opt/toyquant}
+# The pre-window check, run here in report mode: one row a seat, and a seat that would fail its own window fails this
+# inventory too, so `--ops seats` answers "is this host able to open every seat" and not only "what is on it".
+SEAT_READY=${SEAT_READY:-$REPO_DIR/deploy/seat_ready.py}
 
 problems=0
 fail() { echo "seat_inventory: FAIL $*" >&2; problems=$((problems + 1)); }
@@ -45,6 +49,11 @@ env_value() {  # env_value <file> <name>
       value = $0; sub(/^[^=]*=/, "", value); sub(/[[:space:]]*#.*$/, "", value); gsub(/\r/, "", value); print value; exit
     }
   ' "$1" 2>/dev/null
+}
+
+seats_list() {  # seats_list: the named seats, one a line, comments stripped
+  [ -f "$ETC_DIR/seats" ] || return 0
+  sed -e 's/#.*//' -e 's/[[:space:]]//g' "$ETC_DIR/seats" | grep -v '^$' || true
 }
 
 unit_state() {  # unit_state <unit>: `active (restarts=N)`, or a sentence saying why it is not
@@ -130,6 +139,11 @@ echo "sum: exposure ${sum:-0} USD across $(wc -l < "$CEILING_FILE" | tr -d ' ') 
   fi
 }
 
+make_ready_stub() {  # make_ready_stub <dir>: a stand-in for the pre-window check, which needs the host's files
+  printf '#!/usr/bin/env python3\nprint("seat=x instrument=X-USDT-SWAP status=ready")\n' > "$1/seat_ready.py"
+  chmod +x "$1/seat_ready.py"
+}
+
 self_test() {
   local scratch status status2
   scratch=$(mktemp -d)
@@ -139,7 +153,8 @@ self_test() {
   printf 'RELAY_MARKET_LISTEN=127.0.0.1:8767\nRELAY_ORDER_LISTEN=127.0.0.1:8768\n' > "$scratch/live-nes.env"
   printf 'up\nnes\n' > "$scratch/seats"
   printf 'RELAY_ORDER_VENUE=wss://ws.okx.com:8443/ws/v5/private\n' > "$scratch/live.env"
-  ETC_DIR=$scratch SYSTEMCTL=/bin/echo JOURNALCTL=/bin/echo RUNUSER=env PROBE=/bin/false \
+  make_ready_stub "$scratch"
+  ETC_DIR=$scratch SEAT_READY=$scratch/seat_ready.py SYSTEMCTL=/bin/echo JOURNALCTL=/bin/echo RUNUSER=env PROBE=/bin/false \
     bash "$0" > "$scratch/out.txt" 2> "$scratch/err.txt"
   status=$?
   for needle in "UP-USDT-SWAP" "NES-USDT-SWAP" "sum: exposure 220 USD across 2 seat(s)" "8765" "8766" "8767" "8768"; do
@@ -149,7 +164,7 @@ self_test() {
   done
   # A missing seat file is named and fails the run rather than shrinking the host silently.
   rm -f "$scratch/live-nes.env"
-  ETC_DIR=$scratch SYSTEMCTL=/bin/echo JOURNALCTL=/bin/echo RUNUSER=env PROBE=/bin/false \
+  ETC_DIR=$scratch SEAT_READY=$scratch/seat_ready.py SYSTEMCTL=/bin/echo JOURNALCTL=/bin/echo RUNUSER=env PROBE=/bin/false \
     bash "$0" > "$scratch/out2.txt" 2> "$scratch/err2.txt"
   status2=$?
   if ! grep -qF "live-nes.env" "$scratch/err2.txt"; then
@@ -173,13 +188,14 @@ self_test() {
 print('{"cmd":"equity","eq":"' + open('$scratch3/eq').read().strip() + '"}')
 PY
   echo 100 > "$scratch3/eq"
-  ETC_DIR=$scratch3 POLICY=$scratch3/account_policy.yaml SYSTEMCTL=/bin/echo JOURNALCTL=/bin/echo RUNUSER=env \
+  make_ready_stub "$scratch3"
+  ETC_DIR=$scratch3 SEAT_READY=$scratch3/seat_ready.py POLICY=$scratch3/account_policy.yaml SYSTEMCTL=/bin/echo JOURNALCTL=/bin/echo RUNUSER=env \
     PROBE=$scratch3/probe.py bash "$0" > "$scratch3/out.txt" 2> "$scratch3/err.txt"
   status3=$?
   [ "$status3" -ne 0 ] || { echo "self-test: a 2.2x book was accepted" >&2; cat "$scratch3/err.txt" >&2; rm -rf "$scratch" "$scratch3"; return 1; }
   grep -q "over the policy's 1.5x" "$scratch3/err.txt" || { echo "self-test: the equity refusal was not named" >&2; cat "$scratch3/err.txt" >&2; rm -rf "$scratch" "$scratch3"; return 1; }
   echo 200 > "$scratch3/eq"
-  ETC_DIR=$scratch3 POLICY=$scratch3/account_policy.yaml SYSTEMCTL=/bin/echo JOURNALCTL=/bin/echo RUNUSER=env \
+  ETC_DIR=$scratch3 SEAT_READY=$scratch3/seat_ready.py POLICY=$scratch3/account_policy.yaml SYSTEMCTL=/bin/echo JOURNALCTL=/bin/echo RUNUSER=env \
     PROBE=$scratch3/probe.py bash "$0" > "$scratch3/out2.txt" 2> "$scratch3/err2.txt"
   [ $? -eq 0 ] || { echo "self-test: a 1.1x book was refused" >&2; cat "$scratch3/err2.txt" >&2; rm -rf "$scratch" "$scratch3"; return 1; }
   rm -rf "$scratch3"
@@ -260,9 +276,30 @@ echo
 echo "-- seat facts"
 bash "$0" --facts 1
 if [ -f "$ETC_DIR/seats" ]; then
-  for seat in $(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$ETC_DIR/seats" | grep -v '^$'); do
+  for seat in $(seats_list); do
     bash "$0" --facts "$seat"
   done
+fi
+
+# **The question a launch actually asks.** The table above says what the host carries; this says whether each seat
+# could open its window right now, by the same script the unit's ExecCondition runs: the L4 floor row (2026-12-06: a
+# host one deploy behind, the gate exited 255 and the window never opened), the order instrument code against the
+# venue's spec (that day's second failure: DNA inherited UP's code and 148 of 166 orders came back `51006`), and the
+# one symbol the engine and the relay must both name.
+echo
+echo "== seat readiness (the unit's own pre-window check)"
+if [ -x "$SEAT_READY" ]; then
+  for seat in $(seats_list); do
+    row=$("$SEAT_READY" --seat "$seat" --report 2>&1) || true
+    echo "$row"
+    case "$row" in
+      *status=ready*) ;;
+      *status=skip*) echo "seat_inventory: seat $seat could not be verified (the window will decide)" >&2 ;;
+      *) fail "seat $seat is NOT ready for its window: $row" ;;
+    esac
+  done
+else
+  echo "seat_inventory: $SEAT_READY is absent -- the pre-window checks did not run"
 fi
 
 if [ "$problems" -ne 0 ]; then
