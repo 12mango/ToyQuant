@@ -1,13 +1,27 @@
 {
   "equity_usd": 486.84,
-  "note": "The owner's 2026-12-06 split, locked 0.41/0.20 (total 0.61x). Each seat's share x equity is its notional ceiling; a seat's ladder peak must fit inside it. The UP row: 0.41x = 199.60 >= the 105-contract peak 199.19. The DNA row: 0.20x = 97.37 >= the 59-contract peak 96.2.",
+  "note": "The owner's 2026-12-07 split: UP 0.41x + DNA 0.4554x (the D3 19/98 cell) + OL 0.0212x + NES 0.0883x = 0.975x, inside the account policy's 1.0x total and the 1.5x run-time cap. Each seat's share x equity is its notional ceiling; a seat's ladder peak must fit inside it. The UP row: 0.41x = 199.60 >= the 105-contract peak 199.19. The DNA row: the 19/98 peak 136 contracts at the 0.163 mark = 221.68, inside 0.4554 x 486.84 = 221.71. The OL row: the 72-contract peak (52 + 2 x 10) x 100 x 0.001433 = 10.32, inside 10.32. The NES row: the 21-contract peak (19 + 2 x 1) x 10 x 0.2008 = 42.17, inside 43.00. The 19/98 cell's peak is the D3 research cell the owner promoted live on 2026-12-07; the forward is an engineering sample, not an admission.",
   "seats": {
     "dna": {
       "ct_val": 10.0,
       "mark": 0.163,
-      "note": "the live 0.20x cell: clip 12 / cap 35 + ladder 24 = 59 contracts = 96.2 USD; the 0.20x ceiling 97.37",
-      "peak_contracts": 59,
-      "share": 0.2
+      "note": "the live 19/98 cell (owner 2026-12-07): clip 19 / cap 98 + ladder 38 = 136 contracts = 221.68 USD; the share 0.4554 ceiling 221.71",
+      "peak_contracts": 136,
+      "share": 0.4554
+    },
+    "ol": {
+      "ct_val": 100.0,
+      "mark": 0.001433,
+      "note": "the funnel's frozen cell: clip 10 / cap 52 + ladder 20 = 72 contracts x 100 ctVal x 0.001433 = 10.32 USD; the share 0.0212 ceiling 10.32",
+      "peak_contracts": 72,
+      "share": 0.0212
+    },
+    "nes": {
+      "ct_val": 10.0,
+      "mark": 0.2008,
+      "note": "the conservative start (owner 2026-12-07): clip 1 / cap 19 + ladder 2 = 21 contracts = 42.17 USD; the share 0.0883 ceiling 42.99 (the 5/19 cell peaks at 58.23 and would put the four-seat sum over 1.0x)",
+      "peak_contracts": 21,
+      "share": 0.0883
     },
     "up": {
       "ct_val": 10.0,
@@ -17,5 +31,5 @@
       "share": 0.41
     }
   },
-  "total_share": 0.61
+  "total_share": 0.975
 }

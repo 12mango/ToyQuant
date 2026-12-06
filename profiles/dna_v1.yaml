@@ -1,17 +1,20 @@
 # The DNA candidate, assembled from the D0-D5 map (2026-12-06): the depth reference at 3 ticks -- the mid plus the
 # strategy's 2-tick depth shift, which with the 3-tick base spread is the asymmetric 1/5 quote geometry (the D2
-# risk-adjusted winner) -- the template's aggressive settle and guards, the live 0.20x cell clip 12 / cap 35 (the peak
-# 59 contracts = 96.2 USD, inside the 0.20x share). The three structural windows (06-09, 09-12, 15-18 UTC) are the timers' hours; the
-# 12:30-15:30 UP window is negative on the DNA and is not run. The four lifecycle arms (amend/amend-tox/halt 9) were all
-# worse than this control, so none is carried.
+# risk-adjusted winner) -- the template's aggressive settle and guards. **The live cell is the D3 research winner
+# 19/98** (the owner's 2026-12-07 decision: clip 19 / cap 98, the 136-contract ladder peak = 221.68 USD at the 0.163
+# mark, share 0.4554 x 486.84; the D3 grid read +33.37 / DD -0.73 / DSR 0.990 and the 12/35 cell read +11.02 / DD
+# -2.31). The three structural windows (06-09, 09-12, 15-18 UTC) are the timers' hours; the 12:30-15:30 UP window is
+# negative on the DNA and is not run. The four lifecycle arms (amend/amend-tox/halt 9) were all worse than this control,
+# so none is carried, and no shield is carried (plugin A, the BTC down-pulse bid protection, is still research). The
+# owner deployed the 19/98 cell live on the cal grid and the D6 forward is an engineering sample, not an admission.
 engine:
   symbol: DNA-USDT-SWAP
   strategy: active_l2
   signal_mode: depth
   base_spread_ticks: 3
   refresh_price_ticks: 1
-  order_size: 120000000
-  inventory_limit: 350000000
+  order_size: 190000000
+  inventory_limit: 980000000
   extra_layers: 1
   post_only: true
   advance_debounce_ms: 40000
@@ -19,8 +22,8 @@ engine:
   fat_finger_bps: 200
   order_burst: 4
   max_orders_per_second: 20
-  # A placeholder: install_profile derives floor(equity * EXPOSURE_SHARE) at install time (0.20x of 486.84 = 97.37).
-  max_exposure_usd: 97.37
+  # A placeholder: install_profile derives floor(equity * EXPOSURE_SHARE) at install time (0.4554x of 486.84 = 221.68).
+  max_exposure_usd: 221.68
   kill_switch_loss_usd: 24.9
   settle_residual: true
   settle_slippage_ticks: 0.0

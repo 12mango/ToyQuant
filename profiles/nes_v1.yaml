@@ -1,21 +1,11 @@
-# The NES seat's parameters, derived at the **production** mark 0.3304 (2026-12-01 08:45Z). The pair is a function
-# of the applying venue's mark: the overshoot invariant counts the limit plus (1 + extra_layers) resting clips, so with
-# the seat's `extra_layers: 1` the same 70 USD cap reads:
-#
-#   mark 0.3304 (production today) -> inventory_limit 19 contracts, peak 21 = 69.38 USD, stop floor 13.91, headroom 0.89%
-#   mark 0.2319 (the demo today)   -> inventory_limit 28 contracts, peak 30 = 69.57 USD, stop floor 13.95, headroom 0.62%
-#   mark 0.218  (the B3 decision)  -> inventory_limit 30 contracts, peak 32 = 69.76 USD, stop floor 13.98, headroom 0.34%
-#
-# The B3 row's "30 + one resting clip = 31" undercounted the extra layer, so its 3.58 percent headroom belongs to a
-# 31-contract peak that this seat cannot have; (30,70) still clears the cap at 0.218, with 0.34 percent. Re-derive at the
-# applying mark before an apply; `check_params --profile <this> --price <mark> --equity 498.55 --sigma 0.10023` is the check.
-# The seat cannot trade on the demo (no bid, 24h volume 0) -- the L4 gate skips that window -- so this file is the
-# production-venue candidate, not an applied configuration.
-#
-# **The quote skew has its own normalization, and it is the one experiment the small cap forced.** With the cap as the
-# denominator, clip 1 read closed +9.54 / CE +0.83 on the L4-gated 28 days; quoted against a 50-contract comfort it
-# reads +9.75 / CE +4.19 (a 40-contract comfort +12.94 / +3.67), and the larger clips stay worse at every comfort. The
-# knob is `engine.skew_limit` (500,000,000 units = 50 contracts), a live key since 2026-12-01.
+# The NES seat's parameters, re-derived for the owner's 2026-12-07 live decision. The owner overrode the 2026-12-03
+# retirement (whose bar was the 28-day campaign CE) and deployed the 17-day cal read live: windows 06:00-09:00 and
+# 18:00-21:00 UTC, clip 1 / cap 19 (the conservative start the matrix allowed; 5/19 would put the four-seat peak sum
+# over the account policy's 1.0x total), the base 3-tick template, no shield and no plugin A (the cal read cut the
+# four-window net from +4.354 to +2.033 with the cooldown, and the NES's BTC pass-through 0.048 is the pool's lowest).
+# The ceiling 43.00 = the 21-contract ladder peak (19 + 2 x 1) at the 0.2008 mark (42.17) with ~2% headroom; the apply
+# re-derives the inventory limit at the applying venue's mark. The price band and the reject guard are the launch
+# preconditions (private/docs/symbols/NES-USDT-SWAP.md).
 engine:
   symbol: NES-USDT-SWAP
   strategy: active_l2
@@ -31,13 +21,13 @@ engine:
   fat_finger_bps: 200
   order_burst: 4
   max_orders_per_second: 20
-  max_exposure_usd: 70
+  max_exposure_usd: 43.00
   kill_switch_loss_usd: 24.9
   settle_residual: true
   reduce_only_exit: true
   close_out: true
   close_out_cross_bps: 20
-  ws_seconds: 10800
+  ws_seconds: 14400
   record_orders: /var/lib/toyquant/live-nes
   live_orders: true
   starting_cash: venue

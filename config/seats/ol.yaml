@@ -1,0 +1,21 @@
+# Seat manifest: OL (declared 2026-12-07 on the owner's decision, before its first window). The funnel closed OL's
+# step-3 OOS as a method closure; the owner reopened it on a changed execution -- the b18_21 window slice with the
+# post-sweep shield -- and then deployed it live on the cal pre-read without the forward sample (an owner override,
+# recorded in private/docs/research/prereg_ol_reopen.md and symbol-comparison.md). The frozen cell is the funnel's:
+# clip 10 / cap 52, ctVal 100, the depth reference at 3 ticks, the undirected 12 bps / 3000 ms cooldown. The L4 floor
+# is 50,000 (the OL turnover_24h_usd measured ~2.03M on 2026-12-06, well above it); the ports 8785/8786.
+instrument: OL-USDT-SWAP
+profile: profiles/ol_v1.yaml
+ceiling: 10.32              # max_exposure_usd: the 72-contract ladder peak at the 0.001433 mark; share 0.0212 x 486.84
+floor: 50000
+ports:
+  market: 8785
+  order: 8786
+contract_size: 100
+tick_size: 0.000001
+lot_size: 1
+window:                      # UTC: one window, the only positive slice of the 17-day cal
+  start: "18:00"
+  stop: "21:00"
+venue: inherit
+bar: "the cal pre-read (17 days, b18_21 only): base +0.4328 USD / shield +2.3076 USD, flow +0.2379; the step-3 OOS failed (+0.9835 / DD -0.1024) and the forward was the registered admission -- the owner's 2026-12-07 decision deploys live on the cal read instead; forward is an engineering sample, not admission"

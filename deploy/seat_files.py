@@ -424,7 +424,7 @@ def self_test():
         rendered = (Path(etc3) / "live-nes.yaml").read_text()
         profile = (repo / "profiles" / "nes_v1.yaml").read_text()
         assert "symbol: NES-USDT-SWAP" in rendered, rendered
-        assert "max_exposure_usd: 70" in rendered, rendered
+        assert "max_exposure_usd: 43.00" in rendered, rendered
         assert "record_orders: /var/lib/toyquant/live-nes" in rendered, rendered
         # The one overlay is the record prefix; the profile's strategy keys survive byte-for-byte.
         assert "reduce_only_exit: true" in rendered and "skew_limit: 500000000" in rendered, rendered
@@ -432,7 +432,7 @@ def self_test():
         assert "RELAY_INSTRUMENT=NES-USDT-SWAP" in env, env
         assert "RELAY_CONTRACT_SIZE=10" in env and "RELAY_TICK_SIZE=0.0001" in env, env
         assert "RELAY_MARKET_LISTEN=127.0.0.1:8767" in env and "RELAY_ORDER_LISTEN=127.0.0.1:8768" in env, env
-        assert "WINDOW_START=01:30" in env and "WINDOW_STOP=04:30" in env, env
+        assert "WINDOW_START=06:00,18:00" in env and "WINDOW_STOP=09:00,21:00" in env, env
         # The manifest is the one author: the rendered config is the profile byte-for-byte, modulo the record prefix.
         profile_norecord = re.sub(r"(?m)^(\s*)record_orders:.*$", lambda m: m.group(1) + "record_orders: /var/lib/toyquant/live-nes", profile)
         assert rendered == profile_norecord, "rendered config diverged from the profile"

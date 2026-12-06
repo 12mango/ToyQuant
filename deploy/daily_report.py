@@ -80,6 +80,13 @@ WINDOW_END = os.environ.get("TOYQUANT_WINDOW_END_UTC", "15:30")
 # whose accounting was in the journal, and the ledger row for that day was empty. Three minutes covers the wind-down, the
 # stop timer's backstop (15:32) and systemd's own stop lines, and nothing else runs in a closed window.
 SCAN_GRACE_S = 180
+# A report is for the window that **just** closed. The timer fires five minutes after each possible close (plus its
+# jitter), so a fire whose most recent close is older than this is a fire for another seat's window and this seat is
+# skipped rather than mailed again. Measured 2026-12-07: with the 09:05 and 21:05 nodes added for the NES/OL seats, the
+# DNA seat's most recent close at 09:05 is the previous day's -- without this guard it would mail the same window twice.
+# A backfill passes `--at <close+3min>` and stays inside the lookback; a fire after hours of downtime skips its stale
+# window (its row is recovered with the same backfill).
+REPORT_FRESH_S = 1800
 # The two clocks a reader uses. Neither zone has daylight saving, so a fixed offset is exact and needs no tzdata.
 ZONES = (("UTC", timezone.utc), ("HKT", timezone(timedelta(hours=8))), ("JST", timezone(timedelta(hours=9))))
 
@@ -105,6 +112,11 @@ def parse_windows(start, end):
     if len(starts) != len(ends):
         raise SystemExit(f"daily_report: {len(starts)} window open(s) against {len(ends)} close(s): the lists are paired")
     return [(clock(open_text), clock(close_text)) for open_text, close_text in zip(starts, ends)]
+
+
+def window_fresh(now, end_utc, fresh_s=REPORT_FRESH_S):
+    """Whether `end_utc` closed within the lookback of `now` -- the report's just-closed test."""
+    return now - end_utc <= timedelta(seconds=fresh_s)
 
 
 def window_at(now, start=WINDOW_START, end=WINDOW_END):
@@ -660,6 +672,10 @@ def main():
     if end_utc > real_now:
         raise SystemExit(f"daily_report: the window {start_utc:%Y-%m-%dT%H:%MZ} .. {end_utc:%H:%MZ} has not closed yet "
                          f"(it is {real_now:%Y-%m-%dT%H:%MZ}); its row would be blanks -- report it after the close")
+    if not window_fresh(now, end_utc):
+        print(f"daily_report: {seat_label()} skipped (its last close {end_utc:%Y-%m-%dT%H:%MZ} is older than "
+              f"{REPORT_FRESH_S // 60} min; this fire is another seat's window)", file=sys.stderr)
+        return 0
     text = journal_text(start_utc, end_utc)
     lines = (text or "").splitlines()
     verdict = verdict_of(lines)
@@ -773,6 +789,14 @@ def self_test():
     # A window that crosses UTC midnight keeps its start on the previous day.
     start, end = window_at(datetime(2026, 11, 27, 2, 0, tzinfo=timezone.utc), "23:00", "01:00")
     assert start.date().isoformat() == "2026-11-26" and end.date().isoformat() == "2026-11-27", (start, end)
+    # A report is for the window that just closed: a fire that finds only older windows skips the seat, and a backfill
+    # that names the close itself stays inside the lookback (2026-12-07: the 09:05/21:05 nodes added for NES/OL).
+    assert window_fresh(datetime(2026, 12, 7, 9, 5, tzinfo=timezone.utc),
+                        datetime(2026, 12, 7, 9, 0, tzinfo=timezone.utc))
+    assert window_fresh(datetime(2026, 12, 6, 15, 33, tzinfo=timezone.utc),
+                        datetime(2026, 12, 6, 15, 30, tzinfo=timezone.utc))
+    assert not window_fresh(datetime(2026, 12, 7, 9, 5, tzinfo=timezone.utc),
+                            datetime(2026, 12, 6, 18, 0, tzinfo=timezone.utc))
     # An unreadable source is a sentence, not a zero: the two silent-zero shapes the report exists to avoid.
     quiet = compose({"account": {"equity": "unavailable (TOYQUANT_API_KEY is not set)"}, "host": {}}, host="h")[1]
     assert "n/a" in quiet and "0.00" not in quiet, quiet
