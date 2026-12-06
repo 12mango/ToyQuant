@@ -592,6 +592,8 @@ tier1() {
   # than the engine's own cancel sweep, a program a unit names and the bundle never ships. Every one of those cost a
   # deploy round trip before this line existed (audit of 2026-11-27, rules 1-8 in the tool's docstring).
   python3 tools/gate/check_deploy.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The rejection guard's wrapper: a seat that quotes all window and never trades is a fault; the timer runs this.
+  bash deploy/reject_guard_seats.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   python3 tools/gate/check_deploy.py >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The live config is a contract: the template's keys are the engine's flags, and an unknown key is refused by name. That
   # is what keeps `config/live.yaml` from silently becoming a different run than its file says.

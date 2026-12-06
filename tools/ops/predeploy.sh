@@ -69,6 +69,7 @@ check "daily_report self-test"       python3 deploy/daily_report.py --self-test
 check "seat_ready self-test"         python3 deploy/seat_ready.py --self-test
 check "notify self-test"             python3 deploy/notify.py --self-test
 check "relay self-test"              python3 tools/live/venue_relay.py --self-test
+check "reject_guard self-test"       bash deploy/reject_guard_seats.sh --self-test
 # The two checks whose failure this file exists for: measured 2026-11-27, a new tool without a `docs/TOOLS.md` row passed
 # every local check and failed the deploy's verify job instead, one runner and one round trip later.
 check "lint_prose"                   python3 tools/gate/lint_prose.py docs

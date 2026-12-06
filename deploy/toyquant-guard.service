@@ -1,0 +1,18 @@
+[Unit]
+Description=ToyQuant rejection guard (one pass per timer tick over every active seat's order record)
+# The guard reads files only; no network, no state. It must not be able to keep a failing host busy: one pass, a short
+# timeout, no retry. A flagged seat fails this unit and the notifier mails the journal tail -- the seat's name and the
+# guard's reasons -- so the alarm arrives as the same phone-shaped mail as a session failure.
+[Service]
+Type=oneshot
+User=toyquant
+Group=toyquant
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=/opt/toyquant
+ExecStart=/bin/bash /opt/toyquant/deploy/reject_guard_seats.sh
+TimeoutStartSec=60
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+OnFailure=toyquant-notify@%n.service

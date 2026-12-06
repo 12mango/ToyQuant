@@ -1,0 +1,13 @@
+[Unit]
+Description=ToyQuant rejection guard timer
+# Every ten minutes, named in UTC because the windows are. The guard reads only a live seat's record -- the wrapper
+# skips a seat whose unit is not active -- so a tick between windows costs one `is-active` per seat and nothing else.
+# Ten minutes is the beat: the NES accident (4,028 orders, 1,337 refusals, zero fills) ran through the whole window, and
+# the first band refusal is visible in the record within seconds of the window's first quote.
+[Timer]
+OnCalendar=*-*-* *:0/10:00 UTC
+Persistent=false
+Unit=toyquant-guard.service
+
+[Install]
+WantedBy=timers.target

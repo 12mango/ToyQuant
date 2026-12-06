@@ -160,7 +160,7 @@ def rule_bundled(texts):
     """Every program a unit names is in the package step, or the host gets a unit for a file it never received."""
     workflow = texts["workflow"]
     problems = []
-    for unit in ("live_unit_at", "relay_unit_at", "notify_unit"):
+    for unit in ("live_unit_at", "relay_unit_at", "notify_unit", "guard_unit"):
         for path in sorted(set(UNIT_PATH.findall(texts[unit]))):
             if path in NOT_PACKAGED:
                 continue
@@ -170,6 +170,7 @@ def rule_bundled(texts):
     for script in ("preflight.sh", "check_health.sh", "bootstrap_server.sh", "rollback.sh", "notify.py",
                    "wait_for_ports.sh", "daily_report.py", "toyquant-report.service", "toyquant-report.timer",
                    "toyquant-notify@.service", "journald/toyquant.conf", "logrotate/toyquant",
+                   "toyquant-guard.service", "toyquant-guard.timer", "reject_guard_seats.sh",
                    "toyquant-relay@.service", "toyquant-live@.service", "toyquant-window-start@.timer",
                    "toyquant-window-stop@.service", "toyquant-window-stop@.timer", "wait_for_seat_ports.sh",
                    "live-seat.env.example", "seat_files.py", "report_seats.sh", "calendar.yaml",
@@ -323,7 +324,7 @@ def rule_coupling(texts):
 def rule_notify_refs(texts):
     """An `OnFailure=` naming a unit that is not shipped is a failure nobody hears about."""
     problems = []
-    for unit in ("live_unit_at", "relay_unit_at"):
+    for unit in ("live_unit_at", "relay_unit_at", "guard_unit"):
         for target in re.findall(r"^OnFailure=(\S+)", texts[unit], re.MULTILINE):
             if target != "toyquant-notify@%n.service":
                 problems.append(f"{unit}: OnFailure={target} is not the notifier template")
@@ -528,7 +529,8 @@ def rule_report_clock(texts):
     """
     problems = []
     timers = (("report_timer", "deploy/toyquant-report.timer"),
-              ("calendar_timer", "deploy/toyquant-calendar.timer"))
+              ("calendar_timer", "deploy/toyquant-calendar.timer"),
+              ("guard_timer", "deploy/toyquant-guard.timer"))
     for name, where in timers:
         calendar = [line for line in texts[name].splitlines() if line.startswith("OnCalendar=")]
         if not calendar:
@@ -768,6 +770,8 @@ FILES = {"env": ".env.example",
          "relay_unit_at": "deploy/toyquant-relay@.service",
          "seat_env_example": "deploy/live-seat.env.example",
          "notify_unit": "deploy/toyquant-notify@.service",
+         "guard_unit": "deploy/toyquant-guard.service",
+         "guard_timer": "deploy/toyquant-guard.timer",
          "workflow": ".github/workflows/deploy.yml",
          "ops_workflow": ".github/workflows/ops.yml",
          "ops_remote": "deploy/ops_remote.sh",
@@ -831,6 +835,9 @@ CLEAN = {
     "seat_env_example": "RELAY_INSTRUMENT=NES-USDT-SWAP\nRELAY_CONTRACT_SIZE=10\nRELAY_TICK_SIZE=0.0001\n"
                         "RELAY_MARKET_LISTEN=127.0.0.1:8767\nRELAY_ORDER_LISTEN=127.0.0.1:8768\n",
     "notify_unit": "[Service]\nExecStart=/usr/bin/python3 /opt/toyquant/deploy/notify.py --unit %i\n",
+    "guard_unit": "[Service]\nExecStart=/bin/bash /opt/toyquant/deploy/reject_guard_seats.sh\n"
+                  "OnFailure=toyquant-notify@%n.service\n",
+    "guard_timer": "[Timer]\nOnCalendar=*-*-* *:0/10:00 UTC\nUnit=toyquant-guard.service\n",
     "workflow": "install -m 0755 toy_quant; install tools/live/live_config.py tools/live/venue_relay.py;"
                 " install tools/live/liquidity_gate.py;"
                 " install tools/live/calendar_gate.py tools/live/venue_context.py; install deploy/calendar.yaml;"
@@ -845,7 +852,7 @@ CLEAN = {
                 "install deploy/seat_files.py; install deploy/report_seats.sh; "
                 "install deploy/notify.py deploy/daily_report.py deploy/preflight.sh deploy/check_health.sh "
                 "deploy/wait_for_ports.sh deploy/bootstrap_server.sh deploy/rollback.sh deploy/journald/toyquant.conf "
-                "deploy/logrotate/toyquant\n"
+                "deploy/logrotate/toyquant; install deploy/reject_guard_seats.sh deploy/toyquant-guard.service deploy/toyquant-guard.timer\n"
                 "states=$(systemctl show -p LoadState --value toyquant-relay toyquant-live)\n"
                 "sudo systemctl reset-failed toyquant-relay\n"
                 "sudo systemctl start toyquant-relay\n"

@@ -101,7 +101,7 @@ units=""
 # enabled: `OnFailure=` in the two units above is its only caller. The plain relay, session and window-stop oneshot were
 # seat 1 and are retired by the fold -- the seats are the `@`-units, enabled per `/etc/toyquant/seats` below -- so the
 # plain pair is no longer installed and can never be re-enabled by a later deploy (which would undo `fold_finish`).
-for unit in toyquant-notify@ toyquant-report; do
+for unit in toyquant-notify@ toyquant-report toyquant-guard; do
   if [ -f "$REPO_DIR/deploy/$unit.service" ]; then
     run "install $unit" install -m 0644 "$REPO_DIR/deploy/$unit.service" "/etc/systemd/system/$unit.service"
     units="$units $unit"
@@ -359,6 +359,16 @@ if [ -f "$REPO_DIR/deploy/toyquant-report.timer" ]; then
   run "reload the daily report timer" systemctl restart toyquant-report.timer
 else
   echo "bootstrap: $REPO_DIR/deploy/toyquant-report.timer is missing from the bundle" >&2
+fi
+# The rejection guard: a timer, ten minutes between ticks, reading only a live seat's order record. Same restart
+# question as the report timer -- `enable --now` on an active timer keeps its old elapse.
+if [ -f "$REPO_DIR/deploy/toyquant-guard.timer" ]; then
+  run "install the rejection guard timer" install -m 0644 "$REPO_DIR/deploy/toyquant-guard.timer" \
+    /etc/systemd/system/toyquant-guard.timer
+  run "start the rejection guard timer" systemctl enable --now toyquant-guard.timer
+  run "reload the rejection guard timer" systemctl restart toyquant-guard.timer
+else
+  echo "bootstrap: $REPO_DIR/deploy/toyquant-guard.timer is missing from the bundle" >&2
 fi
 
 # The calendar's dynamic layer, on a daily timer: the venue's own scheduled maintenance is the one event that changes at
