@@ -32,7 +32,13 @@ REPO_DIR=${REPO_DIR:-/opt/toyquant}
 SEAT_READY=${SEAT_READY:-$REPO_DIR/deploy/seat_ready.py}
 
 problems=0
+warnings=0
 fail() { echo "seat_inventory: FAIL $*" >&2; problems=$((problems + 1)); }
+# A warning is something the pre-window check will refuse but the inventory should name first: a seat whose env leaves
+# the relay on the shared live.env's instrument or instrument code -- seat 1's -- trades one instrument with another's
+# code (measured 2026-12-01: `--ops status` probed UP-USDT-SWAP while the NES seat ran), and the fix is a per-seat
+# RELAY_INSTRUMENT/RELAY_ORDER_INST_CODE, not a note. Warnings do not change the exit status.
+warn() { echo "seat_inventory: WARN $*" >&2; warnings=$((warnings + 1)); }
 
 yaml_number() {  # yaml_number <file> <key>: the number a `key: value` line carries, or empty
   awk -v key="$2" '
@@ -89,6 +95,19 @@ print_seat() {  # print_seat <label> <yaml> <env> <unit>
   fi
   if [ -z "$market" ] || [ -z "$order" ]; then
     fail "$label: $env does not name RELAY_MARKET_LISTEN and RELAY_ORDER_LISTEN"
+  fi
+  # The relay reads the env, the engine the yaml: a seat that leaves either env key out inherits the shared live.env's
+  # (seat 1's), and the mismatch is the defect that made the pre-window check exist.
+  local env_instrument env_code
+  env_instrument=$(env_value "$env" RELAY_INSTRUMENT)
+  env_code=$(env_value "$env" RELAY_ORDER_INST_CODE)
+  if [ -z "$env_instrument" ]; then
+    warn "$label: $env names no RELAY_INSTRUMENT; the shared live.env's instrument applies to this seat"
+  elif [ -n "$instrument" ] && [ "$env_instrument" != "$instrument" ]; then
+    warn "$label: the yaml trades $instrument but $env names RELAY_INSTRUMENT=$env_instrument"
+  fi
+  if [ -z "$env_code" ]; then
+    warn "$label: $env names no RELAY_ORDER_INST_CODE; the shared code (seat 1's) applies -- the pre-window check refuses it"
   fi
   state=$(unit_state "$unit")
   recon=$(last_recon "$unit")
@@ -162,6 +181,13 @@ self_test() {
       echo "self-test: missing '$needle'" >&2; cat "$scratch/out.txt" >&2; rm -rf "$scratch"; return 1
     fi
   done
+  # The default-instrument warning: both scratch envs leave RELAY_INSTRUMENT/RELAY_ORDER_INST_CODE to the shared file.
+  if ! grep -q "names no RELAY_INSTRUMENT" "$scratch/err.txt"; then
+    echo "self-test: the default-instrument warning did not fire" >&2; cat "$scratch/err.txt" >&2; rm -rf "$scratch"; return 1
+  fi
+  if ! grep -q "names no RELAY_ORDER_INST_CODE" "$scratch/err.txt"; then
+    echo "self-test: the default-code warning did not fire" >&2; rm -rf "$scratch"; return 1
+  fi
   # A missing seat file is named and fails the run rather than shrinking the host silently.
   rm -f "$scratch/live-nes.env"
   ETC_DIR=$scratch SEAT_READY=$scratch/seat_ready.py SYSTEMCTL=/bin/echo JOURNALCTL=/bin/echo RUNUSER=env PROBE=/bin/false \
@@ -267,7 +293,9 @@ else
   echo "seats: no $ETC_DIR/seats -- no named seats"
 fi
 summary
-
+if [ "$warnings" -gt 0 ]; then
+  echo "seat_inventory: $warnings warning(s) above -- a defaulted instrument or instrument code" >&2
+fi
 # **The table is for a reader; the facts are for a tool.** `seat_activate` checks a seat's effective order leg before
 # enabling it, and it asked this action for `seat=<name>` / `venue=` / `live=` lines the table never carried: the live
 # pass refused a seat whose own run printed the production venue and `live=1` (measured 2026-12-02 03:49Z). The facts
