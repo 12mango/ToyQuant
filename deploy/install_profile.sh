@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # One seat's config, written from a profile the tree carries: the file the unit reads is a derived copy of the profile
-# (its `inventory_limit` solved at the live mark), validated by the same reader the unit's ExecStartPre runs, and the file
-# it replaces is kept as `<name>.bak-profile`. The profile it is given is never rewritten.
+# (its `inventory_limit` solved at the live mark, and its `record_orders` pointed at the seat's own prefix -- seat 1 keeps
+# the plain one), validated by the same reader the unit's ExecStartPre runs, and the file it replaces is kept as
+# `<name>.bak-profile`. The profile it is given is never rewritten.
 #
 #   sudo bash /opt/toyquant/deploy/install_profile.sh nes /tmp/toyquant-profile.yaml
 #   sudo bash /opt/toyquant/deploy/install_profile.sh 1 /tmp/toyquant-profile.yaml   # seat 1: live.yaml/live.env
 #   bash deploy/install_profile.sh --self-test
 #
 # Why it is not `--ops seat`: that writer renders a seat from the template and a spec (instrument, ports, ceiling). A
-# profile is the whole file -- the window clocks, the halt, the layers -- and the only thing that should change between
-# a profile and the running seat is which file the unit reads.
+# profile is the whole file -- the window clocks, the halt, the layers -- and the only things that change between a
+# profile and the running seat are which file the unit reads, the size the live mark derives, and the seat's own
+# order-record prefix (measured 2026-12-06: without that overlay every seat wrote the plain
+# `/var/lib/toyquant/live_orders.csv`, so the `--seat <name>` record reader found nothing).
 set -u
 
 ETC_DIR=${ETC_DIR:-/etc/toyquant}
