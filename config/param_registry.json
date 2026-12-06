@@ -93,7 +93,7 @@
   "engine.kill_switch_loss_usd": {
     "authority": "OWNER_ONLY",
     "derived_from": "beta_eq * E, bounded below by k * Cap_eff * sigma_win (tools/study/window_sigma.py)",
-    "evidence_ref": "ROADMAP 2026-11-30 (stop clamp: beta*E)",
+    "evidence_ref": "owner decision 2026-12-06 (the tail is the daily loss kill switch, not the notional exposure); ROADMAP 2026-11-30 (stop clamp)",
     "kind": "derived",
     "quadrant": "boundary",
     "unit": "usd"
@@ -128,8 +128,8 @@
   },
   "engine.max_exposure_usd": {
     "authority": "OWNER_ONLY",
-    "derived_from": "(inventory_limit + extra_layers * order_size) * P_ref * ctVal, rounded up",
-    "evidence_ref": "ROADMAP 2026-11-30 (overshoot invariant)",
+    "derived_from": "floor(equity * 0.45) at install time (install_profile.sh); the static 160 is retired",
+    "evidence_ref": "owner decision 2026-12-06 (the 0.45x no-leverage single-instrument ceiling; the tail is the kill switch)",
     "kind": "derived",
     "quadrant": "boundary",
     "unit": "usd"

@@ -16,6 +16,7 @@ ETC_DIR=${ETC_DIR:-/etc/toyquant}
 SERVICE_USER=${SERVICE_USER:-toyquant}
 OWNER_GROUP=${OWNER_GROUP-$SERVICE_USER}
 READER=${READER:-/opt/toyquant/tools/live/live_config.py}
+PROBE=${PROBE:-/opt/toyquant/tools/live/okx_probe.py}
 RUNUSER=${RUNUSER-runuser}
 # The file this process installs is a **derived copy**, never the operator's profile: the source may be a scp'd file the
 # install account cannot write (measured 2026-12-02: the in-place rewrite read it and then failed `open(..., "w")` with
@@ -100,49 +101,63 @@ sys.exit(1)
 PY
     ) || { echo "install_profile: could not read $symbol's mark; refusing to install a limit derived at another mark" >&2; return 1; }
   fi
-  # The owner's rule of 2026-12-01: the risk budget stays at max_exposure_usd and the limit is solved from the mark, so a
-  # price the pair was not derived at cannot fail the apply -- and cannot pass it with a stale limit either.
-  limit=$(python3 - "$READER" "$profile" "$mark" "$ct_val" <<'PY'
+  # The owner's 2026-12-06 model: the ceiling is 45 % of the account's USDT equity read at install time (the static 160
+  # is retired), and the inventory is the smaller of the profile's own limit and the ceiling's room at the mark -- with no
+  # ladder deduction: the ladder's resting clips are inside the inventory limit, and the engine's own max_exposure check
+  # is the overshoot guarantee (check_params still holds the peak to the ceiling).
+  if [ -n "${TOYQUANT_PROFILE_EQUITY:-}" ]; then
+    equity=$TOYQUANT_PROFILE_EQUITY
+  else
+    equity=$(python3 - "$PROBE" "$RUNUSER" "$SERVICE_USER" <<'PY'
+import json, subprocess, sys
+probe, runner, user = sys.argv[1], sys.argv[2], sys.argv[3]
+cmd = ([runner, "-u", user, "--"] if runner else []) + ["python3", probe, "equity"]
+try:
+    out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
+    print(json.loads(out.strip().splitlines()[-1])["eq"])
+except Exception as error:  # noqa: BLE001 -- the message is the point
+    sys.exit(f"install_profile: could not read the account equity: {error}")
+PY
+    ) || { echo "install_profile: the account equity is unavailable; refusing a limit derived at another equity" >&2; return 1; }
+  fi
+  cap=$(python3 -c 'import math,sys; print(int(math.floor(float(sys.argv[1])*0.45)))' "$equity") || return 1
+  limit=$(python3 - "$READER" "$profile" "$mark" "$ct_val" "$cap" <<'PY'
 import math, sys
 sys.path.insert(0, __import__("os").path.dirname(sys.argv[1]))
 import live_config as lc
 values = lc.parse(open(sys.argv[2], encoding="utf-8").read(), sys.argv[2])
-mark, ct_val = float(sys.argv[3]), float(sys.argv[4])
-cap = float(values.get(("engine", "max_exposure_usd")) or 0)
-layers = float(values.get(("engine", "extra_layers")) or 0)
-clip = float(values.get(("engine", "order_size")) or 0) / (ct_val * 1e6)
-if cap <= 0 or mark <= 0 or ct_val <= 0:
-    sys.exit("the profile names no positive max_exposure_usd, mark or contract size")
+mark, ct_val, cap = float(sys.argv[3]), float(sys.argv[4]), float(sys.argv[5])
+profile_inv = float(values.get(("engine", "inventory_limit")) or 0) / (ct_val * 1e6)
+if cap <= 0 or mark <= 0 or ct_val <= 0 or profile_inv <= 0:
+    sys.exit("the profile names no positive inventory_limit, mark or contract size")
 room = cap / (mark * ct_val)
-limit = math.floor(room) - (1 + layers) * clip
-if limit < 0:
-    sys.exit(f"the mark {mark} leaves {room:.2f} contracts of room and the ladder needs {1 + layers:.0f} clips; refusing")
+limit = min(profile_inv, math.floor(room))
+if limit < 1:
+    sys.exit(f"the mark {mark} leaves {room:.2f} contracts of room at a {cap:.2f} USD budget and the profile's inventory is {profile_inv:g}; refusing")
 print(int(round(limit * ct_val * 1e6)))
 PY
   ) || return 1
   DERIVED=$(mktemp "${TMPDIR:-/tmp}/toyquant-profile.XXXXXX") || { echo "install_profile: could not make a derived-copy file" >&2; return 1; }
-  python3 - "$profile" "$DERIVED" "$limit" <<'PY'
+  python3 - "$profile" "$DERIVED" "$limit" "$cap" <<'PY'
 import re, sys
-src, dst, limit = sys.argv[1], sys.argv[2], sys.argv[3]
+src, dst, limit, cap = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 text = open(src, encoding="utf-8").read()
-# A placeholder line may carry a trailing comment (`inventory_limit: 100000000      # ten contracts` in the template),
-# and the comment describes the placeholder, not the derived value: the whole line is replaced, the comment dropped.
-# Measured 2026-12-02: the old pattern required the digits to end the line, matched the template zero times, and the
-# ignored failure installed the placeholder while the log printed the derived number.
-new, count = re.subn(r"(?m)^\s*inventory_limit:\s*\d+[ \t]*(?:#.*)?$",
-                     lambda m: "  inventory_limit: " + limit, text)
+# The placeholder lines carry comments; the whole line is replaced, the comment dropped. Measured 2026-12-02: a pattern
+# requiring the digits to end the line matched the template zero times and installed the placeholder.
+new, count = re.subn(r"(?m)^\s*inventory_limit:\s*\d+[ \t]*(?:#.*)?$", lambda m: "  inventory_limit: " + limit, text)
 if count != 1:
     sys.exit(f"{src}: {count} inventory_limit line(s); the derived limit needs exactly one")
+new, count = re.subn(r"(?m)^\s*max_exposure_usd:\s*[0-9.]+[ \t]*(?:#.*)?$", lambda m: "  max_exposure_usd: " + cap, new)
+if count != 1:
+    sys.exit(f"{src}: {count} max_exposure_usd line(s); the derived ceiling needs exactly one")
 open(dst, "w", encoding="utf-8").write(new)
 PY
   if [ $? -ne 0 ]; then rm -f "$DERIVED"; DERIVED=""; return 1; fi
-  # The copy gets the mode and group the install will give the target, then the reader is run on it as the service user:
-  # validating the file that will be installed, not the placeholder it came from.
   if [ -n "$OWNER_GROUP" ]; then
     chgrp "$OWNER_GROUP" "$DERIVED" && chmod 0640 "$DERIVED" || { rm -f "$DERIVED"; DERIVED=""; return 1; }
   fi
   check "$DERIVED" || { rm -f "$DERIVED"; DERIVED=""; return 1; }
-  echo "install_profile: inventory_limit=$limit derived at mark=$mark (ctVal=$ct_val, max_exposure_usd from the profile)"
+  echo "install_profile: inventory_limit=$limit max_exposure_usd=$cap derived at mark=$mark (ctVal=$ct_val, equity=$equity, 0.45x budget, no ladder deduction)"
 }
 
 apply() {  # apply <seat> <profile>
@@ -177,36 +192,36 @@ self_test() {
   # the owner's formula at 0.3339 with cap 200 and one extra layer's worth of clips on the example's single-contract clip.
   printf 'RELAY_CONTRACT_SIZE=10\n' > "$scratch/live-testseat.env"
   ETC_DIR=$scratch OWNER_GROUP= RUNUSER= READER="$(dirname "$0")/../tools/live/live_config.py" \
-    TOYQUANT_PROFILE_MARK=0.3339 bash "$0" testseat "$scratch/good.yaml" > "$scratch/out.txt" 2>&1
+    TOYQUANT_PROFILE_EQUITY=500 TOYQUANT_PROFILE_MARK=0.3339 bash "$0" testseat "$scratch/good.yaml" > "$scratch/out.txt" 2>&1
   status=$?
   [ "$status" -eq 0 ] || { echo "self-test: the good profile exited $status" >&2; cat "$scratch/out.txt" >&2; rm -rf "$scratch"; return 1; }
   [ "$(stat -c '%a' "$scratch/live-testseat.yaml")" = "640" ] || { echo "self-test: the installed file is not 0640" >&2; rm -rf "$scratch"; return 1; }
   # The line the log printed must be the line the file carries: the template's placeholder has a trailing comment, and the
   # old pattern silently failed to rewrite it (2026-12-02), so this assertion is the one that would have caught it.
-  grep -q 'inventory_limit: 580000000' "$scratch/live-testseat.yaml" || { echo "self-test: the derived limit is not in the installed file" >&2; cat "$scratch/live-testseat.yaml" | head -25 >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'inventory_limit: 100000000' "$scratch/live-testseat.yaml" || { echo "self-test: the derived limit is not in the installed file" >&2; cat "$scratch/live-testseat.yaml" | head -25 >&2; rm -rf "$scratch"; return 1; }
   grep -q 'inventory_limit: 100000000' "$scratch/good.yaml" || { echo "self-test: the installer rewrote the source profile" >&2; rm -rf "$scratch"; return 1; }
-  grep -q 'inventory_limit=580000000 derived at mark=0.3339' "$scratch/out.txt" || { echo "self-test: the limit was not derived at the mark" >&2; cat "$scratch/out.txt" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'inventory_limit=100000000 max_exposure_usd=225 derived at mark=0.3339' "$scratch/out.txt" || { echo "self-test: the limit was not derived at the mark" >&2; cat "$scratch/out.txt" >&2; rm -rf "$scratch"; return 1; }
   # Seat 1 is the plain unit's pair: the install must land on `live.yaml`, which `toyquant-live.service` reads, and read
   # the contract size from `live.env` -- never write a `live-1.yaml` that no unit reads.
   cp "$(dirname "$0")/../config/live.example.yaml" "$scratch/seat1.yaml"
   printf 'RELAY_CONTRACT_SIZE=10\n' > "$scratch/live.env"
   ETC_DIR=$scratch OWNER_GROUP= RUNUSER= READER="$(dirname "$0")/../tools/live/live_config.py" \
-    TOYQUANT_PROFILE_MARK=0.3339 bash "$0" 1 "$scratch/seat1.yaml" > "$scratch/out1.txt" 2>&1
+    TOYQUANT_PROFILE_EQUITY=500 TOYQUANT_PROFILE_MARK=0.3339 bash "$0" 1 "$scratch/seat1.yaml" > "$scratch/out1.txt" 2>&1
   status=$?
   [ "$status" -eq 0 ] || { echo "self-test: the seat-1 profile exited $status" >&2; cat "$scratch/out1.txt" >&2; rm -rf "$scratch"; return 1; }
-  grep -q 'inventory_limit=580000000 derived at mark=0.3339' "$scratch/out1.txt" || { echo "self-test: seat 1's limit was not derived" >&2; cat "$scratch/out1.txt" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'inventory_limit=100000000 max_exposure_usd=225 derived at mark=0.3339' "$scratch/out1.txt" || { echo "self-test: seat 1's limit was not derived" >&2; cat "$scratch/out1.txt" >&2; rm -rf "$scratch"; return 1; }
   [ "$(stat -c '%a' "$scratch/live.yaml")" = "640" ] || { echo "self-test: seat 1's target is not 0640" >&2; rm -rf "$scratch"; return 1; }
-  grep -q 'inventory_limit: 580000000' "$scratch/live.yaml" || { echo "self-test: seat 1's limit did not reach live.yaml" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'inventory_limit: 100000000' "$scratch/live.yaml" || { echo "self-test: seat 1's limit did not reach live.yaml" >&2; rm -rf "$scratch"; return 1; }
   grep -q 'inventory_limit: 100000000' "$scratch/seat1.yaml" || { echo "self-test: seat 1's install rewrote the source profile" >&2; rm -rf "$scratch"; return 1; }
   [ ! -e "$scratch/live-1.yaml" ] || { echo "self-test: seat 1 wrote live-1.yaml, which its unit does not read" >&2; rm -rf "$scratch"; return 1; }
   # A mark with no room for the ladder is refused, and the profile is not installed.
   cp "$(dirname "$0")/../config/live.example.yaml" "$scratch/high.yaml"
   ETC_DIR=$scratch OWNER_GROUP= RUNUSER= READER="$(dirname "$0")/../tools/live/live_config.py" \
-    TOYQUANT_PROFILE_MARK=30 bash "$0" testseat "$scratch/high.yaml" > "$scratch/out3.txt" 2>&1
+    TOYQUANT_PROFILE_EQUITY=500 TOYQUANT_PROFILE_MARK=30 bash "$0" testseat "$scratch/high.yaml" > "$scratch/out3.txt" 2>&1
   [ $? -ne 0 ] || { echo "self-test: a mark with no room was accepted" >&2; rm -rf "$scratch"; return 1; }
   grep -q 'refusing' "$scratch/out3.txt" || { echo "self-test: the no-room refusal was not named" >&2; rm -rf "$scratch"; return 1; }
   ETC_DIR=$scratch OWNER_GROUP= RUNUSER= READER="$(dirname "$0")/../tools/live/live_config.py" \
-    TOYQUANT_PROFILE_MARK=0.3339 bash "$0" testseat "$scratch/bad.yaml" > "$scratch/out2.txt" 2>&1
+    TOYQUANT_PROFILE_EQUITY=500 TOYQUANT_PROFILE_MARK=0.3339 bash "$0" testseat "$scratch/bad.yaml" > "$scratch/out2.txt" 2>&1
   [ $? -ne 0 ] || { echo "self-test: the bad profile exited 0" >&2; rm -rf "$scratch"; return 1; }
   grep -q 'refused' "$scratch/out2.txt" || { echo "self-test: the bad profile was not refused by name" >&2; rm -rf "$scratch"; return 1; }
   # The file the unit reads must still be the good one after the refusal restored it.
