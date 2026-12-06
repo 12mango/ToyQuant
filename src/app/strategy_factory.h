@@ -67,6 +67,10 @@ struct StrategyFactoryConfig
     // From --depth-shift-bps: the depth signal's shift as basis points of the reference price; 0 leaves the
     // strategy's fixed 2-tick shift, so every recorded run is unchanged.
     double depth_shift_bps = 0.0;
+    // From --flow-guard / --trade-window / --toxicity-flow-threshold: the flow guards; the defaults keep the factory set.
+    bool flow_guard = true;
+    uint64_t trade_window = 0;
+    double toxicity_flow_threshold = 0.0;
     // From --wind-down-skew-minutes / --wind-down-end / --wind-down-skew-ticks: the maker's own inventory skew over the
     // last minutes before a named session end. Zero minutes leaves both sides quoting.
     uint64_t wind_down_skew_minutes = 0;

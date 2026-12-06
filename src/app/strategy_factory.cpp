@@ -184,6 +184,10 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         else if (config.signal_mode == "depth") base_config.signal.signal_mode = L2SignalMode::Depth;
         else if (config.signal_mode == "micro") base_config.signal.signal_mode = L2SignalMode::Micro;
         base_config.signal.imbalance_shift_bps = config.depth_shift_bps;
+        base_config.signal.flow_guard = config.flow_guard;
+        if (config.trade_window > 0) base_config.signal.trade_window = config.trade_window;
+        if (config.toxicity_flow_threshold > 0.0)
+            base_config.signal.toxicity_flow_threshold = config.toxicity_flow_threshold;
         // The decision layer's expected-value gate lives on the strategy, so it is set here where the
         // instrument's fee schedule is in scope. A zero override leaves it off.
         base_config.quote.maker_fee_rate = instrument ? instrument->maker_fee_rate : 0.0;

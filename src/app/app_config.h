@@ -173,6 +173,11 @@ struct AppConfig
     // 2-tick shift, so every recorded run is unchanged.
     uint64_t depth_levels = 5;
     double depth_shift_bps = 0.0;
+    // From --flow-guard / --trade-window / --toxicity-flow-threshold: the trade-flow guards on active_l2. The
+    // defaults are the factory's (on, 16, 0.65); a run that names none reproduces every recorded row.
+    bool flow_guard = true;
+    uint64_t trade_window = 0;
+    double toxicity_flow_threshold = 0.0;
     // From --wind-down-skew-minutes / --wind-down-end / --wind-down-skew-ticks: over the last minutes before a named
     // session end the closing side walks in by up to N ticks and the adding side stops opening. Zero minutes, the
     // default, leaves both sides quoting and every recorded number where it was.

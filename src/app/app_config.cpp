@@ -77,6 +77,9 @@ constexpr std::string_view kAmendInsteadOfCancelFlag = "--amend-instead-of-cance
 constexpr std::string_view kSignalModePrefix = "--signal-mode=";
 constexpr std::string_view kDepthLevelsPrefix = "--depth-levels=";
 constexpr std::string_view kDepthShiftBpsPrefix = "--depth-shift-bps=";
+constexpr std::string_view kFlowGuardPrefix = "--flow-guard=";
+constexpr std::string_view kTradeWindowPrefix = "--trade-window=";
+constexpr std::string_view kToxicityFlowThresholdPrefix = "--toxicity-flow-threshold=";
 constexpr std::string_view kToxicityImbalancePrefix = "--toxicity-imbalance=";
 // The time-decaying skew and the clock it counts down from: Avellaneda-Stoikov's `T - t` needs a session start, and the
 // wind-down's end is the same minute-of-day the rest of the tail logic reads.
@@ -270,6 +273,9 @@ void print_usage(const char* executable)
         std::cerr << "   depth: --depth-levels=N (1-50, default 5) is how many book levels the depth imbalance sums; "
                      "--depth-shift-bps=D replaces the fixed 2-tick depth shift with D basis points of the reference "
                      "price, so one signal travels across tick regimes\n";
+        std::cerr << "   guards: --flow-guard=on|off, --trade-window=N and --toxicity-flow-threshold=X set the trade-flow "
+                     "guards on active_l2; the defaults are on/16/0.65, so a run that names none reproduces the recorded "
+                     "set\n";
         app_config_gen::print_live_help("limits", std::cerr);
         app_config_gen::print_live_help("risk", std::cerr);
         std::cerr << "   capacity: --participation-limit=X caps one aggressive external-BBO fill at X of the "
@@ -1104,6 +1110,38 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.depth_shift_bps = bps;
             }
+            else if (flag.compare(0, kFlowGuardPrefix.size(), kFlowGuardPrefix) == 0)
+            {
+                const std::string mode = std::string(flag.substr(kFlowGuardPrefix.size()));
+                if (mode != "on" && mode != "off")
+                {
+                    error = "--flow-guard is on or off";
+                    return false;
+                }
+                cfg.flow_guard = mode == "on";
+            }
+            else if (flag.compare(0, kTradeWindowPrefix.size(), kTradeWindowPrefix) == 0)
+            {
+                uint64_t window = 0;
+                std::istringstream stream(flag.substr(kTradeWindowPrefix.size()));
+                if (!(stream >> window) || window < 1 || window > 1000)
+                {
+                    error = "--trade-window is a trade count in [1, 1000]";
+                    return false;
+                }
+                cfg.trade_window = window;
+            }
+            else if (flag.compare(0, kToxicityFlowThresholdPrefix.size(), kToxicityFlowThresholdPrefix) == 0)
+            {
+                double share = 0.0;
+                std::istringstream stream(flag.substr(kToxicityFlowThresholdPrefix.size()));
+                if (!(stream >> share) || !(share > 0.0) || share > 1.0)
+                {
+                    error = "--toxicity-flow-threshold is a share of one side's flow in (0, 1]";
+                    return false;
+                }
+                cfg.toxicity_flow_threshold = share;
+            }
             else if (flag.compare(0, kToxicityImbalancePrefix.size(), kToxicityImbalancePrefix) == 0)
             {
                 double share = 0.0;
@@ -1699,6 +1737,13 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             cfg.strategy_name != "adaptive_l2")
         {
             error = "--depth-shift-bps is the active_l2 depth signal's shift: it needs --strategy active_l2";
+            return false;
+        }
+        if ((!cfg.flow_guard || cfg.trade_window > 0 || cfg.toxicity_flow_threshold > 0.0) &&
+            cfg.strategy_name != "active_l2" && cfg.strategy_name != "adaptive_l2")
+        {
+            error = "--flow-guard / --trade-window / --toxicity-flow-threshold are the active_l2 guards: they need "
+                    "--strategy active_l2";
             return false;
         }
         if (cfg.wind_down_skew_minutes > 0 && cfg.wind_down_end_minute <= 0.0)
