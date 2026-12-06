@@ -289,6 +289,9 @@ def main():
                         # (the 12-03 backfill that skips). It is the owner's N = 1 insurance gate, named in
                         # `docs/TOOLS.md` and in the private studies record, not an engine flag.
                         "--at",
+                        # `tools/gate/check_params.py`'s seat mode: the tree's 1.0x authority is the tool's
+                        # (`check_params.py --seats`), not an engine flag; a document naming it describes the gate.
+                        "--seats",
                         # The sweep's cut cache and its disk guard, and the cell's halt passthrough: three flags of the
                         # measurement tools rather than of the engine. `--cuts`/`--min-free-gb` are
                         # `okx_maker_baseline.py`'s (where the cuts go, and how much free space refuses a run), and
