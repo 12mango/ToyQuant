@@ -302,6 +302,24 @@ else
   echo "seat_inventory: $SEAT_READY is absent -- the pre-window checks did not run"
 fi
 
+# **Did the window's mail actually run?** The question the owner asked on 2026-12-06, after a window closed with no
+# report: the report is one unit for every seat (`toyquant-report.service`, fired by a timer after each possible close),
+# so its last ending and the last row each seat's ledger carries are the evidence that a window was reported.
+echo
+echo "== the window ledger (the last reported window a seat)"
+for seat in $(seats_list); do
+  ledger="$REPO_DIR/data/runtime/window_ledger-$seat.csv"
+  if [ -f "$ledger" ] && [ "$(wc -l < "$ledger")" -ge 2 ]; then
+    echo "seat $seat: $(tail -n 1 "$ledger")"
+  else
+    echo "seat $seat: no reported window yet (no row in $ledger)"
+  fi
+done
+echo
+echo "== the report unit (one for every seat)"
+printf '   %s\n' "$("$SYSTEMCTL" show toyquant-report.service -p ActiveState -p Result -p ExecMainStatus -p NRestarts 2>/dev/null | tr '\n' ' ')"
+"$JOURNALCTL" -u toyquant-report.service -n 4 --utc --no-pager -q 2>/dev/null | sed 's/^/   /' || true
+
 if [ "$problems" -ne 0 ]; then
   echo "seat_inventory: $problems problem(s)" >&2
   exit 1
