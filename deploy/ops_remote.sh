@@ -47,7 +47,7 @@ if sudo test -f /etc/toyquant/seats; then
 fi
 case "$ACTION" in
   status)
-    for unit in toyquant-relay toyquant-live $SEAT_UNITS; do
+    for unit in toyquant-relay toyquant-live toyquant-guard.timer $SEAT_UNITS; do
       printf '%s: %s\n' "$unit" "$(systemctl is-active "$unit" 2>&1 || true)"
       for prop in SubState Result NRestarts ExecMainStatus; do
         printf '  %s=%s\n' "$prop" "$(systemctl show -p "$prop" --value "$unit" 2>/dev/null || true)"
@@ -189,7 +189,7 @@ case "$ACTION" in
     python3 /tmp/toyquant-venue-probe.py
     ;;
   tail-logs)
-    for unit in toyquant-live toyquant-relay $SEAT_UNITS; do
+    for unit in toyquant-live toyquant-relay toyquant-guard.service $SEAT_UNITS; do
       echo "-- $unit, last $LINES"
       sudo journalctl -u "$unit" -n "$LINES" --no-pager -q || true
     done
