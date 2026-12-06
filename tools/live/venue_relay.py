@@ -1221,6 +1221,20 @@ BAND_BPS = 200.0
 
 MAX_SILENT = 10
 ACK_TIMEOUT_S = 5.0
+# How long the relay outlives its market leg for the engine's last questions. The engine's end-of-window
+# reconciliation reads the venue's position and equity over the ORDER socket after the session's market feed has
+# closed; a relay that returns from `main` with the market leg leaves those answers unanswered (measured 2026-12-06:
+# the UP window's `[RECON] at=end position` read `venue_units=n/a`, `status=unknown`, and the window's report verdict
+# was `FAIL`). The order socket is closed by the engine right after that reconciliation, so the wait ends in
+# milliseconds; the bound only covers an engine that crashed with the socket still open.
+ORDER_GRACE_S = 30.0
+
+
+def wait_for_order_channel(done, grace_seconds=ORDER_GRACE_S):
+    """Block until the engine closes the order socket, bounded: True when it did, False when the grace ran out."""
+    if done is None:
+        return True
+    return done.wait(timeout=grace_seconds)
 
 
 def latch_tripped(pending, silent_for, max_silent=MAX_SILENT, timeout=ACK_TIMEOUT_S):
@@ -2601,6 +2615,14 @@ def self_test():
     elapsed["now"] = 0.6
     assert stuck.advance() == [] and stuck.step == "timeout" and stuck.finished
 
+    # The order-channel grace: an engine that closes its socket is seen immediately, and a socket that never closes is
+    # bounded rather than a hang (the relay's exit must not outlast the engine's end-of-window lines by more than a
+    # restart interval).
+    grace = threading.Event()
+    assert wait_for_order_channel(grace, 0.01) is False
+    grace.set()
+    assert wait_for_order_channel(grace, 1.0) is True
+    assert wait_for_order_channel(None) is True
     # A real SIGTERM through the installed handler: the handler records and nothing else, which is what makes it safe to
     # run inside the interpreter's signal delivery. The loop turns the record into the three steps.
     signalled = ShutdownController(cancel_retry_seconds=0.01, deadline_seconds=1.0).install()
@@ -2743,6 +2765,7 @@ def main():
     market_named = bool(os.environ.get("RELAY_MARKET_LISTEN")) or any(
         argument == "--listen" or argument.startswith("--listen=") for argument in sys.argv[1:])
     order_channel = None
+    order_done = None
     if args.order_listen:
         def die_with_the_channel():
             """A dead order channel must not leave a relay that looks healthy.
@@ -2757,12 +2780,15 @@ def main():
             sys.stderr.flush()
             os._exit(1)
 
+        order_done = threading.Event()
         if args.simulate_orders:
             def serve_order_channel():
                 try:
                     return serve_orders(args.order_listen, args.instrument, args.order_cap, args.order_capture, mapping)
                 except BaseException:
                     die_with_the_channel()
+                finally:
+                    order_done.set()
         else:
             # The credentials are read here rather than inside the thread: a refused start must stop the process, and
             # `parser.error` inside a thread would end the thread and leave a relay that looks healthy and cannot place.
@@ -2780,6 +2806,8 @@ def main():
                                               simulated_placement=not args.order_live)
                 except BaseException:
                     die_with_the_channel()
+                finally:
+                    order_done.set()
         if not (args.listen and market_named):
             return serve_order_channel()
         order_channel = threading.Thread(target=serve_order_channel, name="order-channel", daemon=True)
@@ -2841,6 +2869,15 @@ def main():
             conn.close()
         if listener is not None:
             listener.close()
+    # **The engine's last questions arrive after the market leg ends.** Its end-of-window reconciliation reads the
+    # venue's position and equity over the order socket, so this process has to stay until that socket closes; the wait
+    # is what keeps a window's `[RECON] at=end` from reading `n/a` (2026-12-06). A SIGTERM still runs the cancel
+    # sequence in the order thread and is what ends the process there.
+    if order_done is not None:
+        if wait_for_order_channel(order_done, ORDER_GRACE_S):
+            print("order channel closed by the engine; exiting", flush=True)
+        else:
+            print(f"order channel still open after {ORDER_GRACE_S:.0f}s; exiting", flush=True)
     if args.capture:
         print(f"captured the venue's messages to {args.capture}", flush=True)
     if args.record:
