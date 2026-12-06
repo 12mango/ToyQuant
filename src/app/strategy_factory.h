@@ -122,6 +122,7 @@ struct StrategyFactoryConfig
     // The Hawkes flow-nowcast arm's decay and share (0 = off).
     double hawkes_tau_ms = 0.0;
     double hawkes_ratio = 0.0;
+    double hawkes_move_bps = 0.0;
     // The forced-flow cooldown: a mid-price range of `jump_ticks` inside `jump_window_ms` pulls the quotes and holds
     // them off for `jump_cooldown_ms`. Any of the three at zero leaves it off.
     uint64_t jump_window_ms = 0;

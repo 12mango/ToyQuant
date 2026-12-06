@@ -226,6 +226,9 @@ struct L2MarketMakerBaseConfig
         // +0.186 (t +9.63), the current cooldown intercepting 46.1 % of the jump's immediate volume.
         double hawkes_tau_ms{0.0};
         double hawkes_ratio{0.0};
+        // The conditional arm: a pull only when the 1 s mid return already exceeds this many bps (half the cooldown's
+        // 12 bps trigger is the registered condition). 0 keeps the unconditional arm.
+        double hawkes_move_bps{0.0};
         // The wall-persistence gate: when `wall_gate_ms > 0` the reference's depth term is built from the age-weighted
         // credible imbalance instead of the raw one, and `wall_gate_binary` zeroes a level younger than the window
         // instead of weighting it by its age. 0/off is every recorded run (the owner's A7 #3; offline separation
@@ -285,6 +288,16 @@ class L2MarketMakerBase : public Strategy
     {
         // The view's clock is the one the debounce measures with: a strategy only acts on a market event, so the
         // event's own timestamp is when this decision was taken.
+        if (config_.signal.hawkes_move_bps > 0.0 && view.ts > 0)
+        {
+            // The conditional arm's witness: the previous view's mid becomes "about a second ago" once the clock has
+            // advanced by a second, so the arm sees the 1 s return without keeping a ring of mids.
+            if (mid_1s_ts_ == 0 || view.ts >= mid_1s_ts_ + 1000)
+            {
+                if (last_view_mid_ > 0.0) mid_1s_ago_ = last_view_mid_;
+                mid_1s_ts_ = view.ts;
+            }
+        }
         last_view_ts_ = view.ts;
         last_view_mid_ = (view.top.bid_price + view.top.ask_price) / 2.0;
         if (view.top.bid_price <= 0.0 || view.top.ask_price <= 0.0)
@@ -991,7 +1004,17 @@ class L2MarketMakerBase : public Strategy
         if (config_.signal.hawkes_ratio > 0.0)
         {
             const double total = buy_intensity_ + sell_intensity_;
-            if (total > 0.0)
+            // The registered condition: with `hawkes_move_bps` > 0 the pull fires only when the mid has already moved
+            // that far in the last second -- the informed part of a high-flow state, not the quiet accumulation.
+            bool armed = true;
+            if (config_.signal.hawkes_move_bps > 0.0)
+            {
+                armed = false;
+                if (mid_1s_ago_ > 0.0 && last_view_mid_ > 0.0)
+                    armed = std::abs(last_view_mid_ - mid_1s_ago_) / last_view_mid_ * 1e4 >=
+                            config_.signal.hawkes_move_bps;
+            }
+            if (total > 0.0 && armed)
             {
                 const double buy_share = buy_intensity_ / total;
                 if (buy_share > config_.signal.hawkes_ratio) sell_quantity = 0;
@@ -1244,6 +1267,9 @@ class L2MarketMakerBase : public Strategy
     double buy_intensity_{0.0};
     double sell_intensity_{0.0};
     uint64_t intensity_ts_{0};
+    // The conditional arm's witnesses: the mid about a second ago and the clock it was sampled at.
+    double mid_1s_ago_{0.0};
+    uint64_t mid_1s_ts_{0};
     uint64_t buy_volume_{0};
     uint64_t sell_volume_{0};
     int64_t position_{0};

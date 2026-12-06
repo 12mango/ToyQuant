@@ -85,6 +85,8 @@ constexpr std::string_view kSingleSidedExitPrefix = "--single-sided-exit=";
 // The Hawkes flow-nowcast arm: the intensity decay (ms) and the share above which the side the flow hits is pulled.
 constexpr std::string_view kHawkesTauPrefix = "--hawkes-tau-ms=";
 constexpr std::string_view kHawkesRatioPrefix = "--hawkes-ratio=";
+// The conditional arm's 1 s move threshold (bps).
+constexpr std::string_view kHawkesMovePrefix = "--hawkes-move-bps=";
 constexpr std::string_view kFlowGuardPrefix = "--flow-guard=";
 constexpr std::string_view kTradeWindowPrefix = "--trade-window=";
 constexpr std::string_view kToxicityFlowThresholdPrefix = "--toxicity-flow-threshold=";
@@ -283,7 +285,7 @@ void print_usage(const char* executable)
                      "price, so one signal travels across tick regimes\n";
         std::cerr << "   flow nowcast: --hawkes-tau-ms=T sets the taker intensity's exponential decay (100-60000 ms), "
                      "and --hawkes-ratio=R pulls the side the flow is hitting while its share exceeds R (0<R<=1; off by "
-                     "default)\n";
+                     "default); --hawkes-move-bps=M conditions the pull on the 1 s mid return already exceeding M bps\n";
         std::cerr << "   flow bias: --single-sided-enter=W --single-sided-exit=W2 pause the side the recent trade "
                      "imbalance is hitting when it reaches W one-sided, and resume it below W2 (the hysteresis band; "
                      "off by default)\n";
@@ -1171,6 +1173,17 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.hawkes_ratio = ratio;
             }
+            else if (flag.compare(0, kHawkesMovePrefix.size(), kHawkesMovePrefix) == 0)
+            {
+                double move = 0.0;
+                std::istringstream stream(flag.substr(kHawkesMovePrefix.size()));
+                if (!(stream >> move) || move < 0.0 || move > 1000.0)
+                {
+                    error = "--hawkes-move-bps is the conditional pull's 1 s move in bps, 0 to 1000";
+                    return false;
+                }
+                cfg.hawkes_move_bps = move;
+            }
             else if (flag.compare(0, kFlowGuardPrefix.size(), kFlowGuardPrefix) == 0)
             {
                 const std::string mode = std::string(flag.substr(kFlowGuardPrefix.size()));
@@ -1800,6 +1813,11 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         if (cfg.single_sided_enter > 0 && cfg.single_sided_exit > cfg.single_sided_enter)
         {
             error = "--single-sided-exit must not exceed --single-sided-enter (the band would re-arm itself)";
+            return false;
+        }
+        if (cfg.hawkes_move_bps > 0 && cfg.hawkes_ratio <= 0)
+        {
+            error = "--hawkes-move-bps needs --hawkes-ratio (the arm it conditions)";
             return false;
         }
         if (cfg.hawkes_ratio > 0 && cfg.hawkes_tau_ms <= 0)

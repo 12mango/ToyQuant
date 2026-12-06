@@ -422,6 +422,9 @@ struct AppConfig
     // above which the side the flow hits is pulled. Both 0 leave every recorded run unchanged.
     double hawkes_tau_ms = 0.0;
     double hawkes_ratio = 0.0;
+    // The conditional arm's move threshold (bps): a pull only when the 1 s mid return already exceeds it; 0 keeps the
+    // unconditional arm.
+    double hawkes_move_bps = 0.0;
     double jump_ticks = 0.0;
     uint64_t jump_cooldown_ms = 0;
     // The same cooldown written in basis points of the current mid: when `jump_bps > 0` the trigger compares the

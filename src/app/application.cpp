@@ -224,6 +224,7 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .single_sided_exit = cfg_.single_sided_exit,
         .hawkes_tau_ms = cfg_.hawkes_tau_ms,
         .hawkes_ratio = cfg_.hawkes_ratio,
+        .hawkes_move_bps = cfg_.hawkes_move_bps,
         .jump_window_ms = cfg_.jump_window_ms,
         .jump_ticks = cfg_.jump_ticks,
         .jump_cooldown_ms = cfg_.jump_cooldown_ms,
