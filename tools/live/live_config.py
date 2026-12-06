@@ -62,7 +62,26 @@ from pathlib import Path
 # brake, which is a *derived* boundary (`k * Cap_eff * sigma_win <= L_stop <= beta_eq * E`) rather than a tuning knob.
 # Undoing a delegation is one edit to that row's `live_tunable`; a key added later is denied until the row says so.
 
-SCHEMA_PATH = Path(__file__).resolve().parents[2] / "config" / "params_schema.yaml"
+def _schema_path() -> Path:
+    """The schema this reader runs on. In the tree it is `config/params_schema.yaml` beside the reader; the ops workflow
+    ships the reader to `/tmp` and the schema to `/tmp/toyquant-params-schema.yaml`, named by TOYQUANT_LIVE_SCHEMA
+    (measured 2026-12-06: `parents[2]` on `/tmp/toyquant-live-config.py` raised IndexError and broke `set-key` and the
+    `arm-seat` check); the deployed `/opt/toyquant` copy is the last fallback."""
+    named = os.environ.get("TOYQUANT_LIVE_SCHEMA", "").strip()
+    if named:
+        return Path(named)
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        candidate = parent / "config" / "params_schema.yaml"
+        if candidate.exists():
+            return candidate
+    deployed = Path("/opt/toyquant/config/params_schema.yaml")
+    if deployed.exists():
+        return deployed
+    raise SystemExit(f"live_config: cannot find config/params_schema.yaml from {here}; name TOYQUANT_LIVE_SCHEMA")
+
+
+SCHEMA_PATH = _schema_path()
 
 
 def _pair(key):

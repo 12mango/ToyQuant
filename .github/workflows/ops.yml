@@ -110,6 +110,10 @@ jobs:
           scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             tools/live/live_config.py \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-live-config.py"
+          # The reader reads the schema the commit carries, and from /tmp it cannot reach the tree: ship the schema beside it.
+          scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
+            config/params_schema.yaml \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-params-schema.yaml"
           # The venue probe travels the same way for the same reason: it measures the host's path, so the fix that
           # changes what it measures has to reach the host with the workflow rather than with the next deploy.
           scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \

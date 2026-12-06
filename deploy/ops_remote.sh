@@ -98,7 +98,7 @@ case "$ACTION" in
     echo "-- 1/5 install the profile"
     sudo bash /tmp/toyquant-install-profile.sh "$SEAT" /tmp/toyquant-profile.yaml || exit 1
     echo "-- 2/5 the unit's reader on the installed file"
-    sudo python3 /tmp/toyquant-live-config.py --check "$arm_cfg" || exit 1
+    sudo env TOYQUANT_LIVE_SCHEMA=/tmp/toyquant-params-schema.yaml python3 /tmp/toyquant-live-config.py --check "$arm_cfg" || exit 1
     echo "-- 3/5 preflight (the relay, the ports, the six checks)"
     case "$SEAT" in
       1) sudo systemctl start toyquant-relay 2>/dev/null || true ;;
@@ -372,15 +372,15 @@ case "$ACTION" in
     esac
     echo "set-key: $ASSIGNMENT seat=$set_seat file=$set_cfg"
     if [ "${ADD:-false}" = "true" ]; then
-      sudo python3 /tmp/toyquant-live-config.py --set "$ASSIGNMENT" --add --file "$set_cfg"
+      sudo env TOYQUANT_LIVE_SCHEMA=/tmp/toyquant-params-schema.yaml python3 /tmp/toyquant-live-config.py --set "$ASSIGNMENT" --add --file "$set_cfg"
     else
-      sudo python3 /tmp/toyquant-live-config.py --set "$ASSIGNMENT" --file "$set_cfg"
+      sudo env TOYQUANT_LIVE_SCHEMA=/tmp/toyquant-params-schema.yaml python3 /tmp/toyquant-live-config.py --set "$ASSIGNMENT" --file "$set_cfg"
     fi
     SET_STATUS=$?
     echo "-- the file now says"
-    sudo python3 /tmp/toyquant-live-config.py --check "$set_cfg"
+    sudo env TOYQUANT_LIVE_SCHEMA=/tmp/toyquant-params-schema.yaml python3 /tmp/toyquant-live-config.py --check "$set_cfg"
     echo "-- and the next session would run with"
-    sudo python3 /tmp/toyquant-live-config.py --flags "$set_cfg" 2>&1 | head -30
+    sudo env TOYQUANT_LIVE_SCHEMA=/tmp/toyquant-params-schema.yaml python3 /tmp/toyquant-live-config.py --flags "$set_cfg" 2>&1 | head -30
     exit "$SET_STATUS"
     ;;
   unset-key)
