@@ -207,9 +207,15 @@ def existing_seats(etc):
 
     Read from the files rather than from a registry, because the files are what the units start from -- a seat enabled in
     `/etc/toyquant/seats` whose config was edited by hand is still a seat, and a sum that trusted a list would miss it.
+    **A config with no env beside it is not a seat**: the two files are one seat's pair (the env carries the instrument
+    and the ports, and the units load it), so a retired seat's leftover yaml must not spend a ceiling on an account it
+    cannot trade. Measured 2026-12-07: `/etc/toyquant/live-1.yaml` (160 USD) survived the fold with no `live-1.env` and
+    pushed the writer's sum over the account policy on the first render after the resizing.
     """
     ceilings, ports = {}, {}
     for path in sorted(Path(etc).glob("live*.yaml")):
+        if not path.with_suffix(".env").exists():
+            continue
         match = re.search(r"(?m)^\s*max_exposure_usd:\s*([0-9.]+)", path.read_text(errors="replace"))
         if match:
             ceilings[path.name] = float(match.group(1))
@@ -402,6 +408,11 @@ def self_test():
             assert "unknown key" in str(error)
         else:
             raise AssertionError("seat_files accepted a key that is not a seat's")
+        # A config with no env beside it is a retired seat's leftover, not a seat: it must not spend the budget
+        # (2026-12-07: the host's /etc/toyquant/live-1.yaml was one). The 900 would refuse this 100 ceiling if counted.
+        (Path(etc) / "live-orphan.yaml").write_text("engine:\n  max_exposure_usd: 900\n")
+        install(etc, str(repo), "nes", dict(good, max_exposure_usd="100"))
+        (Path(etc) / "live-orphan.yaml").unlink()
     # The carry-over: a call that names only the window keys must leave the seat's own facts alone -- the defect this
     # function was written for, measured on NES 2026-12-01.
     with tempfile.TemporaryDirectory() as tmp:
