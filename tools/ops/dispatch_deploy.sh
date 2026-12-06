@@ -269,7 +269,14 @@ cmd_run() {
       body="$body,\"profile\":\"$profile\""
     fi
     if [ -n "$seat" ]; then
-      case "$seat" in *[!a-z0-9]*) echo "dispatch_deploy: --seat takes lower-case letters and digits, not '$seat'" >&2; return 2 ;; esac
+      # One seat, or -- for the seat action only -- a comma list: one dispatch renders several seats from their
+      # manifests (2026-12-07: three single-seat dispatches for three renders). Every other seat action takes one name.
+      case "$seat" in *[!a-z0-9,]*) echo "dispatch_deploy: --seat takes lower-case letters and digits (a comma list for the seat action), not '$seat'" >&2; return 2 ;; esac
+      case "$seat" in *,*)
+        if [ "${action:-}" != seat ] || [ "$workflow" != ops.yml ]; then
+          echo "dispatch_deploy: --seat is one seat for --ops ${action:-none}; the comma list is the seat action's" >&2; return 2
+        fi ;;
+      esac
       body="$body,\"seat\":\"$seat\""
     fi
     if [ "$add" = 1 ]; then body="$body,\"add\":true"; fi

@@ -67,7 +67,7 @@ on:
         type: boolean
         default: false
       seat:
-        description: seat only -- the seat's name, lower-case letters and digits (it becomes a unit name)
+        description: seat only -- the seat's name, or a comma-separated list for the seat action (lower-case letters and digits; each becomes a unit name)
         default: ""
       profile:
         description: profile only -- a path under profiles/, e.g. profiles/nes_v1.yaml
@@ -200,13 +200,22 @@ jobs:
         if: inputs.action == 'seat' && inputs.key == ''
         run: |
           set -euo pipefail
-          scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
-            "config/seats/${{ inputs.seat }}.yaml" \
-            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-seat-manifest.yaml"
-          profile=$(sed -n 's/^[[:space:]]*profile:[[:space:]]*//p' "config/seats/${{ inputs.seat }}.yaml" | head -1)
-          scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
-            "$profile" \
-            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-seat-profile.yaml"
+          # One name or a comma list: each seat's manifest and profile travel under its own /tmp name, and the remote
+          # branch loops (2026-12-07: three single-seat dispatches rendered three seats). A bad name is refused here
+          # before the SSH, and a direct UI dispatch sees the same refusal.
+          IFS=',' read -r -a seats <<< "${{ inputs.seat }}"
+          for seat in "${seats[@]}"; do
+            case "$seat" in
+              ""|*[!a-z0-9]*) echo "ops: seat '$seat' is not lower-case letters and digits" >&2; exit 2 ;;
+            esac
+            scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
+              "config/seats/$seat.yaml" \
+              "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-seat-$seat-manifest.yaml"
+            profile=$(sed -n 's/^[[:space:]]*profile:[[:space:]]*//p' "config/seats/$seat.yaml" | head -1)
+            scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
+              "$profile" \
+              "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-seat-$seat-profile.yaml"
+          done
 
       # One step, one SSH session, and the body is the tracked script this job sent: an action that needs `sudo`
       # gets it from the same account the deploy uses, and every branch prints what it did rather than exiting

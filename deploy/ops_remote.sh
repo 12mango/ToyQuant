@@ -453,24 +453,31 @@ case "$ACTION" in
     if [ -n "${KEY:-}" ] || [ -n "${VALUE:-}" ]; then
       # The pre-manifest path: a --key/--value spec, rendered from the shipped template.
       [ -n "${KEY:-}" ] && [ -n "${VALUE:-}" ] || { echo "seat: --key and --value go together" >&2; exit 2; }
+      case "$SEAT" in *,*) echo "seat: --key/--value writes one seat, not a list ('$SEAT')" >&2; exit 2 ;; esac
       sudo python3 /tmp/toyquant-seat-files.py --seat "$SEAT" --key "$KEY" --value "$VALUE" \
         --etc /etc/toyquant --repo /opt/toyquant
+      SEAT_STATUS=$?
     else
-      # Phase 1 Stage 2: the manifest is the spec -- config/seats/<seat>.yaml and its profile, both scp'd by the workflow.
-      if [ ! -f /tmp/toyquant-seat-manifest.yaml ] || [ ! -f /tmp/toyquant-seat-profile.yaml ]; then
-        echo "seat: the manifest mode needs /tmp/toyquant-seat-manifest.yaml and /tmp/toyquant-seat-profile.yaml" >&2
-        echo "seat: (scp'd by ops.yml when the seat action runs without --key/--value)" >&2
-        exit 2
-      fi
-      sudo python3 /tmp/toyquant-seat-files.py --seat "$SEAT" \
-        --manifest /tmp/toyquant-seat-manifest.yaml --profile /tmp/toyquant-seat-profile.yaml \
-        --etc /etc/toyquant --repo /opt/toyquant
+      # Phase 1 Stage 2: the manifest is the spec -- config/seats/<seat>.yaml and its profile, scp'd per seat by the
+      # workflow. `--seat a,b,c` renders each in one dispatch (2026-12-07: three single-seat dispatches for three seats).
+      SEAT_STATUS=0
+      for seat in $(printf '%s' "$SEAT" | tr ',' ' '); do
+        manifest="/tmp/toyquant-seat-$seat-manifest.yaml"
+        profile="/tmp/toyquant-seat-$seat-profile.yaml"
+        if [ ! -f "$manifest" ] || [ ! -f "$profile" ]; then
+          echo "seat: the manifest mode needs $manifest and $profile (scp'd by ops.yml for each seat in the list)" >&2
+          exit 2
+        fi
+        sudo python3 /tmp/toyquant-seat-files.py --seat "$seat" \
+          --manifest "$manifest" --profile "$profile" --etc /etc/toyquant --repo /opt/toyquant || SEAT_STATUS=$?
+      done
     fi
-    SEAT_STATUS=$?
     echo "-- /etc/toyquant/seats now says"
     sudo cat /etc/toyquant/seats 2>&1 || true
-    echo "-- and the next session of that seat would run with"
-    sudo python3 /opt/toyquant/tools/live/live_config.py --flags "/etc/toyquant/live-$SEAT.yaml" 2>&1 | head -30
+    for seat in $(printf '%s' "$SEAT" | tr ',' ' '); do
+      echo "-- $seat's next session would run with"
+      sudo python3 /opt/toyquant/tools/live/live_config.py --flags "/etc/toyquant/live-$seat.yaml" 2>&1 | head -20
+    done
     echo "-- one deploy enables the units for a seat named in that file (the bootstrap asks LoadState for each)"
     exit "$SEAT_STATUS"
     ;;
