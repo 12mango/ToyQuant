@@ -75,5 +75,17 @@ systemctl enable --now "toyquant-window-start@$SEAT.timer" "toyquant-window-stop
 # enabled, NEXT "-" -- the 09:00 window would not have opened). The restart recomputes the next from the drop-in.
 systemctl restart "toyquant-window-start@$SEAT.timer" "toyquant-window-stop@$SEAT.timer"
 systemctl disable --now toyquant-window-start.timer toyquant-window-stop.timer toyquant-live.service toyquant-relay.service
+# The plain seat's config files stay on disk after the units are disabled, and `seat_files.py` sums every
+# `live*.yaml` under /etc/toyquant against the account policy's write-time budget: measured 2026-12-06, the two
+# retired plain files (160 each) refused the DNA seat at 811.61 > 750 although the three live seats summed to 491.61.
+# A retired plain file moves to retired/ in the same step, so the budget counts live seats only; `live-1.yaml` and
+# `live.env` stay because the templated seat 1's timer may still name them and the shared credential lives there.
+install -d /etc/toyquant/retired
+for f in live.yaml; do
+  if [ -f "/etc/toyquant/$f" ]; then
+    mv "/etc/toyquant/$f" "/etc/toyquant/retired/$f"
+    echo "fold_finish: retired plain file /etc/toyquant/$f -> /etc/toyquant/retired/$f"
+  fi
+done
 echo "fold_finish: @$SEAT timers enabled; the plain unit's timers and services are disabled"
 exit 0
