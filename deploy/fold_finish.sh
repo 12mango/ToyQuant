@@ -11,7 +11,7 @@ set -u
 set -e
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 SEAT=${SEAT:-up}
-ENV_FILE=${ENV_FILE:-/etc/toyquant/live-up.env}
+ENV_FILE=${ENV_FILE:-/etc/toyquant/live-$SEAT.env}
 
 read_clocks() {
   local start stop
