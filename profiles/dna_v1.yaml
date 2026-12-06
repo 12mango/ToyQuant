@@ -1,0 +1,37 @@
+# The DNA candidate, assembled from the D0-D5 map (2026-12-06): the depth reference at 3 ticks (the D2 risk-adjusted
+# winner), the template's aggressive settle and guards, the live 0.20x cell clip 12 / cap 35 (the peak 59 contracts =
+# 96.2 USD, inside the 0.20x share). The three structural windows (06-09, 09-12, 15-18 UTC) are the timers' hours; the
+# 12:30-15:30 UP window is negative on the DNA and is not run. The four lifecycle arms (amend/amend-tox/halt 9) were all
+# worse than this control, so none is carried.
+engine:
+  symbol: DNA-USDT-SWAP
+  strategy: active_l2
+  signal_mode: depth
+  base_spread_ticks: 3
+  refresh_price_ticks: 1
+  order_size: 120000000
+  inventory_limit: 350000000
+  extra_layers: 1
+  post_only: true
+  advance_debounce_ms: 40000
+  pause_ticks_per_second: 6
+  fat_finger_bps: 200
+  order_burst: 4
+  max_orders_per_second: 20
+  # A placeholder: install_profile derives floor(equity * EXPOSURE_SHARE) at install time (0.20x of 486.84 = 97.37).
+  max_exposure_usd: 200
+  kill_switch_loss_usd: 24.9
+  settle_residual: true
+  settle_slippage_ticks: 0.0
+  close_out: false
+  ws_seconds: 21600
+  record_orders: /var/lib/toyquant/live
+  live_orders: true
+  starting_cash: venue
+link:
+  market_endpoint: 127.0.0.1:8775
+  venue_endpoint: 127.0.0.1:8776
+  order_latency_us: 100000
+  cancel_latency_us: 100000
+  venue_max_orders: 3000
+  venue_orders_per_second: 20
