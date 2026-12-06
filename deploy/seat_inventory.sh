@@ -188,6 +188,14 @@ self_test() {
   if ! grep -q "names no RELAY_ORDER_INST_CODE" "$scratch/err.txt"; then
     echo "self-test: the default-code warning did not fire" >&2; rm -rf "$scratch"; return 1
   fi
+  # A yaml with no env beside it is a retired seat's file, named, not counted.
+  printf 'engine:\n  symbol: UP-USDT-SWAP\n  max_exposure_usd: 10\n' > "$scratch/live-1.yaml"
+  ETC_DIR=$scratch SEAT_READY=$scratch/seat_ready.py SYSTEMCTL=/bin/echo JOURNALCTL=/bin/echo RUNUSER=env PROBE=/bin/false \
+    bash "$0" > "$scratch/out3.txt" 2> "$scratch/err3.txt"
+  if ! grep -q "live-1.yaml has no live-1.env beside it" "$scratch/err3.txt"; then
+    echo "self-test: the orphan yaml warning did not fire" >&2; cat "$scratch/err3.txt" >&2; rm -rf "$scratch"; return 1
+  fi
+  rm -f "$scratch/live-1.yaml"
   # A missing seat file is named and fails the run rather than shrinking the host silently.
   rm -f "$scratch/live-nes.env"
   ETC_DIR=$scratch SEAT_READY=$scratch/seat_ready.py SYSTEMCTL=/bin/echo JOURNALCTL=/bin/echo RUNUSER=env PROBE=/bin/false \
@@ -309,6 +317,20 @@ if [ -f "$ETC_DIR/seats" ]; then
   done
 else
   echo "seats: no $ETC_DIR/seats -- no named seats"
+fi
+# A yaml with no env beside it is a retired seat's file, not a seat (`seat_files.py`'s own rule): the writer's ceiling
+# budget stopped counting it (`f07f53e`), and it is named here so the operator's cleanup is a list rather than a memory
+# (owner B7: the host orphan cleanup; the 2026-12-07 live batch left live-1.yaml with no live-1.env).
+for cfg in "$ETC_DIR"/live*.yaml; do
+  [ -f "$cfg" ] || continue
+  [ -f "${cfg%.yaml}.env" ] && continue
+  warn "$cfg has no $(basename "${cfg%.yaml}.env") beside it -- a retired seat's file, not a seat (removal is the operator's call)"
+done
+# The backups older than a day: a cleanup decision, so they are listed and not removed.
+old_bak=$(find "$ETC_DIR" -maxdepth 1 -name 'live*.bak*' -mtime +1 2>/dev/null | head -20)
+if [ -n "$old_bak" ]; then
+  echo "-- backups older than a day (a cleanup decision, not this script's):"
+  printf '%s\n' "$old_bak" | sed 's/^/   /'
 fi
 summary
 if [ "$warnings" -gt 0 ]; then
