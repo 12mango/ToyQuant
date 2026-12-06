@@ -663,6 +663,10 @@ tier1() {
   # tool's own allowlist, and the relations a single-value check let drift -- a `$6` stop under a `$160` cap was one.
   python3 tools/gate/check_params.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   python3 tools/gate/check_params.py >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The account's total share: the owner's 1.0x sum (config/seats_risk.json) is the authority and the 750/1.5x policy
+  # is the backstop (owner 2026-12-07). This ran only by hand until 2026-12-07, when a 5/19 NES cell at 1.006x was
+  # caught by a manual `--seats` read and not by the gate.
+  python3 tools/gate/check_params.py --seats >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The generated schema against the three sources it is derived from: the registry's five fields, live_config.FLAGS'
   # flag and allowlist, and the C++ AppConfig defaults and parse branches. A schema the sources no longer produce is a
   # red gate, not a note -- the mirror is only worth something if drift fails the build.

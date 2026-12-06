@@ -190,6 +190,23 @@ rule, that page the case.
   --artifact=<path> --consumer="<tool>" --bar="<bar>" -- <command>` writes `out/jobs/`; `run` is serial;
   `status`, `tail`, `stop`. It runs at `nice 10`, and a `--needs-gb=<n>` over `/tmp` is marked `blocked`, not left to exit 120 with an empty
   log. A tier0 red naming only `venue_order_session_test` (#23) is the known flake: re-run tier0.
+- **A seat render rewrites its env, and the writer counts only a seat's yaml+env pair.** `--ops seat` writes
+  `live-<s>.yaml` from the profile and `live-<s>.env` from the manifest's fixed facts, so a seat's other env lines
+  (`EXPOSURE_SHARE`, `RELAY_ORDER_INST_CODE`) are dropped and must be re-applied with `--ops set-env` in the same pass
+  (measured 2026-12-07: six set-env dispatches followed three renders). A leftover yaml with no env beside it is a
+  retired seat's file, not a seat, and must not spend the writer's ceiling budget (`f07f53e`). Until the writer
+  preserves the env, a render is a two-step action.
+- **A profile/manifest-only change does not need a deploy.** The `seat` action scp's the manifest and the profile from
+  the dispatched commit and renders the live files from them; the deploy ships the binary, schema, floors, timer
+  templates and `/opt/toyquant/profiles` (which `arm-seat`/`install_profile` reads). So a sizing change is
+  commit -> `--ops seat`; a change that also touches floors/schema/units needs the deploy first.
+- **The account's total share is 1.0x of the equity, and the tree's `check_params --seats` is its authority.** The
+  account policy's 750 USD / 1.5x is the write-time and run-time backstop, not the target; every new seat's share must
+  fit the 1.0x sum, and the gate runs `--seats` (owner decision 2026-12-07).
+- **The report fires five minutes after each close and skips a seat whose last close is older than 30 min**
+  (`deploy/daily_report.py window_fresh`). A failed run's mail is therefore not re-sent by the next fire: recover the
+  row and the mail text with `--ops report --seat <s> --at <close+3min>` (writes the ledger row, prints the mail,
+  sends none; measured 2026-12-07, the UP 09:00-12:00 row after the old report unit failed).
 - **A live session is a verb, not a command typed into the tool's shell.** `bash .run.sh soak <post-only|baseline>`
   runs `tools/live/soak.sh`; `detach.sh` is for scripts.
 - **A long command is started detached, and "is it done" is a file.** `bash .run.sh <verb>`: `setsid`, `/dev/null`

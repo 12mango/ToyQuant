@@ -10,5 +10,9 @@
 # 750 = 1.5 x the ~500 USDT account the two seats run against; the owner's arithmetic (UP 160 + NES 70 = 230 today, and
 # three seats at 160 = 480 <= 498.55 x 1.5 = 747.8). The 1.5 ratio is the binding number; 750 is its current absolute
 # expression and moves when the account or the policy does.
+# **The 1.0x sum is the authority; this file's 750 / 1.5x is the backstop.** Owner decision 2026-12-07: every seat's
+# share must fit the 1.0x total recorded in config/seats_risk.json, checked by `tools/gate/check_params.py --seats`
+# (now in `verify_l2.sh`); the 750 USD write-time budget and the 1.5x run-time refusal stay as the ceiling of last
+# resort, because they are what the host can see without the tree's share table.
 max_total_ceiling_usd: 750
 max_ceiling_to_equity: 1.5
