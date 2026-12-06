@@ -1,0 +1,19 @@
+# Seat manifest: DNA. The D0-D5 assembly (2026-12-06): the depth reference at 3 ticks, the aggressive settle, the guards,
+# and the 0.20x cell clip 12 / cap 35 (the peak 59 contracts = 96.2 USD). The three structural windows (06-09, 09-12,
+# 15-18 UTC) are the two sessions 06:00-12:00 and 15:00-18:00 -- the first is this window, the second is the seat env's
+# WINDOW_START/WINDOW_STOP comma list. Not live: the D7 execution is the maintenance window; the forward sample is the OOS.
+instrument: DNA-USDT-SWAP
+profile: profiles/dna_v1.yaml
+ceiling: 97                  # max_exposure_usd: floor(486.84 x 0.20); must equal the profile's, checked
+floor: 50000                 # L4 floor; must equal config/liquidity_floors.json, checked
+ports:
+  market: 8775
+  order: 8776
+contract_size: 10
+tick_size: 0.0001
+lot_size: 1
+window:                      # UTC, the first session; the 15:00-18:00 one is the env's comma list
+  start: "06:00"
+  stop: "12:00"
+venue: inherit
+bar: "the D0-D5 assembly: depth_3t + 19/98 verifies +33.37 / DD -0.73 / DSR 0.990 on the three windows; the 0.20x live cell 12/35 reads +11.22 / DD -3.63; candidate, not admitted -- the forward is the OOS"
