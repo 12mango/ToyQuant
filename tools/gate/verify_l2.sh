@@ -651,6 +651,9 @@ tier1() {
   # Phase 5a S3's manual unlock: the reasons archived before the locks go, the dirty lock too, idempotent, a missing seat
   # refused. It is the operator's way out of a halted seat, so its self-test belongs to the tier that proves it.
   bash deploy/unlock_seat.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The config dry-run the pre-commit hook runs: a good profile passes, a gapped schedule is refused by the reader's
+  # --check (not only by --flags), a non-config path runs nothing.
+  bash tools/gate/check_config.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   python3 tools/gate/check_deploy.py >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The live config is a contract: the template's keys are the engine's flags, and an unknown key is refused by name. That
   # is what keeps `config/live.yaml` from silently becoming a different run than its file says.

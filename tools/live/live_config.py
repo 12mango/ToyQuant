@@ -403,6 +403,12 @@ def validate(values, source="<text>"):
     if record is not None and not record.strip().startswith("/"):
         raise ValueError(f"{source}: engine.record_orders is a path prefix the session writes, so it is absolute "
                          f"('/var/lib/toyquant/live'); '{record}' is not")
+    # The schedule block's tiling is validated **here**, not only in `flags()`: `--check` is the unit's ExecStartPre and
+    # the deploy's profile gate, and a gapped table that passes there fails at ExecStart (the unit exits 1 into a restart
+    # loop) one round trip later. Measured 2026-12-08: a gap between two rows passed `--check` and was refused only by
+    # `--flags`.
+    if any(section == "schedule" for section, _ in values):
+        schedule_rows(values)
     # A schedule and the ws length are two window mechanisms, and a seat that carried both would end its own 24/7
     # session in the middle of a scheduled ACTIVE row: the schedule owns the clock, `ws_seconds` ends the process.
     if any(section == "schedule" for section, _ in values) and ("engine", "ws_seconds") in values:
@@ -677,6 +683,15 @@ link:
             assert expect in str(error), (expect, str(error))
         else:
             raise AssertionError(f"{bad!r} was accepted")
+    # The tiling is refused by the *validation* path too (`--check`), not only by `flags`: a gapped table must not pass
+    # the unit's ExecStartPre and fail at ExecStart.
+    try:
+        validate(parse(sample + "\nschedule:\n  a: \"00:00-09:00 active 1 1 3 0\"\n  b: \"10:00-24:00 active 1 1 3 0\"\n",
+                       "gapped"))
+    except ValueError as error:
+        assert "gap or overlap" in str(error), str(error)
+    else:
+        raise AssertionError("a gapped schedule passed validate()")
     # The schedule and the ws length are two window mechanisms: a scheduled seat cannot also end its own 24/7 session
     # inside an ACTIVE row. The refusal is by name, where the file is read.
     try:
