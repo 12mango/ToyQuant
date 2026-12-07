@@ -209,9 +209,13 @@ rule, that page the case.
   size by name, the seat writer renders from the tracked manifest/profile, and `tools/ops/set_sizing_guard.sh` prints
   the change's tree diff, the configuration/seat invariants and the seats' 1.0x total in one answer before the change
   reaches the host through `--ops seat`. Nothing is sized on the host.
-- **The account's total share is 1.0x of the equity, and the tree's `check_params --seats` is its authority.** The
-  account policy's 750 USD / 1.5x is the write-time and run-time backstop, not the target; every new seat's share must
-  fit the 1.0x sum, and the gate runs `--seats` (owner decision 2026-12-07).
+- **The account's 1.0x is the maximum *concurrent* peak exposure over the seats' UTC windows, not the sum of their shares, and the tree's `check_params --seats` is its authority.** The
+  windows come from `config/seats/<seat>.yaml`; two seats on disjoint sessions do not stack, so their shares may sum
+  past 1.0 while the overlapping peak stays inside it. When the strategy's optimal parameters need more equity than the
+  balance, the tool prints the **margin to top up** (the peak minus the equity) instead of asking for a smaller
+  clip/cap -- the owner tops up, the size stays. The account policy's 750 USD / 1.5x is the write-time and run-time
+  backstop, not the target; the gate runs `--seats` (owner decision 2026-12-07, revised the same day to the time-slice
+  rule and the margin hint).
 - **The report fires five minutes after each close and skips a seat whose last close is older than 30 min**
   (`deploy/daily_report.py window_fresh`). A failed run's mail is therefore not re-sent by the next fire: recover the
   row and the mail text with `--ops report --seat <s> --at <close+3min>` (writes the ledger row, prints the mail,

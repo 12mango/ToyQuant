@@ -35,24 +35,26 @@ echo "== the invariants: the configurations against their schema"
 python3 tools/gate/check_params.py || { echo "set_sizing_guard: FAIL the configuration invariants" >&2; exit 1; }
 echo "== the invariants: the seats against the profiles"
 python3 tools/gate/check_params.py --seats || { echo "set_sizing_guard: FAIL the seat invariants" >&2; exit 1; }
-echo "== the 1.0x total (the owner's authority; the 750 USD / 1.5x policy is the backstop)"
-python3 - <<'PY'
-import json
+echo "== the 1.0x concurrency (the owner's 2026-12-07 rule: the max overlapping peak; the 750 USD / 1.5x policy is the backstop)"
+python3 - <<'GUARD_PY'
+import sys
 from pathlib import Path
-data = json.loads(Path("config/seats_risk.json").read_text())
-total = 0.0
-for name, row in data["seats"].items():
-    share = float(row["share"])
-    total += share
-    print(f"   {name:4s} share {share:.4f}  peak {float(row['peak_contracts']):.0f} contracts  "
-          f"mark {float(row['mark'])}")
-equity = float(data.get("equity_usd", 0.0))
-print(f"   total {total:.4f}x of the {equity:.2f} USD equity")
-raise SystemExit(0 if total <= 1.0 + 1e-9 else 1)
-PY
+sys.path.insert(0, "tools/gate")
+import check_params
+timeline = check_params.seat_timeline(Path("config/seats_risk.json"))
+for name in sorted(timeline["peaks"]):
+    print(f"   {name:4s} peak {timeline['peaks'][name]:8.2f} USD")
+first, last, names, peak_usd = timeline["max"]
+print(f"   max concurrent peak {peak_usd:.2f} USD ({peak_usd / timeline['equity']:.3f}x of the "
+      f"{timeline['equity']:.2f} USD equity) at {check_params._clock_text(first)}-{check_params._clock_text(last)} "
+      f"({', '.join(names)})")
+if timeline["margin"] > 0:
+    print(f"   margin needed: {timeline['margin']:.2f} USD -- top up the equity to at least {peak_usd:.2f} USD")
+raise SystemExit(0 if timeline["margin"] <= 1e-9 else 1)
+GUARD_PY
 if [ "$?" -ne 0 ]; then
-  echo "set_sizing_guard: FAIL the total share is over the 1.0x authority" >&2
+  echo "set_sizing_guard: FAIL the max concurrent peak is over the 1.0x authority -- top up the equity (the margin line above), do not cut a seat's clip/cap" >&2
   exit 1
 fi
-echo "== done: the diff is in the tree, the invariants hold, the total is inside 1.0x"
+echo "== done: the diff is in the tree, the invariants hold, the concurrency is inside 1.0x"
 echo "   next: commit -> the gate -> \`--ops seat <seat>\` (the render + the window-timer sync)"

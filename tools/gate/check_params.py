@@ -33,6 +33,8 @@ import re
 import sys
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "live"))
 import live_config as lc  # noqa: E402  (the allowlist and the parser, one implementation)
@@ -541,13 +543,79 @@ def invariants(values, equity, price, sigma, k, beta, ct_val):
 
 
 SEATS_RISK = ROOT / "config" / "seats_risk.json"
+SEATS_DIR = ROOT / "config" / "seats"
+
+
+def _clock_minutes(clock: str) -> int:
+    """A UTC clock string ("06:00") as minutes from midnight."""
+    hh, mm = clock.strip().split(":")
+    return int(hh) * 60 + int(mm)
+
+
+def _clock_text(minutes: int) -> str:
+    """The reverse, wrapping a window that crosses midnight past 24 h."""
+    minutes %= 1440
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def seat_windows(seat: str, row: dict) -> list[tuple[int, int]] | None:
+    """A seat's UTC sessions as (start, stop) minute pairs, from its tracked manifest's window or the row's own.
+
+    The window is a seat fact and lives in `config/seats/<seat>.yaml`; the risk file carries the money. A synthetic row
+    (the self-test) may carry its own `window: {start, stop}` so the check is testable without the tree's manifests.
+    """
+    window = row.get("window")
+    if not window:
+        manifest = SEATS_DIR / f"{seat}.yaml"
+        if manifest.is_file():
+            loaded = yaml.safe_load(manifest.read_text(errors="replace")) or {}
+            window = loaded.get("window")
+    if not isinstance(window, dict) or not window.get("start") or not window.get("stop"):
+        return None
+    starts = [s.strip() for s in str(window["start"]).split(",") if s.strip()]
+    stops = [s.strip() for s in str(window["stop"]).split(",") if s.strip()]
+    if len(starts) != len(stops):
+        return None
+    sessions = []
+    for start, stop in zip(starts, stops):
+        first, last = _clock_minutes(start), _clock_minutes(stop)
+        if last <= first:
+            last += 1440  # a window that runs past midnight
+        sessions.append((first, last))
+    return sessions
+
+
+def seat_timeline(path: Path) -> dict:
+    """The seats' peaks laid on the clock: the maximum **concurrent** peak exposure, not the sum of the shares.
+
+    The owner's 2026-12-07 rule: the account's 1.0x is the largest overlapping peak at any instant, so two seats on
+    disjoint sessions do not stack. The required equity under the rule is that concurrent peak; when the balance is
+    below it, `margin` is the shortfall to top up (the alternative is not a smaller clip/cap).
+    """
+    data = json.loads(Path(path).read_text())
+    equity = float(data["equity_usd"])
+    peaks = {name: float(row["peak_contracts"]) * float(row["ct_val"]) * float(row["mark"])
+             for name, row in data["seats"].items()}
+    windows = {name: seat_windows(name, row) for name, row in data["seats"].items()}
+    bounds = sorted({t for sessions in windows.values() if sessions for first, last in sessions for t in (first, last)})
+    slices = []
+    for first, last in zip(bounds, bounds[1:]):
+        if last <= first:
+            continue
+        names = sorted(name for name, sessions in windows.items()
+                       if sessions and any(a <= first and last <= b for a, b in sessions))
+        slices.append((first, last, names, sum(peaks[name] for name in names)))
+    peak_slice = max(slices, key=lambda row: row[3]) if slices else (0, 0, [], 0.0)
+    return {"equity": equity, "peaks": peaks, "windows": windows, "slices": slices,
+            "max": peak_slice, "margin": max(0.0, peak_slice[3] - equity)}
 
 
 def seat_invariants(path: Path) -> list[str]:
-    """The multi-seat ceiling: the shares sum to the total, and each seat's ladder peak fits its share x the equity.
+    """The multi-seat ceiling: the shares declare the allocation and each seat's peak fits its share x the equity;
+    the account's 1.0x is the **max concurrent peak**, and a shortfall is a margin to top up, not a smaller size.
 
-    The owner's 2026-12-06 split (config/seats_risk.json). A seat's peak is its inventory cap plus the ladder's resting
-    clips, the same shape the single-profile overshoot invariant uses; the share x equity is that seat's notional ceiling.
+    The owner's 2026-12-06 split (config/seats_risk.json) and the 2026-12-07 time-slice rule. A seat's peak is its
+    inventory cap plus the ladder's resting clips, the same shape the single-profile overshoot invariant uses.
     """
     data = json.loads(Path(path).read_text())
     equity = float(data["equity_usd"])
@@ -556,9 +624,7 @@ def seat_invariants(path: Path) -> list[str]:
     shares = {name: float(row["share"]) for name, row in data["seats"].items()}
     named = sum(shares.values())
     if named > total + 1e-9:
-        problems.append(f"shares: {named:.3f} > the total {total:.3f}")
-    if total > 1.0 + 1e-9:
-        problems.append(f"total: {total:.3f} > 1.0")
+        problems.append(f"shares: {named:.3f} > the declared total {total:.3f}")
     for name, row in data["seats"].items():
         share = float(row["share"])
         peak_usd = float(row["peak_contracts"]) * float(row["ct_val"]) * float(row["mark"])
@@ -566,6 +632,17 @@ def seat_invariants(path: Path) -> list[str]:
         if peak_usd > ceiling + 1e-9:
             problems.append(f"seat {name}: the peak {peak_usd:.2f} USD > the share's ceiling {ceiling:.2f} "
                             f"({share:g} x {equity:.2f})")
+    timeline = seat_timeline(Path(path))
+    for name, sessions in timeline["windows"].items():
+        if not sessions:
+            problems.append(f"seat {name}: no UTC window -- a seat with no session cannot be laid on the clock "
+                            f"(add window.start/stop to config/seats/{name}.yaml)")
+    first, last, names, peak_usd = timeline["max"]
+    if timeline["margin"] > 0:
+        problems.append(
+            f"the max concurrent peak {peak_usd:.2f} USD at {_clock_text(first)}-{_clock_text(last)} "
+            f"({', '.join(names)}) > the equity {equity:.2f} (1.0x); margin needed: {timeline['margin']:.2f} USD -- "
+            f"top up the equity to at least {peak_usd:.2f} USD rather than cutting a seat's clip/cap")
     return problems
 
 
@@ -587,20 +664,42 @@ def self_test():
     for name, mutation, needle in cases:
         problems = invariants({**clean, **mutation}, **args)
         assert any(needle in problem for problem in problems), (name, mutation, problems)
-    # the multi-seat ceiling: a clean split, a sum over the total, and a seat peak over its share
+    # the multi-seat ceiling: a clean split, a declared-total violation, a seat peak over its share, two seats on
+    # disjoint sessions whose shares sum past 1.0 (allowed -- they never run together), two overlapping seats whose
+    # concurrent peak passes the equity (a margin to top up, not a smaller clip/cap), and a seat with no clock.
     import json as _json, tempfile
-    seat = {"equity_usd": 1000.0, "total_share": 0.60,
-            "seats": {"a": {"share": 0.40, "ct_val": 10.0, "peak_contracts": 50, "mark": 0.19},
-                      "b": {"share": 0.20, "ct_val": 10.0, "peak_contracts": 40, "mark": 0.16}}}
+    def _seat(equity, total, a, b):
+        return {"equity_usd": equity, "total_share": total,
+                "seats": {"a": a, "b": b}}
+    def _row(share, peak, mark, start, stop):
+        row = {"share": share, "ct_val": 10.0, "peak_contracts": peak, "mark": mark}
+        if start:
+            row["window"] = {"start": start, "stop": stop}
+        return row
+    seat = _seat(1000.0, 0.60, _row(0.40, 50, 0.19, "09:00", "10:00"), _row(0.20, 40, 0.16, "11:00", "12:00"))
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
         _json.dump(seat, fh); seat_path = Path(fh.name)
     assert seat_invariants(seat_path) == [], seat_invariants(seat_path)
+    assert seat_timeline(seat_path)["max"][3] == 95.0, seat_timeline(seat_path)["max"]
     seat["seats"]["b"]["share"] = 0.30
     seat_path.write_text(_json.dumps(seat))
     assert any("shares" in problem for problem in seat_invariants(seat_path))
     seat["seats"]["b"]["share"] = 0.20; seat["seats"]["a"]["peak_contracts"] = 300
     seat_path.write_text(_json.dumps(seat))
     assert any("seat a" in problem for problem in seat_invariants(seat_path))
+    # disjoint sessions: the shares sum to 1.80 and the concurrent peak is still 95 -- no problem
+    seat = _seat(1000.0, 1.80, _row(0.90, 50, 0.19, "09:00", "10:00"), _row(0.90, 40, 0.16, "11:00", "12:00"))
+    seat_path.write_text(_json.dumps(seat))
+    assert seat_invariants(seat_path) == [], seat_invariants(seat_path)
+    # overlapping sessions past the equity: the margin line names the top-up, not a smaller size
+    seat = _seat(100.0, 1.20, _row(0.60, 50, 0.12, "09:00", "10:00"), _row(0.60, 30, 0.20, "09:30", "10:30"))
+    seat_path.write_text(_json.dumps(seat))
+    overlap = seat_invariants(seat_path)
+    assert any("max concurrent peak 120.00" in problem and "margin needed: 20.00" in problem for problem in overlap), overlap
+    # a seat with no window cannot be laid on the clock
+    seat = _seat(1000.0, 0.60, _row(0.40, 50, 0.19, None, None), _row(0.20, 40, 0.16, None, None))
+    seat_path.write_text(_json.dumps(seat))
+    assert sum("no UTC window" in problem for problem in seat_invariants(seat_path)) == 2, seat_invariants(seat_path)
     seat_path.unlink()
     # A derived money parameter with no formula is how a dollar figure outlives the derivation that sized it.
     specs = {"engine.x": {"quadrant": "boundary", "kind": "derived", "authority": "OWNER_ONLY", "unit": "usd",
@@ -652,8 +751,9 @@ def main(argv):
     parser.add_argument("--coverage", action="store_true", help="print the keys the registry has not classified")
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--seats", nargs="?", const=str(SEATS_RISK), default=None, metavar="JSON",
-                        help="check the multi-seat ceiling (config/seats_risk.json by default): the shares sum to the "
-                             "total and each seat's ladder peak fits its share x the equity")
+                        help="check the multi-seat ceiling (config/seats_risk.json by default): each seat's ladder peak "
+                             "fits its share x the equity, and the account's 1.0x is the max **concurrent** peak over "
+                             "the seats' UTC windows (config/seats/<name>.yaml), with the margin to top up when short")
     parser.add_argument("--flags-table", action="store_true",
                         help="print the schema as a markdown table the page carries")
     parser.add_argument("--check-document", metavar="PAGE",
@@ -663,6 +763,20 @@ def main(argv):
                              "the runtime reader")
     args = parser.parse_args(argv)
     if args.seats:
+        timeline = seat_timeline(Path(args.seats))
+        for name in sorted(timeline["peaks"]):
+            sessions = timeline["windows"].get(name)
+            span = ", ".join(f"{_clock_text(a)}-{_clock_text(b)}" for a, b in sessions) if sessions else "no window"
+            print(f"seats: {name} peak {timeline['peaks'][name]:.2f} USD ({span})")
+        first, last, names, peak_usd = timeline["max"]
+        print(f"seats: max concurrent peak {peak_usd:.2f} USD ({peak_usd / timeline['equity']:.3f}x of the "
+              f"{timeline['equity']:.2f} equity) at {_clock_text(first)}-{_clock_text(last)} "
+              f"({', '.join(names) or 'none'})")
+        if timeline["margin"] > 0:
+            print(f"seats: margin needed: {timeline['margin']:.2f} USD -- top up the equity to at least "
+                  f"{peak_usd:.2f} USD (the 1.0x holds the max concurrent peak, not the sum of the shares)")
+        else:
+            print(f"seats: no top-up needed -- the equity covers the max concurrent peak")
         problems = seat_invariants(Path(args.seats))
         for problem in problems:
             print(f"seats: {problem}")
