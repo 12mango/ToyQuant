@@ -1,0 +1,56 @@
+# The UP seat's all-day 20/100 profile: the owner's 2026-12-08 decision after the corrected full-day read.
+#
+# The read (`research/okx_execution/up_full_day_spliced.py` -- `research/okx_execution/up_full_day_spliced.py`, artifact
+# `~/tq-roots/out/windows/up-continuous-full/`): 17 UTC days on the **spliced** trade tape, mid-marked net +347.05 USD
+# at 15/75 and +457.35 at 20/100; **every one of the 24 UTC hours is positive in both the odd and the even half**, and no
+# carve clears a bar (15:30-18:30 is +17.4 bps, 23:30-24:00 +18.0 bps). The window is therefore the whole UTC day.
+#
+# The schedule is `00:00-00:01 STANDBY` + `00:01-24:00 ACTIVE` at 20/100. The one-minute STANDBY is at the **day's
+# start**, not at its end: the HALTED lock's daily clear fires when a boundary application sees a new UTC day and a
+# STANDBY row (`L2Session::apply_regime`), so the day's *first* row is the one that can clear it -- a 23:59-24:00
+# STANDBY would never see a day change on a standby row and the lock would stand until a manual unlock.
+engine:
+  symbol: UP-USDT-SWAP
+  strategy: active_l2
+  signal_mode: depth_noguard
+  base_spread_ticks: 3
+  refresh_price_ticks: 1
+  order_size: 200000000
+  inventory_limit: 1000000000
+  extra_layers: 1
+  post_only: true
+  advance_debounce_ms: 40000
+  # The cooldown-shield canary was RETIRED 2026-12-07: the 17-day cal read on the 09-12 cell puts the bilateral
+  # shield at -16.62 USD vs base (day-clustered t -2.33, 5/17 positive days), the directional form at -17.24 (t -2.75)
+  # and the 5000 ms form at -19.07 -- all significantly worse. The 12-03 single-day arming basis (+3.86) does not
+  # survive the 17-day sample. The keys were removed from this file and the seat re-rendered; the 12:30-15:30
+  # cross-check is the last read on this line.
+  pause_ticks_per_second: 6
+  fat_finger_bps: 200
+  order_burst: 4
+  max_orders_per_second: 20
+  max_exposure_usd: 265.6
+  kill_switch_loss_usd: 32
+  settle_residual: true
+  settle_slippage_ticks: 0.0
+  close_out: true
+  close_out_cross_bps: 20
+  # no ws_seconds: the schedule is the clock (the 24/7 session ends only on SIGTERM).
+  record_orders: /var/lib/toyquant/live
+# environment: constant on this host, not a strategy decision
+  live_orders: true
+  starting_cash: venue
+link:
+  market_endpoint: 127.0.0.1:8765
+  venue_endpoint: 127.0.0.1:8766
+  order_latency_us: 100000
+  cancel_latency_us: 100000
+  venue_max_orders: 3000
+  venue_orders_per_second: 20
+
+# The all-day table: a tiling of the UTC day, the engine's own units for the size pair (clip 20 = 200000000,
+# cap 100 = 1000000000), the base 3-tick spread and the base 0 bps skew. The first-minute STANDBY is the day boundary
+# the HALTED lock clears on; everything else is one ACTIVE row.
+schedule:
+  boundary: "00:00-00:01 standby 0 0 3 0"
+  day: "00:01-24:00 active 200000000 1000000000 3 0"

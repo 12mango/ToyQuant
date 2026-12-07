@@ -1,49 +1,39 @@
 {
-  "equity_usd": 487.78,
-  "note": "The owner's 2026-12-07 split, revised for the per-session UP sizing: the UP seat's share is 0.41 in 09:00-12:00 and 0.546 in 12:30-15:30 (window_peaks); the nominal sum 1.1109 may exceed 1.0 -- the account's 1.0x (owner rule 2026-12-07) is the **max concurrent peak over the seats' UTC windows**, and this file's timeline lays each window's own peak on the clock. The measured equity is 487.78 (--ops health 2026-12-07T09:00Z; the owner's 10 USDT top-up is pending and takes it to ~498). The max slice: 15:00-15:30 UP+DNA 487.26 USD (0.999x of the measured equity, 0.981x after the top-up); 12:30-15:00 UP alone 265.58 (0.545x). Each window's peak must fit its window share x the equity (check_params --seats); a shortfall is a margin to top up, not a smaller clip. The other seats keep the 2026-12-06 single-share shape (DNA 0.4554, OL 0.0212, NES 0.0883).",
+  "equity_usd": 989.8,
+  "note": "The owner's 2026-12-08 state: the account was topped up by 500 USDT, measured equity **989.80 USD** (--ops account 2026-12-07T17:56Z; avail 985.53, frozen 4.26). The UP seat's 2026-12-08 all-day decision is in `window`: one 00:00-24:00 session at the 20/100 cell (140-contract ladder peak 265.58 USD) -- the corrected full-day read is positive in all 24 hours and both odd/even halves, and the 15:30-18:30 carve is rejected. The shares are re-derived as ceiling/equity at the doubled account: UP 0.26834, DNA 0.22397, OL 0.01043, NES 0.04345 (sum 0.54619). The account's 1.0x is still the **max concurrent peak over the seats' UTC windows** (owner rule 2026-12-07): with UP all day the binding slice is 06:00-09:00 UP+DNA+NES = 529.43 USD = 0.535x of the measured equity, so the 1.0x no longer binds and no top-up is needed (the 20/100 all-day arm was ~1.10x before the top-up). A shortfall would still be a margin to top up, not a smaller clip. `config/account_policy.yaml`'s 750 USD / 1.5x stays the host-side backstop.",
   "seats": {
     "dna": {
       "ct_val": 10.0,
       "mark": 0.163,
-      "note": "the live 19/98 cell (owner 2026-12-07): clip 19 / cap 98 + ladder 38 = 136 contracts = 221.68 USD; the share 0.4554 ceiling 221.71",
+      "note": "the live 19/98 cell (owner 2026-12-07): clip 19 / cap 98 + ladder 38 = 136 contracts = 221.68 USD; the ceiling 221.68 = 0.22397 x the 989.80 equity (re-derived after the 2026-12-08 top-up; the cell itself is unchanged)",
       "peak_contracts": 136,
-      "share": 0.4554
+      "share": 0.22397
     },
     "ol": {
       "ct_val": 100.0,
       "mark": 0.001433,
-      "note": "the funnel's frozen cell: clip 10 / cap 52 + ladder 20 = 72 contracts x 100 ctVal x 0.001433 = 10.32 USD; the share 0.0212 ceiling 10.32",
+      "note": "the funnel's frozen cell: clip 10 / cap 52 + ladder 20 = 72 contracts x 100 ctVal x 0.001433 = 10.32 USD; the ceiling 10.32 = 0.01043 x the 989.80 equity. The 2026-12-08 spliced-tape re-test reprieved the 18:00-21:00 window (+4.78 bps, 84.6 fills/day, odd/even positive) but it is thin (~+0.15 USD/day at 10/52).",
       "peak_contracts": 72,
-      "share": 0.0212
+      "share": 0.01043
     },
     "nes": {
       "ct_val": 10.0,
       "mark": 0.2008,
-      "note": "the conservative start (owner 2026-12-07): clip 1 / cap 19 + ladder 2 = 21 contracts = 42.17 USD; the share 0.0883 ceiling 42.99 (the 5/19 cell peaks at 58.23 and would put the four-seat sum over 1.0x)",
+      "note": "the conservative start (owner 2026-12-07): clip 1 / cap 19 + ladder 2 = 21 contracts = 42.17 USD; the ceiling 43.00 = 0.04345 x the 989.80 equity. The 2026-12-08 spliced-tape re-test reprieved the 18:00-21:00 window (+23.34 bps, odd/even positive); the 06:00-09:00 +25 % step is after Gate 2.",
       "peak_contracts": 21,
-      "share": 0.0883
+      "share": 0.04345
     },
     "up": {
       "ct_val": 10.0,
       "mark": 0.1897,
       "peak_contracts": 140,
-      "share": 0.546,
-      "window_peaks": [
-        {
-          "start": "09:00",
-          "stop": "12:00",
-          "peak_contracts": 105,
-          "share": 0.41
-        },
-        {
-          "start": "12:30",
-          "stop": "15:30",
-          "peak_contracts": 140,
-          "share": 0.546
-        }
-      ],
-      "note": "The owner's 2026-12-07 per-session sizing: 09:00-12:00 keeps the 15/75 cell (105-contract ladder peak = 199.19 USD, the 0.41x share); 12:30-15:30 moves to 20/100 (140-contract peak = 265.58 USD, the 0.546x share). The measured equity is 487.78 (--ops health, 2026-12-07T09:00Z); the owner's 10 USDT top-up is still to land and raises it to ~498. The time-slice peaks: 12:30-15:00 UP alone 265.58 (0.545x); 15:00-15:30 UP+DNA 487.26 USD (0.999x of the measured equity, inside the 1.0x by 0.52)."
+      "share": 0.26834,
+      "window": {
+        "start": "00:00",
+        "stop": "24:00"
+      },
+      "note": "The owner's 2026-12-08 all-day decision, replacing the two-session 15/75 + 12:30 20/100 split: one UTC-day session at 20/100 (140-contract ladder peak 265.58 USD at the 0.1897 mark = 0.26834 x the 989.80 equity). The schedule is 00:00-00:01 STANDBY + 00:01-24:00 ACTIVE (the first-minute STANDBY is the HALTED lock's day-clear window; a 23:59-24:00 STANDBY would never see a day change on a standby row). The 15:30-18:30 carve is rejected; the evidence is the corrected full-day read."
     }
   },
-  "total_share": 1.1109
+  "total_share": 0.5462
 }

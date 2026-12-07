@@ -19,11 +19,13 @@ SYSTEMCTL=${SYSTEMCTL:-systemctl}
 # close and systemd adds up to a 300 s randomized delay, so a just-closed window is minutes old; a window older than
 # this was reported by an earlier firing and is skipped, which is what keeps one seat's two windows and three timer
 # firings from mailing the same window again.
-# A unit the manager does not load has no journal to read, and a seat with no window-start timer never opens a session --
-# in both cases the report reads an empty journal and mails an ALERT about a window that never existed. Measured
-# 2026-12-03: a host whose seats file still listed a seat that no longer runs and a seat that is not scheduled mailed
-# three times, one of them an empty `[ALERT]` under the same label as the day's real report. The schedule is the timer:
-# no timer, no seat; no unit, no journal.
+# A unit the manager does not load has no journal to read, and a seat with neither a window-start timer nor a `schedule:`
+# block never opens a session -- in both cases the report reads an empty journal and mails an ALERT about a window that
+# never existed. Measured 2026-12-03: a host whose seats file still listed a seat that no longer runs and a seat that is
+# not scheduled mailed three times, one of them an empty `[ALERT]` under the same label as the day's real report.
+# **A scheduled seat has no timer by design** (Phase 5a: the engine FSM is its clock), so the criterion is "timer or
+# schedule"; the first version of this script read only the timer and a 24/7 seat went silent (measured 2026-12-08: the
+# NES 1:1 render removed its timers, so the 21:05 report would have skipped the seat -- Gate 2's one-daily-mail item).
 unit_loaded() { [ "$("$SYSTEMCTL" show -p LoadState --value "$1" 2>/dev/null)" != "not-found" ]; }
 # The report process inherits the report unit's EnvironmentFile -- seat 1's `live.env` -- so without this the venue
 # context (turnover/OI/funding) and the account's position line are fetched for the default instrument rather than the
@@ -53,8 +55,12 @@ else
 fi
 if [ -f "$ETC_DIR/seats" ]; then
   for seat in $(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$ETC_DIR/seats" | grep -v '^$'); do
-    if ! unit_loaded "toyquant-window-start@${seat}.timer"; then
-      echo "report: seat $seat has no window-start timer; skipped (not scheduled)"
+    seat_scheduled=0
+    if [ -f "$ETC_DIR/live-$seat.yaml" ] && grep -qE '^schedule:' "$ETC_DIR/live-$seat.yaml"; then
+      seat_scheduled=1
+    fi
+    if ! unit_loaded "toyquant-window-start@${seat}.timer" && [ "$seat_scheduled" -eq 0 ]; then
+      echo "report: seat $seat has no window-start timer and no schedule; skipped (not scheduled)"
       continue
     fi
     # A seat may trade hours other than seat 1's, and more than one window a day: the hours are the comma lists the
@@ -63,8 +69,30 @@ if [ -f "$ETC_DIR/seats" ]; then
     # now its own report, and only a pair that closed within the lookback is mailed: the timer fires after each possible
     # close, so this is what keeps the 18:05 firing from re-reporting the UP's 15:30 window (measured 2026-12-06: it
     # did, and the same window's row reached the ledger twice).
-    seat_start=$(sed -n 's/^WINDOW_START=//p' "$ETC_DIR/live-$seat.env" 2>/dev/null | tail -1)
-    seat_stop=$(sed -n 's/^WINDOW_STOP=//p' "$ETC_DIR/live-$seat.env" 2>/dev/null | tail -1)
+    if [ "$seat_scheduled" -eq 1 ]; then
+      # A scheduled seat's report windows are its schedule's ACTIVE rows, read by the same reader the unit runs (the
+      # env's WINDOW_* pair belongs to the timer architecture, and a scheduled seat has no timers).
+      window_pairs=$("$python3" - "$ETC_DIR/live-$seat.yaml" "$here/../tools/live" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[2])
+import live_config as lc
+config_path = sys.argv[1]
+values = lc.parse(open(config_path, encoding="utf-8").read(), config_path)
+rows = lc.schedule_rows(values) if any(section == "schedule" for section, _ in values) else []
+active = [(s, e) for s, e, mode, *_ in rows if mode == "active"]
+print(",".join(f"{s // 60:02d}:{s % 60:02d}" for s, _ in active) + " " +
+      ",".join(f"{e // 60:02d}:{e % 60:02d}" for _, e in active))
+PY
+) || { echo "report: seat $seat schedule could not be read" >&2; status=1; continue; }
+      read -r seat_start seat_stop <<< "$window_pairs"
+      if [ -z "${seat_start:-}" ] || [ -z "${seat_stop:-}" ]; then
+        echo "report: seat $seat has a schedule with no ACTIVE row; skipped (nothing to report)"
+        continue
+      fi
+    else
+      seat_start=$(sed -n 's/^WINDOW_START=//p' "$ETC_DIR/live-$seat.env" 2>/dev/null | tail -1)
+      seat_stop=$(sed -n 's/^WINDOW_STOP=//p' "$ETC_DIR/live-$seat.env" 2>/dev/null | tail -1)
+    fi
     if [ -z "$seat_start" ] || [ -z "$seat_stop" ]; then
       echo "report: seat $seat names no WINDOW_START/WINDOW_STOP; skipped (not scheduled)"
       continue

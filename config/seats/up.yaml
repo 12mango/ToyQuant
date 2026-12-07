@@ -1,9 +1,15 @@
 # Seat manifest: UP. One file names what the seat *is*; the Phase-1 writer (Stage 2) renders
 # live-<seat>.yaml / live-<seat>.env from it and nothing else writes those files. This file is the Stage-1 mirror:
 # `tools/gate/check_seats.py` proves it reproduces the running seat's facts before the writer starts reading it.
+#
+# 2026-12-08: the owner's all-day decision. The corrected full-day read (spliced UTC-day tape, 17 days) is positive in
+# all 24 hours and in both odd/even halves, so the window is the whole UTC day at 20/100 and the 15:30-18:30 carve is
+# rejected. The `window:` below stays the report/ledger clock (the env the report reads); the trading clock is the
+# profile's schedule block (00:00-00:01 STANDBY + 00:01-24:00 ACTIVE). The two old sessions still name the windows the
+# report mails on until the 5b report segmentation lands.
 instrument: UP-USDT-SWAP
-profile: profiles/up_depth_cand_15_75.yaml
-ceiling: 199.6               # max_exposure_usd: the 0.41x share of 486.84; must equal the profile's, checked
+profile: profiles/up_all_day_20_100.yaml
+ceiling: 265.6               # max_exposure_usd: the 20/100 ladder peak (140 contracts = 265.58) + headroom; must equal the profile's, checked
 floor: 50000                 # L4 turnover_24h_usd floor; must equal config/liquidity_floors.json, checked
 ports:
   market: 8765
@@ -15,4 +21,4 @@ window:                      # UTC, the two sessions the live env runs (WINDOW_S
   start: "09:00,12:30"
   stop: "12:00,15:30"
 venue: inherit               # UP is the shared live.env's instrument and key; no per-seat trio
-bar: "the w50b geometry on 28 days 12:30-15:30Z prorata 3-tick: closed +11.85 bps, 21/28 positive, t=+4.98 (ROADMAP 2026-11-30)"
+bar: "the owner's 2026-12-08 all-day decision on the corrected full-day read (`up_full_day_spliced`: 17 UTC days, spliced tape; 15/75 +347.05 USD mid-marked, 20/100 +457.35, every one of the 24 hours positive in both odd/even halves; no carve clears); the original geometry is the w50b 28-day 12:30-15:30Z cell (closed +11.85 bps, 21/28 positive, t=+4.98, ROADMAP 2026-11-30)"
