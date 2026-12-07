@@ -40,7 +40,7 @@ on:
           - arm-seat    # one dispatch for a launch: install the profile, check it, preflight, unlock, print the window
           - account     # read-only account probe: permission list, account level, position mode, USDT cushion, leverage
           - lock        # write /var/lib/toyquant/locks/<seat>.dirty: the next window of that seat will not start
-          - unlock      # remove that lock, after a human verified the flatten and the close-out
+          - unlock      # archive the HALTED lock's reason and remove it (+ the close-out dirty lock), after a human verified the flatten and the close-out
         default: status
       lines:
         description: journal lines for tail-logs
@@ -131,6 +131,12 @@ jobs:
           scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             deploy/start_seat.sh \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-start-seat.sh"
+          # The manual unlock travels with the workflow: `--ops unlock` archives the HALTED lock's reason before it
+          # removes the lock, and that logic must be the version this commit carries (it is the operator's way out of a
+          # halted seat, so a stale host copy is not acceptable).
+          scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
+            deploy/unlock_seat.sh \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-unlock-seat.sh"
           # The window-timer sync travels with the seat action for the same reason the writer does: a window change in a
           # seat's env must be armed with the script this commit carries.
           scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \

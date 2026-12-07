@@ -339,9 +339,16 @@ case "$ACTION" in
     echo "locked seat=$SEAT path=/var/lib/toyquant/locks/$SEAT.dirty reason=${VALUE:-manual lock}"
     ;;
   unlock)
+    # Phase 5a S3's manual unlock: every HALTED lock's reason is archived before the lock goes, and the close-out dirty
+    # lock is cleared in the same action. The script is tracked and self-tested (a lock deleted without its reason is a
+    # kill with no record); a dispatch that cannot find it says so instead of printing a green unlock that did nothing.
     [ -n "${SEAT:-}" ] || { echo "unlock needs a seat (--seat 1|nes)" >&2; exit 2; }
-    sudo rm -f "/var/lib/toyquant/locks/$SEAT.dirty"
-    echo "unlocked seat=$SEAT"
+    if [ -f /tmp/toyquant-unlock-seat.sh ]; then
+      sudo bash /tmp/toyquant-unlock-seat.sh "$SEAT" || exit 1
+    else
+      echo "unlock: /tmp/toyquant-unlock-seat.sh is missing; the seat was NOT unlocked" >&2
+      exit 1
+    fi
     ;;
   report)
     # The report on demand: the same file the timer runs, for the window `at` names, with the mail printed

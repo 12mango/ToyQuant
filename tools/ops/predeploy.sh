@@ -72,6 +72,7 @@ check "notify self-test"             python3 deploy/notify.py --self-test
 check "relay self-test"              python3 tools/live/venue_relay.py --self-test
 check "reject_guard self-test"       bash deploy/reject_guard_seats.sh --self-test
 check "window_timers self-test"      bash deploy/window_timers.sh --self-test
+check "unlock_seat self-test"        bash deploy/unlock_seat.sh --self-test
 check "seat_inventory self-test"    bash deploy/seat_inventory.sh --self-test
 # The two checks whose failure this file exists for: measured 2026-11-27, a new tool without a `docs/TOOLS.md` row passed
 # every local check and failed the deploy's verify job instead, one runner and one round trip later.

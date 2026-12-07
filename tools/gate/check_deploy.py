@@ -288,6 +288,7 @@ def rule_ops_actions(texts):
     # rule accepts either spelling: the point is that the branch runs the script the tree carries, not where it lands.
     for action, script in (("seats", "seat_inventory.sh"), ("seat-start", "start_seat.sh"),
                            ("profile", "install_profile.sh"), ("retire-seat", "retire_seat.sh"),
+                           ("unlock", "unlock_seat.sh"),
                            ("orders", "order_summary.py"), ("record", "record_window.sh")):
         names = (script, "toyquant-" + script.replace("_", "-"))
         if f"- {action}" not in ops:
@@ -934,7 +935,7 @@ CLEAN = {
                 "sudo bash /opt/toyquant/deploy/preflight.sh\n"
                 "if systemctl is-active --quiet toyquant-live; then sudo bash /opt/toyquant/deploy/check_health.sh; fi\n"
                 "ssh host '\nset -euo pipefail\necho hello\n'\n",
-    "ops_workflow": "- seats\n- seat-start\n- retire-seat\n- orders\n- record\n- profile\n"
+    "ops_workflow": "- seats\n- seat-start\n- retire-seat\n- orders\n- record\n- profile\n- unlock\n"
                     "      - name: Send\n        run: |\n          scp deploy/ops_remote.sh host:/tmp/toyquant-ops-remote.sh\n"
                     "      - name: Run the action\n        run: |\n"
                     "          ssh host 'bash /tmp/toyquant-ops-remote.sh'\n",
@@ -954,7 +955,8 @@ CLEAN = {
                   "  if [ -n \"${SEAT:-}\" ]; then RECORD=\"/var/lib/toyquant/live-${SEAT}_orders.csv\"; fi\n"
                   "  sudo bash /tmp/toyquant-record-window.sh \"$SEAT\" \"$SINCE\" \"$UNTIL\"\n"
                   "  ;;\n"
-                  "  seat)\n  sudo bash /tmp/toyquant-window-timers.sh \"$SEAT\"\n  ;;\n",
+                  "  seat)\n  sudo bash /tmp/toyquant-window-timers.sh \"$SEAT\"\n  ;;\n"
+                  "  unlock)\n  sudo bash /tmp/toyquant-unlock-seat.sh \"$SEAT\"\n  ;;\n",
     "window_timers": "has_schedule() { grep -qE '^schedule:' \"$etc/live-$1.yaml\"; }\n"
                      "apply_seat() { if has_schedule \"$1\"; then remove_seat \"$1\"; else sync_seat \"$1\"; fi; }\n",
     "bootstrap": "systemctl daemon-reload\n"
