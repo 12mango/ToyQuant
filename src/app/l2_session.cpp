@@ -345,16 +345,19 @@ void L2Session::refresh_runtime_state()
         // reports a mismatch (measured live 2026-12-07 16:43Z, the NES first `schedule` start: the JSON carried
         // std::hash and `health_schedule.py` refused it as "a reload the engine has not taken").
         state.schedule_hash = schedule_hash_;
-        const int minute = static_cast<int>((last_view_.ts / 60'000ULL) % 1440);
-        const int next = schedule_.next_boundary_after(minute);
-        if (next >= 0)
+        if (last_event_ts_ > 0)
         {
-            const uint64_t day_start = (last_view_.ts / 86'400'000ULL) * 86'400'000ULL;
-            state.next_boundary_utc = runtime_utc_iso(static_cast<int64_t>(day_start + next * 60'000ULL));
+            const int minute = static_cast<int>((last_event_ts_ / 60'000ULL) % 1440);
+            const int next = schedule_.next_boundary_after(minute);
+            if (next >= 0)
+            {
+                const uint64_t day_start = (last_event_ts_ / 86'400'000ULL) * 86'400'000ULL;
+                state.next_boundary_utc = runtime_utc_iso(static_cast<int64_t>(day_start + next * 60'000ULL));
+            }
         }
     }
     state.last_transition_utc = runtime_utc_iso(last_transition_ts_);
-    state.last_event_utc_ms = static_cast<int64_t>(last_view_.ts);
+    state.last_event_utc_ms = static_cast<int64_t>(last_event_ts_);
     state.pid = static_cast<long>(::getpid());
     state.halted = pipeline_ != nullptr && pipeline_->kill_switch_triggered();
     if (state.halted)
@@ -608,6 +611,9 @@ void L2Session::run(ReplayDriver& replay, ReplayPacing pacing)
             [this](const auto& value)
             {
                 using Event = std::decay_t<decltype(value)>;
+                // Every event kind, before any branch: the runtime state's clock fields are a statement about the feed
+                // (a live session's normal depth event is an incremental batch, which does not touch `last_view_`).
+                last_event_ts_ = value.ts;
                 if constexpr (std::is_same_v<Event, MarketTrade>)
                 {
                     // The transition fires on any event at or after the boundary, not only on the next depth view: the

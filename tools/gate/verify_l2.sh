@@ -550,6 +550,12 @@ tier1() {
   [ "$runtime_hash" = "$(printf '%s' "$runtime_schedule" | sha256sum | cut -d' ' -f1)" ] || runtime_ok=1
   [ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("schedule_rows",""))' \
     "$runtime_dir/state.json" 2>/dev/null)" = "2" ] || runtime_ok=1
+  # The clock fields come from the feed, not from `last_view_`: a live session's normal depth event is an incremental
+  # batch, and before the 2026-12-08 fix the state reported last_event=0 / a 1970 next boundary on such a run.
+  [ "$(python3 -c 'import json,sys; print(1 if int(json.load(open(sys.argv[1])).get("last_event_utc_ms",0)) > 0 else 0)' \
+    "$runtime_dir/state.json" 2>/dev/null)" = "1" ] || runtime_ok=1
+  python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); assert s.get("next_boundary_utc","").startswith("1970")==False' \
+    "$runtime_dir/state.json" 2>/dev/null || runtime_ok=1
   rm -rf "$runtime_dir"
   # The numbers the documents quote are claims about this code, and hand-copied claims drift: one did,
   # a "thirty times per fill" that a re-measurement turned into ten. They are checked at the same gate

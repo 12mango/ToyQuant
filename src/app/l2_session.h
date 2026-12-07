@@ -124,6 +124,10 @@ class L2Session
     int last_utc_day_{-1};
     int halted_day_{-1};
     bool last_view_valid_{false};
+    // Phase 5b: the last event's timestamp, of **any** kind. The runtime state's clock fields must track the feed, and
+    // on a live WS session the normal depth event is an incremental batch, which does not set `last_view_` -- the state
+    // then reported 0 and `next_boundary_utc` a 1970 time (measured 2026-12-07 16:43Z, the first NES schedule start).
+    uint64_t last_event_ts_{0};
     RegimeState regime_;
     double segment_open_mid_{0.0};
     bool regime_applied_{false};
