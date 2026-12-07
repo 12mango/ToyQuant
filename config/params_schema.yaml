@@ -620,6 +620,21 @@ params:
     authority: AGENT_TUNABLE
     unit: ticks
     evidence_ref: none
+  engine.schedule:
+    name: engine.schedule
+    type: string
+    default: ''  # app_config.h: schedule (default-constructed empty)
+    range: {min_length: 1}  # app_config.cpp parse_schedule: a tiling of the UTC day, `<start>-<stop>,<mode>,<clip>,<cap>,<spread>,<skew>` rows joined by ';'
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--schedule"
+    cpp_field: schedule
+    quadrant: physical
+    kind: independent
+    authority: OWNER_ONLY
+    unit: regime_table
+    evidence_ref: "Plan 2026-12-07 phase 5a (the regime schedule)"
   engine.settle_residual:
     name: engine.settle_residual
     type: boolean

@@ -107,7 +107,7 @@ taken out (`settled_net_usd`, `settled_net_bps`). It does not book a fill, so `[
 ledger keeps the position the run actually left -- two numbers, one definition each. A two-book run refuses it, because
 the two books would be settled separately and the account's line cannot say which leg would be crossed.
 
-## The eight whose semantics need more than a line
+## The nine whose semantics need more than a line
 
 **Two books.** Each symbol gets its own book, decision layer, venue and pipeline, and they share one account. The four
 readers are merged by timestamp with ties going to the stream listed first. Three things change in what is printed: one
@@ -258,6 +258,8 @@ in `cancels_after_fill` instead of being sent to a venue with nothing to cancel.
 the gateway forwards every call and every report, and a run with it reports the numbers of the same run
 without it.
 
+**The regime schedule.** `--schedule=` is the seat's regime table: `<start>-<stop>,<mode>,<clip>,<cap>,<spread>,<skew>` rows joined by `;`, a tiling of the UTC day from 00:00 to 24:00 with no gap or overlap, each row one of `active`, `reduce_only`, `wind_down` or `standby` and carrying the engine's own units for the size pair. `tools/live/live_config.py` serializes a seat's `schedule:` block into this one argument and validates the tiling where the file is read. **The state machine that switches on the table is the Phase 5a engine increment**: the table parses and validates today, and a run refuses the flag by name rather than accepting a table it would quote the base parameters through.
+
 ## The live configuration keys, rendered
 
 The live schema's keys, their units and who may change them. `python3 tools/gate/check_params.py --flags-table` prints this table and `--check-document` refuses a page whose rows have drifted from it, so the table is rendered from `config/params_schema.yaml`, whose `unit` and `authority` are copied from `config/param_registry.json`: change the registry and regenerate the schema, not these rows. The live reader (`tools/live/live_config.py`) reads that same schema at run time, so the unit and the authority here are the ones a session's own allowlist enforces.
@@ -274,15 +276,23 @@ The live schema's keys, their units and who may change them. `python3 tools/gate
 | engine.edge_cover_ticks | ticks | AGENT_TUNABLE |
 | engine.extra_layers | count | AGENT_TUNABLE |
 | engine.fat_finger_bps | bps | OWNER_ONLY |
+| engine.hold_skew_ticks | ticks | AGENT_TUNABLE |
 | engine.inventory_limit | contracts | OWNER_ONLY |
 | engine.inventory_shift_ticks | ticks | OWNER_ONLY |
+| engine.jump_bps | bps | AGENT_TUNABLE |
+| engine.jump_cooldown_ms | ms | AGENT_TUNABLE |
+| engine.jump_directional | switch | AGENT_TUNABLE |
+| engine.jump_ticks | ticks | AGENT_TUNABLE |
+| engine.jump_window_ms | ms | AGENT_TUNABLE |
 | engine.kill_switch_loss_usd | usd | OWNER_ONLY |
 | engine.layer_step_bps | bps | AGENT_TUNABLE |
 | engine.live_orders | switch | SYSTEM |
 | engine.markout_cover | switch | AGENT_TUNABLE |
 | engine.max_depth_ratio | ratio | AGENT_TUNABLE |
 | engine.max_exposure_usd | usd | OWNER_ONLY |
+| engine.max_hold_seconds | seconds | AGENT_TUNABLE |
 | engine.max_orders_per_second | orders_per_second | OWNER_ONLY |
+| engine.max_spread_ticks | ticks | AGENT_TUNABLE |
 | engine.min_spread_ticks | ticks | AGENT_TUNABLE |
 | engine.onesided_inventory_frac | ratio | OWNER_ONLY |
 | engine.order_burst | count | OWNER_ONLY |
@@ -294,9 +304,12 @@ The live schema's keys, their units and who may change them. `python3 tools/gate
 | engine.queue_model | model | OWNER_ONLY |
 | engine.quote_distance_bps | bps | AGENT_TUNABLE |
 | engine.record_orders | path_prefix | AGENT_TUNABLE |
-| engine.refresh_price_ticks | ticks | AGENT_TUNABLE |
 | engine.reduce_only_exit | switch | AGENT_TUNABLE |
+| engine.refresh_price_ticks | ticks | AGENT_TUNABLE |
+| engine.schedule | regime_table | OWNER_ONLY |
 | engine.settle_residual | switch | AGENT_TUNABLE |
+| engine.settle_slippage_ticks | ticks | AGENT_TUNABLE |
+| engine.signal_mode | switch | OWNER_ONLY |
 | engine.skew_limit | contracts | AGENT_TUNABLE |
 | engine.starting_cash | venue_or_usd | OWNER_ONLY |
 | engine.strategy | line | OWNER_ONLY |

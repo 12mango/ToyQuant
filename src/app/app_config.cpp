@@ -99,6 +99,7 @@ constexpr std::string_view kToxicityImbalancePrefix = "--toxicity-imbalance=";
 // The time-decaying skew and the clock it counts down from: Avellaneda-Stoikov's `T - t` needs a session start, and the
 // wind-down's end is the same minute-of-day the rest of the tail logic reads.
 constexpr std::string_view kAsSkewPrefix = "--as-skew-bps=";
+constexpr std::string_view kSchedulePrefix = "--schedule=";
 constexpr std::string_view kSessionStartPrefix = "--session-start=";
 constexpr std::string_view kTrendSignalPrefix = "--trend-signal=";
 constexpr std::string_view kTrendBurstPrefix = "--trend-burst=";
@@ -269,7 +270,10 @@ void print_usage(const char* executable)
                      "only when the tail is marked against us by at least X; --as-skew-bps=B with --session-start=HH:MM "
                      "(and the same --wind-down-end) leans both quotes against the carried position by B bps at full "
                      "inventory and a full session remaining, relaxing to nothing at the close -- Avellaneda-Stoikov's "
-                     "(T - t) clock, one dimension because the greeks are folded into B; --max-hold-seconds=S with "
+                     "(T - t) clock, one dimension because the greeks are folded into B; "
+                     "--schedule=`<start>-<stop>,<mode>,<clip>,<cap>,<spread>,<skew>` rows joined by ';' is the "
+                     "seat's regime table, a tiling of the UTC day whose state machine is the Phase 5a engine "
+                     "increment (parsed and validated here, applied by no run yet); --max-hold-seconds=S with "
                       "--hold-skew-ticks=T walks the closing side in by T ticks once a position has been carried for S "
                       "seconds -- the hold-timer that sheds a stale tail before its carry keeps compounding; --max-depth-ratio=F caps each quote rung at "
                      "F of the same side's displayed touch size and --depth-ladder-max=N splits a larger quote into N rungs "
@@ -389,6 +393,132 @@ void print_usage(const char* executable)
                      "--gateway-retry-timeouts sends a timed-out order again under the same client id, "
                      "which the venue refuses as a duplicate\n";
         std::cerr << "   --help prints this text\n";
+}
+
+namespace
+{
+bool schedule_clock(std::string_view text, int& minutes)
+{
+    const std::size_t colon = text.find(':');
+    if (colon == std::string_view::npos || colon == 0 || colon + 1 >= text.size() || text.size() - colon - 1 != 2)
+    {
+        return false;
+    }
+    const std::string hour(text.substr(0, colon));
+    const std::string minute(text.substr(colon + 1));
+    if (hour.size() > 2 || !std::isdigit(static_cast<unsigned char>(hour[0])) ||
+        !std::isdigit(static_cast<unsigned char>(minute[0])))
+    {
+        return false;
+    }
+    const int h = std::stoi(hour);
+    const int m = std::stoi(minute);
+    if (h < 0 || h > 24 || m < 0 || m > 59 || (h == 24 && m != 0))
+    {
+        return false;
+    }
+    minutes = h * 60 + m;
+    return true;
+}
+}  // namespace
+
+bool parse_schedule(std::string_view text, std::vector<ScheduleRow>& rows, std::string& error)
+{
+    rows.clear();
+    std::size_t begin = 0;
+    while (begin <= text.size())
+    {
+        const std::size_t semi = text.find(';', begin);
+        const std::string_view row_text =
+            text.substr(begin, semi == std::string_view::npos ? std::string_view::npos : semi - begin);
+        if (row_text.empty())
+        {
+            error = "--schedule has an empty row";
+            return false;
+        }
+        std::string fields[6];
+        std::size_t start = 0;
+        int count = 0;
+        while (start <= row_text.size() && count < 6)
+        {
+            const std::size_t comma = row_text.find(',', start);
+            fields[count++] = std::string(
+                row_text.substr(start, comma == std::string_view::npos ? std::string_view::npos : comma - start));
+            if (comma == std::string_view::npos)
+            {
+                break;
+            }
+            start = comma + 1;
+        }
+        if (count != 6)
+        {
+            error = "--schedule row '" + std::string(row_text) +
+                    "' is not `<start>-<stop>,<mode>,<clip>,<cap>,<spread>,<skew>`";
+            return false;
+        }
+        ScheduleRow row;
+        const std::size_t dash = fields[0].find('-');
+        if (dash == std::string::npos || !schedule_clock(std::string_view(fields[0]).substr(0, dash), row.start_minute) ||
+            !schedule_clock(std::string_view(fields[0]).substr(dash + 1), row.stop_minute) ||
+            row.stop_minute <= row.start_minute)
+        {
+            error = "--schedule row '" + fields[0] + "' does not go forward from `<start>` to `<stop>` (24:00 is the day's end)";
+            return false;
+        }
+        row.mode = fields[1];
+        if (row.mode != "active" && row.mode != "reduce_only" && row.mode != "wind_down" && row.mode != "standby")
+        {
+            error = "--schedule mode '" + row.mode + "' is not one of active, reduce_only, wind_down, standby";
+            return false;
+        }
+        try
+        {
+            row.order_size = static_cast<uint64_t>(std::stoull(fields[2]));
+            row.inventory_limit = static_cast<uint64_t>(std::stoull(fields[3]));
+            row.spread_ticks = std::stod(fields[4]);
+            row.skew_bps = std::stod(fields[5]);
+        }
+        catch (const std::exception&)
+        {
+            error = "--schedule row '" + fields[0] + "' carries a non-numeric clip, cap, spread or skew";
+            return false;
+        }
+        if (row.spread_ticks < 0.0 || row.skew_bps < 0.0)
+        {
+            error = "--schedule row '" + fields[0] + "' has a negative spread or skew";
+            return false;
+        }
+        rows.push_back(row);
+        if (semi == std::string_view::npos)
+        {
+            break;
+        }
+        begin = semi + 1;
+    }
+    std::sort(rows.begin(), rows.end(),
+              [](const ScheduleRow& a, const ScheduleRow& b) { return a.start_minute < b.start_minute; });
+    if (rows.empty() || rows.front().start_minute != 0)
+    {
+        error = "--schedule must start at 00:00: the table is a tiling of the UTC day";
+        return false;
+    }
+    for (std::size_t i = 1; i < rows.size(); ++i)
+    {
+        if (rows[i - 1].stop_minute != rows[i].start_minute)
+        {
+            error = "--schedule has a gap or an overlap between " +
+                    std::to_string(rows[i - 1].stop_minute / 60) + ":" +
+                    std::to_string(rows[i - 1].stop_minute % 60) + " and a row starting at " +
+                    std::to_string(rows[i].start_minute / 60) + ":" + std::to_string(rows[i].start_minute % 60);
+            return false;
+        }
+    }
+    if (rows.back().stop_minute != 24 * 60)
+    {
+        error = "--schedule must end at 24:00: the table is a tiling of the UTC day";
+        return false;
+    }
+    return true;
 }
 
 bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
@@ -1296,6 +1426,19 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.as_skew_bps = bps;
             }
+            else if (flag.compare(0, kSchedulePrefix.size(), kSchedulePrefix) == 0)
+            {
+                // Phase 5a: the regime table, `<start>-<stop>,<mode>,<clip>,<cap>,<spread>,<skew>` rows joined by ';'
+                // (the live_config reader serializes the seat's `schedule:` block into this one argument). The tiling
+                // is validated before the table is stored, so a gap is refused by name rather than at a boundary.
+                cfg.schedule = std::string(flag.substr(kSchedulePrefix.size()));
+                if (cfg.schedule.empty())
+                {
+                    error = "--schedule is the regime table, `<start>-<stop>,<mode>,<clip>,<cap>,<spread>,<skew>` rows "
+                            "joined by ';'";
+                    return false;
+                }
+            }
             else if (flag.compare(0, kSessionStartPrefix.size(), kSessionStartPrefix) == 0)
             {
                 // The clock the time-decay counts forward from, in the wind-down's own `HH:MM` shape.
@@ -1920,7 +2063,21 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     "ends, so the clock it counts back from has to be named";
             return false;
         }
-        if (cfg.wind_down_end_minute > 0.0 && cfg.wind_down_skew_minutes == 0 && cfg.as_skew_bps == 0.0)
+        if (!cfg.schedule.empty())
+        {
+            std::vector<ScheduleRow> rows;
+            if (!parse_schedule(cfg.schedule, rows, error))
+            {
+                return false;
+            }
+            // The table parses and is validated, but the live session's state machine that switches on it is the
+            // Phase 5a engine increment: until it lands, a run refuses the flag rather than accepting a table it
+            // would quote the base parameters through. The unit's ExecStartPre --check catches it here, by name.
+            error = "--schedule's regime state machine is the Phase 5a engine increment: the table parsed and tiled "
+                    "the day, but no session applies it yet";
+            return false;
+        }
+                if (cfg.wind_down_end_minute > 0.0 && cfg.wind_down_skew_minutes == 0 && cfg.as_skew_bps == 0.0)
         {
             error = "--wind-down-end names when a wind-down ends and --wind-down-skew-minutes says how long it runs; "
                     "name both (or name --as-skew-bps, which reads the same clock for the time-decaying skew and needs no "

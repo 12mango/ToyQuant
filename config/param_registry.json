@@ -421,5 +421,12 @@
     "kind": "independent",
     "quadrant": "boundary",
     "unit": "orders_per_second"
+  },
+  "engine.schedule": {
+    "authority": "OWNER_ONLY",
+    "evidence_ref": "Plan 2026-12-07 phase 5a (the regime schedule)",
+    "kind": "independent",
+    "quadrant": "physical",
+    "unit": "regime_table"
   }
 }

@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "app/trend_params.h"
 #include "common/types.h"
@@ -20,6 +22,20 @@ enum class AppMode
     // A two leg carry measured over two funding histories rather than replayed against a book: the
     // position is stated, and what is measured is what holding it pays and costs.
     Carry
+};
+
+// Phase 5a: one regime of a seat's live schedule (`--schedule=`), the live_config reader's serialization of the
+// seat's `schedule:` block. The minutes are the UTC day's, [0, 1440); the size fields are the engine's units, the
+// same the --order-size/--inventory-limit flags take; the mode is one of active / reduce_only / wind_down / standby.
+struct ScheduleRow
+{
+    int start_minute = 0;
+    int stop_minute = 0;
+    std::string mode;
+    uint64_t order_size = 0;
+    uint64_t inventory_limit = 0;
+    double spread_ticks = 0.0;
+    double skew_bps = 0.0;
 };
 
 struct AppConfig
@@ -195,6 +211,11 @@ struct AppConfig
     // dimension -- bps of price shift at full inventory and a full session remaining -- and the session's start as the
     // clock it counts down from. Zero, the default, adds nothing and leaves every recorded row where it was.
     double as_skew_bps = 0.0;
+    // Phase 5a: the regime table, one `start-stop,mode,clip,cap,spread,skew` row a session joined by ';'. The
+    // live_config reader serializes the seat's `schedule:` block into this one argument; `parse_schedule` validates
+    // the tiling (00:00 to 24:00, no gap or overlap). The live session's FSM that consumes it is the next increment;
+    // until it lands the flag is a replay-only table and the live leg refuses it.
+    std::string schedule;
     double session_start_minute = 0.0;
     // From --max-depth-ratio / --depth-ladder-max: no rung larger than this share of the same side's displayed touch
     // size, and this many rungs for a size above it. 0 leaves the fixed size every recorded run used.
@@ -460,4 +481,8 @@ struct AppConfig
 
 std::string to_abs_path(const std::string& input_path);
 bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error);
+
+// The regime table's parser: the serialized rows, a tiling of the UTC day; a gap, an overlap, a start before 00:00,
+// an end before 24:00, an unknown mode and a malformed row are each refused with a sentence naming the row.
+bool parse_schedule(std::string_view text, std::vector<ScheduleRow>& rows, std::string& error);
 void print_usage(const char* executable);
