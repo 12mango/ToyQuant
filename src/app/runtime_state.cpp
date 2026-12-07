@@ -1,0 +1,91 @@
+#include "app/runtime_state.h"
+
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <unistd.h>
+
+namespace
+{
+std::string escape(const std::string& text)
+{
+    std::string out;
+    out.reserve(text.size());
+    for (const char c : text)
+    {
+        if (c == '"' || c == '\\')
+            out.push_back('\\');
+        out.push_back(c);
+    }
+    return out;
+}
+
+std::string utc_iso(int64_t ms)
+{
+    if (ms <= 0)
+        return "";
+    // A fixed `YYYY-MM-DDTHH:MM:SSZ` from the epoch, enough for a reader and for an equality between two files.
+    const std::time_t seconds = static_cast<std::time_t>(ms / 1000);
+    std::tm parted{};
+    gmtime_r(&seconds, &parted);
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "%04d-%02d-%02dT%02d:%02d:%02dZ", parted.tm_year + 1900,
+                  parted.tm_mon + 1, parted.tm_mday, parted.tm_hour, parted.tm_min, parted.tm_sec);
+    return buffer;
+}
+}  // namespace
+
+std::string runtime_utc_iso(int64_t ms) { return utc_iso(ms); }
+
+std::string runtime_state_json(const RuntimeState& state)
+{
+    std::ostringstream out;
+    out << "{"
+        << "\"regime\":\"" << escape(state.regime) << "\""
+        << ",\"order_size\":" << state.order_size
+        << ",\"inventory_limit\":" << state.inventory_limit
+        << ",\"spread_ticks\":" << state.spread_ticks
+        << ",\"skew_bps\":" << state.skew_bps
+        << ",\"position_units\":" << state.position_units
+        << ",\"mid\":" << state.mid
+        << ",\"schedule_hash\":\"" << escape(state.schedule_hash) << "\""
+        << ",\"schedule_rows\":" << state.schedule_rows
+        << ",\"next_boundary_utc\":\"" << escape(state.next_boundary_utc) << "\""
+        << ",\"last_transition_utc\":\"" << escape(state.last_transition_utc) << "\""
+        << ",\"last_event_utc_ms\":" << state.last_event_utc_ms
+        << ",\"pid\":" << state.pid
+        << ",\"halted\":" << (state.halted ? "true" : "false") << "}\n";
+    return out.str();
+}
+
+bool write_runtime_state(const std::string& path, const RuntimeState& state, std::string& error)
+{
+    if (path.empty())
+        return true;
+    const std::filesystem::path target(path);
+    const std::filesystem::path staging = target.string() + ".tmp";
+    std::ofstream out(staging, std::ios::trunc);
+    if (!out)
+    {
+        error = "runtime_state: cannot open " + staging.string();
+        return false;
+    }
+    out << runtime_state_json(state);
+    out.close();
+    if (!out)
+    {
+        error = "runtime_state: cannot write " + staging.string();
+        return false;
+    }
+    std::error_code code;
+    std::filesystem::rename(staging, target, code);
+    if (code)
+    {
+        error = "runtime_state: cannot rename " + staging.string() + " to " + target.string() + ": " +
+                code.message();
+        return false;
+    }
+    return true;
+}

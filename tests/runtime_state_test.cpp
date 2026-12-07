@@ -1,0 +1,56 @@
+#include <cassert>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+
+#include "app/runtime_state.h"
+
+// Phase 5a (S5): the runtime state file the health check reads. The keys are stable and the write is atomic.
+int main()
+{
+    RuntimeState state;
+    state.regime = "standby";
+    state.order_size = 10000000;
+    state.inventory_limit = 190000000;
+    state.spread_ticks = 3.0;
+    state.skew_bps = 0.0;
+    state.position_units = -20000000;
+    state.mid = 0.12015;
+    state.schedule_hash = "deadbeef";
+    state.schedule_rows = 5;
+    state.next_boundary_utc = "2026-12-07T09:00:00Z";
+    state.last_transition_utc = "2026-12-07T06:00:00Z";
+    state.last_event_utc_ms = 1793610038691;
+    state.pid = 4242;
+    state.halted = true;
+    const std::string json = runtime_state_json(state);
+    assert(json.find("\"regime\":\"standby\"") != std::string::npos);
+    assert(json.find("\"order_size\":10000000") != std::string::npos);
+    assert(json.find("\"position_units\":-20000000") != std::string::npos);
+    assert(json.find("\"schedule_rows\":5") != std::string::npos);
+    assert(json.find("\"halted\":true") != std::string::npos);
+    assert(json.find("\"pid\":4242") != std::string::npos);
+    // The escape: a mode string can never break the one-line JSON.
+    state.regime = "a\"b";
+    assert(runtime_state_json(state).find("\"regime\":\"a\\\"b\"") != std::string::npos);
+
+    // The atomic write leaves no temp file and reads back what was written; an empty path is a no-op.
+    const auto dir = std::filesystem::temp_directory_path() / "tq_runtime_state_test";
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "runtime.json";
+    std::string error;
+    state.regime = "standby";
+    assert(write_runtime_state(path.string(), state, error));
+    std::ifstream in(path);
+    const std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    assert(content.find("\"regime\":\"standby\"") != std::string::npos);
+    assert(!std::filesystem::exists(path.string() + ".tmp"));
+    assert(write_runtime_state("", state, error));
+    std::filesystem::remove_all(dir);
+
+    // The UTC helper is the reader's clock: 1793610038691 is 2026-11-02T09:00:38Z.
+    assert(runtime_utc_iso(1793610038691) == "2026-11-02T09:00:38Z");
+    assert(runtime_utc_iso(0).empty());
+    return 0;
+}

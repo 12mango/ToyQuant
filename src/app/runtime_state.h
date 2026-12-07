@@ -1,0 +1,39 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+// Phase 5a (the plan's S5): the seat's runtime state, written atomically to `--runtime-json=` so the health check can
+// compare what the engine is doing against the schedule it should be doing -- at an instant, not from the journal.
+// The file carries the state machine's row (mode and parameters), the position, the next boundary and the halted
+// latch; the seat is named by the file's own path, never by the trade flags.
+struct RuntimeState
+{
+    std::string regime;          // active | reduce_only | wind_down | standby | halted
+    uint64_t order_size{0};
+    uint64_t inventory_limit{0};
+    double spread_ticks{0.0};
+    double skew_bps{0.0};
+    int64_t position_units{0};
+    double mid{0.0};
+    // The schedule's hash and the row count: a reload changes them, and the health check compares them with the
+    // expected row set without parsing the yaml.
+    std::string schedule_hash;
+    int schedule_rows{0};
+    // The next regime boundary in UTC (empty at the day's end), the last transition's UTC clock, the last market
+    // event's UTC clock, the process id and the kill-switch latch.
+    std::string next_boundary_utc;
+    std::string last_transition_utc;
+    int64_t last_event_utc_ms{0};
+    long pid{0};
+    bool halted{false};
+};
+
+// The JSON, one line: stable keys, no whitespace beyond the separators, so a shell check can read it and a diff reads.
+[[nodiscard]] std::string runtime_utc_iso(int64_t ms);
+
+[[nodiscard]] std::string runtime_state_json(const RuntimeState& state);
+
+// The atomic write: a sibling temp file and a rename, so a reader never sees half a state file. Returns false with a
+// sentence when the directory is missing or the write fails.
+bool write_runtime_state(const std::string& path, const RuntimeState& state, std::string& error);

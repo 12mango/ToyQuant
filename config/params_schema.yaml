@@ -620,6 +620,21 @@ params:
     authority: AGENT_TUNABLE
     unit: ticks
     evidence_ref: none
+  engine.runtime_json:
+    name: engine.runtime_json
+    type: string
+    default: ''  # app_config.h: runtime_json_path (default-constructed empty)
+    range: {pattern: absolute_path}  # app_config.cpp --runtime-json: the unit's state-file path, never a seat's trading config
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--runtime-json"
+    cpp_field: runtime_json_path
+    quadrant: physical
+    kind: independent
+    authority: OWNER_ONLY
+    unit: path
+    evidence_ref: "Plan 2026-12-07 phase 5a S5"
   engine.schedule:
     name: engine.schedule
     type: string

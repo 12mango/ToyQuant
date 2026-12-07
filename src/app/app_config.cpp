@@ -100,6 +100,7 @@ constexpr std::string_view kToxicityImbalancePrefix = "--toxicity-imbalance=";
 // wind-down's end is the same minute-of-day the rest of the tail logic reads.
 constexpr std::string_view kAsSkewPrefix = "--as-skew-bps=";
 constexpr std::string_view kSchedulePrefix = "--schedule=";
+constexpr std::string_view kRuntimeJsonPrefix = "--runtime-json=";
 constexpr std::string_view kSessionStartPrefix = "--session-start=";
 constexpr std::string_view kTrendSignalPrefix = "--trend-signal=";
 constexpr std::string_view kTrendBurstPrefix = "--trend-burst=";
@@ -271,6 +272,8 @@ void print_usage(const char* executable)
                      "(and the same --wind-down-end) leans both quotes against the carried position by B bps at full "
                      "inventory and a full session remaining, relaxing to nothing at the close -- Avellaneda-Stoikov's "
                      "(T - t) clock, one dimension because the greeks are folded into B; "
+                     "--runtime-json=PATH is where a live session writes its runtime state (regime, parameters, position, schedule hash, "
+                     "next boundary, halted latch) for the health check; "
                      "--schedule=`<start>-<stop>,<mode>,<clip>,<cap>,<spread>,<skew>` rows joined by ';' is the "
                      "seat's regime table, a tiling of the UTC day whose state machine is the Phase 5a engine "
                      "increment (parsed and validated here, applied by no run yet); --max-hold-seconds=S with "
@@ -1425,6 +1428,17 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     return false;
                 }
                 cfg.as_skew_bps = bps;
+            }
+            else if (flag.compare(0, kRuntimeJsonPrefix.size(), kRuntimeJsonPrefix) == 0)
+            {
+                // The live session's state file (the plan's S5): written atomically at the heartbeat and every regime
+                // transition, read by the health check. The path is the unit's, not the seat's trading configuration.
+                cfg.runtime_json_path = std::string(flag.substr(kRuntimeJsonPrefix.size()));
+                if (cfg.runtime_json_path.empty())
+                {
+                    error = "--runtime-json is the path the live session writes its state file to";
+                    return false;
+                }
             }
             else if (flag.compare(0, kSchedulePrefix.size(), kSchedulePrefix) == 0)
             {

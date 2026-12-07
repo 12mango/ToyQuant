@@ -428,5 +428,12 @@
     "kind": "independent",
     "quadrant": "physical",
     "unit": "regime_table"
+  },
+  "engine.runtime_json": {
+    "authority": "OWNER_ONLY",
+    "evidence_ref": "Plan 2026-12-07 phase 5a S5",
+    "kind": "independent",
+    "quadrant": "physical",
+    "unit": "path"
   }
 }

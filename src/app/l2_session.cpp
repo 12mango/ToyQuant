@@ -1,5 +1,10 @@
 #include "app/l2_session.h"
 
+#include <functional>
+#include <sstream>
+#include <unistd.h>
+#include <algorithm>
+
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
@@ -294,6 +299,46 @@ const char* regime_name(RegimeMode mode)
 }
 }  // namespace
 
+void L2Session::refresh_runtime_state()
+{
+    if (cfg_.runtime_json_path.empty())
+        return;
+    RuntimeState state;
+    const bool scheduled = !schedule_.empty();
+    state.regime = scheduled && regime_applied_ ? regime_name(regime_.mode) : "active";
+    state.order_size = scheduled && regime_applied_ ? regime_.order_size : cfg_.order_size_override;
+    state.inventory_limit = scheduled && regime_applied_
+                                ? regime_.inventory_limit
+                                : static_cast<uint64_t>(std::max<int64_t>(0, cfg_.inventory_limit_override));
+    state.spread_ticks = scheduled && regime_applied_ ? regime_.spread_ticks : cfg_.base_spread_ticks;
+    state.skew_bps = scheduled && regime_applied_ ? regime_.skew_bps : cfg_.as_skew_bps;
+    state.position_units = strategy_.net_position();
+    state.mid = last_view_mid_;
+    if (scheduled)
+    {
+        state.schedule_rows = static_cast<int>(schedule_.rows().size());
+        std::ostringstream hash;
+        hash << std::hex << std::hash<std::string>{}(cfg_.schedule);
+        state.schedule_hash = hash.str();
+        const int minute = static_cast<int>((last_view_.ts / 60'000ULL) % 1440);
+        const int next = schedule_.next_boundary_after(minute);
+        if (next >= 0)
+        {
+            const uint64_t day_start = (last_view_.ts / 86'400'000ULL) * 86'400'000ULL;
+            state.next_boundary_utc = runtime_utc_iso(static_cast<int64_t>(day_start + next * 60'000ULL));
+        }
+    }
+    state.last_transition_utc = runtime_utc_iso(last_transition_ts_);
+    state.last_event_utc_ms = static_cast<int64_t>(last_view_.ts);
+    state.pid = static_cast<long>(::getpid());
+    state.halted = pipeline_ != nullptr && pipeline_->kill_switch_triggered();
+    if (state.halted)
+        state.regime = "halted";
+    std::string error;
+    if (!write_runtime_state(cfg_.runtime_json_path, state, error))
+        logger_.log("[RUNTIME] ", error);
+}
+
 void L2Session::flush_regime_boundary(uint64_t event_ts_ms)
 {
     if (schedule_.empty() || !last_view_valid_)
@@ -383,7 +428,9 @@ void L2Session::apply_regime(int64_t ts_ms, double mid)
     }
     regime_ = row;
     segment_open_mid_ = mid;
+    last_transition_ts_ = ts_ms;
     regime_applied_ = true;
+    refresh_runtime_state();
 }
 
 void L2Session::run(ReplayDriver& replay, ReplayPacing pacing)
@@ -558,6 +605,7 @@ void L2Session::heartbeat_tick(bool market_event)
     HeartbeatTick tick;
     tick.market_event_seen = market_event_seen_;
     tick.risk_paused = quote.risk_paused;
+    refresh_runtime_state();
     tick.blocked = pipeline_->kill_switch_triggered();
     tick.pending_cancel_orders = quote.pending_cancel_orders;
     tick.risk_pause_count = metrics.risk_pause_count;

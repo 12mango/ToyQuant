@@ -378,6 +378,9 @@ struct AppConfig
     // <prefix>_orders.csv. Empty, the default, turns it off, which is what every recorded run has. A file written
     // this way is what `RecordedVenue` replays as the venue, which is how a session is checked rather than trusted.
     std::string order_log_path;
+    // Phase 5a (S5): where the live session writes its runtime state JSON (`--runtime-json=`), so the health check can
+    // compare the engine's regime and parameters against the schedule at an instant. Empty is a run that writes none.
+    std::string runtime_json_path;
     // Where a run replays a recorded order leg: `<prefix>_orders.csv`, written by `--record-orders`, becomes the
     // run's venue, and each report is released once the replay's own clock is past the timestamp it was recorded
     // with. Empty turns it off, which is what every recorded run has.

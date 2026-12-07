@@ -3,6 +3,7 @@
 #include <cstdint>
 #include "app/regime_schedule.h"
 #include "orderbook/l2_market_view.h"
+#include "app/runtime_state.h"
 #include <fstream>
 #include <functional>
 #include <memory>
@@ -99,12 +100,14 @@ class L2Session
     // The replay has no idle timer: a minute boundary must flush the transition and its cancels before the next event,
     // or the active window's resting orders are exposed to the gap's first trade (2026-11-02: 39 s, two fills).
     void flush_regime_boundary(uint64_t event_ts_ms);
+    void refresh_runtime_state();
 
     void heartbeat_tick(bool market_event);
 
     RegimeSchedule schedule_;
     double last_view_mid_{0.0};
     L2MarketView last_view_{};
+    int64_t last_transition_ts_{0};
     bool last_view_valid_{false};
     RegimeState regime_;
     double segment_open_mid_{0.0};

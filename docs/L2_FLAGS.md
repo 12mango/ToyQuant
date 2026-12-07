@@ -258,7 +258,9 @@ in `cancels_after_fill` instead of being sent to a venue with nothing to cancel.
 the gateway forwards every call and every report, and a run with it reports the numbers of the same run
 without it.
 
-**The regime schedule.** `--schedule=` is the seat's regime table: `<start>-<stop>,<mode>,<clip>,<cap>,<spread>,<skew>` rows joined by `;`, a tiling of the UTC day from 00:00 to 24:00 with no gap or overlap, each row one of `active`, `reduce_only`, `wind_down` or `standby` and carrying the engine's own units for the size pair. `tools/live/live_config.py` serializes a seat's `schedule:` block into this one argument and validates the tiling where the file is read. **The state machine that switches on the table is the Phase 5a engine increment**: the table parses and validates today, and a run refuses the flag by name rather than accepting a table it would quote the base parameters through.
+**The regime schedule.** `--schedule=` is the seat's regime table: `<start>-<stop>,<mode>,<clip>,<cap>,<spread>,<skew>` rows joined by `;`, a tiling of the UTC day from 00:00 to 24:00 with no gap or overlap, each row one of `active`, `reduce_only`, `wind_down` or `standby` and carrying the engine's own units for the size pair. `tools/live/live_config.py` serializes a seat's `schedule:` block into this one argument and validates the tiling where the file is read. **The runtime state file.** `--runtime-json=PATH` is where a live session writes its state for the health check: the regime and its parameters, the position, the schedule hash and row count, the next boundary, the last transition and the halted latch, atomically rewritten at the heartbeat and every transition. The unit names the path; the seat's trading configuration does not carry it.
+
+**The state machine that switches on the table is the Phase 5a engine increment**: the table parses and validates today, and a run refuses the flag by name rather than accepting a table it would quote the base parameters through.
 
 ## The live configuration keys, rendered
 
@@ -306,6 +308,7 @@ The live schema's keys, their units and who may change them. `python3 tools/gate
 | engine.record_orders | path_prefix | AGENT_TUNABLE |
 | engine.reduce_only_exit | switch | AGENT_TUNABLE |
 | engine.refresh_price_ticks | ticks | AGENT_TUNABLE |
+| engine.runtime_json | path | OWNER_ONLY |
 | engine.schedule | regime_table | OWNER_ONLY |
 | engine.settle_residual | switch | AGENT_TUNABLE |
 | engine.settle_slippage_ticks | ticks | AGENT_TUNABLE |

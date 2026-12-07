@@ -108,6 +108,7 @@ set(LINE_SOURCES
 set(APP_SOURCES
     src/app/app_config.cpp
     src/app/regime_schedule.cpp
+    src/app/runtime_state.cpp
     src/app/close_out_controller.cpp
     src/app/fill_accounting.cpp
     src/app/l2_session.cpp
@@ -285,6 +286,7 @@ add_toy_test(l2_orderbook_test)
 add_toy_test(l2_strategy_test)
 add_toy_test(schedule_test)
 add_toy_test(regime_schedule_test)
+add_toy_test(runtime_state_test)
 add_toy_test(l2_replay_test)
 add_toy_test(market_event_recorder_test)
 add_toy_test(spsc_ring_test)
