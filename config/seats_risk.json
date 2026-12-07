@@ -1,6 +1,6 @@
 {
-  "equity_usd": 486.84,
-  "note": "The owner's 2026-12-07 split: UP 0.41x + DNA 0.4554x (the D3 19/98 cell) + OL 0.0212x + NES 0.0883x = 0.975x nominal. The account's 1.0x (owner rule 2026-12-07) is the **max concurrent peak over the seats' UTC windows** (config/seats/<seat>.yaml), not the sum: the max is 420.87 USD at 09:00-12:00 and 15:00-15:30 (dna+up) = 0.864x of 486.84, inside the 1.0x and the 1.5x run-time cap. Each seat's share x equity is its notional ceiling; a seat's ladder peak must fit inside it. The UP row: 0.41x = 199.60 >= the 105-contract peak 199.19. The DNA row: the 19/98 peak 136 contracts at the 0.163 mark = 221.68, inside 0.4554 x 486.84 = 221.71. The OL row: the 72-contract peak (52 + 2 x 10) x 100 x 0.001433 = 10.32, inside 10.32. The NES row: the 21-contract peak (19 + 2 x 1) x 10 x 0.2008 = 42.17, inside 43.00; the 5/19 cell's peak 58.23 fits the time-slice rule (its 06-09/18-21 sessions never overlap the dna+up 420.87), so the 1/19 is the conservative start, not a forced cut. The 19/98 cell's peak is the D3 research cell the owner promoted live on 2026-12-07; the forward is an engineering sample, not an admission.",
+  "equity_usd": 496.84,
+  "note": "The owner's 2026-12-07 split, revised for the per-session UP sizing: the UP seat's share is 0.41 in 09:00-12:00 and 0.546 in 12:30-15:30 (window_peaks); the nominal sum 1.1109 may exceed 1.0 -- the account's 1.0x (owner rule 2026-12-07) is the **max concurrent peak over the seats' UTC windows**, and this file's timeline lays each window's own peak on the clock. The max slice: 15:00-15:30 UP+DNA 487.26 USD (0.981x of the 496.84 equity incl. the owner's 10 USDT top-up); 12:30-15:00 UP alone 265.58 (0.535x). Each window's peak must fit its window share x the equity (check_params --seats); a shortfall is a margin to top up, not a smaller clip. The other seats keep the 2026-12-06 single-share shape (DNA 0.4554, OL 0.0212, NES 0.0883).",
   "seats": {
     "dna": {
       "ct_val": 10.0,
@@ -26,10 +26,24 @@
     "up": {
       "ct_val": 10.0,
       "mark": 0.1897,
-      "note": "the 15/75 ladder peak 105 contracts = 199.19 USD; the 0.41x ceiling 199.60",
-      "peak_contracts": 105,
-      "share": 0.41
+      "peak_contracts": 140,
+      "share": 0.546,
+      "window_peaks": [
+        {
+          "start": "09:00",
+          "stop": "12:00",
+          "peak_contracts": 105,
+          "share": 0.41
+        },
+        {
+          "start": "12:30",
+          "stop": "15:30",
+          "peak_contracts": 140,
+          "share": 0.546
+        }
+      ],
+      "note": "The owner's 2026-12-07 per-session sizing: 09:00-12:00 keeps the 15/75 cell (105-contract ladder peak = 199.19 USD, the 0.41x share); 12:30-15:30 moves to 20/100 (140-contract peak = 265.58 USD, the 0.546x share). The time-slice peaks: 12:30-15:00 UP alone 265.58 (0.535x of 496.84); 15:00-15:30 UP+DNA 487.26 USD (0.981x) -- inside the 1.0x. The equity is 486.84 + the owner's 10 USDT top-up; the measured value is confirmed with --ops account before the deploy."
     }
   },
-  "total_share": 0.975
+  "total_share": 1.1109
 }

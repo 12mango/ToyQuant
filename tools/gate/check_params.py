@@ -585,28 +585,64 @@ def seat_windows(seat: str, row: dict) -> list[tuple[int, int]] | None:
     return sessions
 
 
+def seat_window_peaks(seat: str, row: dict) -> list[tuple[int, int, float, float]]:
+    """A seat's (start, stop, peak_contracts, share) per session window.
+
+    The owner's 2026-12-07 per-session sizing: a row may carry `window_peaks` -- one {start, stop, peak_contracts,
+    share} per session window, aligned to the seat's manifest sessions -- so the seat's peak and its share can differ
+    by window (UP: 15/75 in 09:00-12:00, 20/100 in 12:30-15:30). Without the block, the row's single
+    peak_contracts/share apply to every session (the 2026-12-06 shape, every other seat). The manifest's window stays
+    the clock the peaks are laid on.
+    """
+    wps = row.get("window_peaks")
+    share = float(row["share"])
+    if isinstance(wps, list) and wps:
+        out = []
+        for wp in wps:
+            first, last = _clock_minutes(wp["start"]), _clock_minutes(wp["stop"])
+            if last <= first:
+                last += 1440
+            out.append((first, last, float(wp["peak_contracts"]), float(wp.get("share", share))))
+        return out
+    sessions = seat_windows(seat, row)
+    if not sessions:
+        return []
+    peak = float(row["peak_contracts"])
+    return [(a, b, peak, share) for a, b in sessions]
+
+
 def seat_timeline(path: Path) -> dict:
     """The seats' peaks laid on the clock: the maximum **concurrent** peak exposure, not the sum of the shares.
 
     The owner's 2026-12-07 rule: the account's 1.0x is the largest overlapping peak at any instant, so two seats on
-    disjoint sessions do not stack. The required equity under the rule is that concurrent peak; when the balance is
-    below it, `margin` is the shortfall to top up (the alternative is not a smaller clip/cap).
+    disjoint sessions do not stack; and a seat's peak may differ by session (`window_peaks`), so the slice uses the
+    window's own peak. The required equity under the rule is that concurrent peak; when the balance is below it,
+    `margin` is the shortfall to top up (the alternative is not a smaller clip/cap).
     """
     data = json.loads(Path(path).read_text())
     equity = float(data["equity_usd"])
-    peaks = {name: float(row["peak_contracts"]) * float(row["ct_val"]) * float(row["mark"])
-             for name, row in data["seats"].items()}
-    windows = {name: seat_windows(name, row) for name, row in data["seats"].items()}
-    bounds = sorted({t for sessions in windows.values() if sessions for first, last in sessions for t in (first, last)})
+    per_window = {name: seat_window_peaks(name, row) for name, row in data["seats"].items()}
+    peaks = {}
+    for name, wins in per_window.items():
+        row = data["seats"][name]
+        peaks[name] = max((p * float(row["ct_val"]) * float(row["mark"]) for (_, _, p, _) in wins), default=0.0)
+    windows = {name: [(a, b) for (a, b, _, _) in wins] for name, wins in per_window.items()}
+    bounds = sorted({t for wins in per_window.values() for (a, b, _, _) in wins for t in (a, b)})
     slices = []
     for first, last in zip(bounds, bounds[1:]):
         if last <= first:
             continue
-        names = sorted(name for name, sessions in windows.items()
-                       if sessions and any(a <= first and last <= b for a, b in sessions))
-        slices.append((first, last, names, sum(peaks[name] for name in names)))
+        names, total = [], 0.0
+        for name, wins in per_window.items():
+            row = data["seats"][name]
+            for (a, b, peak, _) in wins:
+                if a <= first and last <= b:
+                    names.append(name)
+                    total += peak * float(row["ct_val"]) * float(row["mark"])
+                    break
+        slices.append((first, last, sorted(names), total))
     peak_slice = max(slices, key=lambda row: row[3]) if slices else (0, 0, [], 0.0)
-    return {"equity": equity, "peaks": peaks, "windows": windows, "slices": slices,
+    return {"equity": equity, "peaks": peaks, "windows": windows, "slices": slices, "per_window": per_window,
             "max": peak_slice, "margin": max(0.0, peak_slice[3] - equity)}
 
 
@@ -625,14 +661,15 @@ def seat_invariants(path: Path) -> list[str]:
     named = sum(shares.values())
     if named > total + 1e-9:
         problems.append(f"shares: {named:.3f} > the declared total {total:.3f}")
-    for name, row in data["seats"].items():
-        share = float(row["share"])
-        peak_usd = float(row["peak_contracts"]) * float(row["ct_val"]) * float(row["mark"])
-        ceiling = share * equity
-        if peak_usd > ceiling + 1e-9:
-            problems.append(f"seat {name}: the peak {peak_usd:.2f} USD > the share's ceiling {ceiling:.2f} "
-                            f"({share:g} x {equity:.2f})")
     timeline = seat_timeline(Path(path))
+    for name, wins in timeline["per_window"].items():
+        row = data["seats"][name]
+        for (a, b, peak, share) in wins:
+            peak_usd = peak * float(row["ct_val"]) * float(row["mark"])
+            ceiling = share * equity
+            if peak_usd > ceiling + 1e-9:
+                problems.append(f"seat {name}: the {_clock_text(a)}-{_clock_text(b)} peak {peak_usd:.2f} USD > the "
+                                f"share's ceiling {ceiling:.2f} ({share:g} x {equity:.2f})")
     for name, sessions in timeline["windows"].items():
         if not sessions:
             problems.append(f"seat {name}: no UTC window -- a seat with no session cannot be laid on the clock "
@@ -696,6 +733,25 @@ def self_test():
     seat_path.write_text(_json.dumps(seat))
     overlap = seat_invariants(seat_path)
     assert any("max concurrent peak 120.00" in problem and "margin needed: 20.00" in problem for problem in overlap), overlap
+    # the per-session sizing: a seat's two windows carry different peaks and shares; the slice uses the window's
+    # peak, and the share check is per window (the 2026-12-07 UP plan: 15/75 in 09-12, 20/100 in 12:30-15:30).
+    up = {"share": 0.546, "ct_val": 10.0, "peak_contracts": 140, "mark": 0.19,
+          "window": {"start": "09:00,12:30", "stop": "12:00,15:30"},
+          "window_peaks": [{"start": "09:00", "stop": "12:00", "peak_contracts": 105, "share": 0.41},
+                           {"start": "12:30", "stop": "15:30", "peak_contracts": 140, "share": 0.546}]}
+    dna = _row(0.4554, 136, 0.163, "15:00", "18:00")
+    seat = _seat(500.0, 1.0014, up, dna)
+    seat_path.write_text(_json.dumps(seat))
+    timeline = seat_timeline(seat_path)
+    assert abs(timeline["max"][3] - 487.68) < 0.01, timeline["max"]
+    assert abs(timeline["peaks"]["a"] - 266.0) < 0.01, timeline["peaks"]
+    assert seat_invariants(seat_path) == [], seat_invariants(seat_path)
+    up2 = dict(up); up2["window_peaks"] = [up["window_peaks"][0],
+                                           {"start": "12:30", "stop": "15:30", "peak_contracts": 140, "share": 0.50}]
+    seat = _seat(500.0, 1.0014, up2, dna)
+    seat_path.write_text(_json.dumps(seat))
+    assert any("seat a" in problem and "12:30-15:30" in problem for problem in seat_invariants(seat_path)), \
+        seat_invariants(seat_path)
     # a seat with no window cannot be laid on the clock
     seat = _seat(1000.0, 0.60, _row(0.40, 50, 0.19, None, None), _row(0.20, 40, 0.16, None, None))
     seat_path.write_text(_json.dumps(seat))
@@ -768,6 +824,9 @@ def main(argv):
             sessions = timeline["windows"].get(name)
             span = ", ".join(f"{_clock_text(a)}-{_clock_text(b)}" for a, b in sessions) if sessions else "no window"
             print(f"seats: {name} peak {timeline['peaks'][name]:.2f} USD ({span})")
+        for first, last, names, peak_usd in timeline["slices"]:
+            print(f"  slice {_clock_text(first)}-{_clock_text(last)}: {peak_usd:.2f} USD "
+                  f"({peak_usd / timeline['equity']:.3f}x) {', '.join(names) or 'none'}")
         first, last, names, peak_usd = timeline["max"]
         print(f"seats: max concurrent peak {peak_usd:.2f} USD ({peak_usd / timeline['equity']:.3f}x of the "
               f"{timeline['equity']:.2f} equity) at {_clock_text(first)}-{_clock_text(last)} "
