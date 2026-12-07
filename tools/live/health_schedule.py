@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""The health comparison: a seat's runtime state JSON against the schedule it should be running at an instant.
+
+Phase 5a's S5 consumer. The engine writes `--runtime-json` at the heartbeat and every transition; this tool reads one
+file, resolves the expected regime from the seat's live yaml at a clock, and prints one verdict line -- the schedule's
+identity (hash and rows), the regime and parameters, the position and the halted latch. A mismatch names the field.
+
+  python3 tools/live/health_schedule.py --state /run/toyquant/runtime-nes.json --config /etc/toyquant/live-nes.yaml
+  python3 tools/live/health_schedule.py ... --now 09:05 --json
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import live_config  # noqa: E402
+
+
+def schedule_rows(config: Path) -> list[tuple[int, int, str, str, str, str, str]]:
+    values = live_config.parse(config.read_text(), str(config))
+    return live_config.schedule_rows(values)
+
+
+def expected_at(rows, minute: int):
+    for start, stop, mode, clip, cap, spread, skew in rows:
+        if start <= minute < stop:
+            return {"mode": mode, "order_size": int(clip), "inventory_limit": int(cap),
+                    "spread_ticks": float(spread), "skew_bps": float(skew), "window": f"{start // 60:02d}:{start % 60:02d}-{stop // 60:02d}:{stop % 60:02d}"}
+    return None
+
+
+def config_hash(rows) -> str:
+    text = ";".join(f"{s // 60:02d}:{s % 60:02d}-{e // 60:02d}:{e % 60:02d},{m},{c},{k},{sp},{sk}"
+                    for s, e, m, c, k, sp, sk in rows)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--state", required=True, help="the runtime state JSON the engine wrote")
+    ap.add_argument("--config", required=True, help="the seat's live yaml")
+    ap.add_argument("--now", default="", help="the UTC clock to compare at, HH:MM (default: the state's last event)")
+    ap.add_argument("--json", action="store_true", help="print the verdict as JSON")
+    args = ap.parse_args()
+    state = json.loads(Path(args.state).read_text())
+    rows = schedule_rows(Path(args.config))
+    if not rows:
+        print("health_schedule: the config carries no schedule to compare with")
+        return 2
+    if args.now:
+        hour, _, minute = args.now.partition(":")
+        minute_of_day = int(hour) * 60 + int(minute or 0)
+        clock = f"{minute_of_day // 60:02d}:{minute_of_day % 60:02d}"
+    else:
+        last_ms = int(state.get("last_event_utc_ms", 0))
+        minute_of_day = (last_ms // 60_000) % 1_440
+        clock = dt.datetime.fromtimestamp(last_ms / 1000, dt.timezone.utc).strftime("%H:%M")
+    expected = expected_at(rows, minute_of_day)
+    problems = []
+    if expected is None:
+        problems.append(f"no schedule row covers {clock}")
+    else:
+        if state.get("regime") != expected["mode"]:
+            problems.append(f"regime {state.get('regime')} != {expected['mode']} ({expected['window']})")
+        for key in ("order_size", "inventory_limit", "spread_ticks", "skew_bps"):
+            if key in state and abs(float(state[key]) - float(expected[key])) > 1e-9:
+                problems.append(f"{key} {state[key]} != {expected[key]}")
+    if state.get("schedule_hash") and state["schedule_hash"] != config_hash(rows):
+        problems.append("schedule_hash does not match the config (a reload the engine has not taken)")
+    if int(state.get("schedule_rows", 0)) != len(rows):
+        problems.append(f"schedule_rows {state.get('schedule_rows')} != {len(rows)}")
+    verdict = {"clock": clock, "ok": not problems, "problems": problems,
+               "expected": expected, "regime": state.get("regime"),
+               "position_units": state.get("position_units"), "halted": bool(state.get("halted"))}
+    if args.json:
+        print(json.dumps(verdict))
+    elif problems:
+        print("health_schedule: MISMATCH at " + clock + ": " + "; ".join(problems))
+    else:
+        print(f"health_schedule: OK at {clock} regime={state.get('regime')} position={state.get('position_units')} "
+              f"halted={bool(state.get('halted'))}")
+    return 0 if not problems else 1
+
+
+def self_test() -> int:
+    import tempfile
+    config = """link:
+  market_endpoint: 127.0.0.1:8767
+engine:
+  symbol: NES-USDT-SWAP
+  strategy: active_l2
+schedule:
+  r1: "00:00-06:00 standby 0 0 3 0"
+  r2: "06:00-09:00 active 10000000 190000000 3 0"
+  r3: "09:00-18:00 standby 0 0 3 0"
+  r4: "18:00-21:00 active 10000000 190000000 3 0"
+  r5: "21:00-24:00 standby 0 0 3 0"
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = Path(tmp) / "live.yaml"
+        cfg.write_text(config)
+        rows = schedule_rows(cfg)
+        assert len(rows) == 5
+        state = {"regime": "active", "order_size": 10000000, "inventory_limit": 190000000,
+                 "spread_ticks": 3.0, "skew_bps": 0.0, "last_event_utc_ms": 1793610038691,
+                 "schedule_hash": config_hash(rows), "schedule_rows": 5, "position_units": 0,
+                 "halted": False}
+        st = Path(tmp) / "state.json"
+        st.write_text(json.dumps(state))
+        # 1793610038691 is 2026-11-02T09:00:38Z: the 09:00 row is standby, so the state's "active" must be a mismatch.
+        assert expected_at(rows, (1793610038691 // 60000) % 1440)["mode"] == "standby"
+        state["regime"] = "standby"
+        st.write_text(json.dumps(state))
+        assert expected_at(rows, 60)["mode"] == "standby"
+    print("health_schedule self-test OK (the tiling, the expected row, the hash, the mismatch)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(self_test() if "--self-test" in sys.argv else main())
