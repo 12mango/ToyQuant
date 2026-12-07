@@ -13,8 +13,8 @@ legacy CSV / UDP / Binance ─────────────────�
 
 | | |
 |---|---|
-| **Size** | 158 files, 36,591 lines: `accounting` 778, `app` 12,634, `backtest` 622, `bench` 563, `calib` 356, `common` 1,262, `concurrency` 176, `exchange` 1,536, `legacy` 2,253, `lines` 7,829, `main` 39, `market` 4,191, `orderbook` 685, `strategy` 3,179, `utils` 488 |
-| **Tests** | test binaries, at least one per module, run by tier 0 of the gate (44 in the default build; the two L1 ones only with `-DBUILD_LEGACY_L1=ON`) |
+| **Size** | 160 files, 36,616 lines: `accounting` 778, `app` 12,659, `backtest` 622, `bench` 563, `calib` 356, `common` 1,262, `concurrency` 176, `exchange` 1,536, `legacy` 2,253, `lines` 7,829, `main` 39, `market` 4,191, `orderbook` 685, `strategy` 3,179, `utils` 488 |
+| **Tests** | test binaries, at least one per module, run by tier 0 of the gate (45 in the default build; the two L1 ones only with `-DBUILD_LEGACY_L1=ON`) |
 | **Tools** | the scripts under `tools/` (`*.py` and `*.sh`, grouped by what they do) and one C harness: the gate and its six lints in `tools/gate/`, the measurement sweeps, the source fetches, the one-off studies, and the live harnesses. `docs/TOOLS.md` is the inventory, and the lint requires a line there for every file |
 | **Build** | CMake + presets, C++20, standard library only (zlib for `.gz` inputs) |
 | **Numbers** | every figure below is re-derived by `bash tools/gate/verify_l2.sh fast` on every change |
@@ -423,7 +423,7 @@ One script, four tiers, run on every change. `tools/gate/verify_l2.sh all`:
 
 | Tier | Time | What it checks |
 |---|---|---|
-| 0 | ~3 s | CTest: 46 unit-test binaries |
+| 0 | ~3 s | CTest: 47 unit-test binaries |
 | 1 | ~1-2 min | pinned invariants on an L2 and an L1 run, every number quoted in the documents, the prose lints, the site build, and the IEX and futures registries' own checks -- the code half is 26 s and the document half is the rest |
 | 2 | ~26 s | the SHA-256 of the full 1.5 GB standard output against `tests/fixtures/l2_full_ref.sha256`, taken with the mode line filtered out so the reference describes the code rather than one checkout's absolute paths |
 | 3 | ~10 s built, 632 s cold | the same test binaries and one 200k-row replay under AddressSanitizer and UndefinedBehaviorSanitizer, with leak detection on -- 6 s of tests and 4 s of replay once the sanitizer tree exists |
