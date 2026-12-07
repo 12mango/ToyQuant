@@ -477,6 +477,28 @@ def _flag_arguments(values, skip=()):
     return arguments
 
 
+def schedule_serialized(rows) -> str:
+    """The `--schedule=` argument for the rows: one implementation for the flags and the SIGHUP sidecar."""
+    return ";".join(f"{s // 60:02d}:{s % 60:02d}-{e // 60:02d}:{e % 60:02d},{m},{c},{k},{sp},{sk}"
+                    for s, e, m, c, k, sp, sk in rows)
+
+
+def write_schedule(config_path: str, out_path: str) -> str:
+    """Write the SIGHUP sidecar the engine swaps on `SIGHUP`: the schedule, its row count and its sha256, atomically."""
+    values = parse(Path(config_path).read_text(), config_path)
+    rows = schedule_rows(values) if any(section == "schedule" for section, _ in values) else []
+    if not rows:
+        raise ValueError(f"{config_path}: the config carries no schedule block to write")
+    serialized = schedule_serialized(rows)
+    digest = hashlib.sha256(serialized.encode()).hexdigest()
+    out = Path(out_path)
+    staging = out.with_suffix(out.suffix + ".tmp")
+    staging.write_text(f"# written by live_config.py --write-schedule\nhash={digest}\nrows={len(rows)}\n"
+                       f"schedule={serialized}\n")
+    staging.replace(out)
+    return f"live_config: wrote {out} rows={len(rows)} hash={digest[:12]}"
+
+
 def flags(values):
     """The engine's arguments, one a line: the positionals first, then `--name=value` -- the two forms the parser reads.
     A switch is a bare flag when true and absent when false."""
@@ -803,6 +825,36 @@ link:
         # ... and once it is there, a plain set replaces it, so `--add` is not a permanent mode.
         set_key(target, "engine.ws_seconds=5400")
         assert "--ws-seconds=5400" in flags(parse(open(target, encoding="utf-8").read())), "the replace failed"
+    # The SIGHUP sidecar: the reader's --write-schedule output is the `--schedule=` argument plus its sha256, and the
+    # engine parses the same line with the same rules. A missing config is refused by name.
+    scheduled = """link:
+  market_endpoint: 127.0.0.1:8767
+engine:
+  symbol: NES-USDT-SWAP
+  strategy: active_l2
+schedule:
+  r1: "00:00-06:00 standby 0 0 3 0"
+  r2: "06:00-09:00 active 10000000 190000000 3 0"
+  r3: "09:00-24:00 standby 0 0 3 0"
+"""
+    import tempfile as _tempfile
+    with _tempfile.TemporaryDirectory() as _tmp:
+        _cfg = Path(_tmp) / "live.yaml"
+        _cfg.write_text(scheduled)
+        _out = Path(_tmp) / "schedule-nes.txt"
+        write_schedule(str(_cfg), str(_out))
+        _lines = dict(line.split("=", 1) for line in _out.read_text().splitlines() if "=" in line)
+        assert _lines["schedule"] == ("00:00-06:00,standby,0,0,3,0;06:00-09:00,active,10000000,190000000,3,0;"
+                                      "09:00-24:00,standby,0,0,3,0"), _lines
+        assert _lines["rows"] == "3"
+        assert len(_lines["hash"]) == 64
+        assert not (_out.with_suffix(".txt.tmp")).exists()
+        try:
+            write_schedule(str(Path(_tmp) / "missing.yaml"), str(Path(_tmp) / "x.txt"))
+        except (OSError, ValueError):
+            pass
+        else:
+            raise AssertionError("a missing config was accepted")
     print("self-test OK")
     return 0
 
@@ -935,19 +987,11 @@ def main():
         print(f"Error: {error}", file=sys.stderr)
         return 1
     if arguments.write_schedule:
-        rows = schedule_rows(values) if any(section == "schedule" for section, _ in values) else []
-        if not rows:
-            print("Error: the config carries no schedule block to write", file=sys.stderr)
+        try:
+            print(write_schedule(arguments.check, arguments.write_schedule))
+        except (OSError, ValueError) as error:
+            print(f"Error: {error}", file=sys.stderr)
             return 2
-        serialized = ";".join(f"{s // 60:02d}:{s % 60:02d}-{e // 60:02d}:{e % 60:02d},{m},{c},{k},{sp},{sk}"
-                              for s, e, m, c, k, sp, sk in rows)
-        digest = hashlib.sha256(serialized.encode()).hexdigest()
-        out = Path(arguments.write_schedule)
-        staging = out.with_suffix(out.suffix + ".tmp")
-        staging.write_text(f"# written by live_config.py --write-schedule\nhash={digest}\nrows={len(rows)}\n"
-                           f"schedule={serialized}\n")
-        staging.replace(out)
-        print(f"live_config: wrote {out} rows={len(rows)} hash={digest[:12]}")
         return 0
     now = None
     if arguments.now:
