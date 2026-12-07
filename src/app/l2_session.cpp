@@ -214,6 +214,16 @@ void L2Session::resume_from_snapshot()
     // start rather than only at the end is the difference between a run that reports a wrong base after an hour and
     // one that says so in its first second.
     if (resumed_ && !resumed_->marks.empty()) portfolio_->mark_to_market(resumed_->marks);
+    // A resumed session's strategy starts on the account's true position, not on a flat one. The schedule mode's
+    // STANDBY hand-back does this for the continuous run (see apply_regime); a fresh-process window that resumed from a
+    // snapshot -- or a live restart -- must do the same or its quotes price the wrong inventory. Measured 2026-12-07:
+    // the equality's old evening window quoted one tick off the continuous run's first bid on a carried +2 contracts,
+    // and every later quote drifted from it.
+    if (resumed_)
+    {
+        const PortfolioPosition* carried = portfolio_->find_position(cfg_.symbol);
+        strategy_.sync_position(carried != nullptr ? carried->quantity : 0);
+    }
 }
 
 void L2Session::build_pipeline()
