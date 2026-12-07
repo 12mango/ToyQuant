@@ -78,6 +78,18 @@ sync_seat() {  # sync_seat <seat>: the drop-ins, then enable/restart the two tim
   return 0
 }
 
+remove_seat() {  # remove_seat <seat>: a seat that runs a `schedule` is driven by the engine's FSM, not by timers
+  local seat=$1 unit dir
+  for unit in "toyquant-window-start@$seat.timer" "toyquant-window-stop@$seat.timer"; do
+    svc disable --now "$unit" >/dev/null 2>&1 || true
+  done
+  for dir in "$systemd/toyquant-window-start@$seat.timer.d" "$systemd/toyquant-window-stop@$seat.timer.d"; do
+    rm -rf "$dir" || return 1
+  done
+  svc daemon-reload || return 1
+  echo "window_timers: seat $seat: window timers removed (a scheduled seat is driven by the engine's state machine)"
+}
+
 self_test() {
   local tmp ok=0 content drop
   tmp=$(mktemp -d) || { echo "window_timers self-test: no temp dir" >&2; return 1; }
@@ -113,14 +125,38 @@ self_test() {
   if sync_seat w 2>/dev/null; then
     echo "window_timers self-test: a malformed clock was accepted" >&2; rm -rf "$tmp"; return 1
   fi
+  # A scheduled seat's timers are removed: the drop-ins go away and the units are disabled (the mock counts the calls).
+  printf 'WINDOW_START=06:00\nWINDOW_STOP=09:00\n' > "$etc/live-w.env"
+  if ! sync_seat w; then
+    echo "window_timers self-test: the re-sync failed" >&2; rm -rf "$tmp"; return 1
+  fi
+  if ! remove_seat w; then
+    echo "window_timers self-test: remove_seat failed" >&2; rm -rf "$tmp"; return 1
+  fi
+  for dir in "$systemd/toyquant-window-start@w.timer.d" "$systemd/toyquant-window-stop@w.timer.d"; do
+    if [ -d "$dir" ]; then
+      echo "window_timers self-test: $dir survived the removal" >&2; rm -rf "$tmp"; return 1
+    fi
+  done
   rm -rf "$tmp"
-  echo "window_timers self-test OK (drop-in reset + comma-list clocks; a malformed clock is refused)"
+  echo "window_timers self-test OK (drop-in reset + comma-list clocks; a malformed clock is refused; a scheduled seat's timers are removed)"
   return 0
 }
 
 if [ "${1:-}" = "--self-test" ]; then
   self_test
   exit $?
+fi
+if [ "${1:-}" = "--remove" ]; then
+  shift
+  if [ "$#" -eq 0 ]; then
+    echo "window_timers: --remove needs one or more seats" >&2
+    exit 2
+  fi
+  for seat in "$@"; do
+    remove_seat "$seat" || exit 1
+  done
+  exit 0
 fi
 if [ "$#" -gt 0 ]; then
   seats=("$@")
