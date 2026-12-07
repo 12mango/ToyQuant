@@ -24,6 +24,10 @@ Group=toyquant
 EnvironmentFile=-/etc/toyquant/live.env
 EnvironmentFile=-/etc/toyquant/live-%i.env
 Environment=PYTHONUNBUFFERED=1
+# Phase 5a: the seat's own name, expanded by systemd. The engine reads it as its ops identity -- the HALTED lock and the
+# runtime state file are per-seat files under the state directory, and a replay (no unit) carries neither. It is not a
+# trading setting: the seat's parameters stay in live-%i.yaml.
+Environment=TOYQUANT_SEAT=%i
 WorkingDirectory=/opt/toyquant
 StateDirectory=toyquant
 ExecStartPre=/bin/bash -c 'python3 /opt/toyquant/tools/live/live_config.py --check /etc/toyquant/live-%i.yaml --resolve-window'
