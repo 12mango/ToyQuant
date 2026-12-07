@@ -1945,4 +1945,43 @@ int main()
         assert(close_ask > open_ask);  // the lean is against the long and relaxes as the session runs out
         assert(std::abs(ask_at(13 * 60 + 31, 0.0) - ask_at(15 * 60 + 29, 0.0)) < 1e-9);  // zero adds nothing
     }
+    // Phase 5a: the regime gate. Standby quotes nothing; the reduce-only keeps only the side that closes the carried
+    // position; Active is the full quote the earlier blocks exercise. The gate sits in the public `quote`, so every
+    // caller -- the replay and the live session -- sees the same state.
+    {
+        L2MarketMakerBase regime(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 1,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+            },
+            .signal = {
+                .imbalance_shift = 1.0,
+            },
+        });
+        assert(regime.regime() == RegimeMode::Active);
+        assert(regime.on_l2_market_view(view).size() == 2);
+        regime.set_regime(RegimeMode::Standby, 1, 100, 1.0, 0.0);
+        assert(regime.on_l2_market_view(view).empty());
+        regime.set_regime(RegimeMode::ReduceOnly, 1, 100, 1.0, 0.0);
+        assert(regime.on_l2_market_view(view).empty());  // a flat position has nothing to reduce
+        // A carried long position: only the ask side survives the gate.
+        regime.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.0, 1, 10});
+        regime.on_order_update(ExecutionReport{.order_id = 10,
+                                               .side = exchange::Side::Buy,
+                                               .exec_type = ExecType::Trade,
+                                               .symbol = view.symbol.str(),
+                                               .price = 6421.0,
+                                               .quantity = 1,
+                                               .owner = "MarketMaker"});
+        const auto reduced = regime.on_l2_market_view(view);
+        assert(reduced.size() == 1);
+        assert(reduced.front().side == Side::Sell);
+        regime.set_regime(RegimeMode::Active, 1, 100, 1.0, 0.0);
+        assert(regime.on_l2_market_view(view).size() == 2);
+    }
+
 }

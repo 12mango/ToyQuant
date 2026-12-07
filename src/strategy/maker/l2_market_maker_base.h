@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include "strategy/maker/regime_mode.h"
 #include <cmath>
 #include <cstdint>
 #include <deque>
@@ -941,8 +942,61 @@ class L2MarketMakerBase : public Strategy
         }
     }
 
+   public:
+    // Phase 5a: the regime the session put the strategy in, with the schedule row's parameters. A zero parameter
+    // keeps the base value; the row's mode is what gates the quoting.
+    void set_regime(RegimeMode mode, uint64_t order_size, uint64_t inventory_limit, double spread_ticks,
+                    double skew_bps)
+    {
+        regime_ = mode;
+        if (order_size > 0)
+        {
+            config_.quote.order_size = order_size;
+        }
+        if (inventory_limit > 0)
+        {
+            config_.risk.inventory_limit = static_cast<int64_t>(inventory_limit);
+        }
+        if (spread_ticks > 0.0)
+        {
+            config_.quote.base_spread = spread_ticks;
+        }
+        config_.risk.as_skew_bps = skew_bps;
+    }
+
+    RegimeMode regime() const { return regime_; }
+
+    // The public entry: the regime gate around the active quoting. Standby pulls every quote (the pipeline cancels the
+    // resting ones and no new order leaves); the reduce-only and the wind-down keep only the side that closes the
+    // carried position -- a flat position has nothing to reduce and quotes nothing.
     std::vector<StrategyOrder> quote(const std::string& symbol, const TopOfBook& top,
                                      double fair_price)
+    {
+        if (regime_ == RegimeMode::Standby)
+        {
+            cancel_pending_ = !open_orders_.empty();
+            return {};
+        }
+        std::vector<StrategyOrder> orders = quote_active(symbol, top, fair_price);
+        if (regime_ == RegimeMode::ReduceOnly || regime_ == RegimeMode::WindDown)
+        {
+            std::erase_if(orders, [this](const StrategyOrder& order)
+                          {
+                              return !((position_ > 0 && order.side == Side::Sell) ||
+                                       (position_ < 0 && order.side == Side::Buy));
+                          });
+            if (orders.empty() && !open_orders_.empty())
+            {
+                cancel_pending_ = true;
+            }
+        }
+        return orders;
+    }
+
+   private:
+    // The active quoting: the full target computation the public `quote` gates by regime.
+    std::vector<StrategyOrder> quote_active(const std::string& symbol, const TopOfBook& top,
+                                            double fair_price)
     {
         std::vector<StrategyOrder> orders;
         if (top.bid_price <= 0.0 || top.ask_price <= 0.0 || top.bid_price >= top.ask_price ||
@@ -1384,6 +1438,9 @@ class L2MarketMakerBase : public Strategy
     bool hawkes_was_above_buy_{false};
     uint64_t buy_volume_{0};
     uint64_t sell_volume_{0};
+    // Phase 5a: the regime the session resolved for this minute (the schedule's row), and the public entry that
+    // applies it. The engine's own risk rules keep running inside every mode.
+    RegimeMode regime_{RegimeMode::Active};
     int64_t position_{0};
     // The carried position's volume-weighted entry and the mid of the last view: together they answer "is this tail marked
     // against us", which is the condition the conditional wind-down reads (`open_pnl_bps`).

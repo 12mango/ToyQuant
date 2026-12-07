@@ -4,20 +4,13 @@
 #include <vector>
 
 #include "app/app_config.h"
+#include "strategy/maker/regime_mode.h"
 
 // Phase 5a: the seat's regime table, resolved to the regime in force at a UTC minute of the day. The table itself is
 // the `--schedule` rows `parse_schedule` validated (a tiling of 00:00-24:00); an empty table is a run with no
 // schedule, which its callers treat as "always Active at the base parameters". The state machine that switches the
 // strategy between the regimes is the next increment; this class is the single place the tiling is turned into a
 // state, so the replay and the live session cannot disagree about which row is in force.
-enum class RegimeMode
-{
-    Active,
-    ReduceOnly,
-    WindDown,
-    Standby,
-};
-
 struct RegimeState
 {
     RegimeMode mode = RegimeMode::Active;
