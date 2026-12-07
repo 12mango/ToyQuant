@@ -101,6 +101,11 @@ class L2Session
     // or the active window's resting orders are exposed to the gap's first trade (2026-11-02: 39 s, two fills).
     void flush_regime_boundary(uint64_t event_ts_ms);
     void refresh_runtime_state();
+    // Phase 5a S3: the HALTED lock. A live session reads the day's lock at construction and gates the strategy to
+    // Standby while it stands; the kill-switch trip writes it, and the day's first STANDBY clears it.
+    void check_halted_lock();
+    void trip_halted();
+    void clear_halted_state();
 
     void heartbeat_tick(bool market_event);
 
@@ -108,6 +113,11 @@ class L2Session
     double last_view_mid_{0.0};
     L2MarketView last_view_{};
     int64_t last_transition_ts_{0};
+    std::string seat_;
+    std::string state_dir_;
+    bool halted_{false};
+    bool kill_latch_seen_{false};
+    int last_utc_day_{-1};
     bool last_view_valid_{false};
     RegimeState regime_;
     double segment_open_mid_{0.0};

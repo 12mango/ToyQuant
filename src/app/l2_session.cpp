@@ -1,5 +1,10 @@
 #include "app/l2_session.h"
 
+#include <chrono>
+
+#include "app/halt_lock.h"
+#include "app/live_identity.h"
+
 #include <functional>
 #include <sstream>
 #include <unistd.h>
@@ -66,6 +71,10 @@ L2Session::L2Session(const AppConfig& cfg, const InstrumentSpec& instrument, Log
       split_profiler_(profiler_ != nullptr && cfg.feed_thread),
       feed_profiler_(split_profiler_ ? &feed_stage_profiler_ : profiler_)
 {
+    // Phase 5a S3: the live identity comes from the unit's environment; a replay has no seat and no lock.
+    seat_ = live_seat();
+    state_dir_ = live_state_dir();
+    check_halted_lock();
     // Phase 5a: the regime table the config validated; the session applies it at every view, in both the replay and
     // the live session, so a schedule's row reaches the strategy through one path.
     if (!cfg_.schedule.empty())
@@ -339,6 +348,62 @@ void L2Session::refresh_runtime_state()
         logger_.log("[RUNTIME] ", error);
 }
 
+namespace
+{
+int64_t wall_clock_ms()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+}  // namespace
+
+void L2Session::check_halted_lock()
+{
+    if (seat_.empty())
+        return;
+    const int64_t now = wall_clock_ms();
+    const std::string path = halted_lock_path(state_dir_, seat_, now);
+    if (halted_lock_present(path))
+    {
+        halted_ = true;
+        kill_latch_seen_ = true;
+        logger_.log("[HALTED] seat=", seat_, " lock=", path, " reason=the day's kill-switch lock stands; quoting nothing");
+    }
+}
+
+void L2Session::trip_halted()
+{
+    if (halted_ || seat_.empty())
+        return;
+    const int64_t now = wall_clock_ms();
+    const std::string path = halted_lock_path(state_dir_, seat_, now);
+    const std::string reason = "kill switch: loss_limit_usd=" + std::to_string(cfg_.kill_switch_loss_usd) +
+                               " tripped at " + runtime_utc_iso(static_cast<int64_t>(last_view_.ts));
+    std::string error;
+    if (!write_halted_lock(path, reason, error))
+    {
+        logger_.log("[HALTED] ", error, " -- the latch stands in memory, the lock is not on disk");
+    }
+    halted_ = true;
+    logger_.log("[HALTED] seat=", seat_, " lock=", path, " reason=", reason);
+}
+
+void L2Session::clear_halted_state()
+{
+    if (seat_.empty())
+        return;
+    const std::string path = halted_lock_path(state_dir_, seat_, wall_clock_ms());
+    std::string error;
+    if (!::clear_halted_lock(path, error))
+    {
+        logger_.log("[HALTED] ", error);
+        return;
+    }
+    halted_ = false;
+    logger_.log("[HALTED_CLEARED] seat=", seat_, " lock=", path, " reason=the day's STANDBY");
+}
+
 void L2Session::flush_regime_boundary(uint64_t event_ts_ms)
 {
     if (schedule_.empty() || !last_view_valid_)
@@ -387,6 +452,29 @@ void L2Session::apply_regime(int64_t ts_ms, double mid)
     }
     const int minute = static_cast<int>((ts_ms / 60'000) % 1440);
     const RegimeState row = schedule_.at(minute);
+    const int utc_day = static_cast<int>(ts_ms / 86'400'000LL);
+    if (utc_day != last_utc_day_)
+    {
+        last_utc_day_ = utc_day;
+        // The daily STANDBY is the lock's expiry: the day's first STANDBY row after the UTC day changed clears it.
+        if (halted_ && row.mode == RegimeMode::Standby)
+            clear_halted_state();
+    }
+    if (halted_)
+    {
+        // A halted seat reads the market and quotes nothing: the schedule is still resolved (for the log and the
+        // runtime state), but the strategy stays in Standby until the lock is cleared.
+        if (regime_.mode != RegimeMode::Standby || !regime_applied_)
+        {
+            strategy_.reset_view_state();
+            strategy_.set_regime(RegimeMode::Standby, row.order_size, row.inventory_limit, row.spread_ticks,
+                                 row.skew_bps);
+            regime_ = row;
+            regime_applied_ = true;
+            refresh_runtime_state();
+        }
+        return;
+    }
     if (regime_applied_ && row.mode == regime_.mode && row.order_size == regime_.order_size &&
         row.inventory_limit == regime_.inventory_limit && row.spread_ticks == regime_.spread_ticks &&
         row.skew_bps == regime_.skew_bps)
@@ -605,6 +693,11 @@ void L2Session::heartbeat_tick(bool market_event)
     HeartbeatTick tick;
     tick.market_event_seen = market_event_seen_;
     tick.risk_paused = quote.risk_paused;
+    if (pipeline_->kill_switch_triggered() && !kill_latch_seen_)
+    {
+        kill_latch_seen_ = true;
+        trip_halted();
+    }
     refresh_runtime_state();
     tick.blocked = pipeline_->kill_switch_triggered();
     tick.pending_cancel_orders = quote.pending_cancel_orders;
