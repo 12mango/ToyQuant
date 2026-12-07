@@ -79,6 +79,7 @@ constexpr std::string_view kDepthShiftBpsPrefix = "--depth-shift-bps=";
 // whether a young level is zeroed (binary) or weighted by its age (smooth).
 constexpr std::string_view kWallGateMsPrefix = "--wall-gate-ms=";
 constexpr std::string_view kWallGateBinaryPrefix = "--wall-gate-binary=";
+constexpr std::string_view kWallGateNormPrefix = "--wall-gate-norm=";
 // The single-sided flow bias: the trade-imbalance thresholds of the hysteresis band (the side the flow hits is pulled).
 constexpr std::string_view kSingleSidedEnterPrefix = "--single-sided-enter=";
 constexpr std::string_view kSingleSidedExitPrefix = "--single-sided-exit=";
@@ -87,6 +88,7 @@ constexpr std::string_view kHawkesTauPrefix = "--hawkes-tau-ms=";
 constexpr std::string_view kHawkesRatioPrefix = "--hawkes-ratio=";
 // The conditional arm's 1 s move threshold (bps).
 constexpr std::string_view kHawkesMovePrefix = "--hawkes-move-bps=";
+constexpr std::string_view kHawkesHoldPrefix = "--hawkes-hold-ms=";
 constexpr std::string_view kFlowGuardPrefix = "--flow-guard=";
 constexpr std::string_view kTradeWindowPrefix = "--trade-window=";
 constexpr std::string_view kToxicityFlowThresholdPrefix = "--toxicity-flow-threshold=";
@@ -285,13 +287,15 @@ void print_usage(const char* executable)
                      "price, so one signal travels across tick regimes\n";
         std::cerr << "   flow nowcast: --hawkes-tau-ms=T sets the taker intensity's exponential decay (100-60000 ms), "
                      "and --hawkes-ratio=R pulls the side the flow is hitting while its share exceeds R (0<R<=1; off by "
-                     "default); --hawkes-move-bps=M conditions the pull on the 1 s mid return already exceeding M bps\n";
+                     "default); --hawkes-move-bps=M conditions the pull on the 1 s mid return already exceeding M bps; "
+                     "--hawkes-hold-ms=H cancels the pulled side on the crossing and re-quotes it after H ms\n";
         std::cerr << "   flow bias: --single-sided-enter=W --single-sided-exit=W2 pause the side the recent trade "
                      "imbalance is hitting when it reaches W one-sided, and resume it below W2 (the hysteresis band; "
                      "off by default)\n";
         std::cerr << "   wall gate: --wall-gate-ms=N makes the depth reference count a book level only after it has "
-                     "stood for N ms, and --wall-gate-binary=on|off zeroes a young level instead of weighting it by its "
-                     "age; 0/off is every recorded run\n";
+                     "stood for N ms, --wall-gate-binary=on|off zeroes a young level instead of weighting it by its "
+                     "age, and --wall-gate-norm=raw|credible (default credible) normalises the gated imbalance by the "
+                     "raw depth sum so the gate can only damp it; 0/off is every recorded run\n";
         std::cerr << "   guards: --flow-guard=on|off, --trade-window=N and --toxicity-flow-threshold=X set the trade-flow "
                      "guards on active_l2; the defaults are on/16/0.65, so a run that names none reproduces the recorded "
                      "set\n";
@@ -1129,6 +1133,16 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.wall_gate_binary = mode == "on";
             }
+            else if (flag.compare(0, kWallGateNormPrefix.size(), kWallGateNormPrefix) == 0)
+            {
+                const std::string mode = std::string(flag.substr(kWallGateNormPrefix.size()));
+                if (mode != "raw" && mode != "credible")
+                {
+                    error = "--wall-gate-norm is raw or credible";
+                    return false;
+                }
+                cfg.wall_gate_norm_raw = mode == "raw";
+            }
             else if (flag.compare(0, kSingleSidedEnterPrefix.size(), kSingleSidedEnterPrefix) == 0)
             {
                 double enter = 0.0;
@@ -1183,6 +1197,17 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     return false;
                 }
                 cfg.hawkes_move_bps = move;
+            }
+            else if (flag.compare(0, kHawkesHoldPrefix.size(), kHawkesHoldPrefix) == 0)
+            {
+                uint64_t hold = 0;
+                std::istringstream stream(flag.substr(kHawkesHoldPrefix.size()));
+                if (!(stream >> hold) || hold > 60000ULL)
+                {
+                    error = "--hawkes-hold-ms is the pulled side's hold in ms, 0 to 60000";
+                    return false;
+                }
+                cfg.hawkes_hold_ms = hold;
             }
             else if (flag.compare(0, kFlowGuardPrefix.size(), kFlowGuardPrefix) == 0)
             {
@@ -1815,6 +1840,11 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             error = "--single-sided-exit must not exceed --single-sided-enter (the band would re-arm itself)";
             return false;
         }
+        if (cfg.hawkes_hold_ms > 0 && cfg.hawkes_ratio <= 0)
+        {
+            error = "--hawkes-hold-ms needs --hawkes-ratio (the arm it holds)";
+            return false;
+        }
         if (cfg.hawkes_move_bps > 0 && cfg.hawkes_ratio <= 0)
         {
             error = "--hawkes-move-bps needs --hawkes-ratio (the arm it conditions)";
@@ -1837,7 +1867,8 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             error = "--single-sided-enter/--single-sided-exit are the active_l2 flow bias: they need --strategy active_l2";
             return false;
         }
-        if ((cfg.wall_gate_ms > 0 || cfg.wall_gate_binary) && cfg.strategy_name != "active_l2" &&
+        if ((cfg.wall_gate_ms > 0 || cfg.wall_gate_binary || cfg.wall_gate_norm_raw) &&
+            cfg.strategy_name != "active_l2" &&
             cfg.strategy_name != "adaptive_l2")
         {
             error = "--wall-gate-ms / --wall-gate-binary are the active_l2 depth gate: they need --strategy active_l2";

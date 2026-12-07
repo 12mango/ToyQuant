@@ -23,4 +23,7 @@ struct L2MarketView
     double bid_depth_credible{0.0};
     double ask_depth_credible{0.0};
     double depth_imbalance_credible{0.0};
+    // The same credible depths over the RAW depth sum: a gate that discounts a level can only damp this imbalance
+    // toward zero, never flip or overshoot it (the registered "damp-only" gate shape).
+    double depth_imbalance_credible_raw{0.0};
 };

@@ -229,12 +229,18 @@ struct L2MarketMakerBaseConfig
         // The conditional arm: a pull only when the 1 s mid return already exceeds this many bps (half the cooldown's
         // 12 bps trigger is the registered condition). 0 keeps the unconditional arm.
         double hawkes_move_bps{0.0};
+        // The hold arm (the action-shape fix, 2026-12-07): on the crossing print the pulled side is cancelled and
+        // re-quoted after this many ms, instead of zeroed on every view until the intensity decays. 0 keeps the
+        // recorded arm.
+        uint64_t hawkes_hold_ms{0};
         // The wall-persistence gate: when `wall_gate_ms > 0` the reference's depth term is built from the age-weighted
         // credible imbalance instead of the raw one, and `wall_gate_binary` zeroes a level younger than the window
         // instead of weighting it by its age. 0/off is every recorded run (the owner's A7 #3; offline separation
         // -8.8..-11.0 bps, day-clustered t -4.0..-5.2, 2026-12-07).
         uint64_t wall_gate_ms{0};
         bool wall_gate_binary{false};
+        // Normalise the gated imbalance by the raw depth sum so the gate can only damp it (the churn arm).
+        bool wall_gate_norm_raw{false};
     };
 
     // The run's own counters: what each gate skipped, how many exits ran, what the wind-down saw. They are the summary's evidence, mutated by the session rather than set by a run.
@@ -285,6 +291,60 @@ class L2MarketMakerBase : public Strategy
     }
 
     std::vector<StrategyOrder> on_l2_market_view(const L2MarketView& view) override
+    {
+        // The hold arm's state machine wraps the quote path: on the crossing print the pulled side is cancelled and
+        // re-quoted after `hawkes_hold_ms`; while the hold is live its orders are dropped from this view's output.
+        // The recorded arm (`hawkes_hold_ms == 0`) is untouched -- the wrapper then adds and removes nothing.
+        std::vector<StrategyOrder> orders = quote_view(view);
+        if (config_.signal.hawkes_hold_ms > 0 && config_.signal.hawkes_ratio > 0.0 && view.ts > 0)
+        {
+            const double total = buy_intensity_ + sell_intensity_;
+            bool has_want = false;
+            Side wanted = Side::Buy;
+            if (total > 0.0)
+            {
+                const double buy_share = buy_intensity_ / total;
+                if (buy_share > config_.signal.hawkes_ratio)
+                {
+                    wanted = Side::Sell;
+                    has_want = true;
+                }
+                else if (buy_share < 1.0 - config_.signal.hawkes_ratio)
+                {
+                    wanted = Side::Buy;
+                    has_want = true;
+                }
+            }
+            bool move_ok = config_.signal.hawkes_move_bps <= 0.0;
+            if (!move_ok && mid_1s_ago_ > 0.0 && last_view_mid_ > 0.0)
+                move_ok = std::abs(last_view_mid_ - mid_1s_ago_) / last_view_mid_ * 1e4 >=
+                          config_.signal.hawkes_move_bps;
+            if (has_want && move_ok && (!hawkes_pull_active_ || hawkes_pull_side_ != wanted))
+            {
+                hawkes_pull_side_ = wanted;
+                hawkes_pull_active_ = true;
+                hawkes_pull_until_ = view.ts + config_.signal.hawkes_hold_ms;
+                // The action the recorded arm never took: cancel the resting order on the pulled side now, so the
+                // first wave is not taken and the hold covers its window instead of the reversion.
+                request_cancel_side(wanted);
+            }
+            if (hawkes_pull_active_ && view.ts >= hawkes_pull_until_)
+                hawkes_pull_active_ = false;
+            if (hawkes_pull_active_)
+            {
+                const Side pulled = hawkes_pull_side_;
+                orders.erase(std::remove_if(orders.begin(), orders.end(),
+                                            [pulled](const StrategyOrder& order)
+                                            { return order.side == pulled; }),
+                             orders.end());
+            }
+        }
+        return orders;
+    }
+
+    // The quote path proper: what the per-view decision builds. Split out so the hold arm can cancel and drop the
+    // pulled side's orders after it.
+    std::vector<StrategyOrder> quote_view(const L2MarketView& view)
     {
         // The view's clock is the one the debounce measures with: a strategy only acts on a market event, so the
         // event's own timestamp is when this decision was taken.
@@ -622,7 +682,10 @@ class L2MarketMakerBase : public Strategy
             // The wall gate swaps the depth term's source, nothing else: the same shift, built on the age-weighted
             // imbalance. With the gate off the expression is the recorded one, character for character.
             const double imbalance =
-                config_.signal.wall_gate_ms > 0 ? view.depth_imbalance_credible : view.depth_imbalance;
+                config_.signal.wall_gate_ms > 0
+                    ? (config_.signal.wall_gate_norm_raw ? view.depth_imbalance_credible_raw
+                                                         : view.depth_imbalance_credible)
+                    : view.depth_imbalance;
             if (config_.signal.imbalance_shift_bps > 0.0 && reference > 0.0)
                 return imbalance * config_.signal.imbalance_shift_bps / 1e4 * reference;
             return imbalance * config_.signal.imbalance_shift;
@@ -1001,7 +1064,7 @@ class L2MarketMakerBase : public Strategy
         }
         // The Hawkes same-side flow nowcast's arm: the taker flow's decay-weighted intensity share. The side the flow
         // is hitting is pulled while its share is above `hawkes_ratio`; both 0 leave every recorded run unchanged.
-        if (config_.signal.hawkes_ratio > 0.0)
+        if (config_.signal.hawkes_ratio > 0.0 && config_.signal.hawkes_hold_ms == 0)
         {
             const double total = buy_intensity_ + sell_intensity_;
             // The registered condition: with `hawkes_move_bps` > 0 the pull fires only when the mid has already moved
@@ -1270,6 +1333,10 @@ class L2MarketMakerBase : public Strategy
     // The conditional arm's witnesses: the mid about a second ago and the clock it was sampled at.
     double mid_1s_ago_{0.0};
     uint64_t mid_1s_ts_{0};
+    // The hold arm's state: the side being pulled, whether the hold is live, and when it expires.
+    Side hawkes_pull_side_{Side::Buy};
+    bool hawkes_pull_active_{false};
+    uint64_t hawkes_pull_until_{0};
     uint64_t buy_volume_{0};
     uint64_t sell_volume_{0};
     int64_t position_{0};

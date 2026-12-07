@@ -148,9 +148,14 @@ int main()
         assert(gated_view.bid_depth == 50);
         assert(std::abs(gated_view.bid_depth_credible - 10.0) < 1e-9);
         assert(std::abs(gated_view.ask_depth_credible - 32.0) < 1e-9);
+        // The credible-normalised imbalance flips sign under the gate (10 vs 32); the raw-total form only damps it
+        // toward zero: (10 - 32) / (50 + 32) = -0.268, never across zero.
+        assert(std::abs(gated_view.depth_imbalance_credible - (10.0 / 42.0 * 2.0 - 1.0)) < 1e-9);
+        assert(std::abs(gated_view.depth_imbalance_credible_raw - (-22.0 / 82.0)) < 1e-9);
         const auto smooth_view = gated.market_view(5, 1000, false);
         assert(std::abs(smooth_view.bid_depth_credible - 5.0) < 1e-9);
         assert(std::abs(smooth_view.ask_depth_credible - 16.0) < 1e-9);
+        assert(std::abs(smooth_view.depth_imbalance_credible_raw - (-11.0 / 82.0)) < 1e-9);
         // A rewrite with the same sizes at a later timestamp keeps the ages: the enlarged 99 level stays young.
         gated.apply_snapshot(MarketDepthSnapshot{.ts = 100600,
                                                  .symbol = "BTC-PERPETUAL",

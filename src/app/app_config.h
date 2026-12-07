@@ -412,6 +412,9 @@ struct AppConfig
     // is -8.8..-11.0 bps, day-clustered t -4.0..-5.2 (2026-12-07).
     uint64_t wall_gate_ms = 0;
     bool wall_gate_binary = false;
+    // Normalise the gated imbalance by the raw depth sum instead of the credible one: the gate can only damp the
+    // imbalance (the churn fix), never flip it across the mid.
+    bool wall_gate_norm_raw = false;
     // The single-sided flow bias (the Hawkes line's layer-2 first arm): when the recent trade imbalance reaches
     // `single_sided_enter` one-sided, the side the flow would hit is not quoted, and it stays paused until the flow
     // relaxes below `single_sided_exit` (the hysteresis band). The strategy code existed; the flags expose it to a
@@ -425,6 +428,9 @@ struct AppConfig
     // The conditional arm's move threshold (bps): a pull only when the 1 s mid return already exceeds it; 0 keeps the
     // unconditional arm.
     double hawkes_move_bps = 0.0;
+    // The hold arm: cancel the pulled side on the crossing print and re-quote after this many ms (0 keeps the
+    // recorded per-view zeroing).
+    uint64_t hawkes_hold_ms = 0;
     double jump_ticks = 0.0;
     uint64_t jump_cooldown_ms = 0;
     // The same cooldown written in basis points of the current mid: when `jump_bps > 0` the trigger compares the

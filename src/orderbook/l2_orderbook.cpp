@@ -165,9 +165,15 @@ L2MarketView L2OrderBook::market_view(std::size_t levels, uint64_t gate_ms, bool
 
     const uint64_t total_depth = view.bid_depth + view.ask_depth;
     if (total_depth > 0)
+    {
         view.depth_imbalance = static_cast<double>(view.bid_depth) /
                                    static_cast<double>(total_depth) * 2.0 -
                                1.0;
+        // The raw-total normalisation of the credible depths: the gate can only damp the imbalance toward zero,
+        // never flip or overshoot it (the registered "damp-only" shape, the churn fix's arm).
+        view.depth_imbalance_credible_raw =
+            (view.bid_depth_credible - view.ask_depth_credible) / static_cast<double>(total_depth);
+    }
     const uint64_t top_depth = view.top.bid_size + view.top.ask_size;
     if (top_depth > 0)
         view.micro_price = (view.top.ask_price * static_cast<double>(view.top.bid_size) +
