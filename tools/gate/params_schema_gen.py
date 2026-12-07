@@ -471,9 +471,18 @@ HELP_PARAGRAPHS = {
 }
 
 
+# The two flags whose value needs a validator the generic table cannot express: the schedule's UTC-day tiling
+# (`parse_schedule`) and the runtime state file's absolute path. Their rows still declare the flag -- the docs, the
+# allowlist, the type and the live keys derive from the row -- but the flag-to-member table leaves them to their
+# hand-written branch, which is the one reader. Without this set the generated entry and the branch would both parse the
+# same token, and the schema check caught it on 2026-12-07: `--schedule` and `--runtime-json` still had hand-written
+# branches while the table claimed them.
+HAND_WRITTEN_FLAG_KEYS = frozenset({"engine.schedule", "engine.runtime_json"})
+
+
 def generated_flag_keys(rows):
-    """The schema keys whose parse table is generated: every row that declares a flag, in schema order."""
-    return sorted(key for key, row in rows.items() if row.get("flag"))
+    """The schema keys whose parse table is generated: every flag row whose value the table can own, in schema order."""
+    return sorted(key for key, row in rows.items() if row.get("flag") and key not in HAND_WRITTEN_FLAG_KEYS)
 
 
 def _comment_cut(text):
