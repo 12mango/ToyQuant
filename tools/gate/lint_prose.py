@@ -453,6 +453,10 @@ def main():
                         # for a check of both session windows without waiting for them. Both are in `docs/TOOLS.md`
                         # with the tool; neither is an engine flag.
                         "--resolve-window", "--now",
+                        # `tools/live/health_schedule.py` owns these two: the HALTED lock's directory and the seat
+                        # when it cannot be read from the state file's own name. They are in `docs/TOOLS.md` with the
+                        # tool; neither is an engine flag.
+                        "--lock-dir", "--seat",
                         # `tools/fetch/data_inventory.py` owns these three: the deletion rule (the only mode that
                         # removes anything), the gzip check that walks a file, and the retention the report measures
                         # against. They are in `docs/TOOLS.md` because the audit is the tool's whole job.

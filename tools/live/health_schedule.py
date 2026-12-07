@@ -46,6 +46,10 @@ def main() -> int:
     ap.add_argument("--config", required=True, help="the seat's live yaml")
     ap.add_argument("--now", default="", help="the UTC clock to compare at, HH:MM (default: the state's last event)")
     ap.add_argument("--json", action="store_true", help="print the verdict as JSON")
+    ap.add_argument("--lock-dir", default="/var/lib/toyquant",
+                    help="where the HALTED lock of the day lives (default /var/lib/toyquant)")
+    ap.add_argument("--seat", default="",
+                    help="the seat (default: the state file name runtime-<seat>.json)")
     args = ap.parse_args()
     state = json.loads(Path(args.state).read_text())
     rows = schedule_rows(Path(args.config))
@@ -60,9 +64,26 @@ def main() -> int:
         last_ms = int(state.get("last_event_utc_ms", 0))
         minute_of_day = (last_ms // 60_000) % 1_440
         clock = dt.datetime.fromtimestamp(last_ms / 1000, dt.timezone.utc).strftime("%H:%M")
+    # The HALTED lock (S3): the day's lock and the in-memory latch must agree. A lock the engine has not taken is a
+    # restart that will halt on its next start; a latch without a lock is a trip whose write failed. While the lock
+    # stands the expected regime is `halted`, whatever the row says, and the row's parameters are moot.
+    seat = args.seat or (Path(args.state).stem[len("runtime-"):] if Path(args.state).stem.startswith("runtime-") else "")
+    lock_present = False
+    lock_path = ""
+    if seat:
+        last_ms = int(state.get("last_event_utc_ms", 0))
+        day = dt.datetime.fromtimestamp(last_ms / 1000, dt.timezone.utc).strftime("%Y%m%d") if last_ms > 0 else ""
+        lock_path = str(Path(args.lock_dir) / f"halted-{seat}-{day}.lock")
+        lock_present = bool(day) and Path(lock_path).exists()
     expected = expected_at(rows, minute_of_day)
     problems = []
-    if expected is None:
+    if bool(state.get("halted")) != lock_present:
+        problems.append(f"halted {bool(state.get('halted'))} != the day's lock {lock_path or '(no seat)'}"
+                        " (a restart has not taken the lock, or the trip's lock write failed)")
+    if lock_present:
+        if state.get("regime") != "halted":
+            problems.append(f"regime {state.get('regime')} != halted while {lock_path} stands")
+    elif expected is None:
         problems.append(f"no schedule row covers {clock}")
     else:
         if state.get("regime") != expected["mode"]:
@@ -74,7 +95,7 @@ def main() -> int:
         problems.append("schedule_hash does not match the config (a reload the engine has not taken)")
     if int(state.get("schedule_rows", 0)) != len(rows):
         problems.append(f"schedule_rows {state.get('schedule_rows')} != {len(rows)}")
-    verdict = {"clock": clock, "ok": not problems, "problems": problems,
+    verdict = {"clock": clock, "ok": not problems, "problems": problems, "halted_lock": lock_path or None,
                "expected": expected, "regime": state.get("regime"),
                "position_units": state.get("position_units"), "halted": bool(state.get("halted"))}
     if args.json:
@@ -110,13 +131,32 @@ schedule:
                  "spread_ticks": 3.0, "skew_bps": 0.0, "last_event_utc_ms": 1793610038691,
                  "schedule_hash": config_hash(rows), "schedule_rows": 5, "position_units": 0,
                  "halted": False}
-        st = Path(tmp) / "state.json"
+        st = Path(tmp) / "runtime-nes.json"
         st.write_text(json.dumps(state))
         # 1793610038691 is 2026-11-02T09:00:38Z: the 09:00 row is standby, so the state's "active" must be a mismatch.
         assert expected_at(rows, (1793610038691 // 60000) % 1440)["mode"] == "standby"
         state["regime"] = "standby"
         st.write_text(json.dumps(state))
         assert expected_at(rows, 60)["mode"] == "standby"
+        # The HALTED lock: a lock for the day with a non-halted state is a mismatch; with the latch set it agrees.
+        local_day = dt.datetime.fromtimestamp(1793610038691 / 1000, dt.timezone.utc).strftime("%Y%m%d")
+        lock = Path(tmp) / f"halted-nes-{local_day}.lock"
+        lock.write_text("kill switch\n")
+        assert lock.exists()
+        import subprocess
+        run = lambda: subprocess.run([sys.executable, str(Path(__file__).resolve()), "--state", str(st),
+                                      "--config", str(cfg), "--now", "09:05", "--lock-dir", tmp],
+                                     capture_output=True, text=True)
+        # The state says not halted while the day's lock stands: a mismatch through main().
+        state["halted"] = False
+        st.write_text(json.dumps(state))
+        result = run()
+        assert result.returncode == 1 and "halted" in result.stdout, result.stdout
+        # The latch agrees with the lock: the verdict is clean (the engine renames the regime to `halted`).
+        state["halted"] = True
+        state["regime"] = "halted"
+        st.write_text(json.dumps(state))
+        assert run().returncode == 0, run().stdout
     print("health_schedule self-test OK (the tiling, the expected row, the hash, the mismatch)")
     return 0
 
