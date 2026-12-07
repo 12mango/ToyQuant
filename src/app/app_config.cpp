@@ -89,6 +89,9 @@ constexpr std::string_view kHawkesRatioPrefix = "--hawkes-ratio=";
 // The conditional arm's 1 s move threshold (bps).
 constexpr std::string_view kHawkesMovePrefix = "--hawkes-move-bps=";
 constexpr std::string_view kHawkesHoldPrefix = "--hawkes-hold-ms=";
+// The displayed-imbalance hysteresis: the touch imbalance magnitude and the thin side's widening in ticks.
+constexpr std::string_view kObiAdverseThresholdPrefix = "--obi-adverse-threshold=";
+constexpr std::string_view kObiAdverseTicksPrefix = "--obi-adverse-ticks=";
 constexpr std::string_view kFlowGuardPrefix = "--flow-guard=";
 constexpr std::string_view kTradeWindowPrefix = "--trade-window=";
 constexpr std::string_view kToxicityFlowThresholdPrefix = "--toxicity-flow-threshold=";
@@ -289,6 +292,10 @@ void print_usage(const char* executable)
                      "and --hawkes-ratio=R pulls the side the flow is hitting while its share exceeds R (0<R<=1; off by "
                      "default); --hawkes-move-bps=M conditions the pull on the 1 s mid return already exceeding M bps; "
                      "--hawkes-hold-ms=H cancels the pulled side on the crossing and re-quotes it after H ms\n";
+        std::cerr << "   displayed imbalance: --obi-adverse-threshold=X (0<X<=1; off by default) places the thin "
+                     "side's new quote --obi-adverse-ticks=T ticks further from the mid when the touch's depth "
+                     "imbalance |bid_size-ask_size|/(bid_size+ask_size) is at or above X; it acts on quote placement "
+                     "only, never as a cancel trigger\n";
         std::cerr << "   flow bias: --single-sided-enter=W --single-sided-exit=W2 pause the side the recent trade "
                      "imbalance is hitting when it reaches W one-sided, and resume it below W2 (the hysteresis band; "
                      "off by default)\n";
@@ -1209,6 +1216,28 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.hawkes_hold_ms = hold;
             }
+            else if (flag.compare(0, kObiAdverseThresholdPrefix.size(), kObiAdverseThresholdPrefix) == 0)
+            {
+                double threshold = 0.0;
+                std::istringstream stream(flag.substr(kObiAdverseThresholdPrefix.size()));
+                if (!(stream >> threshold) || threshold <= 0.0 || threshold > 1.0)
+                {
+                    error = "--obi-adverse-threshold is a touch imbalance magnitude in (0, 1]";
+                    return false;
+                }
+                cfg.obi_adverse_threshold = threshold;
+            }
+            else if (flag.compare(0, kObiAdverseTicksPrefix.size(), kObiAdverseTicksPrefix) == 0)
+            {
+                double ticks = 0.0;
+                std::istringstream stream(flag.substr(kObiAdverseTicksPrefix.size()));
+                if (!(stream >> ticks) || ticks < 0.0 || ticks > 10.0)
+                {
+                    error = "--obi-adverse-ticks is the thin side's widening in ticks, 0 to 10";
+                    return false;
+                }
+                cfg.obi_adverse_ticks = ticks;
+            }
             else if (flag.compare(0, kFlowGuardPrefix.size(), kFlowGuardPrefix) == 0)
             {
                 const std::string mode = std::string(flag.substr(kFlowGuardPrefix.size()));
@@ -1859,6 +1888,17 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             cfg.strategy_name != "adaptive_l2")
         {
             error = "--hawkes-tau-ms/--hawkes-ratio are the active_l2 flow nowcast: they need --strategy active_l2";
+            return false;
+        }
+        if (cfg.obi_adverse_ticks != 1.0 && cfg.obi_adverse_threshold <= 0.0)
+        {
+            error = "--obi-adverse-ticks is the widening of an armed hysteresis: it needs --obi-adverse-threshold";
+            return false;
+        }
+        if (cfg.obi_adverse_threshold > 0.0 && cfg.strategy_name != "active_l2" &&
+            cfg.strategy_name != "adaptive_l2")
+        {
+            error = "--obi-adverse-threshold is the active_l2 quote placement: it needs --strategy active_l2";
             return false;
         }
         if ((cfg.single_sided_enter > 0 || cfg.single_sided_exit > 0) && cfg.strategy_name != "active_l2" &&

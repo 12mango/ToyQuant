@@ -194,6 +194,11 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         if (config.hawkes_ratio > 0.0) base_config.signal.hawkes_ratio = config.hawkes_ratio;
         if (config.hawkes_move_bps > 0.0) base_config.signal.hawkes_move_bps = config.hawkes_move_bps;
         if (config.hawkes_hold_ms > 0) base_config.signal.hawkes_hold_ms = config.hawkes_hold_ms;
+        if (config.obi_adverse_threshold > 0.0)
+        {
+            base_config.signal.obi_adverse_threshold = config.obi_adverse_threshold;
+            base_config.signal.obi_adverse_ticks = config.obi_adverse_ticks;
+        }
         base_config.signal.flow_guard = config.flow_guard;
         // The live candidate's mode: the depth head with the flow guards off. The mode is a whole arm, so it sets the
         // guard after the flag (the mode wins when both name the guard); the replay's separate arms are the

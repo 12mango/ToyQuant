@@ -227,6 +227,8 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .hawkes_ratio = cfg_.hawkes_ratio,
         .hawkes_move_bps = cfg_.hawkes_move_bps,
         .hawkes_hold_ms = cfg_.hawkes_hold_ms,
+        .obi_adverse_threshold = cfg_.obi_adverse_threshold,
+        .obi_adverse_ticks = cfg_.obi_adverse_ticks,
         .jump_window_ms = cfg_.jump_window_ms,
         .jump_ticks = cfg_.jump_ticks,
         .jump_cooldown_ms = cfg_.jump_cooldown_ms,

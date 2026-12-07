@@ -803,6 +803,106 @@ int main()
     after_both.ts += 100000;
     assert(directional.on_l2_market_view(after_both).size() == 2);
 
+    // The displayed-imbalance hysteresis (the owner's 2026-12-07 UP direction 4): a one-sided touch widens the thin
+    // side's new quote by the hysteresis' ticks and leaves the other side alone. The fixture's touch is bid-heavy
+    // (141360 vs 18640), so the ask is the thin side; the signal acts at quote placement and only this flag differs
+    // between the two strategies below.
+    L2MarketMakerBase obi_off(L2MarketMakerBaseConfig{
+        .risk = {
+            .inventory_limit = 100,
+        },
+        .quote = {
+            .order_size = 1,
+            .base_spread = 1.0,
+            .tick_size = 0.5,
+        },
+        .signal = {
+            .signal_mode = L2SignalMode::Baseline,
+        },
+    });
+    L2MarketMakerBase obi_on(L2MarketMakerBaseConfig{
+        .risk = {
+            .inventory_limit = 100,
+        },
+        .quote = {
+            .order_size = 1,
+            .base_spread = 1.0,
+            .tick_size = 0.5,
+        },
+        .signal = {
+            .signal_mode = L2SignalMode::Baseline,
+            .obi_adverse_threshold = 0.5,
+            .obi_adverse_ticks = 1.0,
+        },
+    });
+    const auto obi_off_orders = obi_off.on_l2_market_view(view);
+    const auto obi_on_orders = obi_on.on_l2_market_view(view);
+    assert(obi_off_orders.size() == 2 && obi_on_orders.size() == 2);
+    // The ask (thin side) goes one tick further from the mid; the bid is unchanged.
+    assert(std::abs(obi_on_orders[1].price - (obi_off_orders[1].price + 0.5)) < 1e-9);
+    assert(std::abs(obi_on_orders[0].price - obi_off_orders[0].price) < 1e-9);
+    // A balanced touch at the same prices has no thin side, so the armed strategy quotes exactly the unarmed one.
+    L2MarketView balanced_touch = view;
+    balanced_touch.top.bid_size = 60000;
+    balanced_touch.top.ask_size = 60000;
+    L2MarketMakerBase obi_on_balanced(L2MarketMakerBaseConfig{
+        .risk = {
+            .inventory_limit = 100,
+        },
+        .quote = {
+            .order_size = 1,
+            .base_spread = 1.0,
+            .tick_size = 0.5,
+        },
+        .signal = {
+            .signal_mode = L2SignalMode::Baseline,
+            .obi_adverse_threshold = 0.5,
+            .obi_adverse_ticks = 1.0,
+        },
+    });
+    const auto balanced_orders = obi_on_balanced.on_l2_market_view(balanced_touch);
+    assert(balanced_orders.size() == 2);
+    assert(std::abs(balanced_orders[0].price - obi_off_orders[0].price) < 1e-9);
+    assert(std::abs(balanced_orders[1].price - obi_off_orders[1].price) < 1e-9);
+    // The no-step form (--obi-adverse-ticks=0): on a one-sided touch the depth shift is suppressed, so the clamped
+    // depth quote is the baseline quote while the unclamped one steps up.
+    L2MarketMakerBase depth_unclamped(L2MarketMakerBaseConfig{
+        .risk = {
+            .inventory_limit = 100,
+        },
+        .quote = {
+            .order_size = 1,
+            .base_spread = 1.0,
+            .tick_size = 0.5,
+        },
+        .signal = {
+            .signal_mode = L2SignalMode::Depth,
+            .imbalance_shift = 1.0,
+        },
+    });
+    L2MarketMakerBase depth_clamped(L2MarketMakerBaseConfig{
+        .risk = {
+            .inventory_limit = 100,
+        },
+        .quote = {
+            .order_size = 1,
+            .base_spread = 1.0,
+            .tick_size = 0.5,
+        },
+        .signal = {
+            .signal_mode = L2SignalMode::Depth,
+            .imbalance_shift = 1.0,
+            .obi_adverse_threshold = 0.5,
+            .obi_adverse_ticks = 0.0,
+        },
+    });
+    const auto unclamped_orders = depth_unclamped.on_l2_market_view(view);
+    const auto clamped_orders = depth_clamped.on_l2_market_view(view);
+    assert(unclamped_orders.size() == 2 && clamped_orders.size() == 2);
+    assert(std::abs(clamped_orders[0].price - baseline_orders[0].price) < 1e-9);
+    assert(std::abs(clamped_orders[1].price - baseline_orders[1].price) < 1e-9);
+    assert(unclamped_orders[0].price > clamped_orders[0].price + 1e-9);
+
     // The asymmetric refresh: a requote that would move the bid *up* while the fair is still moving is held back,
     // and the ask that retreats goes out at once; once the fair has been still for the debounce, the bid follows.
     L2MarketMakerBase asymmetric(L2MarketMakerBaseConfig{

@@ -201,6 +201,14 @@ struct L2MarketMakerBaseConfig
         // The depth shift as basis points of the reference price, from --depth-shift-bps; 0 leaves `imbalance_shift`
         // (the fixed tick count) in force, so every recorded run is unchanged.
         double imbalance_shift_bps{0.0};
+        // The displayed-imbalance hysteresis (the owner's 2026-12-07 UP direction 4): when the touch's depth imbalance
+        // `|bid_size - ask_size| / (bid_size + ask_size)` is at or above `obi_adverse_threshold` (0 = off), the thin
+        // side's new quote is placed `obi_adverse_ticks` ticks further from the mid instead of stepping into a thin
+        // book a sweep can walk through. It acts at quote placement only -- no resting order is cancelled by it --
+        // because the measured lesson is that a microstructure signal used as a cancel trigger buys churn (the wall
+        // gate's null at +22 % orders / +23 % cancels; the Hawkes arms' nulls).
+        double obi_adverse_threshold{0.0};
+        double obi_adverse_ticks{1.0};
         double trade_imbalance_shift{1.0};
         // Turns on the two flow guards. It sits next to the mode because it belongs to the signal choice,
         // and it used to be implied by `toxicity_flow_threshold <= 1.0`, a comparison that reads like
@@ -686,6 +694,18 @@ class L2MarketMakerBase : public Strategy
                     ? (config_.signal.wall_gate_norm_raw ? view.depth_imbalance_credible_raw
                                                          : view.depth_imbalance_credible)
                     : view.depth_imbalance;
+            // The displayed-imbalance hysteresis' no-step form (--obi-adverse-ticks=0): on a one-sided touch the
+            // depth shift is suppressed rather than stepping the reference toward a thin book a sweep can walk
+            // through. The widening form lives in `target_prices`, where the thin side is known per quote.
+            if (config_.signal.obi_adverse_threshold > 0.0 && config_.signal.obi_adverse_ticks <= 0.0)
+            {
+                const double touch = static_cast<double>(view.top.bid_size) + static_cast<double>(view.top.ask_size);
+                if (touch > 0.0 &&
+                    std::abs(static_cast<double>(view.top.bid_size) - static_cast<double>(view.top.ask_size)) /
+                            touch >=
+                        config_.signal.obi_adverse_threshold)
+                    return 0.0;
+            }
             if (config_.signal.imbalance_shift_bps > 0.0 && reference > 0.0)
                 return imbalance * config_.signal.imbalance_shift_bps / 1e4 * reference;
             return imbalance * config_.signal.imbalance_shift;
@@ -792,10 +812,31 @@ class L2MarketMakerBase : public Strategy
         if (config_.signal.flow_guard && std::abs(flow) > config_.signal.weak_flow_threshold &&
             std::abs(inventory_ratio) > config_.quote.neutral_inventory_band)
             weak_flow_spread_shift = config_.signal.weak_flow_spread_shift_ticks * config_.quote.tick_size;
-        const double raw_bid = std::floor((fair_price - half_width - total_shift - weak_flow_spread_shift) /
-                                          config_.quote.tick_size) * config_.quote.tick_size;
-        const double raw_ask = std::ceil((fair_price + half_width - total_shift + weak_flow_spread_shift) /
-                                         config_.quote.tick_size) * config_.quote.tick_size;
+        double raw_bid = std::floor((fair_price - half_width - total_shift - weak_flow_spread_shift) /
+                                    config_.quote.tick_size) * config_.quote.tick_size;
+        double raw_ask = std::ceil((fair_price + half_width - total_shift + weak_flow_spread_shift) /
+                                   config_.quote.tick_size) * config_.quote.tick_size;
+        // The displayed-imbalance hysteresis: widen the thin side instead of stepping into it. A one-sided touch is the
+        // book a sweep walks through; moving the thin side's target T ticks further from the mid is the "do not step
+        // up" form. It changes only the target this refresh already computes, so it adds no cancel of its own.
+        if (config_.signal.obi_adverse_threshold > 0.0 && config_.signal.obi_adverse_ticks > 0.0 &&
+            config_.quote.tick_size > 0.0)
+        {
+            const double touch = static_cast<double>(top.bid_size) + static_cast<double>(top.ask_size);
+            if (touch > 0.0)
+            {
+                const double imbalance =
+                    (static_cast<double>(top.bid_size) - static_cast<double>(top.ask_size)) / touch;
+                if (std::abs(imbalance) >= config_.signal.obi_adverse_threshold)
+                {
+                    const double widen = config_.signal.obi_adverse_ticks * config_.quote.tick_size;
+                    if (imbalance > 0.0)
+                        raw_ask += widen;  // the ask is the thin side
+                    else
+                        raw_bid -= widen;  // the bid is the thin side
+                }
+            }
+        }
         const double passive_bid = std::floor(top.bid_price / config_.quote.tick_size) * config_.quote.tick_size;
         const double passive_ask = std::ceil(top.ask_price / config_.quote.tick_size) * config_.quote.tick_size;
         QuoteTargets targets{std::min(raw_bid, passive_bid), std::max(raw_ask, passive_ask), false};

@@ -125,6 +125,10 @@ struct StrategyFactoryConfig
     double hawkes_ratio = 0.0;
     double hawkes_move_bps = 0.0;
     uint64_t hawkes_hold_ms = 0;
+    // The displayed-imbalance hysteresis: the touch imbalance magnitude and the thin side's widening in ticks
+    // (0 = off).
+    double obi_adverse_threshold = 0.0;
+    double obi_adverse_ticks = 1.0;
     // The forced-flow cooldown: a mid-price range of `jump_ticks` inside `jump_window_ms` pulls the quotes and holds
     // them off for `jump_cooldown_ms`. Any of the three at zero leaves it off.
     uint64_t jump_window_ms = 0;

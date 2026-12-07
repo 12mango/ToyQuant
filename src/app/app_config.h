@@ -431,6 +431,11 @@ struct AppConfig
     // The hold arm: cancel the pulled side on the crossing print and re-quote after this many ms (0 keeps the
     // recorded per-view zeroing).
     uint64_t hawkes_hold_ms = 0;
+    // The displayed-imbalance hysteresis (the owner's 2026-12-07 UP direction 4): the touch imbalance magnitude at or
+    // above which the thin side's new quote goes `obi_adverse_ticks` ticks further from the mid instead of stepping
+    // into it. A zero threshold leaves every recorded run unchanged.
+    double obi_adverse_threshold = 0.0;
+    double obi_adverse_ticks = 1.0;
     double jump_ticks = 0.0;
     uint64_t jump_cooldown_ms = 0;
     // The same cooldown written in basis points of the current mid: when `jump_bps > 0` the trigger compares the
