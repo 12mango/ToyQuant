@@ -2,9 +2,15 @@
 # A seat's own window hours, as systemd timer drop-ins and armed timers -- the block the bootstrap carried inline, now one
 # script shared with the `--ops seat` action: a window change in a seat's env is one dispatch rather than a deploy.
 #
-#   bash deploy/window_timers.sh <seat>...     # sync the named seats
+#   bash deploy/window_timers.sh <seat>...     # sync the named seats, or remove a scheduled one's timers
 #   bash deploy/window_timers.sh               # every seat named in $TOYQUANT_ETC/seats
+#   bash deploy/window_timers.sh --remove <seat>...  # force the removal (a scheduled seat's explicit retirement)
 #   bash deploy/window_timers.sh --self-test
+#
+# A seat whose live yaml carries a `schedule:` block is driven by the engine's state machine, so its window timers are
+# removed instead of synced: the timers and the schedule must not both be a clock (2026-12-07 Phase 5a). The choice is
+# made here rather than at each caller, because both the deploy's bootstrap and the `--ops seat` action arm timers by
+# calling this script, and one of them forgetting the rule is the failure the rule exists to prevent.
 #
 # The drop-in is /etc/systemd/system/toyquant-window-{start,stop}@<seat>.timer.d/10-seat-window.conf, carrying the seat's
 # own OnCalendar lines with the empty `OnCalendar=` reset first: a drop-in that only names a new clock *adds* a second one
@@ -78,6 +84,18 @@ sync_seat() {  # sync_seat <seat>: the drop-ins, then enable/restart the two tim
   return 0
 }
 
+has_schedule() {  # has_schedule <seat>: the live yaml's top-level `schedule:` block, the writer's own output
+  grep -qE '^schedule:' "$etc/live-$1.yaml" 2>/dev/null
+}
+
+apply_seat() {  # apply_seat <seat>: the timers, or their removal, chosen from the seat's live yaml
+  if has_schedule "$1"; then
+    remove_seat "$1"
+  else
+    sync_seat "$1"
+  fi
+}
+
 remove_seat() {  # remove_seat <seat>: a seat that runs a `schedule` is driven by the engine's FSM, not by timers
   local seat=$1 unit dir
   for unit in "toyquant-window-start@$seat.timer" "toyquant-window-stop@$seat.timer"; do
@@ -138,8 +156,29 @@ self_test() {
       echo "window_timers self-test: $dir survived the removal" >&2; rm -rf "$tmp"; return 1
     fi
   done
+  # The caller's decision: a `schedule:` block removes the timers, its absence re-syncs them, so the same seat can go
+  # either way in one script and no caller has to know the rule.
+  printf 'WINDOW_START=06:00\nWINDOW_STOP=09:00\n' > "$etc/live-s.env"
+  printf 'engine:\n  symbol: NES-USDT-SWAP\nschedule:\n  morning: 06:00-09:00 active 1 19 3 0\n  rest: 09:00-24:00 standby 0 0 3 0\n' \
+    > "$etc/live-s.yaml"
+  if ! apply_seat s; then
+    echo "window_timers self-test: a scheduled seat failed to apply" >&2; rm -rf "$tmp"; return 1
+  fi
+  for dir in "$systemd/toyquant-window-start@s.timer.d" "$systemd/toyquant-window-stop@s.timer.d"; do
+    if [ -d "$dir" ]; then
+      echo "window_timers self-test: a scheduled seat kept $dir (the schedule and the timers are two clocks)" >&2
+      rm -rf "$tmp"; return 1
+    fi
+  done
+  printf 'engine:\n  symbol: NES-USDT-SWAP\n' > "$etc/live-s.yaml"
+  if ! apply_seat s; then
+    echo "window_timers self-test: a window seat failed to re-sync" >&2; rm -rf "$tmp"; return 1
+  fi
+  if [ ! -f "$systemd/toyquant-window-start@s.timer.d/10-seat-window.conf" ]; then
+    echo "window_timers self-test: a window seat's drop-in was not written back" >&2; rm -rf "$tmp"; return 1
+  fi
   rm -rf "$tmp"
-  echo "window_timers self-test OK (drop-in reset + comma-list clocks; a malformed clock is refused; a scheduled seat's timers are removed)"
+  echo "window_timers self-test OK (drop-in reset + comma-list clocks; a malformed clock is refused; a scheduled seat's timers are removed and a window seat's come back)"
   return 0
 }
 
@@ -167,6 +206,6 @@ else
   exit 1
 fi
 for seat in "${seats[@]}"; do
-  sync_seat "$seat" || exit 1
+  apply_seat "$seat" || exit 1
 done
 exit 0

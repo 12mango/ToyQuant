@@ -213,7 +213,7 @@ tier1() {
   # Declared unconditionally because a mode skips blocks, and `set -u` refuses to read a counter that the skipped
   # block would have declared: the summary asks about every one of them whichever half was run.
   local fields_check=0 prose_check=0 verdict_check=0 risk_check=0 rec_ok=0 thr_ok=0 broker_ok=0 multi_ok=0 \
-        session_ok=0 close_ok=0 halt_ok=0 depth_guard_ok=0 doc_check=0 tool_check=0 leak_check=0 live_cfg_ok=0 \
+        session_ok=0 close_ok=0 halt_ok=0 halted_ok=0 depth_guard_ok=0 doc_check=0 tool_check=0 leak_check=0 live_cfg_ok=0 \
         stop_ok=0
   # Every metric field a summary prints has to be written somewhere. A field that is read but never
   # written looks exactly like a field whose value is zero, and this project shipped four of those in
@@ -505,6 +505,37 @@ tier1() {
     grep -q 'crossed_book_batches' && depth_guard_ok=1
   rm -rf "$guard_dir"
   fi
+  # The HALTED lock's session path (Phase 5a S3): the unit's environment names the seat, the state directory holds the
+  # day's lock, and the session gates the strategy to Standby before the first view -- the lock the kill switch writes is
+  # what stops a `Restart=always` from turning a kill into a silent re-arm. The two halves that make the lock a clock and
+  # an identity are asserted too: yesterday's day is expired and another seat's name is not this seat. On the 200k slice a
+  # live lock reads `submitted_orders=0` and everything unhalted reads 381.
+  local halted_ok=0 halted_dir halted_day halted_yesterday halted_out
+  halted_dir=$(mktemp -d)
+  halted_day=$(date -u +%Y%m%d)
+  halted_yesterday=$(date -u -d yesterday +%Y%m%d)
+  mkdir -p "$halted_dir/state"
+  printf 'reason=gate\n' > "$halted_dir/state/halted-gate-$halted_day.lock"
+  halted_out=$(TOYQUANT_SEAT=gate TOYQUANT_STATE_DIR="$halted_dir/state" "$BIN" l2_replay "$TRADES" "$SLICE_200K" \
+    BTC-PERPETUAL 0 active_l2 1 prorata --fast-validation 2>&1)
+  printf '%s' "$halted_out" | grep -q '^\[HALTED\] seat=gate .*quoting nothing' || halted_ok=1
+  printf '%s' "$halted_out" | grep -q 'submitted_orders=0' || halted_ok=1
+  printf '%s' "$halted_out" | grep -q 'trade_reports=0' || halted_ok=1
+  # The day in the name is the expiry: yesterday's lock is invisible to today and the seat quotes.
+  rm -f "$halted_dir/state/halted-gate-$halted_day.lock"
+  printf 'reason=gate\n' > "$halted_dir/state/halted-gate-$halted_yesterday.lock"
+  halted_out=$(TOYQUANT_SEAT=gate TOYQUANT_STATE_DIR="$halted_dir/state" "$BIN" l2_replay "$TRADES" "$SLICE_200K" \
+    BTC-PERPETUAL 0 active_l2 1 prorata --fast-validation 2>&1)
+  printf '%s' "$halted_out" | grep -q '^\[HALTED\]' && halted_ok=1
+  printf '%s' "$halted_out" | grep -qE 'submitted_orders=[1-9][0-9]*' || halted_ok=1
+  # And the name is the identity: another seat's lock does not halt this one.
+  rm -f "$halted_dir/state/halted-gate-$halted_yesterday.lock"
+  printf 'reason=gate\n' > "$halted_dir/state/halted-other-$halted_day.lock"
+  halted_out=$(TOYQUANT_SEAT=gate TOYQUANT_STATE_DIR="$halted_dir/state" "$BIN" l2_replay "$TRADES" "$SLICE_200K" \
+    BTC-PERPETUAL 0 active_l2 1 prorata --fast-validation 2>&1)
+  printf '%s' "$halted_out" | grep -q '^\[HALTED\]' && halted_ok=1
+  printf '%s' "$halted_out" | grep -qE 'submitted_orders=[1-9][0-9]*' || halted_ok=1
+  rm -rf "$halted_dir"
   # The numbers the documents quote are claims about this code, and hand-copied claims drift: one did,
   # a "thirty times per fill" that a re-measurement turned into ten. They are checked at the same gate
   # as the invariants, on the same slices, so a documented value that stops being true fails a run.
@@ -646,6 +677,13 @@ tier1() {
   # The report itself: its window's clock, its empty cells, the bar's five clauses and the ledger row one window a
   # file. It needs no network and no journal, so a change to the mail's arithmetic fails here instead of on the host.
   python3 deploy/daily_report.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # S8-5: the notifications -- the two mails' composition and the failure episode's cooldown, so one crash loop is one
+  # mail rather than five (2026-12-04). It ran only at predeploy until the Phase 5a acceptance list named it; a self-test
+  # no tier invokes is a wish (the record path's own two, 2026-11-30).
+  python3 deploy/notify.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # S8-6: the health check's schedule comparison -- the expected row at a sampled instant, the sidecar hash and the
+  # mismatch sentence. The tool was written for Gate 2 (2026-12-07) and its self-test had no tier running it.
+  python3 tools/live/health_schedule.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The record's three measured distributions: the round trip from a submission to its first report, the post-only and
   # reject rates, and the two window bounds that select one window from an appended file. This is the input a
   # sim-to-real calibration quotes, so a percentile that drifts has to fail here rather than in a nightly reading.
@@ -771,6 +809,7 @@ tier1() {
      [ $session_ok -eq 0 ] &&
      [ $close_ok -eq 0 ] &&
      [ $halt_ok -eq 0 ] &&
+     [ $halted_ok -eq 0 ] &&
      [ $depth_guard_ok -eq 0 ] &&
      [ $doc_check -eq 0 ] &&
      [ $fields_check -eq 0 ] && [ $prose_check -eq 0 ] && [ $tool_check -eq 0 ] &&
@@ -793,6 +832,8 @@ tier1() {
     echo "  close: the end-of-session line is missing, or what it closed and left does not add up to what it carried"
   [ $halt_ok -eq 0 ] ||
     echo "  halt: the kill switch fired and left the account holding something, or a limit it never reaches changed the run"
+  [ $halted_ok -eq 0 ] ||
+    echo "  halted: the day's lock did not stop the quoting, or a lock that was expired/another seat's did"
   [ $depth_guard_ok -eq 0 ] ||
     echo "  depth: an empty depth file or a crossed book was not reported, or the recorded window acquired a crossed one"
   [ $fields_check -eq 0 ] || sed 's/^/  fields: /' "$FIELD_CHECK_LOG"
