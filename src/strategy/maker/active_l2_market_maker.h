@@ -102,6 +102,27 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         return orders;
     }
 
+    // Phase 5a: the subclass's view-derived state (the volatility estimate, the jump detector's samples and freezes,
+    // the warmup counters) is part of the market-view state the regime boundary resets. Without the warmup counters
+    // reset, the continuous process quotes at the first ACTIVE view while a fresh window run is still warming up --
+    // measured 2026-12-07: the 06:00-09:00 NES window 10 fills vs the schedule segment 6, a 20 ms first-quote offset
+    // that snowballed. The run's reporting counters (`risk_pause_count_`, `jump_pauses_`) are left alone.
+    void reset_view_state() override
+    {
+        L2MarketMakerBase::reset_view_state();
+        last_mid_ = 0.0;
+        last_ts_ = 0;
+        volatility_ticks_ = 0.0;
+        jump_samples_.clear();
+        bid_cooldown_until_ = 0;
+        ask_cooldown_until_ = 0;
+        jump_cooldown_until_ = 0;
+        jump_range_ticks_ = 0.0;
+        jump_range_bps_ = 0.0;
+        market_trades_ = 0;
+        valid_views_ = 0;
+    }
+
     void on_market_trade(const MarketTrade& trade) override
     {
         L2MarketMakerBase::on_market_trade(trade);

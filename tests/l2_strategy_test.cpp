@@ -1984,4 +1984,33 @@ int main()
         assert(regime.on_l2_market_view(view).size() == 2);
     }
 
+    // Phase 5a: the view-state reset at a regime boundary. The position and the account survive; the warmup and the
+    // view-derived state start over, so the next ACTIVE window begins as a fresh process would.
+    {
+        ActiveL2MarketMaker warm(ActiveL2MarketMakerConfig{
+            .base = L2MarketMakerBaseConfig{
+                .risk = {.inventory_limit = 100},
+                .quote = {.order_size = 1, .base_spread = 1.0, .tick_size = 0.5},
+                .signal = {.imbalance_shift = 1.0},
+            },
+            .warmup_trades = 0,
+            .warmup_views = 2,
+        });
+        assert(warm.on_l2_market_view(view).empty());  // the first view only warms up
+        assert(warm.on_l2_market_view(view).size() == 2);
+        warm.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.0, 1, 10});
+        warm.on_order_update(ExecutionReport{.order_id = 10,
+                                             .side = exchange::Side::Buy,
+                                             .exec_type = ExecType::Trade,
+                                             .symbol = view.symbol.str(),
+                                             .price = 6421.0,
+                                             .quantity = 1,
+                                             .owner = "MarketMaker"});
+        assert(warm.net_position() == 1);
+        warm.reset_view_state();
+        assert(warm.net_position() == 1);  // the account is not the view state
+        assert(warm.on_l2_market_view(view).empty());  // the warmup restarts after the reset
+        assert(warm.on_l2_market_view(view).size() == 2);
+    }
+
 }

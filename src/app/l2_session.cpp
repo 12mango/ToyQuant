@@ -316,6 +316,16 @@ void L2Session::apply_regime(int64_t ts_ms, const L2MarketView& view)
                 regime_name(row.mode), " clip=", row.order_size, " cap=", row.inventory_limit,
                 " spread_ticks=", row.spread_ticks, " skew_bps=", row.skew_bps, " position_units=", position,
                 " mid=", mid, " mtm_usd=", mtm, " basis_usd=", fair > 0.0 ? position * (fair - mid) : 0.0);
+    // The old window mode starts each window in a fresh process, which is what the equality test defines. A regime
+    // boundary into STANDBY (or out of it into ACTIVE) therefore resets the strategy's market-view state machine; the
+    // position, the account and the order bookkeeping are not part of it. The initial application is a reset too: the
+    // day starts with a fresh strategy in both modes.
+    const bool entering_standby = row.mode == RegimeMode::Standby && regime_.mode != RegimeMode::Standby;
+    const bool entering_active = row.mode != RegimeMode::Standby && regime_.mode == RegimeMode::Standby;
+    if (!regime_applied_ || entering_standby || entering_active)
+    {
+        strategy_.reset_view_state();
+    }
     strategy_.set_regime(row.mode, row.order_size, row.inventory_limit, row.spread_ticks, row.skew_bps);
     regime_ = row;
     segment_open_mid_ = mid;

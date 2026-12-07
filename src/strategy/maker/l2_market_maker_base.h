@@ -968,6 +968,41 @@ class L2MarketMakerBase : public Strategy
 
     RegimeMode regime() const { return regime_; }
 
+    // The market-view/quote state machine a fresh process starts with. The position, the average entry, the open and
+    // submitted orders and the account are the account's, not the view's, and are deliberately left alone; the open
+    // orders are cancelled through the normal pipeline path (the standby gate sets `cancel_pending_`).
+    void reset_view_state() override
+    {
+        buy_intensity_ = 0.0;
+        sell_intensity_ = 0.0;
+        intensity_ts_ = 0;
+        mid_1s_ago_ = 0.0;
+        mid_1s_ts_ = 0;
+        hawkes_pull_side_ = Side::Buy;
+        hawkes_pull_active_ = false;
+        hawkes_pull_until_ = 0;
+        hawkes_was_above_sell_ = false;
+        hawkes_was_above_buy_ = false;
+        buy_volume_ = 0;
+        sell_volume_ = 0;
+        recent_trades_.clear();
+        last_view_mid_ = 0.0;
+        last_view_ts_ = 0;
+        fair_change_ts_ = 0;
+        quote_age_ = 0;
+        queue_activity_ = 0;
+        queue_hold_count_ = 0;
+        last_fair_price_ = 0.0;
+        last_market_mid_ = 0.0;
+        last_placed_bid_ = 0.0;
+        last_placed_ask_ = 0.0;
+        ask_single_sided_ = false;
+        bid_single_sided_ = false;
+        cancel_side_pending_bid_ = false;
+        cancel_side_pending_ask_ = false;
+        markout_estimate_ = MarkoutEstimate{};
+    }
+
     double fair_price() const override { return last_fair_price_; }
 
     // The public entry: the regime gate around the active quoting. Standby pulls every quote (the pipeline cancels the

@@ -168,6 +168,11 @@ class Strategy
     // 0.0 for a strategy that carries no fair price.
     virtual double fair_price() const { return 0.0; }
 
+    // Phase 5a: a regime transition into STANDBY (or out of it into ACTIVE) resets the market-view state machine, so
+    // the next ACTIVE window starts as a fresh process would -- the equality the old window mode defines. The
+    // position, the account and the order bookkeeping are NOT part of the view state and must survive.
+    virtual void reset_view_state() {}
+
    public:
     virtual ~Strategy() = default;
 
