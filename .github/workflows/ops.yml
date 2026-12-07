@@ -21,6 +21,7 @@ on:
           - stop        # graceful stop (the engine cancels what it holds), then show what is left
           - flatten     # close the venue's position at the market, reduceOnly, then show what is left
           - diagnose    # why systemd and this repository disagree: the units it knows, and what is on disk
+          - cleanup     # remove a retired seat's orphan yaml (no env beside it) and live*.bak* older than a day
           - preflight   # would tonight's session start? the config, the binary and the sockets, without starting it
           - set-key     # change one instrument-owned setting in live.yaml, with a backup and the flags re-read
           - timers      # read-only: the window timers, their OnCalendar lines, the seats' env switches and relay logins

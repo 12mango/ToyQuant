@@ -512,6 +512,38 @@ case "$ACTION" in
       exit 1
     fi
     ;;
+  cleanup)
+    # The host's dead-file cleanup, as an action rather than an ssh session (owner 2026-12-07). Two classes, both
+    # already listed read-only by `seat_inventory.sh`: a `live*.yaml` with no `.env` beside it is a retired seat's
+    # file, not a seat (`seat_files.py`'s own rule -- the 2026-12-07 fold left `/etc/toyquant/live-1.yaml` that way),
+    # and the `live*.bak*` backups older than a day are the inventory's "a cleanup decision, not this script's".
+    # A yaml that belongs to a *listed* seat but has lost its env is a fault, not an orphan: it is named and kept.
+    # Everything removed is printed first, so the job log is the record of what the host carried.
+    orphan=0
+    for cfg in /etc/toyquant/live*.yaml; do
+      [ -e "$cfg" ] || continue
+      env=${cfg%.yaml}.env
+      [ -e "$env" ] && continue
+      base=$(basename "$cfg" .yaml); name=${base#live-}
+      if [ -f /etc/toyquant/seats ] && sudo grep -qE "^[[:space:]]*${name}([[:space:]]|$)" /etc/toyquant/seats; then
+        echo "SKIP $cfg: a listed seat whose ${name}.env is missing -- a fault, not an orphan"
+        continue
+      fi
+      echo "removing $cfg"
+      sudo rm -f -- "$cfg" || continue
+      orphan=$((orphan + 1))
+    done
+    echo "removed_orphan_yaml=$orphan"
+    bak=0
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      echo "removing $f"
+      sudo rm -f -- "$f" || continue
+      bak=$((bak + 1))
+    done < <(sudo find /etc/toyquant -maxdepth 1 -name 'live*.bak*' -mtime +1 2>/dev/null | sort)
+    echo "removed_old_backups=$bak"
+    echo '-- after'; sudo bash /tmp/toyquant-seat-inventory.sh 2>&1 | tail -20 || true
+    ;;
   diagnose)
     # The question a deploy asks when bootstrap says "install toyquant-relay" and the next `systemctl restart`
     # says "Unit toyquant-relay.service not found" (measured 2026-11-27): is the file on disk, is it in the unit
