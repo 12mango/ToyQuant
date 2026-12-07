@@ -140,6 +140,11 @@ std::string SessionSnapshot::to_text() const
                   [](const SessionOrder& left, const SessionOrder& right) { return left.id < right.id; });
         for (const SessionOrder& order : orders)
         {
+            // An order the ledger holds without a symbol is not a session order: a resumed session can neither cancel
+            // nor price it, and the strict reader refuses the record (measured 2026-12-07: a close-out's ghost audit
+            // entry wrote `order=351::buy:0:0` and blocked the Gate-1 account-carry replay). The ghost itself is a
+            // separate ledger defect; the snapshot must not carry an order it cannot describe.
+            if (order.symbol.empty()) continue;
             stream << "order=" << order.id << ':' << order.symbol << ':' << side_name(order.side) << ':'
                    << number(order.price) << ':' << order.filled_quantity << '\n';
         }

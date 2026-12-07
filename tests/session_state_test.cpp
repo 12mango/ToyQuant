@@ -148,6 +148,23 @@ int main()
     }
     // The same text twice: a snapshot of one state is one file, which is what makes a diff of two snapshots mean
     // something.
+    // A ghost order (no symbol) is dropped by the writer: it cannot be resumed, and the strict reader refuses it
+    // (measured 2026-12-07, the Gate-1 account-carry replay).
+    {
+        SessionSnapshot ghosted = snapshot;
+        SessionOrder ghost;
+        ghost.id = 351;
+        ghost.side = Side::Buy;
+        ghost.price = 0.0;
+        ghost.filled_quantity = 0;
+        ghosted.books.front().working_orders.push_back(ghost);
+        const std::string ghost_text = ghosted.to_text();
+        assert(ghost_text.find("order=351::") == std::string::npos);
+        SessionSnapshot ghost_parsed;
+        std::string ghost_error;
+        assert(SessionSnapshot::from_text(ghost_text, ghost_parsed, ghost_error));
+        assert(ghost_parsed.to_text() == snapshot.to_text());
+    }
     assert(parsed.to_text() == snapshot.to_text());
 
     test_support::TempFile snapshot_file("session.snapshot");
