@@ -1,6 +1,6 @@
 {
-  "equity_usd": 496.84,
-  "note": "The owner's 2026-12-07 split, revised for the per-session UP sizing: the UP seat's share is 0.41 in 09:00-12:00 and 0.546 in 12:30-15:30 (window_peaks); the nominal sum 1.1109 may exceed 1.0 -- the account's 1.0x (owner rule 2026-12-07) is the **max concurrent peak over the seats' UTC windows**, and this file's timeline lays each window's own peak on the clock. The max slice: 15:00-15:30 UP+DNA 487.26 USD (0.981x of the 496.84 equity incl. the owner's 10 USDT top-up); 12:30-15:00 UP alone 265.58 (0.535x). Each window's peak must fit its window share x the equity (check_params --seats); a shortfall is a margin to top up, not a smaller clip. The other seats keep the 2026-12-06 single-share shape (DNA 0.4554, OL 0.0212, NES 0.0883).",
+  "equity_usd": 487.78,
+  "note": "The owner's 2026-12-07 split, revised for the per-session UP sizing: the UP seat's share is 0.41 in 09:00-12:00 and 0.546 in 12:30-15:30 (window_peaks); the nominal sum 1.1109 may exceed 1.0 -- the account's 1.0x (owner rule 2026-12-07) is the **max concurrent peak over the seats' UTC windows**, and this file's timeline lays each window's own peak on the clock. The measured equity is 487.78 (--ops health 2026-12-07T09:00Z; the owner's 10 USDT top-up is pending and takes it to ~498). The max slice: 15:00-15:30 UP+DNA 487.26 USD (0.999x of the measured equity, 0.981x after the top-up); 12:30-15:00 UP alone 265.58 (0.545x). Each window's peak must fit its window share x the equity (check_params --seats); a shortfall is a margin to top up, not a smaller clip. The other seats keep the 2026-12-06 single-share shape (DNA 0.4554, OL 0.0212, NES 0.0883).",
   "seats": {
     "dna": {
       "ct_val": 10.0,
@@ -42,7 +42,7 @@
           "share": 0.546
         }
       ],
-      "note": "The owner's 2026-12-07 per-session sizing: 09:00-12:00 keeps the 15/75 cell (105-contract ladder peak = 199.19 USD, the 0.41x share); 12:30-15:30 moves to 20/100 (140-contract peak = 265.58 USD, the 0.546x share). The time-slice peaks: 12:30-15:00 UP alone 265.58 (0.535x of 496.84); 15:00-15:30 UP+DNA 487.26 USD (0.981x) -- inside the 1.0x. The equity is 486.84 + the owner's 10 USDT top-up; the measured value is confirmed with --ops account before the deploy."
+      "note": "The owner's 2026-12-07 per-session sizing: 09:00-12:00 keeps the 15/75 cell (105-contract ladder peak = 199.19 USD, the 0.41x share); 12:30-15:30 moves to 20/100 (140-contract peak = 265.58 USD, the 0.546x share). The measured equity is 487.78 (--ops health, 2026-12-07T09:00Z); the owner's 10 USDT top-up is still to land and raises it to ~498. The time-slice peaks: 12:30-15:00 UP alone 265.58 (0.545x); 15:00-15:30 UP+DNA 487.26 USD (0.999x of the measured equity, inside the 1.0x by 0.52)."
     }
   },
   "total_share": 1.1109
