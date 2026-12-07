@@ -1005,6 +1005,16 @@ class L2MarketMakerBase : public Strategy
 
     double fair_price() const override { return last_fair_price_; }
 
+    void sync_position(int64_t position) override
+    {
+        position_ = position;
+        if (position_ == 0)
+        {
+            average_entry_ = 0.0;
+            position_opened_ts_ = 0;
+        }
+    }
+
     // The public entry: the regime gate around the active quoting. Standby pulls every quote (the pipeline cancels the
     // resting ones and no new order leaves); the reduce-only and the wind-down keep only the side that closes the
     // carried position -- a flat position has nothing to reduce and quotes nothing.

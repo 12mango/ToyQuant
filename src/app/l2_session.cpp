@@ -327,6 +327,21 @@ void L2Session::apply_regime(int64_t ts_ms, const L2MarketView& view)
         strategy_.reset_view_state();
     }
     strategy_.set_regime(row.mode, row.order_size, row.inventory_limit, row.spread_ticks, row.skew_bps);
+    if (entering_standby && close_out_ != nullptr && cfg_.close_out)
+    {
+        // The old window mode ends with the live unit's graceful stop: the close-out cancels and flattens the residual
+        // at the last event's book. The continuous STANDBY boundary does the same, so the equality test compares one
+        // exit semantics rather than two. The flatten's fills come through the pipeline, not the strategy, hence the
+        // position hand-back; the carve's downgrade uses REDUCE_ONLY and no close-out.
+        close_out_->close_out();
+        // The replay's in-process venue has no cross liquidity for the flatten (the old window run ends the same way:
+        // `no_liquidity=1` in its [WIND-DOWN]), so the residual is handed over by the settle, exactly as the old run's
+        // end does. At the same last-event book the two sides book the same settle; without it the continuous day
+        // carries the residual to 24:00 and the equality compares two settle times.
+        close_out_->settle_residual();
+        const PortfolioPosition* carried = portfolio_->find_position(cfg_.symbol);
+        strategy_.sync_position(carried != nullptr ? carried->quantity : 0);
+    }
     regime_ = row;
     segment_open_mid_ = mid;
     regime_applied_ = true;

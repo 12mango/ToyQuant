@@ -173,6 +173,11 @@ class Strategy
     // position, the account and the order bookkeeping are NOT part of the view state and must survive.
     virtual void reset_view_state() {}
 
+    // Phase 5a: the STANDBY boundary's close-out flattens the residual through the pipeline (the live window's
+    // graceful stop), whose fills the strategy did not submit; this hands the resulting account position back to the
+    // strategy so the next ACTIVE window quotes against the real one. A flat position clears the carried entry.
+    virtual void sync_position(int64_t position) { (void)position; }
+
    public:
     virtual ~Strategy() = default;
 
