@@ -25,8 +25,29 @@ SYSTEMCTL=${SYSTEMCTL:-systemctl}
 # three times, one of them an empty `[ALERT]` under the same label as the day's real report. The schedule is the timer:
 # no timer, no seat; no unit, no journal.
 unit_loaded() { [ "$("$SYSTEMCTL" show -p LoadState --value "$1" 2>/dev/null)" != "not-found" ]; }
+# The report process inherits the report unit's EnvironmentFile -- seat 1's `live.env` -- so without this the venue
+# context (turnover/OI/funding) and the account's position line are fetched for the default instrument rather than the
+# seat's: measured 2026-12-07, the NES mail's L4 line read 10767.59M, which is exactly BTC's 24-hour volume, on a seat
+# whose own turnover was ~3.4M. The instrument is the seat's own env (RELAY_INSTRUMENT), and the yaml's engine symbol is
+# the fallback for a seat whose env does not carry it.
+seat_instrument() {
+  local seat=$1 value
+  if [ -n "$seat" ]; then
+    value=$(sed -n 's/^RELAY_INSTRUMENT=//p' "$ETC_DIR/live-$seat.env" 2>/dev/null | tail -1)
+    [ -n "$value" ] || value=$(sed -n 's/^[[:space:]]*symbol:[[:space:]]*//p' "$ETC_DIR/live-$seat.yaml" 2>/dev/null | head -1)
+  else
+    value=$(sed -n 's/^RELAY_INSTRUMENT=//p' "$ETC_DIR/live.env" 2>/dev/null | tail -1)
+    [ -n "$value" ] || value=$(sed -n 's/^[[:space:]]*symbol:[[:space:]]*//p' "$ETC_DIR/live.yaml" 2>/dev/null | head -1)
+  fi
+  printf '%s' "$value"
+}
 if unit_loaded toyquant-live.service; then
-  "$python3" "$here/daily_report.py" "$@" || status=$?
+  seat1=$(seat_instrument "")
+  if [ -n "$seat1" ]; then
+    env INST_ID= RELAY_INSTRUMENT="$seat1" "$python3" "$here/daily_report.py" "$@" || status=$?
+  else
+    "$python3" "$here/daily_report.py" "$@" || status=$?
+  fi
 else
   echo "report: seat 1's plain unit is not deployed; skipped (no journal to read)"
 fi
@@ -66,7 +87,13 @@ if [ -f "$ETC_DIR/seats" ]; then
       if [ "$age" -lt 0 ] || [ "$age" -gt "${REPORT_LOOKBACK_S:-7200}" ]; then continue; fi
       at=$(date -u -d "@$((end + 180))" +%Y-%m-%dT%H:%M:%SZ)
       echo "report: seat $seat window ${start}-${stop} UTC (closed ${age}s ago, at=$at)"
-      "$python3" "$here/daily_report.py" --seat "$seat" --window-start "$start" --window-end "$stop" --at "$at" "$@" || status=$?
+      inst=$(seat_instrument "$seat")
+      if [ -n "$inst" ]; then
+        env INST_ID= RELAY_INSTRUMENT="$inst" "$python3" "$here/daily_report.py" --seat "$seat" \
+          --window-start "$start" --window-end "$stop" --at "$at" "$@" || status=$?
+      else
+        "$python3" "$here/daily_report.py" --seat "$seat" --window-start "$start" --window-end "$stop" --at "$at" "$@" || status=$?
+      fi
       reported=$((reported + 1))
     done
     if [ "$reported" -eq 0 ]; then

@@ -37,4 +37,4 @@ link:
   order_latency_us: 100000
   cancel_latency_us: 100000
   venue_max_orders: 4000
-  venue_orders_per_second: 2
+  venue_orders_per_second: 20

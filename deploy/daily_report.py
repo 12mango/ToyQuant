@@ -434,8 +434,14 @@ def session_facts(start_utc, end_utc, text=None):
         found = [line for line in lines if tag in line]
         return found[-1].strip() if found else f"no {tag} line in the window"
 
+    # The liquidity gate's own row line is the only place `floor_usd=` is printed: the ExecCondition runs before the
+    # engine starts, so without collecting it here the mail's L4 line read `n/a` on every seat -- measured 2026-12-07,
+    # the NES 06:00-09:00 mail showed `10767.59M / n/a USD`, the 10.77B being another instrument's turnover (see the
+    # report_seats.sh instrument fix in the same change) and the floor missing.
+    gate = [line for line in lines if "floor_usd=" in line]
     facts = {"trades": last("[PORTFOLIO]"), "pnl": last("[PNL]"), "execution": last("[EXECUTION]"),
-             "recon": last("[RECON]"), "breaker": last("[BREAKER]")}
+             "recon": last("[RECON]"), "breaker": last("[BREAKER]"),
+             "gate": gate[-1].strip() if gate else "no liquidity-gate line in the window"}
     state = run(["systemctl", "show", "-p", "NRestarts", "--value", UNIT])
     active = run(["systemctl", "show", "-p", "ActiveState", "--value", UNIT])
     facts["unit"] = f"{UNIT} {(active or 'unknown').strip()}, restarts={(state or 'unavailable').strip()}"
@@ -757,6 +763,10 @@ def self_test():
     _, clean_body = compose(clean, host="toyquant-test", row=row)
     assert "期末残余" not in clean_body and "尾盘对账" not in clean_body, clean_body
     assert "commit abc1234" in clean_body, clean_body
+    # The gate's row line is collected into the facts, so a live mail's L4 floor is a number rather than n/a (the
+    # 2026-12-07 NES mail read n/a while the floor file had 50,000).
+    gate_text = "instrument=NES-USDT-SWAP turnover_24h_usd=38000 floor_usd=50000 order_venue=live verdict=open"
+    assert "floor_usd=50000" in session_facts(0, 0, gate_text)["gate"], session_facts(0, 0, gate_text)
     # A window the gate never opened says SKIP and the gate's own two numbers, not a zero-dollar LIVE day.
     skipped = dict(row, sessions="0", net_pnl_usd="0", residual_units="0")
     gate = {"session": {"gate": "turnover_24h_usd=38000 floor_usd=50000 verdict=closed"}}
