@@ -322,6 +322,13 @@ def parse(text, source="<text>"):
         if not value:
             section = key
             continue
+        if section == "schedule":
+            # A schedule row: `<row name>: <HH:MM>-<HH:MM> <mode> <clip units> <cap units> <spread ticks> <skew bps>`.
+            # The row's parameters are the engine's own units (the same the --order-size/--inventory-limit flags take);
+            # the tiling is validated in `flags` so a gap is refused where the file is read, not on the host.
+            if key not in FLAGS and not key.startswith("schedule_"):
+                values[("schedule", key)] = value
+                continue
         if section == "window_overrides":
             session, dot, engine_key = key.partition(".")
             if not dot or not session.startswith("session_") or not engine_key:
@@ -398,15 +405,67 @@ def validate(values, source="<text>"):
     return values
 
 
-def flags(values):
-    """The engine's arguments, one a line: the positionals first, then `--name=value` -- the two forms the parser reads.
-    A switch is a bare flag when true and absent when false."""
-    validate(values)
-    arguments = [values[name] for name in POSITIONAL]
-    # The optional positionals come straight after the strategy and before any flag, because that is the order `ws` reads.
-    arguments.extend(values[name] for name in POSITIONAL_OPTIONAL if name in values)
+SCHEDULE_MODES = ("active", "reduce_only", "wind_down", "standby")
+
+
+def _clock_minutes(text: str) -> int:
+    hour, _, minute = text.partition(":")
+    if not hour.isdigit() or not minute.isdigit() or not (0 <= int(hour) <= 24):
+        raise ValueError(f"schedule: {text!r} is not HH:MM")
+    total = int(hour) * 60 + int(minute)
+    if total > 24 * 60 or (total == 24 * 60 and minute != "00"):
+        raise ValueError(f"schedule: {text!r} is past 24:00")
+    return total
+
+
+def schedule_rows(values) -> list[tuple[int, int, str, str]]:
+    """The schedule rows, sorted, validated as a tiling of the UTC day; a gap or overlap is refused by name."""
+    rows = []
+    for (section, name), spec in values.items():
+        if section != "schedule":
+            continue
+        parts = spec.split()
+        if len(parts) != 6:
+            raise ValueError(f"schedule.{name}: expected `<start>-<stop> <mode> <clip> <cap> <spread> <skew>`, "
+                             f"got {spec!r}")
+        span, mode, clip, cap, spread, skew = parts
+        start_text, _, stop_text = span.partition("-")
+        start, stop = _clock_minutes(start_text), _clock_minutes(stop_text)
+        if stop <= start:
+            raise ValueError(f"schedule.{name}: {span!r} does not go forward (24:00 is the day's end)")
+        if mode not in SCHEDULE_MODES:
+            raise ValueError(f"schedule.{name}: mode {mode!r} is not one of {', '.join(SCHEDULE_MODES)}")
+        for label, value in (("clip", clip), ("cap", cap), ("spread", spread), ("skew", skew)):
+            try:
+                number = float(value)
+            except ValueError:
+                raise ValueError(f"schedule.{name}: {label} {value!r} is not a number")
+            if number < 0:
+                raise ValueError(f"schedule.{name}: {label} {value} is negative")
+        rows.append((start, stop, mode, clip, cap, spread, skew))
+    rows.sort()
+    if not rows:
+        raise ValueError("schedule: the block is empty")
+    if rows[0][0] != 0:
+        raise ValueError(f"schedule: the day starts at {rows[0][0] // 60:02d}:{rows[0][0] % 60:02d}, "
+                         f"not 00:00 -- a tiling must cover the UTC day from 00:00")
+    for (start, stop, *a), (nstart, nstop, *b) in zip(rows, rows[1:]):
+        if nstart != stop:
+            raise ValueError(f"schedule: row {start // 60:02d}:{start % 60:02d}-{stop // 60:02d}:{stop % 60:02d} "
+                             f"ends where the next starts at {nstart // 60:02d}:{nstart % 60:02d} -- a gap or overlap")
+    if rows[-1][1] != 24 * 60:
+        raise ValueError(f"schedule: the day ends at {rows[-1][1] // 60:02d}:{rows[-1][1] % 60:02d}, "
+                         f"not 24:00 -- a tiling must cover the UTC day")
+    return rows
+
+
+def _flag_arguments(values, skip=()):
+    """The `--name=value` flags the file carries, minus the keys the caller overrides (the schedule's sizes)."""
+    arguments = []
     for name in sorted(FLAGS):
         if name not in values or name in POSITIONAL or name in POSITIONAL_OPTIONAL:
+            continue
+        if name in skip:
             continue
         value = values[name]
         if name in SWITCHES:
@@ -414,6 +473,26 @@ def flags(values):
                 arguments.append(FLAGS[name])
             continue
         arguments.append(f"{FLAGS[name]}={value}")
+    return arguments
+
+
+def flags(values):
+    """The engine's arguments, one a line: the positionals first, then `--name=value` -- the two forms the parser reads.
+    A switch is a bare flag when true and absent when false."""
+    validate(values)
+    rows = schedule_rows(values) if any(section == "schedule" for section, _ in values) else []
+    if rows:
+        # The schedule supersedes the single `engine.order_size`/`inventory_limit` pair: the flags carry the table as
+        # one argument, `start-stop,mode,clip,cap,spread,skew` rows joined by `;`, which the engine parses itself.
+        serialized = ";".join(
+            f"{s // 60:02d}:{s % 60:02d}-{e // 60:02d}:{e % 60:02d},{m},{c},{k},{sp},{sk}"
+            for s, e, m, c, k, sp, sk in rows)
+        return [values[name] for name in POSITIONAL] +                [values[name] for name in POSITIONAL_OPTIONAL if name in values] +                [f"--schedule={serialized}"] + _flag_arguments(values, skip=("engine.order_size",
+                                                                            "engine.inventory_limit"))
+    arguments = [values[name] for name in POSITIONAL]
+    # The optional positionals come straight after the strategy and before any flag, because that is the order `ws` reads.
+    arguments.extend(values[name] for name in POSITIONAL_OPTIONAL if name in values)
+    arguments.extend(_flag_arguments(values))
     return arguments
 
 
@@ -551,6 +630,25 @@ link:
     after = flags(resolve_window(parsed, datetime(2026, 12, 7, 13, 0, tzinfo=timezone.utc)))
     assert "--order-size=10000000" in before and "--order-size=200000000" not in before, before
     assert "--order-size=200000000" in after and "--inventory-limit=1000000000" in after, after
+    # The schedule block: a tiling of the UTC day serialized into one `--schedule=` argument, and the refusals a
+    # control plane must make where the file is read (a gap, a start after 00:00, an unknown mode, a malformed row).
+    scheduled = sample + ("\nschedule:\n  night: \"00:00-09:00 standby 0 0 3 0\"\n"
+                          "  day: \"09:00-24:00 active 150000000 750000000 3 25\"\n")
+    schedule_flags = flags(parse(scheduled, "scheduled"))
+    assert any(f == "--schedule=00:00-09:00,standby,0,0,3,0;09:00-24:00,active,150000000,750000000,3,25"
+               for f in schedule_flags), schedule_flags
+    for bad, expect in (
+        ("schedule:\n  a: \"00:00-09:00 active 1 1 3 0\"\n  b: \"10:00-24:00 active 1 1 3 0\"\n", "gap or overlap"),
+        ("schedule:\n  a: \"09:00-24:00 active 1 1 3 0\"\n", "00:00"),
+        ("schedule:\n  a: \"00:00-09:00 nope 1 1 3 0\"\n  b: \"09:00-24:00 active 1 1 3 0\"\n", "not one of"),
+        ("schedule:\n  a: \"00:00-09:00 active 1 1 3\"\n  b: \"09:00-24:00 active 1 1 3 0\"\n", "expected"),
+    ):
+        try:
+            flags(parse(sample + "\n" + bad, "bad-schedule"))
+        except ValueError as error:
+            assert expect in str(error), (expect, str(error))
+        else:
+            raise AssertionError(f"{bad!r} was accepted")
     for bad in ("window_overrides:\n  session_9.order_size: 1\n", "window_overrides:\n  session_1230.nope: 1\n"):
         try:
             parse(bad, "bad-window")
