@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include "strategy/maker/regime_mode.h"
 #include <optional>
 #include <sstream>
 #include <string>
@@ -150,6 +151,23 @@ class SubmittedOrders
 
 class Strategy
 {
+   public:
+    // Phase 5a: the regime the session resolved for this minute from the seat's `schedule` table. The default keeps a
+    // strategy that does not quote (a carry or a trend follower) unchanged; the maker family overrides it.
+    virtual void set_regime(RegimeMode mode, uint64_t order_size, uint64_t inventory_limit, double spread_ticks,
+                            double skew_bps)
+    {
+        (void)mode;
+        (void)order_size;
+        (void)inventory_limit;
+        (void)spread_ticks;
+        (void)skew_bps;
+    }
+
+    // The engine's fair value at the last view (the regime transition's basis line marks the position against it);
+    // 0.0 for a strategy that carries no fair price.
+    virtual double fair_price() const { return 0.0; }
+
    public:
     virtual ~Strategy() = default;
 

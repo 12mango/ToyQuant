@@ -946,7 +946,7 @@ class L2MarketMakerBase : public Strategy
     // Phase 5a: the regime the session put the strategy in, with the schedule row's parameters. A zero parameter
     // keeps the base value; the row's mode is what gates the quoting.
     void set_regime(RegimeMode mode, uint64_t order_size, uint64_t inventory_limit, double spread_ticks,
-                    double skew_bps)
+                    double skew_bps) override
     {
         regime_ = mode;
         if (order_size > 0)
@@ -957,14 +957,18 @@ class L2MarketMakerBase : public Strategy
         {
             config_.risk.inventory_limit = static_cast<int64_t>(inventory_limit);
         }
-        if (spread_ticks > 0.0)
+        if (spread_ticks > 0.0 && config_.quote.tick_size > 0.0)
         {
-            config_.quote.base_spread = spread_ticks;
+            // The strategy's `base_spread` is a price distance; the schedule carries ticks, as the operator writes them
+            // and as `--base-spread-ticks` does, and the factory's own conversion is `ticks x tick_size`.
+            config_.quote.base_spread = spread_ticks * config_.quote.tick_size;
         }
         config_.risk.as_skew_bps = skew_bps;
     }
 
     RegimeMode regime() const { return regime_; }
+
+    double fair_price() const override { return last_fair_price_; }
 
     // The public entry: the regime gate around the active quoting. Standby pulls every quote (the pipeline cancels the
     // resting ones and no new order leaves); the reduce-only and the wind-down keep only the side that closes the

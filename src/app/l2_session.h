@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include "app/regime_schedule.h"
 #include <fstream>
 #include <functional>
 #include <memory>
@@ -14,6 +15,7 @@
 #include "utils/stage_profiler.h"
 
 struct AppConfig;
+struct L2MarketView;
 struct InstrumentSpec;
 class CloseOutController;
 class Heartbeat;
@@ -91,7 +93,16 @@ class L2Session
     void log_profiler_report();
 
    private:
+    // Phase 5a: the seat's regime table applied at every view the session processes -- the transition line and the
+    // strategy's regime move together, so the replay and the live session share one application point.
+    void apply_regime(int64_t ts_ms, const L2MarketView& view);
+
     void heartbeat_tick(bool market_event);
+
+    RegimeSchedule schedule_;
+    RegimeState regime_;
+    double segment_open_mid_{0.0};
+    bool regime_applied_{false};
 
     const AppConfig& cfg_;
     const InstrumentSpec& instrument_;

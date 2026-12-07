@@ -2070,12 +2070,11 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             {
                 return false;
             }
-            // The table parses and is validated, but the live session's state machine that switches on it is the
-            // Phase 5a engine increment: until it lands, a run refuses the flag rather than accepting a table it
-            // would quote the base parameters through. The unit's ExecStartPre --check catches it here, by name.
-            error = "--schedule's regime state machine is the Phase 5a engine increment: the table parsed and tiled "
-                    "the day, but no session applies it yet";
-            return false;
+            // The session applies the table at every view (`L2Session::apply_regime`), so a schedule is a real
+            // regime switch, not a flag a run would ignore. The remaining live pieces -- the HALTED lock, the runtime
+            // state JSON and the SIGHUP hot reload -- are the next Phase 5a increments and do not change the table's
+            // meaning here.
+
         }
                 if (cfg.wind_down_end_minute > 0.0 && cfg.wind_down_skew_minutes == 0 && cfg.as_skew_bps == 0.0)
         {

@@ -61,6 +61,18 @@ L2Session::L2Session(const AppConfig& cfg, const InstrumentSpec& instrument, Log
       split_profiler_(profiler_ != nullptr && cfg.feed_thread),
       feed_profiler_(split_profiler_ ? &feed_stage_profiler_ : profiler_)
 {
+    // Phase 5a: the regime table the config validated; the session applies it at every view, in both the replay and
+    // the live session, so a schedule's row reaches the strategy through one path.
+    if (!cfg_.schedule.empty())
+    {
+        std::vector<ScheduleRow> rows;
+        std::string schedule_error;
+        if (!parse_schedule(cfg_.schedule, rows, schedule_error))
+        {
+            throw std::runtime_error(schedule_error);
+        }
+        schedule_ = RegimeSchedule(std::move(rows));
+    }
 }
 
 L2Session::~L2Session() = default;
@@ -263,6 +275,53 @@ void L2Session::set_close_out(CloseOutController& close_out)
     close_out_ = &close_out;
 }
 
+namespace
+{
+const char* regime_name(RegimeMode mode)
+{
+    switch (mode)
+    {
+        case RegimeMode::Active:
+            return "active";
+        case RegimeMode::ReduceOnly:
+            return "reduce_only";
+        case RegimeMode::WindDown:
+            return "wind_down";
+        case RegimeMode::Standby:
+            return "standby";
+    }
+    return "active";
+}
+}  // namespace
+
+void L2Session::apply_regime(int64_t ts_ms, const L2MarketView& view)
+{
+    if (schedule_.empty())
+    {
+        return;
+    }
+    const int minute = static_cast<int>((ts_ms / 60'000) % 1440);
+    const RegimeState row = schedule_.at(minute);
+    if (regime_applied_ && row.mode == regime_.mode && row.order_size == regime_.order_size &&
+        row.inventory_limit == regime_.inventory_limit && row.spread_ticks == regime_.spread_ticks &&
+        row.skew_bps == regime_.skew_bps)
+    {
+        return;
+    }
+    const double mid = (view.top.bid_price + view.top.ask_price) / 2.0;
+    const double fair = strategy_.fair_price();
+    const int64_t position = strategy_.net_position();
+    const double mtm = regime_applied_ ? position * (mid - segment_open_mid_) : 0.0;
+    logger_.log("[REGIME_TRANSITION] ts=", ts_ms, " from=", regime_name(regime_.mode), " to=",
+                regime_name(row.mode), " clip=", row.order_size, " cap=", row.inventory_limit,
+                " spread_ticks=", row.spread_ticks, " skew_bps=", row.skew_bps, " position_units=", position,
+                " mid=", mid, " mtm_usd=", mtm, " basis_usd=", fair > 0.0 ? position * (fair - mid) : 0.0);
+    strategy_.set_regime(row.mode, row.order_size, row.inventory_limit, row.spread_ticks, row.skew_bps);
+    regime_ = row;
+    segment_open_mid_ = mid;
+    regime_applied_ = true;
+}
+
 void L2Session::run(ReplayDriver& replay, ReplayPacing pacing)
 {
     // The one consumer both delivery paths use. It runs on the calling thread either way, which is
@@ -307,6 +366,7 @@ void L2Session::run(ReplayDriver& replay, ReplayPacing pacing)
                     // end of a session.
                     if (const double mid = (view.top.bid_price + view.top.ask_price) / 2.0; mid > 0.0)
                         final_mid_ = mid;
+                    apply_regime(view.ts, view);
                     pipeline_->process_l2_market_view(view);
                 }
                 else if constexpr (std::is_same_v<Event, IncrementalBookBatch>)
