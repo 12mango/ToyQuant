@@ -118,6 +118,7 @@ class L2Session
     bool halted_{false};
     bool kill_latch_seen_{false};
     int last_utc_day_{-1};
+    int halted_day_{-1};
     bool last_view_valid_{false};
     RegimeState regime_;
     double segment_open_mid_{0.0};

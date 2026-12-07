@@ -75,6 +75,11 @@ L2Session::L2Session(const AppConfig& cfg, const InstrumentSpec& instrument, Log
     seat_ = live_seat();
     state_dir_ = live_state_dir();
     check_halted_lock();
+    if (halted_)
+    {
+        // No schedule is required to halt: the strategy is put in Standby here, and the quote gate cancels what rests.
+        strategy_.set_regime(RegimeMode::Standby, 0, 0, 0.0, 0.0);
+    }
     // Phase 5a: the regime table the config validated; the session applies it at every view, in both the replay and
     // the live session, so a schedule's row reaches the strategy through one path.
     if (!cfg_.schedule.empty())
@@ -368,6 +373,7 @@ void L2Session::check_halted_lock()
     {
         halted_ = true;
         kill_latch_seen_ = true;
+        halted_day_ = static_cast<int>(now / 86'400'000LL);
         logger_.log("[HALTED] seat=", seat_, " lock=", path, " reason=the day's kill-switch lock stands; quoting nothing");
     }
 }
@@ -386,6 +392,8 @@ void L2Session::trip_halted()
         logger_.log("[HALTED] ", error, " -- the latch stands in memory, the lock is not on disk");
     }
     halted_ = true;
+    halted_day_ = static_cast<int>(now / 86'400'000LL);
+    strategy_.set_regime(RegimeMode::Standby, 0, 0, 0.0, 0.0);
     logger_.log("[HALTED] seat=", seat_, " lock=", path, " reason=", reason);
 }
 
@@ -401,6 +409,12 @@ void L2Session::clear_halted_state()
         return;
     }
     halted_ = false;
+    halted_day_ = -1;
+    if (schedule_.empty())
+    {
+        // Without a schedule the day's first STANDBY is the day boundary itself: the seat goes back to its base quoting.
+        strategy_.set_regime(RegimeMode::Active, 0, 0, 0.0, 0.0);
+    }
     logger_.log("[HALTED_CLEARED] seat=", seat_, " lock=", path, " reason=the day's STANDBY");
 }
 
@@ -693,6 +707,11 @@ void L2Session::heartbeat_tick(bool market_event)
     HeartbeatTick tick;
     tick.market_event_seen = market_event_seen_;
     tick.risk_paused = quote.risk_paused;
+    if (halted_ && halted_day_ >= 0 && static_cast<int>(now / 86'400'000LL) > halted_day_)
+    {
+        // The lock's own expiry, for a seat with no schedule: the UTC midnight after the lock's day clears it.
+        clear_halted_state();
+    }
     if (pipeline_->kill_switch_triggered() && !kill_latch_seen_)
     {
         kill_latch_seen_ = true;
