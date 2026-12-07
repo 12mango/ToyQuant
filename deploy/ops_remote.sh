@@ -518,21 +518,25 @@ case "$ACTION" in
     # file, not a seat (`seat_files.py`'s own rule -- the 2026-12-07 fold left `/etc/toyquant/live-1.yaml` that way),
     # and the `live*.bak*` backups older than a day are the inventory's "a cleanup decision, not this script's".
     # A yaml that belongs to a *listed* seat but has lost its env is a fault, not an orphan: it is named and kept.
-    # Everything removed is printed first, so the job log is the record of what the host carried.
+    # **The listing and every test is `sudo`, not the shell's own**: `/etc/toyquant` is 0750 root:toyquant and the
+    # SSH account cannot traverse it unprivileged, so a plain `[ -e ]` reads every file as absent (measured on this
+    # branch's first run, 2026-12-07: `removed_orphan_yaml=0` with `live-1.yaml` still on the host -- the same
+    # 2026-11-29 failure the seat-list read above already paid for). Everything removed is printed first, so the
+    # job log is the record of what the host carried.
     orphan=0
-    for cfg in /etc/toyquant/live*.yaml; do
-      [ -e "$cfg" ] || continue
-      env=${cfg%.yaml}.env
-      [ -e "$env" ] && continue
+    while IFS= read -r cfg; do
+      [ -n "$cfg" ] || continue
+      sudo test -f "${cfg%.yaml}.env" && continue
       base=$(basename "$cfg" .yaml); name=${base#live-}
-      if [ -f /etc/toyquant/seats ] && sudo grep -qE "^[[:space:]]*${name}([[:space:]]|$)" /etc/toyquant/seats; then
+      if sudo test -f /etc/toyquant/seats &&
+         sudo grep -qE "^[[:space:]]*${name}([[:space:]]|$)" /etc/toyquant/seats; then
         echo "SKIP $cfg: a listed seat whose ${name}.env is missing -- a fault, not an orphan"
         continue
       fi
       echo "removing $cfg"
       sudo rm -f -- "$cfg" || continue
       orphan=$((orphan + 1))
-    done
+    done < <(sudo find /etc/toyquant -maxdepth 1 -name 'live*.yaml' 2>/dev/null | sort)
     echo "removed_orphan_yaml=$orphan"
     bak=0
     while IFS= read -r f; do
