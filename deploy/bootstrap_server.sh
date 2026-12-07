@@ -311,13 +311,17 @@ fi
 # The control-plane gate patrol: a scheduled seat's start gates re-evaluated every minute (the ExecCondition gates only
 # run at the unit's start), degrading the seat through the SIGHUP sidecar. The restart is the report timer's lesson: a
 # rewritten OnCalendar on an already-active timer keeps its old elapse.
-if [ -f "$REPO_DIR/deploy/toyquant-gate-patrol.timer" ]; then
+if [ -f "$REPO_DIR/deploy/toyquant-gate-patrol.timer" ] && [ -f "$REPO_DIR/deploy/toyquant-gate-patrol.service" ]; then
+  # The service has to be installed as well as the timer: the timer's `Unit=` names it, and `enable --now` fails when
+  # the unit it triggers does not exist on disk (measured 2026-12-07: the first Phase-A deploy stopped here).
+  run "install the gate patrol service" install -m 0644 "$REPO_DIR/deploy/toyquant-gate-patrol.service" \
+    /etc/systemd/system/toyquant-gate-patrol.service
   run "install the gate patrol timer" install -m 0644 "$REPO_DIR/deploy/toyquant-gate-patrol.timer" \
     /etc/systemd/system/toyquant-gate-patrol.timer
   run "start the gate patrol timer" systemctl enable --now toyquant-gate-patrol.timer
   run "reload the gate patrol timer" systemctl restart toyquant-gate-patrol.timer
 else
-  echo "bootstrap: $REPO_DIR/deploy/toyquant-gate-patrol.timer is missing from the bundle" >&2
+  echo "bootstrap: the gate patrol's .timer/.service is missing from the bundle" >&2
 fi
 # The rejection guard: a timer, ten minutes between ticks, reading only a live seat's order record. Same restart
 # question as the report timer -- `enable --now` on an active timer keeps its old elapse.

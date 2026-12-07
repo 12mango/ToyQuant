@@ -77,8 +77,20 @@ self_test() {
     # A good profile through the dispatcher (the path is classified as a profile, so the reader runs).
     bash "$0" profiles/nes_v1.yaml > /dev/null 2>&1 || { echo "check_config self-test: a good profile was refused" >&2; rc=1; }
     # A schedule with a gap: the reader's --check must refuse it (the class this exists for); a gapped table that passes
-    # here fails at the unit's ExecStart on the host.
-    sed 's/18:00-21:00/18:00-20:00/' profiles/nes_v1.yaml > "$tmp/bad.yaml"
+    # here fails at the unit's ExecStart on the host. The fixture is a minimal synthetic config, not a sed over a tracked
+    # profile -- a profile whose rows change must not silently turn the negative case into a positive one (measured
+    # 2026-12-07: after the NES all-day table the old sed matched nothing, the "bad" file became the good one, and this
+    # self-test failed exactly because it was row-text-coupled).
+    cat > "$tmp/bad.yaml" <<'YAML'
+engine:
+  symbol: NES-USDT-SWAP
+  strategy: active_l2
+link:
+  market_endpoint: 127.0.0.1:8767
+schedule:
+  a: "00:00-09:00 active 1 1 3 0"
+  b: "10:00-24:00 active 1 1 3 0"
+YAML
     if python3 tools/live/live_config.py --check "$tmp/bad.yaml" > /dev/null 2>&1; then
         echo "check_config self-test: a gapped schedule passed the reader's --check" >&2
         rc=1

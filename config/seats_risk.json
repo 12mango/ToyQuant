@@ -19,9 +19,9 @@
     "nes": {
       "ct_val": 10.0,
       "mark": 0.2008,
-      "note": "the conservative start (owner 2026-12-07): clip 1 / cap 19 + ladder 2 = 21 contracts = 42.17 USD; the ceiling 43.00 = 0.04345 x the 989.80 equity. The 2026-12-08 spliced-tape re-test reprieved the 18:00-21:00 window (+23.34 bps, odd/even positive); the 06:00-09:00 +25 % step is after Gate 2.",
-      "peak_contracts": 21,
-      "share": 0.04345
+      "note": "the all-day table (owner 2026-12-08): 06:00-09:00 at +25 % (peak 23.75 + 2 x 1.25 = 26.25 contracts = 52.71 USD), every other hour 1/19; the ceiling 53.80 = 0.05436 x the 989.80 equity. The 06:00-09:00 +25 % arm is the only size step that passed the four-subset bar; the evening +25 % (even days negative) is not used.",
+      "peak_contracts": 26.25,
+      "share": 0.05436
     },
     "up": {
       "ct_val": 10.0,
@@ -35,5 +35,5 @@
       "note": "The owner's 2026-12-08 all-day decision, replacing the two-session 15/75 + 12:30 20/100 split: one UTC-day session at 20/100 (140-contract ladder peak 265.58 USD at the 0.1897 mark = 0.26834 x the 989.80 equity). The schedule is 00:00-00:01 STANDBY + 00:01-24:00 ACTIVE (the first-minute STANDBY is the HALTED lock's day-clear window; a 23:59-24:00 STANDBY would never see a day change on a standby row). The 15:30-18:30 carve is rejected; the evidence is the corrected full-day read."
     }
   },
-  "total_share": 0.5462
+  "total_share": 0.5571
 }

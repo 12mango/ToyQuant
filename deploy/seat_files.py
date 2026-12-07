@@ -470,7 +470,11 @@ def self_test():
         rendered = (Path(etc3) / "live-nes.yaml").read_text()
         profile = (repo / "profiles" / "nes_v1.yaml").read_text()
         assert "symbol: NES-USDT-SWAP" in rendered, rendered
-        assert "max_exposure_usd: 43.00" in rendered, rendered
+        # The render must carry the PROFILE's ceiling, whatever it is: a hardcoded value couples this self-test to one
+        # number and breaks on every sizing change (measured 2026-12-07, the NES all-day table's 43.00 -> 53.80).
+        profile_ceiling = next(line.split(":", 1)[1].strip() for line in profile.splitlines()
+                               if line.strip().startswith("max_exposure_usd:"))
+        assert f"max_exposure_usd: {profile_ceiling}" in rendered, rendered
         assert "record_orders: /var/lib/toyquant/live-nes" in rendered, rendered
         # The one overlay is the record prefix; the profile's strategy keys survive byte-for-byte.
         assert "reduce_only_exit: true" in rendered and "skew_limit: 500000000" in rendered, rendered

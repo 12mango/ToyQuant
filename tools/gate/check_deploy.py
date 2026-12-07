@@ -464,6 +464,11 @@ def rule_gate_patrol(texts):
     bootstrap = texts["bootstrap"]
     if "toyquant-gate-patrol.timer" not in bootstrap or "systemctl enable --now toyquant-gate-patrol.timer" not in bootstrap:
         problems.append("deploy/bootstrap_server.sh does not install and enable the patrol timer")
+    # The timer's `Unit=` is the service: `enable --now` fails when the unit it triggers is not installed (measured
+    # 2026-12-07, the first Phase-A deploy stopped on exactly this).
+    if "toyquant-gate-patrol.service" not in bootstrap:
+        problems.append("deploy/bootstrap_server.sh installs the patrol timer and not its service: `enable --now` fails "
+                        "when the unit the timer triggers is missing")
     calendar = [line for line in texts["patrol_timer"].splitlines() if line.startswith("OnCalendar=")]
     if not calendar:
         problems.append("deploy/toyquant-gate-patrol.timer has no OnCalendar line")
@@ -1007,6 +1012,8 @@ CLEAN = {
                  "install -m 0644 deploy/toyquant-report.timer /etc/systemd/system/\n"
                  "for unit in toyquant-window-start@ toyquant-window-stop@; do install \"$unit.timer\"; done\n"
                  "install -m 0644 deploy/toyquant-calendar.timer /etc/systemd/system/\n"
+                 "install -m 0644 deploy/toyquant-gate-patrol.service /etc/systemd/system/\n"
+                 "install -m 0644 deploy/toyquant-gate-patrol.timer /etc/systemd/system/\n"
                  "systemctl enable --now toyquant-gate-patrol.timer\n"
                  "state=$(systemctl show -p LoadState --value toyquant-relay)\n"
                  "case \"$unit\" in *@) continue ;; esac\n"
@@ -1136,6 +1143,8 @@ def self_test():
     check("gate_patrol", lambda t: t.update(bootstrap=t["bootstrap"].replace(
         "systemctl enable --now toyquant-gate-patrol.timer", "")), "install and enable")
     check("gate_patrol", lambda t: t.update(patrol_timer=t["patrol_timer"].replace(" UTC", "")), "host's clock")
+    check("gate_patrol", lambda t: t.update(bootstrap=t["bootstrap"].replace(
+        "install -m 0644 deploy/toyquant-gate-patrol.service /etc/systemd/system/\n", "")), "and not its service")
     check("gate_patrol", lambda t: t.update(patrol_unit=t["patrol_unit"].replace("gate_patrol.py", "other.py")),
           "does not run")
     check("gate_patrol", lambda t: t.update(patrol_script=t["patrol_script"].replace("ExecCondition=", "")),

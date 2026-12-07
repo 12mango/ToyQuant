@@ -1,11 +1,12 @@
-# The NES seat's parameters, re-derived for the owner's 2026-12-07 live decision. The owner overrode the 2026-12-03
-# retirement (whose bar was the 28-day campaign CE) and deployed the 17-day cal read live: windows 06:00-09:00 and
-# 18:00-21:00 UTC, clip 1 / cap 19 (the conservative start the matrix allowed; 5/19 would put the four-seat peak sum
-# over the account policy's 1.0x total), the base 3-tick template, no shield and no plugin A (the cal read cut the
-# four-window net from +4.354 to +2.033 with the cooldown, and the NES's BTC pass-through 0.048 is the pool's lowest).
-# The ceiling 43.00 = the 21-contract ladder peak (19 + 2 x 1) at the 0.2008 mark (42.17) with ~2% headroom; the apply
-# re-derives the inventory limit at the applying venue's mark. The price band and the reject guard are the launch
-# preconditions (private/docs/symbols/NES-USDT-SWAP.md).
+# The NES seat's parameters. The owner's 2026-12-07 live decision (windows 06:00-09:00 / 18:00-21:00, clip 1 / cap 19,
+# the conservative start, base 3-tick template, no shield) was extended on 2026-12-08 to the **all-day table**: every
+# hour ACTIVE at 1/19, with 06:00-09:00 at +25 % (clip 1.25 / cap 23.75) -- the only size step that passed the
+# four-subset bar (the evening +25 % failed on even days), and the schedule-stripped continuous read is positive in every
+# hour (mid-marked +10.38 USD, settled +3.785, basis -6.39 over 17 days). The day's first row is a one-minute STANDBY so
+# the HALTED lock's daily clear fires at the day boundary. The ceiling 53.80 = the 26.25-contract ladder peak
+# (23.75 + 2 x 1.25) at the 0.2008 mark (52.71) with ~2% headroom; the apply re-derives the inventory limit at the
+# venue's mark. The price band and the reject guard are the launch preconditions
+# (private/docs/symbols/NES-USDT-SWAP.md).
 engine:
   symbol: NES-USDT-SWAP
   strategy: active_l2
@@ -21,7 +22,7 @@ engine:
   fat_finger_bps: 200
   order_burst: 4
   max_orders_per_second: 20
-  max_exposure_usd: 43.00
+  max_exposure_usd: 53.80
   kill_switch_loss_usd: 24.9
   settle_residual: true
   reduce_only_exit: true
@@ -40,15 +41,14 @@ link:
   venue_max_orders: 4000
   venue_orders_per_second: 20
 
-# Phase 5a, the owner's 2026-12-07 step 1: the first `schedule` is a **strict 1:1 replication** of the seat's live
-# windows as a 24/7 table -- the timer grid goes away and the engine's own state machine decides what is active. Rows are
-# `<start>-<stop> <mode> <clip> <cap> <spread ticks> <skew bps>` in the engine's own units: the two ACTIVE rows are the
-# live 06:00-09:00 and 18:00-21:00 UTC windows at 1/19 (the same size pair the engine runs today), the base 3-tick
-# spread and the base 0 bps skew. No parameter, window or carve changes in this step; `install_profile.sh` does not derive
-# these rows, they are the profile's literal sizes (the seat render installs them as written).
+# Phase 5a/5b: the `schedule` is the seat's clock -- the timer grid goes away and the engine's own state machine decides
+# what is active. Rows are `<start>-<stop> <mode> <clip> <cap> <spread ticks> <skew bps>` in the engine's own units. From
+# 2026-12-08 it is the all-day table: 1/19 every hour with 06:00-09:00 at +25 % (the only size step that passed the
+# four-subset bar), the base 3-tick spread and the base 0 bps skew. The one-minute STANDBY at the day's start is what lets
+# the HALTED lock's daily clear fire. `install_profile.sh` does not derive these rows; they are the profile's literal
+# sizes (the seat render installs them as written).
 schedule:
-  night: "00:00-06:00 standby 0 0 3 0"
-  morning: "06:00-09:00 active 10000000 190000000 3 0"
-  day: "09:00-18:00 standby 0 0 3 0"
-  evening: "18:00-21:00 active 10000000 190000000 3 0"
-  late: "21:00-24:00 standby 0 0 3 0"
+  boundary: "00:00-00:01 standby 0 0 3 0"
+  night: "00:01-06:00 active 10000000 190000000 3 0"
+  morning: "06:00-09:00 active 12500000 237500000 3 0"
+  day: "09:00-24:00 active 10000000 190000000 3 0"

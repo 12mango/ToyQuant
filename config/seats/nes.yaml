@@ -5,7 +5,7 @@
 # template, no shield, no plugin A. The price-band check and the reject guard are launch preconditions.
 instrument: NES-USDT-SWAP
 profile: profiles/nes_v1.yaml
-ceiling: 43.00               # max_exposure_usd: the 21-contract ladder peak (19 + 2 x 1) at the 0.2008 mark = 42.17 + ~2%
+ceiling: 53.80               # max_exposure_usd: the 26.25-contract ladder peak (23.75 + 2 x 1.25) at the 0.2008 mark = 52.71 + ~2%
 floor: 50000                 # L4 floor; must equal config/liquidity_floors.json, checked
 ports:
   market: 8767
