@@ -299,35 +299,35 @@ class L2MarketMakerBase : public Strategy
         if (config_.signal.hawkes_hold_ms > 0 && config_.signal.hawkes_ratio > 0.0 && view.ts > 0)
         {
             const double total = buy_intensity_ + sell_intensity_;
-            bool has_want = false;
-            Side wanted = Side::Buy;
+            bool want_sell = false;
+            bool want_buy = false;
             if (total > 0.0)
             {
                 const double buy_share = buy_intensity_ / total;
-                if (buy_share > config_.signal.hawkes_ratio)
-                {
-                    wanted = Side::Sell;
-                    has_want = true;
-                }
-                else if (buy_share < 1.0 - config_.signal.hawkes_ratio)
-                {
-                    wanted = Side::Buy;
-                    has_want = true;
-                }
+                want_sell = buy_share > config_.signal.hawkes_ratio;
+                want_buy = buy_share < 1.0 - config_.signal.hawkes_ratio;
             }
             bool move_ok = config_.signal.hawkes_move_bps <= 0.0;
             if (!move_ok && mid_1s_ago_ > 0.0 && last_view_mid_ > 0.0)
                 move_ok = std::abs(last_view_mid_ - mid_1s_ago_) / last_view_mid_ * 1e4 >=
                           config_.signal.hawkes_move_bps;
-            if (has_want && move_ok && (!hawkes_pull_active_ || hawkes_pull_side_ != wanted))
+            // The crossing edge: the pull fires when the share rises above the ratio (a new episode), and only then.
+            if (want_sell && move_ok && !hawkes_was_above_sell_)
             {
-                hawkes_pull_side_ = wanted;
+                hawkes_pull_side_ = Side::Sell;
                 hawkes_pull_active_ = true;
                 hawkes_pull_until_ = view.ts + config_.signal.hawkes_hold_ms;
-                // The action the recorded arm never took: cancel the resting order on the pulled side now, so the
-                // first wave is not taken and the hold covers its window instead of the reversion.
-                request_cancel_side(wanted);
+                request_cancel_side(Side::Sell);
             }
+            else if (want_buy && move_ok && !hawkes_was_above_buy_)
+            {
+                hawkes_pull_side_ = Side::Buy;
+                hawkes_pull_active_ = true;
+                hawkes_pull_until_ = view.ts + config_.signal.hawkes_hold_ms;
+                request_cancel_side(Side::Buy);
+            }
+            hawkes_was_above_sell_ = want_sell;
+            hawkes_was_above_buy_ = want_buy;
             if (hawkes_pull_active_ && view.ts >= hawkes_pull_until_)
                 hawkes_pull_active_ = false;
             if (hawkes_pull_active_)
@@ -1337,6 +1337,10 @@ class L2MarketMakerBase : public Strategy
     Side hawkes_pull_side_{Side::Buy};
     bool hawkes_pull_active_{false};
     uint64_t hawkes_pull_until_{0};
+    // The crossing edge: the pull fires when the flow's share rises above the ratio, not on every view it stays above
+    // (the recorded arm held the side off for 87 % of the clock because the share never fell back).
+    bool hawkes_was_above_sell_{false};
+    bool hawkes_was_above_buy_{false};
     uint64_t buy_volume_{0};
     uint64_t sell_volume_{0};
     int64_t position_{0};
