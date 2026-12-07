@@ -264,6 +264,48 @@ REQUIRES = _DERIVED["requires"]
 REQUIRED_WITH = _DERIVED["required_with"]
 
 
+def _window_minutes(session: str, source="<text>") -> int:
+    """`session_HHMM` -> the window's start in UTC minutes; a malformed name is refused where it is read."""
+    stamp = session[len("session_"):] if session.startswith("session_") else ""
+    if len(stamp) != 4 or not stamp.isdigit():
+        raise ValueError(f"{source}: {session!r} is not `session_HHMM` (the window's start, e.g. session_1230)")
+    hours, minutes = int(stamp[:2]), int(stamp[2:])
+    if hours > 23 or minutes > 59:
+        raise ValueError(f"{source}: {session!r} names no UTC clock")
+    return hours * 60 + minutes
+
+
+def resolve_window(values, now=None):
+    """The live file at the current UTC clock: the base with the matching session's overrides applied.
+
+    A per-session sizing is a `window_overrides:` section in the seat's profile: each key is
+    `<session_HHMM>.<engine key>`, naming the window's start and the flag it replaces (e.g.
+    `session_1230.order_size: 200000000`). The latest session whose start is not after the current UTC minute wins;
+    before the first one the base file stands. One live file and one render stay, and the size is resolved at the
+    unit's start, so a restart inside the same window gets the same size.
+    """
+    base = {pair: value for pair, value in values.items() if pair[0] != "window_overrides"}
+    windows = {}
+    for (section, key), value in values.items():
+        if section != "window_overrides":
+            continue
+        session, _, engine_key = key.partition(".")
+        windows.setdefault(session, {})[engine_key] = value
+    if not windows:
+        return base
+    if now is None:
+        now = datetime.now(timezone.utc)
+    now_minutes = now.hour * 60 + now.minute
+    eligible = [session for session in windows if _window_minutes(session) <= now_minutes]
+    if not eligible:
+        return base
+    chosen = max(eligible, key=_window_minutes)
+    merged = dict(base)
+    for engine_key, value in windows[chosen].items():
+        merged[("engine", engine_key)] = value
+    return merged
+
+
 def parse(text, source="<text>"):
     """The (section, key) -> value mapping, or a `ValueError` naming the line."""
     values = {}
@@ -279,6 +321,16 @@ def parse(text, source="<text>"):
         value = value.strip().strip('"').strip("'")
         if not value:
             section = key
+            continue
+        if section == "window_overrides":
+            session, dot, engine_key = key.partition(".")
+            if not dot or not session.startswith("session_") or not engine_key:
+                raise ValueError(f"{source}:{number}: '{key}' is not `<session_HHMM>.<engine key>` under "
+                                 f"window_overrides")
+            _window_minutes(session, source)
+            if ("engine", engine_key) not in FLAGS:
+                raise ValueError(f"{source}:{number}: '{engine_key}' is not a live setting this engine takes")
+            values[("window_overrides", key)] = value
             continue
         name = (section, key)
         if name not in FLAGS:
@@ -490,6 +542,22 @@ link:
   order_latency_us: 10000
 """
     values = parse(sample, "sample")
+    # A per-session sizing: the `window_overrides` block resolves by the UTC clock -- the latest session whose start is
+    # not after now wins, before the first one the base file stands, and a malformed window or key is refused by name.
+    windowed = sample + ("\nwindow_overrides:\n  session_1230.order_size: 200000000\n"
+                         "  session_1230.inventory_limit: 1000000000\n")
+    parsed = parse(windowed, "windowed")
+    before = flags(resolve_window(parsed, datetime(2026, 12, 7, 9, 30, tzinfo=timezone.utc)))
+    after = flags(resolve_window(parsed, datetime(2026, 12, 7, 13, 0, tzinfo=timezone.utc)))
+    assert "--order-size=10000000" in before and "--order-size=200000000" not in before, before
+    assert "--order-size=200000000" in after and "--inventory-limit=1000000000" in after, after
+    for bad in ("window_overrides:\n  session_9.order_size: 1\n", "window_overrides:\n  session_1230.nope: 1\n"):
+        try:
+            parse(bad, "bad-window")
+        except ValueError as error:
+            assert "session_" in str(error) or "nope" in str(error), (bad, str(error))
+        else:
+            raise AssertionError(f"{bad!r} was accepted")
     assert values[("engine", "symbol")] == "UP-USDT-SWAP", values
     produced = flags(values)
     # The three positionals first, in the order `ws` reads them.
@@ -737,6 +805,12 @@ def main():
     parser.add_argument("--file", metavar="FILE", help="the file --set edits (a copy is kept beside it)")
     parser.add_argument("--flags", metavar="FILE", help="print the engine's arguments for this file, one a line")
     parser.add_argument("--check", metavar="FILE", help="parse the file and say whether it is a live configuration")
+    parser.add_argument("--resolve-window", action="store_true",
+                        help="apply the window_overrides block for the UTC clock (the unit's start does; a derivation "
+                             "tool leaves the file as written)")
+    parser.add_argument("--now", metavar="HH:MM",
+                        help="resolve window_overrides at this UTC clock (the default: now) -- the deploy's check of "
+                             "both session windows without waiting for the clock")
     arguments = parser.parse_args()
     if arguments.self_test:
         return self_test()
@@ -759,6 +833,19 @@ def main():
         # A missing file is an error that names it, and an unknown key names itself: neither is a table of zeros.
         print(f"Error: {error}", file=sys.stderr)
         return 1
+    now = None
+    if arguments.now:
+        hours, _, minutes = arguments.now.partition(":")
+        try:
+            now = datetime.now(timezone.utc).replace(hour=int(hours), minute=int(minutes), second=0, microsecond=0)
+        except (TypeError, ValueError):
+            print(f"Error: --now {arguments.now!r} is not a UTC HH:MM", file=sys.stderr)
+            return 2
+    # The window resolution is opt-in: the unit's own start asks for it (the clock there is the window's), while a tool
+    # that reads a profile for a derivation or a check (install_profile's inventory, the seat render's checks) sees the
+    # file as written -- the base keys -- never a window that happens to contain the tool's own run time.
+    if arguments.resolve_window:
+        values = resolve_window(values, now)
     if arguments.check:
         # `--check` is the one-command question "is this file a live configuration", so it runs the couplings too: a file
         # that parses and would be refused by the engine on the host is not a live configuration.

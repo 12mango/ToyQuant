@@ -42,3 +42,11 @@ link:
   cancel_latency_us: 100000
   venue_max_orders: 3000
   venue_orders_per_second: 20
+
+window_overrides:
+  # The owner's 2026-12-07 per-session sizing: the 12:30-15:30 window runs the 20/100 cell (the 17-day C2 read +6.04 USD,
+  # positive in all four stability subsets), while 09:00-12:00 keeps this file's 15/75. The reader resolves the block by
+  # the UTC clock at the unit's start (tools/live/live_config.py::resolve_window); before 12:30 the keys above stand.
+  session_1230.order_size: 200000000
+  session_1230.inventory_limit: 1000000000
+  session_1230.max_exposure_usd: 265.6

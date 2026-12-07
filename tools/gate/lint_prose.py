@@ -448,6 +448,11 @@ def main():
                         # is dropping in by hand overnight. It is in `docs/TOOLS.md` and the changelog because the wait is
                         # the tool's whole reason to exist, and it is a fetch tool's flag rather than the engine's.
                         "--watch",
+                        # `tools/live/live_config.py` owns these two: the unit's start resolves a profile's
+                        # `window_overrides` block by the UTC clock with `--resolve-window`, and `--now` names that clock
+                        # for a check of both session windows without waiting for them. Both are in `docs/TOOLS.md`
+                        # with the tool; neither is an engine flag.
+                        "--resolve-window", "--now",
                         # `tools/fetch/data_inventory.py` owns these three: the deletion rule (the only mode that
                         # removes anything), the gzip check that walks a file, and the retention the report measures
                         # against. They are in `docs/TOOLS.md` because the audit is the tool's whole job.
