@@ -106,6 +106,8 @@ class L2Session
     void check_halted_lock();
     void trip_halted();
     void clear_halted_state();
+    // Phase 5a S6: the SIGHUP hot reload -- the reader's sidecar, validated and swapped from the heartbeat.
+    void maybe_reload_schedule();
 
     void heartbeat_tick(bool market_event);
 
@@ -117,6 +119,8 @@ class L2Session
     std::string state_dir_;
     bool halted_{false};
     bool kill_latch_seen_{false};
+    std::string schedule_text_;
+    std::string schedule_hash_;
     int last_utc_day_{-1};
     int halted_day_{-1};
     bool last_view_valid_{false};

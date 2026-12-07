@@ -56,6 +56,10 @@ ExecStartPre=/usr/bin/python3 /opt/toyquant/tools/live/calendar_gate.py --config
 ExecStartPre=/bin/bash /opt/toyquant/deploy/wait_for_seat_ports.sh
 ExecStart=/bin/bash -c 'cfg=/etc/toyquant/live-%i.yaml; flags=$(python3 /opt/toyquant/tools/live/live_config.py --flags "$cfg" --resolve-window) || { echo "live_config.py refused $cfg (its own message is above)" >&2; exit 1; }; set -- $flags; if [ $# -lt 3 ]; then echo "live_config.py emitted $# argument(s): ws needs at least the endpoint, the symbol and the strategy" >&2; exit 1; fi; exec /opt/toyquant/toy_quant ws "$@"'
 ExecStartPost=/bin/bash -c 'python3 /opt/toyquant/deploy/notify.py --unit toyquant-live@%i --event started --lines 5 || true'
+# Phase 5a: the hot reload. The reader rewrites the sidecar (the engine has no YAML reader of its own) and the SIGHUP
+# makes the session validate and swap it at the next heartbeat; a refused check leaves the sidecar and the running table
+# alone. The sidecar lives beside the state the unit already owns (`StateDirectory=toyquant`).
+ExecReload=/bin/bash -c 'cfg=/etc/toyquant/live-%i.yaml; out=/var/lib/toyquant/schedule-%i.txt; python3 /opt/toyquant/tools/live/live_config.py --check "$cfg" --resolve-window || exit 1; python3 /opt/toyquant/tools/live/live_config.py --check "$cfg" --write-schedule "$out" --resolve-window || exit 1; kill -HUP "$MAINPID"' 
 KillSignal=SIGTERM
 TimeoutStopSec=25
 Restart=on-failure

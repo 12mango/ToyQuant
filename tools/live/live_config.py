@@ -16,6 +16,7 @@ Usage:
 """
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -906,6 +907,8 @@ def main():
     parser.add_argument("--resolve-window", action="store_true",
                         help="apply the window_overrides block for the UTC clock (the unit's start does; a derivation "
                              "tool leaves the file as written)")
+    parser.add_argument("--write-schedule", metavar="OUT", default=None,
+                        help="write the SIGHUP sidecar (hash/rows/schedule) the engine swaps on SIGHUP; needs --check FILE")
     parser.add_argument("--now", metavar="HH:MM",
                         help="resolve window_overrides at this UTC clock (the default: now) -- the deploy's check of "
                              "both session windows without waiting for the clock")
@@ -931,6 +934,21 @@ def main():
         # A missing file is an error that names it, and an unknown key names itself: neither is a table of zeros.
         print(f"Error: {error}", file=sys.stderr)
         return 1
+    if arguments.write_schedule:
+        rows = schedule_rows(values) if any(section == "schedule" for section, _ in values) else []
+        if not rows:
+            print("Error: the config carries no schedule block to write", file=sys.stderr)
+            return 2
+        serialized = ";".join(f"{s // 60:02d}:{s % 60:02d}-{e // 60:02d}:{e % 60:02d},{m},{c},{k},{sp},{sk}"
+                              for s, e, m, c, k, sp, sk in rows)
+        digest = hashlib.sha256(serialized.encode()).hexdigest()
+        out = Path(arguments.write_schedule)
+        staging = out.with_suffix(out.suffix + ".tmp")
+        staging.write_text(f"# written by live_config.py --write-schedule\nhash={digest}\nrows={len(rows)}\n"
+                           f"schedule={serialized}\n")
+        staging.replace(out)
+        print(f"live_config: wrote {out} rows={len(rows)} hash={digest[:12]}")
+        return 0
     now = None
     if arguments.now:
         hours, _, minutes = arguments.now.partition(":")

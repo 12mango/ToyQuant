@@ -111,6 +111,8 @@ set(APP_SOURCES
     src/app/runtime_state.cpp
     src/app/halt_lock.cpp
     src/app/live_identity.cpp
+    src/app/schedule_sidecar.cpp
+    src/app/reload_signal.cpp
     src/app/close_out_controller.cpp
     src/app/fill_accounting.cpp
     src/app/l2_session.cpp
@@ -291,6 +293,7 @@ add_toy_test(regime_schedule_test)
 add_toy_test(runtime_state_test)
 add_toy_test(halt_lock_test)
 add_toy_test(live_identity_test)
+add_toy_test(schedule_sidecar_test)
 add_toy_test(l2_replay_test)
 add_toy_test(market_event_recorder_test)
 add_toy_test(spsc_ring_test)

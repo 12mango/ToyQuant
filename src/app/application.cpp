@@ -30,6 +30,7 @@
 #include "app/strategy_factory.h"
 #include "app/close_out_controller.h"
 #include "app/l2_session.h"
+#include "app/reload_signal.h"
 #include "app/live_venue_driver.h"
 #include "app/replay_driver.h"
 #include "app/tick_recorder.h"
@@ -634,6 +635,7 @@ void Application::run_l2_session_mode() const
                                  recorder);
     session.start_heartbeat();
     session.set_close_out(close_out);
+    install_reload_signal();
     session.run(replay, pacing);
 
     // The session's end, before the final mark: closing the position is what makes the [PNL] below a realized

@@ -1,9 +1,12 @@
 #include "app/l2_session.h"
 
 #include <chrono>
+#include <filesystem>
 
 #include "app/halt_lock.h"
 #include "app/live_identity.h"
+#include "app/reload_signal.h"
+#include "app/schedule_sidecar.h"
 
 #include <functional>
 #include <sstream>
@@ -74,6 +77,7 @@ L2Session::L2Session(const AppConfig& cfg, const InstrumentSpec& instrument, Log
     // Phase 5a S3: the live identity comes from the unit's environment; a replay has no seat and no lock.
     seat_ = live_seat();
     state_dir_ = live_state_dir();
+    schedule_text_ = cfg_.schedule;
     check_halted_lock();
     if (halted_)
     {
@@ -331,9 +335,16 @@ void L2Session::refresh_runtime_state()
     if (scheduled)
     {
         state.schedule_rows = static_cast<int>(schedule_.rows().size());
-        std::ostringstream hash;
-        hash << std::hex << std::hash<std::string>{}(cfg_.schedule);
-        state.schedule_hash = hash.str();
+        if (schedule_hash_.empty())
+        {
+            std::ostringstream hash;
+            hash << std::hex << std::hash<std::string>{}(schedule_text_);
+            state.schedule_hash = hash.str();
+        }
+        else
+        {
+            state.schedule_hash = schedule_hash_;
+        }
         const int minute = static_cast<int>((last_view_.ts / 60'000ULL) % 1440);
         const int next = schedule_.next_boundary_after(minute);
         if (next >= 0)
@@ -362,6 +373,39 @@ int64_t wall_clock_ms()
         .count();
 }
 }  // namespace
+
+void L2Session::maybe_reload_schedule()
+{
+    if (!reload_requested())
+        return;
+    clear_reload_request();
+    if (seat_.empty())
+    {
+        logger_.log("[CONFIG_RELOAD] refused: no seat identity (a replay carries no sidecar)");
+        return;
+    }
+    const std::string path = (std::filesystem::path(state_dir_) / ("schedule-" + seat_ + ".txt")).string();
+    std::string serialized;
+    std::string hash;
+    std::string error;
+    int rows = 0;
+    if (!read_schedule_sidecar(path, serialized, hash, rows, error))
+    {
+        logger_.log("[CONFIG_RELOAD] refused: ", error);
+        return;
+    }
+    std::vector<ScheduleRow> parsed;
+    if (!parse_schedule(serialized, parsed, error))
+    {
+        logger_.log("[CONFIG_RELOAD] refused: ", error);
+        return;
+    }
+    const std::string old_hash = schedule_hash_.empty() ? "-" : schedule_hash_;
+    schedule_ = RegimeSchedule(std::move(parsed));
+    schedule_text_ = serialized;
+    schedule_hash_ = hash;
+    logger_.log("[CONFIG_RELOAD] old=", old_hash, " new=", hash, " rows=", rows);
+}
 
 void L2Session::check_halted_lock()
 {
@@ -707,6 +751,7 @@ void L2Session::heartbeat_tick(bool market_event)
     HeartbeatTick tick;
     tick.market_event_seen = market_event_seen_;
     tick.risk_paused = quote.risk_paused;
+    maybe_reload_schedule();
     if (halted_ && halted_day_ >= 0 && static_cast<int>(now / 86'400'000LL) > halted_day_)
     {
         // The lock's own expiry, for a seat with no schedule: the UTC midnight after the lock's day clears it.
