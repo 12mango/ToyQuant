@@ -213,7 +213,7 @@ tier1() {
   # Declared unconditionally because a mode skips blocks, and `set -u` refuses to read a counter that the skipped
   # block would have declared: the summary asks about every one of them whichever half was run.
   local fields_check=0 prose_check=0 verdict_check=0 risk_check=0 rec_ok=0 thr_ok=0 broker_ok=0 multi_ok=0 \
-        session_ok=0 close_ok=0 halt_ok=0 halted_ok=0 depth_guard_ok=0 doc_check=0 tool_check=0 leak_check=0 live_cfg_ok=0 \
+        session_ok=0 close_ok=0 halt_ok=0 halted_ok=0 runtime_ok=0 depth_guard_ok=0 doc_check=0 tool_check=0 leak_check=0 live_cfg_ok=0 \
         stop_ok=0
   # Every metric field a summary prints has to be written somewhere. A field that is read but never
   # written looks exactly like a field whose value is zero, and this project shipped four of those in
@@ -536,6 +536,21 @@ tier1() {
   printf '%s' "$halted_out" | grep -q '^\[HALTED\]' && halted_ok=1
   printf '%s' "$halted_out" | grep -qE 'submitted_orders=[1-9][0-9]*' || halted_ok=1
   rm -rf "$halted_dir"
+  # The runtime state JSON's schedule hash (Phase 5a S5) is the reader's own sha256 of the serialized rows -- the number
+  # `live_config.py --write-schedule` puts in the sidecar and the health comparison recomputes. A local hash makes every
+  # fresh start report "a reload the engine has not taken" (measured live 2026-12-07 16:43Z, the first NES schedule
+  # start), so the identity is asserted here on the same slice, with no host.
+  local runtime_ok=0 runtime_dir runtime_schedule runtime_hash
+  runtime_dir=$(mktemp -d)
+  runtime_schedule='00:00-12:00,standby,0,0,3,0;12:00-24:00,active,10000000,190000000,3,0'
+  "$BIN" l2_replay "$TRADES" "$SLICE_200K" BTC-PERPETUAL 0 active_l2 1 prorata --fast-validation \
+    --schedule="$runtime_schedule" --runtime-json="$runtime_dir/state.json" > /dev/null 2>&1 || runtime_ok=1
+  runtime_hash=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("schedule_hash",""))' \
+    "$runtime_dir/state.json" 2>/dev/null)
+  [ "$runtime_hash" = "$(printf '%s' "$runtime_schedule" | sha256sum | cut -d' ' -f1)" ] || runtime_ok=1
+  [ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("schedule_rows",""))' \
+    "$runtime_dir/state.json" 2>/dev/null)" = "2" ] || runtime_ok=1
+  rm -rf "$runtime_dir"
   # The numbers the documents quote are claims about this code, and hand-copied claims drift: one did,
   # a "thirty times per fill" that a re-measurement turned into ten. They are checked at the same gate
   # as the invariants, on the same slices, so a documented value that stops being true fails a run.
@@ -810,6 +825,7 @@ tier1() {
      [ $close_ok -eq 0 ] &&
      [ $halt_ok -eq 0 ] &&
      [ $halted_ok -eq 0 ] &&
+     [ $runtime_ok -eq 0 ] &&
      [ $depth_guard_ok -eq 0 ] &&
      [ $doc_check -eq 0 ] &&
      [ $fields_check -eq 0 ] && [ $prose_check -eq 0 ] && [ $tool_check -eq 0 ] &&
@@ -834,6 +850,8 @@ tier1() {
     echo "  halt: the kill switch fired and left the account holding something, or a limit it never reaches changed the run"
   [ $halted_ok -eq 0 ] ||
     echo "  halted: the day's lock did not stop the quoting, or a lock that was expired/another seat's did"
+  [ $runtime_ok -eq 0 ] ||
+    echo "  runtime: the runtime state JSON's schedule hash is not the reader's sha256, or the row count is wrong"
   [ $depth_guard_ok -eq 0 ] ||
     echo "  depth: an empty depth file or a crossed book was not reported, or the recorded window acquired a crossed one"
   [ $fields_check -eq 0 ] || sed 's/^/  fields: /' "$FIELD_CHECK_LOG"

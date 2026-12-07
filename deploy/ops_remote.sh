@@ -64,9 +64,16 @@ case "$ACTION" in
       # dispatch on one sampled instant would be a check nobody could afford to run).
       if sudo test -f "/var/lib/toyquant/runtime-$SEAT.json"; then
         echo "-- seat $SEAT runtime state vs its schedule"
+        # `--now` is the host's UTC clock: the state's own last-event field updates only on the events the session
+        # records, and a health read asks what the row at *this* instant should be, not what the last recorded event's.
         sudo python3 /opt/toyquant/tools/live/health_schedule.py --state "/var/lib/toyquant/runtime-$SEAT.json" \
-          --config "/etc/toyquant/live-$SEAT.yaml" --seat "$SEAT" --lock-dir /var/lib/toyquant
+          --config "/etc/toyquant/live-$SEAT.yaml" --seat "$SEAT" --lock-dir /var/lib/toyquant --now "$(date -u +%H:%M)"
         echo "-- health_schedule exit=$?"
+        # The state itself, one field per line: a mismatch names a field, and the next question is what the engine
+        # actually wrote. It carries no secret (regime, sizes, position, pid), so it belongs in the action's answer.
+        echo "-- seat $SEAT runtime state"
+        sudo python3 -c 'import json, sys; data = json.load(open(sys.argv[1]));
+[print(f"  {k}={v}") for k, v in data.items()]' "/var/lib/toyquant/runtime-$SEAT.json" || true
       else
         echo "-- seat $SEAT runtime state: /var/lib/toyquant/runtime-$SEAT.json is absent (the engine has not run)"
       fi

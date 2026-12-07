@@ -4,12 +4,12 @@
 #include <filesystem>
 
 #include "app/halt_lock.h"
+#include "lines/venue_auth.h"
 #include "app/live_identity.h"
 #include "app/reload_signal.h"
 #include "app/schedule_sidecar.h"
 
 #include <functional>
-#include <sstream>
 #include <unistd.h>
 #include <algorithm>
 
@@ -95,6 +95,12 @@ L2Session::L2Session(const AppConfig& cfg, const InstrumentSpec& instrument, Log
             throw std::runtime_error(schedule_error);
         }
         schedule_ = RegimeSchedule(std::move(rows));
+        // Phase 5a S5: the runtime state's schedule hash is the reader's own -- sha256 of the serialized rows, the number
+        // `live_config.py --write-schedule` puts in the SIGHUP sidecar -- so the health comparison can tell a config the
+        // engine has taken from a render it has not. At construction the flags carry the rendered config, which is that
+        // same serialization; a hand-written flag whose text differs only in number spelling hashes differently, which is
+        // the one case the health line will name (and it is not the seat-render path).
+        schedule_hash_ = venue_auth::sha256_hex(schedule_text_);
     }
 }
 
@@ -335,16 +341,10 @@ void L2Session::refresh_runtime_state()
     if (scheduled)
     {
         state.schedule_rows = static_cast<int>(schedule_.rows().size());
-        if (schedule_hash_.empty())
-        {
-            std::ostringstream hash;
-            hash << std::hex << std::hash<std::string>{}(schedule_text_);
-            state.schedule_hash = hash.str();
-        }
-        else
-        {
-            state.schedule_hash = schedule_hash_;
-        }
+        // The reader's sha256, never a local hash: a value the health tool cannot recompute is a check that always
+        // reports a mismatch (measured live 2026-12-07 16:43Z, the NES first `schedule` start: the JSON carried
+        // std::hash and `health_schedule.py` refused it as "a reload the engine has not taken").
+        state.schedule_hash = schedule_hash_;
         const int minute = static_cast<int>((last_view_.ts / 60'000ULL) % 1440);
         const int next = schedule_.next_boundary_after(minute);
         if (next >= 0)
@@ -740,6 +740,13 @@ double L2Session::final_mid() const
 
 void L2Session::heartbeat_tick(bool market_event)
 {
+    // Phase 5a S1: a scheduled live session applies a regime boundary at its own clock. The event path applies it on a
+    // trade or a depth snapshot, and a quiet book can leave the next one far away while the old row's resting orders stay
+    // exposed (the 2026-11-02 39 s depth gap let two fills through). The live feed ticks this session every 100 ms when
+    // idle (`set_idle_hook`), so that tick is the clock; a replay never takes this branch, because its equality is
+    // defined by the event timeline and a wall-clock flush would move every number.
+    if (cfg_.mode == AppMode::WebSocket && !schedule_.empty() && last_view_valid_)
+        flush_regime_boundary(static_cast<uint64_t>(wall_clock_ms()));
     // A finished session gets no more lines: the stop's own `[SHUTDOWN]` line is the end of the log.
     if (!heartbeat_ || !heartbeat_->enabled() || close_out_->finished()) return;
     if (market_event) market_event_seen_ = true;
