@@ -1,0 +1,16 @@
+[Unit]
+Description=ToyQuant control-plane gate patrol, every minute
+
+[Timer]
+# The patrol's cadence is the minute, in UTC (the host is located in Tokyo and runs Etc/UTC; a timer without a zone means
+# whatever the host's clock says). `AccuracySec=1s` keeps the tick on the minute: the degrade must land inside the row it
+# protects, not a random offset into it.
+OnCalendar=*-*-* *:*:00 UTC
+AccuracySec=1s
+# A missed minute is not persisted: the next tick re-evaluates the same gates, and a stale catch-up would evaluate a
+# reading that is no longer the present.
+Persistent=false
+Unit=toyquant-gate-patrol.service
+
+[Install]
+WantedBy=timers.target

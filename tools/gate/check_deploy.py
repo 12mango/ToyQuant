@@ -447,6 +447,38 @@ def rule_unit_reload(texts):
     return problems
 
 
+def rule_gate_patrol(texts):
+    """The control-plane patrol ships, is armed and is clocked in UTC, and it reuses the unit's own gate lines.
+
+    A scheduled (24/7) seat's `ExecCondition=` gates run at one start and never again; the patrol is what keeps them
+    meaningful while the seat runs, and its degrade is the SIGHUP sidecar (`apply=now`), not a second configuration.
+    A patrol the package omits, the bootstrap never arms, or whose timer has no zone is a control plane that exists in a
+    document only; a patrol that copies the gate arguments instead of reading the unit's lines is two gates that will
+    drift -- so both are checked here.
+    """
+    problems = []
+    workflow = texts["workflow"]
+    for needed in ("deploy/toyquant-gate-patrol.service", "deploy/toyquant-gate-patrol.timer", "deploy/gate_patrol.py"):
+        if needed not in workflow:
+            problems.append(f"deploy.yml's package step does not ship {needed}")
+    bootstrap = texts["bootstrap"]
+    if "toyquant-gate-patrol.timer" not in bootstrap or "systemctl enable --now toyquant-gate-patrol.timer" not in bootstrap:
+        problems.append("deploy/bootstrap_server.sh does not install and enable the patrol timer")
+    calendar = [line for line in texts["patrol_timer"].splitlines() if line.startswith("OnCalendar=")]
+    if not calendar:
+        problems.append("deploy/toyquant-gate-patrol.timer has no OnCalendar line")
+    elif not calendar[0].rstrip().endswith((" UTC", " GMT")):
+        problems.append("deploy/toyquant-gate-patrol.timer fires on the host's clock: name the zone")
+    if "gate_patrol.py" not in texts["patrol_unit"]:
+        problems.append("deploy/toyquant-gate-patrol.service does not run deploy/gate_patrol.py")
+    if "ExecCondition=" not in texts["patrol_script"] or "GATE_TOOLS" not in texts["patrol_script"]:
+        problems.append("deploy/gate_patrol.py does not read the unit's own gate lines: the gates must be single-sourced")
+    if "apply=now" not in texts["patrol_script"]:
+        problems.append("deploy/gate_patrol.py does not write the SIGHUP sidecar with apply=now: a degrade would wait "
+                        "for the next boundary")
+    return problems
+
+
 def rule_schedule_sidecar(texts):
     """The S6 hot reload's three names must agree: the unit names the seat the engine reads, and the sidecar it writes
     lives in the unit's own `StateDirectory` -- a sidecar outside it is a write the `ExecReload` (running as the unit's
@@ -828,7 +860,8 @@ RULES = (("env_names", rule_env_names), ("template_keys", rule_template_keys), (
          ("ops_step_ceiling", rule_ops_step_ceiling),
          ("record_path", rule_record_path),
          ("rollback_latch", rule_rollback_latch), ("light_path", rule_light_path),
-         ("state_dir", rule_state_dir), ("schedule_sidecar", rule_schedule_sidecar))
+         ("state_dir", rule_state_dir), ("schedule_sidecar", rule_schedule_sidecar),
+         ("gate_patrol", rule_gate_patrol))
 
 FILES = {"env": ".env.example",
          "live_yaml": "config/live.example.yaml",
@@ -843,6 +876,9 @@ FILES = {"env": ".env.example",
          "ops_workflow": ".github/workflows/ops.yml",
          "ops_remote": "deploy/ops_remote.sh",
          "window_timers": "deploy/window_timers.sh",
+         "patrol_unit": "deploy/toyquant-gate-patrol.service",
+         "patrol_timer": "deploy/toyquant-gate-patrol.timer",
+         "patrol_script": "deploy/gate_patrol.py",
          "bootstrap": "deploy/bootstrap_server.sh",
          "preflight": "deploy/preflight.sh",
          "report_timer": "deploy/toyquant-report.timer",
@@ -913,6 +949,7 @@ CLEAN = {
     "guard_timer": "[Timer]\nOnCalendar=*-*-* *:0/10:00 UTC\nUnit=toyquant-guard.service\n",
     "workflow": "install -m 0755 toy_quant; install tools/live/live_config.py tools/live/venue_relay.py;"
                 " install tools/live/liquidity_gate.py;"
+                " deploy/toyquant-gate-patrol.service deploy/toyquant-gate-patrol.timer deploy/gate_patrol.py;"
                 " install tools/live/calendar_gate.py tools/live/venue_context.py tools/live/health_schedule.py;"
                 " install deploy/calendar.yaml;"
                 " install deploy/seat_inventory.sh; install deploy/seat_ready.py; install deploy/seat_files.py; install deploy/start_seat.sh;"
@@ -957,6 +994,10 @@ CLEAN = {
                   "  ;;\n"
                   "  seat)\n  sudo bash /tmp/toyquant-window-timers.sh \"$SEAT\"\n  ;;\n"
                   "  unlock)\n  sudo bash /tmp/toyquant-unlock-seat.sh \"$SEAT\"\n  ;;\n",
+    "patrol_unit": "[Service]\nExecStart=/usr/bin/python3 /opt/toyquant/deploy/gate_patrol.py\n",
+    "patrol_timer": "[Timer]\nOnCalendar=*-*-* *:*:00 UTC\nUnit=toyquant-gate-patrol.service\n",
+    "patrol_script": "#!/usr/bin/env python3\n# reads the unit's ExecCondition= / ExecStartPre= gate lines (GATE_TOOLS)\n"
+                     "def sidecar(): return 'apply=now'\n",
     "window_timers": "has_schedule() { grep -qE '^schedule:' \"$etc/live-$1.yaml\"; }\n"
                      "apply_seat() { if has_schedule \"$1\"; then remove_seat \"$1\"; else sync_seat \"$1\"; fi; }\n",
     "bootstrap": "systemctl daemon-reload\n"
@@ -966,6 +1007,7 @@ CLEAN = {
                  "install -m 0644 deploy/toyquant-report.timer /etc/systemd/system/\n"
                  "for unit in toyquant-window-start@ toyquant-window-stop@; do install \"$unit.timer\"; done\n"
                  "install -m 0644 deploy/toyquant-calendar.timer /etc/systemd/system/\n"
+                 "systemctl enable --now toyquant-gate-patrol.timer\n"
                  "state=$(systemctl show -p LoadState --value toyquant-relay)\n"
                  "case \"$unit\" in *@) continue ;; esac\n"
                  "echo \"bootstrap: systemd did not load toyquant-relay\"\n",
@@ -1089,6 +1131,16 @@ def self_test():
     # A quote inside the single-quoted script: the deploy that exited 1 with no output at all.
     check("ssh_quoting", lambda t: t.update(workflow=t["workflow"].replace(
         "echo hello", "echo it's broken")), "single quote")
+    # The control-plane patrol: shipped, armed, zoned, and reading the unit's own gate lines.
+    check("gate_patrol", lambda t: t.update(workflow=t["workflow"].replace("deploy/gate_patrol.py", "")), "does not ship")
+    check("gate_patrol", lambda t: t.update(bootstrap=t["bootstrap"].replace(
+        "systemctl enable --now toyquant-gate-patrol.timer", "")), "install and enable")
+    check("gate_patrol", lambda t: t.update(patrol_timer=t["patrol_timer"].replace(" UTC", "")), "host's clock")
+    check("gate_patrol", lambda t: t.update(patrol_unit=t["patrol_unit"].replace("gate_patrol.py", "other.py")),
+          "does not run")
+    check("gate_patrol", lambda t: t.update(patrol_script=t["patrol_script"].replace("ExecCondition=", "")),
+          "single-sourced")
+    check("gate_patrol", lambda t: t.update(patrol_script=t["patrol_script"].replace("apply=now", "")), "apply=now")
     # S8-7: the scheduled seat has no timer clock -- the script consults the schedule and both callers use the script.
     check("timer_schedule_exclusion", lambda t: t.update(window_timers=t["window_timers"].replace(
         "grep -qE '^schedule:'", "grep -qE '^noschedule:'")), "does not consult")

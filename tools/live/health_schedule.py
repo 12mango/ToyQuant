@@ -34,6 +34,21 @@ def expected_at(rows, minute: int):
     return None
 
 
+def parse_schedule_rows(serialized: str, fallback: list) -> list:
+    """The sidecar's `schedule=` text as the reader's row list, or `fallback` when it does not parse."""
+    rows = []
+    for part in serialized.split(";"):
+        fields = part.strip().split(",")
+        if len(fields) != 6:
+            raise ValueError(f"row {part!r} is not start-stop,mode,clip,cap,spread,skew")
+        start, stop = fields[0].split("-")
+        sh, sm = start.split(":")
+        eh, em = stop.split(":")
+        rows.append((int(sh) * 60 + int(sm), int(eh) * 60 + int(em), fields[1], int(fields[2]), int(fields[3]),
+                     float(fields[4]), float(fields[5])))
+    return rows or fallback
+
+
 def config_hash(rows) -> str:
     text = ";".join(f"{s // 60:02d}:{s % 60:02d}-{e // 60:02d}:{e % 60:02d},{m},{c},{k},{sp},{sk}"
                     for s, e, m, c, k, sp, sk in rows)
@@ -50,6 +65,9 @@ def main() -> int:
                     help="where the HALTED lock of the day lives (default /var/lib/toyquant)")
     ap.add_argument("--seat", default="",
                     help="the seat (default: the state file name runtime-<seat>.json)")
+    ap.add_argument("--sidecar", default="",
+                    help="the SIGHUP sidecar the engine last took (default: <lock-dir>/schedule-<seat>.txt); the patrol's "
+                         "degraded table must be accepted there rather than read as a stale reload")
     args = ap.parse_args()
     state = json.loads(Path(args.state).read_text())
     rows = schedule_rows(Path(args.config))
@@ -75,8 +93,28 @@ def main() -> int:
         day = dt.datetime.fromtimestamp(last_ms / 1000, dt.timezone.utc).strftime("%Y%m%d") if last_ms > 0 else ""
         lock_path = str(Path(args.lock_dir) / f"halted-{seat}-{day}.lock")
         lock_present = bool(day) and Path(lock_path).exists()
-    expected = expected_at(rows, minute_of_day)
-    problems = []
+    # The engine runs the operator's table (the config) or, during a control-plane degrade, the patrol's sidecar table.
+    # Whichever hash the state reports, that is the table the engine took: a sidecar whose hash matches the state is
+    # accepted and its rows are what the regime is checked against; otherwise the config's rows are the expectation.
+    sidecar_path = Path(args.sidecar) if args.sidecar else (Path(args.lock_dir) / f"schedule-{seat}.txt" if seat else Path())
+    taken_rows = rows
+    sidecar_hash = ""
+    sidecar_problems = []
+    if sidecar_path and sidecar_path.exists():
+        text = sidecar_path.read_text()
+        sidecar_rows_text = ""
+        for line in text.splitlines():
+            if line.startswith("hash="):
+                sidecar_hash = line[5:].strip()
+            elif line.startswith("schedule="):
+                sidecar_rows_text = line[9:].strip()
+        if sidecar_hash and state.get("schedule_hash") == sidecar_hash:
+            try:
+                taken_rows = parse_schedule_rows(sidecar_rows_text, rows)
+            except Exception as error:  # noqa: BLE001 -- a sidecar the reader cannot parse is a mismatch
+                sidecar_problems.append(f"the sidecar {sidecar_path} does not parse: {error}")
+    expected = expected_at(taken_rows, minute_of_day)
+    problems = list(sidecar_problems)
     if bool(state.get("halted")) != lock_present:
         problems.append(f"halted {bool(state.get('halted'))} != the day's lock {lock_path or '(no seat)'}"
                         " (a restart has not taken the lock, or the trip's lock write failed)")
@@ -91,10 +129,10 @@ def main() -> int:
         for key in ("order_size", "inventory_limit", "spread_ticks", "skew_bps"):
             if key in state and abs(float(state[key]) - float(expected[key])) > 1e-9:
                 problems.append(f"{key} {state[key]} != {expected[key]}")
-    if state.get("schedule_hash") and state["schedule_hash"] != config_hash(rows):
+    if state.get("schedule_hash") and state["schedule_hash"] not in (config_hash(rows), sidecar_hash):
         problems.append("schedule_hash does not match the config (a reload the engine has not taken)")
-    if int(state.get("schedule_rows", 0)) != len(rows):
-        problems.append(f"schedule_rows {state.get('schedule_rows')} != {len(rows)}")
+    if int(state.get("schedule_rows", 0)) != len(taken_rows):
+        problems.append(f"schedule_rows {state.get('schedule_rows')} != {len(taken_rows)}")
     verdict = {"clock": clock, "ok": not problems, "problems": problems, "halted_lock": lock_path or None,
                "expected": expected, "regime": state.get("regime"),
                "position_units": state.get("position_units"), "halted": bool(state.get("halted"))}
@@ -157,6 +195,31 @@ schedule:
         state["regime"] = "halted"
         st.write_text(json.dumps(state))
         assert run().returncode == 0, run().stdout
+        # The patrol's degraded table: a sidecar whose hash matches the state is the table the engine took, and the regime
+        # is checked against it. At 07:05 the config says active and the degraded sidecar says standby. The day's lock is
+        # removed first: the previous case left the killed seat's lock on disk.
+        lock.unlink()
+        state["halted"] = False
+        state["regime"] = "standby"
+        degraded = ("00:00-06:00,standby,0,0,3,0;06:00-09:00,standby,0,0,3,0;09:00-18:00,standby,0,0,3,0;"
+                    "18:00-21:00,active,10000000,190000000,3,0;21:00-24:00,standby,0,0,3,0")
+        import hashlib
+        sidecar = Path(tmp) / "schedule-nes.txt"
+        digest = hashlib.sha256(degraded.encode()).hexdigest()
+        sidecar.write_text(f"hash={digest}\nrows=5\napply=now\nschedule={degraded}\n")
+        # The engine applied the degraded row: the state carries that row's mode and parameters, not the active ones.
+        state.update({"schedule_hash": digest, "regime": "standby", "order_size": 0, "inventory_limit": 0,
+                      "spread_ticks": 3.0, "skew_bps": 0.0})
+        st.write_text(json.dumps(state))
+        at_0705 = lambda: subprocess.run([sys.executable, str(Path(__file__).resolve()), "--state", str(st),
+                                          "--config", str(cfg), "--now", "07:05", "--lock-dir", tmp],
+                                         capture_output=True, text=True)
+        assert at_0705().returncode == 0, at_0705().stdout + at_0705().stderr
+        # A sidecar the state does not name is not a take: the config's active row is the expectation, so the state's
+        # standby at 07:05 is a mismatch (and the hash names neither table).
+        sidecar.write_text(f"hash=not-the-states\nrows=5\napply=now\nschedule={degraded}\n")
+        result = at_0705()
+        assert result.returncode == 1 and "schedule_hash" in result.stdout, result.stdout
     print("health_schedule self-test OK (the tiling, the expected row, the hash, the mismatch)")
     return 0
 

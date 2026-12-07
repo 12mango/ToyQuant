@@ -13,6 +13,23 @@
 int main()
 {
     const auto dir = std::filesystem::temp_directory_path() / "tq_schedule_sidecar_test";
+
+    // The patrol's line: `apply=now` must be read, and the absent line must stay the boundary default.
+    std::filesystem::create_directories(dir);
+    const auto apply_path = dir / "apply_now.txt";
+    {
+        std::ofstream out(apply_path, std::ios::trunc);
+        out << "# written by the gate patrol\nhash=abc123\nrows=3\napply=now\n"
+            << "schedule=00:00-06:00,standby,0,0,3,0;06:00-24:00,active,1,1,3,0\n";
+    }
+    std::string a_text;
+    std::string a_hash;
+    int a_rows = 0;
+    bool a_apply = false;
+    std::string a_error;
+    assert(read_schedule_sidecar(apply_path, a_text, a_hash, a_rows, a_apply, a_error));
+    assert(a_apply);
+
     std::filesystem::remove_all(dir);
     const std::string path = (dir / "schedule-nes.txt").string();
     const std::string serialized =
@@ -25,7 +42,9 @@ int main()
     std::string read_back;
     std::string hash;
     int rows = 0;
-    assert(read_schedule_sidecar(path, read_back, hash, rows, error));
+    bool apply_now = true;
+    assert(read_schedule_sidecar(path, read_back, hash, rows, apply_now, error));
+    assert(!apply_now);  // the operator's sidecar carries no `apply=` line: the boundary semantics are the default
     assert(read_back == serialized);
     assert(hash == "abc123");
     assert(rows == 5);
@@ -35,7 +54,8 @@ int main()
     { std::ofstream out(bad); out << "hash=x\nrows=0\n"; }
     std::string s2, h2;
     int r2 = 0;
-    assert(!read_schedule_sidecar(bad, s2, h2, r2, error));
+    bool bad_apply_now = false;
+    assert(!read_schedule_sidecar(bad, s2, h2, r2, bad_apply_now, error));
     assert(!error.empty());
 
     // S8-2, the mid-regime swap: the reload reads the sidecar, validates it and replaces the table, so the row in force
@@ -53,7 +73,9 @@ int main()
     assert(write_schedule_sidecar(reload_path, serialized_b, "def456", 3, error));
     std::string reloaded_text, reloaded_hash, reloaded_error;
     int reloaded_rows = 0;
-    assert(read_schedule_sidecar(reload_path, reloaded_text, reloaded_hash, reloaded_rows, reloaded_error));
+    bool reload_apply_now = false;
+    assert(read_schedule_sidecar(reload_path, reloaded_text, reloaded_hash, reloaded_rows, reload_apply_now,
+                                 reloaded_error));
     assert(reloaded_text == serialized_b && reloaded_hash == "def456" && reloaded_rows == 3);
     std::vector<ScheduleRow> reloaded;
     assert(parse_schedule(reloaded_text, reloaded, reloaded_error));

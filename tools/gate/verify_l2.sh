@@ -654,6 +654,9 @@ tier1() {
   # The config dry-run the pre-commit hook runs: a good profile passes, a gapped schedule is refused by the reader's
   # --check (not only by --flags), a non-config path runs nothing.
   bash tools/gate/check_config.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The control-plane patrol: the clean pass, the mid-row degrade (apply=now, one signal), the idempotent trigger, the
+  # restore and the broken-gate error -- the P4 migration's self-test.
+  python3 deploy/gate_patrol.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   python3 tools/gate/check_deploy.py >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The live config is a contract: the template's keys are the engine's flags, and an unknown key is refused by name. That
   # is what keeps `config/live.yaml` from silently becoming a different run than its file says.

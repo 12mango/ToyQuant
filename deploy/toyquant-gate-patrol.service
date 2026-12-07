@@ -1,0 +1,16 @@
+[Unit]
+Description=ToyQuant control-plane gate patrol (a scheduled seat's start gates, re-evaluated every minute)
+Documentation=https://github.com/12mango/ToyQuant/blob/main/deploy/gate_patrol.py
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# The patrol reads the seats' live yaml through `live_config.py`, reads the gate lines from the live unit template, writes
+# the SIGHUP sidecar under the state dir and signals the seat's unit. It runs as root for the signal and the state dir; it
+# never places an order and never touches the account -- the gates are read-only and the sidecar is the same one the
+# operator's reload writes. A gate error is reported and changes nothing (a patrol that halts a seat on a bug is a second
+# outage), which is why the unit is allowed to exit non-zero only on its own crash.
+ExecStart=/usr/bin/python3 /opt/toyquant/deploy/gate_patrol.py
+Nice=5
+TimeoutStartSec=120

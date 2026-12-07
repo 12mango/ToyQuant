@@ -392,7 +392,8 @@ void L2Session::maybe_reload_schedule()
     std::string hash;
     std::string error;
     int rows = 0;
-    if (!read_schedule_sidecar(path, serialized, hash, rows, error))
+    bool apply_now = false;
+    if (!read_schedule_sidecar(path, serialized, hash, rows, apply_now, error))
     {
         logger_.log("[CONFIG_RELOAD] refused: ", error);
         return;
@@ -408,6 +409,13 @@ void L2Session::maybe_reload_schedule()
     schedule_text_ = serialized;
     schedule_hash_ = hash;
     logger_.log("[CONFIG_RELOAD] old=", old_hash, " new=", hash, " rows=", rows);
+    // `apply=now` is the control-plane patrol's degrade: the row in force must change at this tick (a black-swan at the
+    // window's open is exactly the case), not at the next boundary. The operator's sidecar has no `apply=` line, so a
+    // planned reload still waits for the boundary -- the safe default that a live seat has always had.
+    if (apply_now && !schedule_.empty() && last_view_valid_)
+    {
+        apply_regime(static_cast<int64_t>(wall_clock_ms()), last_view_mid_);
+    }
 }
 
 void L2Session::check_halted_lock()

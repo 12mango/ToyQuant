@@ -5,8 +5,9 @@
 #include <sstream>
 
 bool read_schedule_sidecar(const std::string& path, std::string& serialized, std::string& hash, int& rows,
-                           std::string& error)
+                           bool& apply_now, std::string& error)
 {
+    apply_now = false;
     std::ifstream in(path);
     if (!in)
     {
@@ -25,6 +26,10 @@ bool read_schedule_sidecar(const std::string& path, std::string& serialized, std
         else if (line.rfind("hash=", 0) == 0)
         {
             hash = line.substr(5);
+        }
+        else if (line.rfind("apply=", 0) == 0)
+        {
+            apply_now = line.substr(6) == "now";
         }
         else if (line.rfind("rows=", 0) == 0)
         {
