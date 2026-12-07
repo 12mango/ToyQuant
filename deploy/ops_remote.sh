@@ -208,7 +208,7 @@ case "$ACTION" in
     python3 /tmp/toyquant-venue-probe.py
     ;;
   tail-logs)
-    for unit in toyquant-live toyquant-relay toyquant-guard.service $SEAT_UNITS; do
+    for unit in toyquant-live toyquant-relay toyquant-guard.service toyquant-gate-patrol.service toyquant-report.service $SEAT_UNITS; do
       echo "-- $unit, last $LINES"
       sudo journalctl -u "$unit" -n "$LINES" --no-pager -q || true
     done
