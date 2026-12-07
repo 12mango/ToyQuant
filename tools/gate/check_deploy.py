@@ -178,6 +178,7 @@ def rule_bundled(texts):
                    "toyquant-window-stop@.service", "toyquant-window-stop@.timer", "wait_for_seat_ports.sh",
                    "live-seat.env.example", "seat_files.py", "report_seats.sh", "calendar.yaml",
                    "seat_inventory.sh", "seat_ready.py", "start_seat.sh", "calendar_gate.py", "venue_context.py",
+                   "health_schedule.py",
                    "sync_venue_calendar.py", "toyquant-calendar.service", "toyquant-calendar.timer",
                    "config/liquidity_floors.json", "config/params_schema.yaml", "config/account_policy.yaml"):
         name = script.rsplit("/", 1)[-1]
@@ -447,6 +448,20 @@ def rule_schedule_sidecar(texts):
         if not out.group(1).startswith(expected + "/"):
             problems.append(f"the ExecReload writes the sidecar to {out.group(1)}, outside the unit's StateDirectory "
                             f"({expected}): the unit's user cannot write it")
+    # The runtime state JSON (S5) is the health check's input, and it has the same two properties as the sidecar: the
+    # unit names it (the seat's trading configuration must not), and it lives inside the unit's StateDirectory, because
+    # a write outside it is a file the unit's user cannot create. The tool's own convention is the third name: the seat
+    # is read from `runtime-<seat>.json`, which is what `runtime-%i.json` produces.
+    json_path = re.search(r"--runtime-json=(\S*?runtime-%i\.json)", unit)
+    if not json_path:
+        problems.append("deploy/toyquant-live@.service names no `--runtime-json=.../runtime-%i.json`: the health "
+                        "comparison has no state file to read")
+    elif state and not json_path.group(1).startswith("/var/lib/" + state.group(1) + "/"):
+        problems.append(f"the unit writes the runtime state to {json_path.group(1)}, outside its StateDirectory "
+                        f"(/var/lib/{state.group(1)}): the unit's user cannot write it")
+    health = (TOOLS_LIVE / "health_schedule.py").read_text()
+    if "runtime-" not in health:
+        problems.append("tools/live/health_schedule.py no longer derives the seat from the runtime-<seat>.json name")
     return problems
 
 
@@ -861,7 +876,8 @@ CLEAN = {
                     "ExecStartPre=/usr/bin/python3 /opt/toyquant/tools/live/calendar_gate.py"
                     " --config /etc/toyquant/live-%i.yaml --calendar /etc/toyquant/calendar.yaml\n"
                     "ExecStartPre=/bin/bash /opt/toyquant/deploy/wait_for_seat_ports.sh\n"
-                    "ExecStart=/bin/bash -c 'exec /opt/toyquant/toy_quant ws'\n",
+                    "ExecStart=/bin/bash -c 'exec /opt/toyquant/toy_quant ws "
+                    "--runtime-json=/var/lib/toyquant/runtime-%i.json'\n",
     "relay_unit_at": "[Unit]\nBefore=toyquant-live@%i.service\nOnFailure=toyquant-notify@%n.service\n[Service]\n"
                      "EnvironmentFile=/etc/toyquant/live.env\nEnvironmentFile=/etc/toyquant/live-%i.env\n"
                      "ExecStart=/usr/bin/python3 /opt/toyquant/tools/live/venue_relay.py\n",
@@ -873,7 +889,8 @@ CLEAN = {
     "guard_timer": "[Timer]\nOnCalendar=*-*-* *:0/10:00 UTC\nUnit=toyquant-guard.service\n",
     "workflow": "install -m 0755 toy_quant; install tools/live/live_config.py tools/live/venue_relay.py;"
                 " install tools/live/liquidity_gate.py;"
-                " install tools/live/calendar_gate.py tools/live/venue_context.py; install deploy/calendar.yaml;"
+                " install tools/live/calendar_gate.py tools/live/venue_context.py tools/live/health_schedule.py;"
+                " install deploy/calendar.yaml;"
                 " install deploy/seat_inventory.sh; install deploy/seat_ready.py; install deploy/seat_files.py; install deploy/start_seat.sh;"
                 " install deploy/window_timers.sh;"
                 " install tools/live/sync_venue_calendar.py deploy/toyquant-calendar.service deploy/toyquant-calendar.timer;"
@@ -1051,6 +1068,12 @@ def self_test():
         "outside the unit's StateDirectory")
     check("schedule_sidecar", lambda t: t.update(live_unit_at=t["live_unit_at"].replace(
         "ExecReload=", "XExecReload=")), "no ExecReload")
+    # The health check's input: a unit that names no runtime state has nothing to compare a schedule against, and one
+    # that writes it outside its StateDirectory cannot write it at all.
+    check("schedule_sidecar", lambda t: t.update(live_unit_at=t["live_unit_at"].replace(
+        "--runtime-json=", "--runtime-jsonX=")), "no `--runtime-json")
+    check("schedule_sidecar", lambda t: t.update(live_unit_at=t["live_unit_at"].replace(
+        "/var/lib/toyquant/runtime-%i.json", "/tmp/runtime-%i.json")), "outside its StateDirectory")
     # The preflight's own engine run dialling the real order endpoint: it takes the relay's single client.
     check("preflight_isolation", lambda t: t.update(preflight=t["preflight"].replace(
         "--venue-endpoint=127.0.0.1:1", "--venue-endpoint=127.0.0.1:8766")), "single client")

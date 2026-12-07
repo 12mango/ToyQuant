@@ -27,7 +27,8 @@ engine:
   reduce_only_exit: true
   close_out: true
   close_out_cross_bps: 20
-  ws_seconds: 14400
+  # Phase 5a (owner 2026-12-07 step 1): no `ws_seconds` -- the schedule block below is the window mechanism now, and a
+  # ws length would end the 24/7 session in the middle of a scheduled ACTIVE row. `live_config.py` refuses the pair.
   record_orders: /var/lib/toyquant/live-nes
   live_orders: true
   starting_cash: venue
@@ -38,3 +39,16 @@ link:
   cancel_latency_us: 100000
   venue_max_orders: 4000
   venue_orders_per_second: 20
+
+# Phase 5a, the owner's 2026-12-07 step 1: the first `schedule` is a **strict 1:1 replication** of the seat's live
+# windows as a 24/7 table -- the timer grid goes away and the engine's own state machine decides what is active. Rows are
+# `<start>-<stop> <mode> <clip> <cap> <spread ticks> <skew bps>` in the engine's own units: the two ACTIVE rows are the
+# live 06:00-09:00 and 18:00-21:00 UTC windows at 1/19 (the same size pair the engine runs today), the base 3-tick
+# spread and the base 0 bps skew. No parameter, window or carve changes in this step; `install_profile.sh` does not derive
+# these rows, they are the profile's literal sizes (the seat render installs them as written).
+schedule:
+  night: "00:00-06:00 standby 0 0 3 0"
+  morning: "06:00-09:00 active 10000000 190000000 3 0"
+  day: "09:00-18:00 standby 0 0 3 0"
+  evening: "18:00-21:00 active 10000000 190000000 3 0"
+  late: "21:00-24:00 standby 0 0 3 0"

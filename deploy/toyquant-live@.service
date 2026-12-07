@@ -54,7 +54,10 @@ ExecStartPre=/usr/bin/python3 /opt/toyquant/tools/live/calendar_gate.py --config
 # 8765/8766 would wait for seat 1's relay and start against the wrong book. The script is tracked and testable for the same
 # reason `wait_for_ports.sh` is -- systemd parses an Exec line for escapes before bash ever sees it.
 ExecStartPre=/bin/bash /opt/toyquant/deploy/wait_for_seat_ports.sh
-ExecStart=/bin/bash -c 'cfg=/etc/toyquant/live-%i.yaml; flags=$(python3 /opt/toyquant/tools/live/live_config.py --flags "$cfg" --resolve-window) || { echo "live_config.py refused $cfg (its own message is above)" >&2; exit 1; }; set -- $flags; if [ $# -lt 3 ]; then echo "live_config.py emitted $# argument(s): ws needs at least the endpoint, the symbol and the strategy" >&2; exit 1; fi; exec /opt/toyquant/toy_quant ws "$@"'
+# Phase 5a S5: the runtime state JSON the health check reads against the expected schedule row. The unit names the path
+# rather than the seat's trading configuration, and it lives in the unit's own StateDirectory so the health tool's
+# `--state .../runtime-<seat>.json` name and the HALTED lock's directory are the same directory.
+ExecStart=/bin/bash -c 'cfg=/etc/toyquant/live-%i.yaml; flags=$(python3 /opt/toyquant/tools/live/live_config.py --flags "$cfg" --resolve-window) || { echo "live_config.py refused $cfg (its own message is above)" >&2; exit 1; }; set -- $flags; if [ $# -lt 3 ]; then echo "live_config.py emitted $# argument(s): ws needs at least the endpoint, the symbol and the strategy" >&2; exit 1; fi; exec /opt/toyquant/toy_quant ws "$@" --runtime-json=/var/lib/toyquant/runtime-%i.json'
 ExecStartPost=/bin/bash -c 'python3 /opt/toyquant/deploy/notify.py --unit toyquant-live@%i --event started --lines 5 || true'
 # Phase 5a: the hot reload. The reader rewrites the sidecar (the engine has no YAML reader of its own) and the SIGHUP
 # makes the session validate and swap it at the next heartbeat; a refused check leaves the sidecar and the running table

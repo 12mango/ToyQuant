@@ -234,6 +234,9 @@ jobs:
           # bundle without it is a unit whose first line fails; `venue_context.py` is imported by `daily_report.py`,
           # which is a report that would raise on import rather than mail a row.
           install -m 0644 tools/live/calendar_gate.py tools/live/venue_context.py "$staging/tools/live/"
+          # The S5 health comparison the ops `status` action runs against the runtime state JSON: a tool the action
+          # names and the bundle omits is a status answer that fails on a file the host never received.
+          install -m 0644 tools/live/health_schedule.py "$staging/tools/live/"
           install -m 0644 tools/live/sync_venue_calendar.py "$staging/tools/live/"
           install -m 0644 deploy/toyquant-notify@.service \
             deploy/toyquant-report.service deploy/toyquant-report.timer \

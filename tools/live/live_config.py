@@ -403,6 +403,11 @@ def validate(values, source="<text>"):
     if record is not None and not record.strip().startswith("/"):
         raise ValueError(f"{source}: engine.record_orders is a path prefix the session writes, so it is absolute "
                          f"('/var/lib/toyquant/live'); '{record}' is not")
+    # A schedule and the ws length are two window mechanisms, and a seat that carried both would end its own 24/7
+    # session in the middle of a scheduled ACTIVE row: the schedule owns the clock, `ws_seconds` ends the process.
+    if any(section == "schedule" for section, _ in values) and ("engine", "ws_seconds") in values:
+        raise ValueError(f"{source}: engine.ws_seconds and the schedule block are two window mechanisms; a scheduled "
+                         f"seat's clock is its schedule, so it cannot also end its own session")
     return values
 
 
@@ -672,6 +677,14 @@ link:
             assert expect in str(error), (expect, str(error))
         else:
             raise AssertionError(f"{bad!r} was accepted")
+    # The schedule and the ws length are two window mechanisms: a scheduled seat cannot also end its own 24/7 session
+    # inside an ACTIVE row. The refusal is by name, where the file is read.
+    try:
+        validate({("schedule", "day"): "00:00-24:00 active 1 1 3 0", ("engine", "ws_seconds"): "14400"})
+    except ValueError as error:
+        assert "two window mechanisms" in str(error), str(error)
+    else:
+        raise AssertionError("a schedule with ws_seconds was accepted")
     for bad in ("window_overrides:\n  session_9.order_size: 1\n", "window_overrides:\n  session_1230.nope: 1\n"):
         try:
             parse(bad, "bad-window")

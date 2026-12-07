@@ -58,6 +58,18 @@ case "$ACTION" in
       # One seat's facts, including the engine shape a flag change armed: the question an arming-state check asks.
       echo "-- seat $SEAT facts"
       printf '%s\n' "$FACTS"
+      # Phase 5a S5: the runtime state JSON against the schedule row the clock says is in force, with the day's HALTED
+      # lock as the third input. The engine writes the file at every heartbeat, so its absence is named rather than read
+      # as a healthy seat, and the tool's own exit is printed beside its verdict (a status action that failed the whole
+      # dispatch on one sampled instant would be a check nobody could afford to run).
+      if sudo test -f "/var/lib/toyquant/runtime-$SEAT.json"; then
+        echo "-- seat $SEAT runtime state vs its schedule"
+        sudo python3 /opt/toyquant/tools/live/health_schedule.py --state "/var/lib/toyquant/runtime-$SEAT.json" \
+          --config "/etc/toyquant/live-$SEAT.yaml" --seat "$SEAT" --lock-dir /var/lib/toyquant
+        echo "-- health_schedule exit=$?"
+      else
+        echo "-- seat $SEAT runtime state: /var/lib/toyquant/runtime-$SEAT.json is absent (the engine has not run)"
+      fi
     fi
     echo '-- last five lines each'
     for unit in toyquant-live toyquant-relay $SEAT_UNITS; do
