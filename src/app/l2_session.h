@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include "app/regime_schedule.h"
+#include "orderbook/l2_market_view.h"
 #include <fstream>
 #include <functional>
 #include <memory>
@@ -15,7 +16,6 @@
 #include "utils/stage_profiler.h"
 
 struct AppConfig;
-struct L2MarketView;
 struct InstrumentSpec;
 class CloseOutController;
 class Heartbeat;
@@ -95,11 +95,17 @@ class L2Session
    private:
     // Phase 5a: the seat's regime table applied at every view the session processes -- the transition line and the
     // strategy's regime move together, so the replay and the live session share one application point.
-    void apply_regime(int64_t ts_ms, const L2MarketView& view);
+    void apply_regime(int64_t ts_ms, double mid);
+    // The replay has no idle timer: a minute boundary must flush the transition and its cancels before the next event,
+    // or the active window's resting orders are exposed to the gap's first trade (2026-11-02: 39 s, two fills).
+    void flush_regime_boundary(uint64_t event_ts_ms);
 
     void heartbeat_tick(bool market_event);
 
     RegimeSchedule schedule_;
+    double last_view_mid_{0.0};
+    L2MarketView last_view_{};
+    bool last_view_valid_{false};
     RegimeState regime_;
     double segment_open_mid_{0.0};
     bool regime_applied_{false};

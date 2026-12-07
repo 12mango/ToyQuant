@@ -78,6 +78,11 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
 
     std::vector<StrategyOrder> on_l2_market_view(const L2MarketView& view) override
     {
+        // The STANDBY gate runs before the warmup and the halt: a disarmed seat still cancels what it holds, and a
+        // warmup-reset boundary would otherwise skip the base's cancel path and leave the previous window's quotes in
+        // the book (measured 2026-11-02: two 09:00:38 fills from orders that never saw a cancel).
+        if (regime() == RegimeMode::Standby)
+            return L2MarketMakerBase::on_l2_market_view(view);
         update_volatility(view.top, view.ts);
         update_jump(view.top, view.ts);
         if (view.top.bid_price > 0.0 && view.top.ask_price > 0.0) ++valid_views_;

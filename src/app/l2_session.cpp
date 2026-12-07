@@ -294,7 +294,47 @@ const char* regime_name(RegimeMode mode)
 }
 }  // namespace
 
-void L2Session::apply_regime(int64_t ts_ms, const L2MarketView& view)
+void L2Session::flush_regime_boundary(uint64_t event_ts_ms)
+{
+    if (schedule_.empty() || !last_view_valid_)
+    {
+        return;
+    }
+    // The boundaries between the last processed view and this event, in order: a replay has no idle timer, so a
+    // transition (and its cancels) otherwise waits for the next event and the active window's resting orders stay in
+    // the book across the gap. The synthetic view is the last real book at the boundary's own timestamp.
+    const uint64_t last_day = (last_view_.ts / 86'400'000ULL) * 86'400'000ULL;
+    const uint64_t event_day = (event_ts_ms / 86'400'000ULL) * 86'400'000ULL;
+    double mid = 0.0;
+    if (last_view_.top.bid_price > 0.0 && last_view_.top.ask_price > 0.0)
+        mid = (last_view_.top.bid_price + last_view_.top.ask_price) / 2.0;
+    int last_minute = static_cast<int>((last_view_.ts / 60'000ULL) % 1440);
+    if (event_day > last_day)
+    {
+        // The midnight boundary is the next day's 00:00, which `next_boundary_after` cannot name inside a day.
+        apply_regime(static_cast<int64_t>(event_day), mid);
+        L2MarketView synthetic = last_view_;
+        synthetic.ts = event_day;
+        pipeline_->process_l2_market_view(synthetic);
+        last_minute = 0;
+    }
+    while (true)
+    {
+        const int next = schedule_.next_boundary_after(last_minute);
+        if (next < 0)
+            break;
+        const uint64_t boundary_ms = last_day + static_cast<uint64_t>(next) * 60'000ULL;
+        if (boundary_ms > event_ts_ms)
+            break;
+        apply_regime(static_cast<int64_t>(boundary_ms), mid);
+        L2MarketView synthetic = last_view_;
+        synthetic.ts = boundary_ms;
+        pipeline_->process_l2_market_view(synthetic);
+        last_minute = next;
+    }
+}
+
+void L2Session::apply_regime(int64_t ts_ms, double mid)
 {
     if (schedule_.empty())
     {
@@ -308,7 +348,6 @@ void L2Session::apply_regime(int64_t ts_ms, const L2MarketView& view)
     {
         return;
     }
-    const double mid = (view.top.bid_price + view.top.ask_price) / 2.0;
     const double fair = strategy_.fair_price();
     const int64_t position = strategy_.net_position();
     const double mtm = regime_applied_ ? position * (mid - segment_open_mid_) : 0.0;
@@ -377,7 +416,15 @@ void L2Session::run(ReplayDriver& replay, ReplayPacing pacing)
             {
                 using Event = std::decay_t<decltype(value)>;
                 if constexpr (std::is_same_v<Event, MarketTrade>)
+                {
+                    // The transition fires on any event at or after the boundary, not only on the next depth view: the
+                    // tape's trades in a depth gap would otherwise hit the active window's resting orders after the
+                    // window's end (measured 2026-11-02: a 39 s gap let two 09:00:38 fills through). The flush first
+                    // makes the boundary's transition and cancels happen at the boundary's own clock.
+                    flush_regime_boundary(value.ts);
+                    apply_regime(value.ts, last_view_mid_);
                     pipeline_->process_l2_market_trade(value);
+                }
                 else if constexpr (std::is_same_v<Event, MarketDepthSnapshot>)
                 {
                     if (profiler_ != nullptr) profiler_->begin(Stage::BookApply);
@@ -391,7 +438,11 @@ void L2Session::run(ReplayDriver& replay, ReplayPacing pacing)
                     // end of a session.
                     if (const double mid = (view.top.bid_price + view.top.ask_price) / 2.0; mid > 0.0)
                         final_mid_ = mid;
-                    apply_regime(view.ts, view);
+                    last_view_mid_ = (view.top.bid_price + view.top.ask_price) / 2.0;
+                    flush_regime_boundary(view.ts);
+                    last_view_ = view;
+                    last_view_valid_ = true;
+                    apply_regime(view.ts, last_view_mid_);
                     pipeline_->process_l2_market_view(view);
                 }
                 else if constexpr (std::is_same_v<Event, IncrementalBookBatch>)
