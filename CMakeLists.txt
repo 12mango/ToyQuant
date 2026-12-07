@@ -179,6 +179,20 @@ target_link_libraries(toy_core PUBLIC Threads::Threads ZLIB::ZLIB)
 target_link_libraries(toy_lines PUBLIC toy_core Threads::Threads ZLIB::ZLIB)
 target_link_libraries(toy_app PUBLIC toy_core toy_lines Threads::Threads ZLIB::ZLIB)
 
+# A precompiled header for the standard library. Measured 2026-12-08 on this host: one app TU's compile is 9.7 s of a
+# 16 s incremental build, while the relink of all 49 executables is 1.8 s -- the gate loop is **compile-bound, not
+# link-bound**, so the cheap win is the header parse, not the linker. The list is the standard library only: a project
+# header here would turn every header edit into a full library rebuild, and the PCH's job is exactly the headers that
+# never change. One PCH per library rather than per test, because CMake compiles it once per target and 49 target PCHs
+# would cost more than they save.
+set(TOYQUANT_PCH_HEADERS
+    <algorithm> <array> <atomic> <chrono> <cmath> <cstdint> <cstring> <deque> <fstream> <functional>
+    <limits> <map> <memory> <mutex> <optional> <queue> <set> <sstream> <string> <string_view>
+    <thread> <unordered_map> <unordered_set> <utility> <variant> <vector>)
+target_precompile_headers(toy_core PRIVATE ${TOYQUANT_PCH_HEADERS})
+target_precompile_headers(toy_lines PRIVATE ${TOYQUANT_PCH_HEADERS})
+target_precompile_headers(toy_app PRIVATE ${TOYQUANT_PCH_HEADERS})
+
 # The profiling build cannot take those objects, which is worth writing down where the objects are defined:
 # `-pg` has to be on the file that is profiled, so linking the shared objects would instrument `main.cpp`
 # and nothing else, producing a profile of an empty program. It takes the same three variables instead,
