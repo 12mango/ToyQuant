@@ -23,6 +23,9 @@ between two files in this repository, and a reader with both files in front of t
                       ends the argument and the step then exits with a bare code and no output
  12. `preflight_isolation`  the preflight's own engine run points both endpoints at a dead port, because the relay's order
                       channel serves exactly one client and a check that took it leaves the session without a venue
+ 13. `schedule_sidecar`  the live unit names the seat the engine reads (`TOYQUANT_SEAT`) and writes the SIGHUP sidecar
+                      inside its own `StateDirectory`, because a sidecar outside it is a write the `ExecReload` cannot
+                      make and a reload that silently never happens
 
     python3 tools/gate/check_deploy.py             # this repository
     python3 tools/gate/check_deploy.py --self-test  # every rule on a defect and on a clean copy
@@ -421,6 +424,32 @@ def rule_unit_reload(texts):
     return problems
 
 
+def rule_schedule_sidecar(texts):
+    """The S6 hot reload's three names must agree: the unit names the seat the engine reads, and the sidecar it writes
+    lives in the unit's own `StateDirectory` -- a sidecar outside it is a write the `ExecReload` (running as the unit's
+    user) cannot make, and a reload that silently never happens is worse than one that fails."""
+    unit = texts["live_unit_at"]
+    problems = []
+    if "Environment=TOYQUANT_SEAT=%i" not in unit:
+        problems.append("deploy/toyquant-live@.service does not set `Environment=TOYQUANT_SEAT=%i`: the engine's HALTED "
+                        "lock and the SIGHUP sidecar have no seat to name")
+    if not re.search(r"^ExecReload=.*--write-schedule", unit, re.MULTILINE):
+        problems.append("deploy/toyquant-live@.service has no ExecReload writing the SIGHUP sidecar")
+        return problems
+    state = re.search(r"^StateDirectory=(\S+)", unit, re.MULTILINE)
+    out = re.search(r"out=(\S+);", unit)
+    if not state:
+        problems.append("deploy/toyquant-live@.service names no StateDirectory for the sidecar")
+    elif not out:
+        problems.append("deploy/toyquant-live@.service's ExecReload names no `out=` sidecar path")
+    else:
+        expected = "/var/lib/" + state.group(1)
+        if not out.group(1).startswith(expected + "/"):
+            problems.append(f"the ExecReload writes the sidecar to {out.group(1)}, outside the unit's StateDirectory "
+                            f"({expected}): the unit's user cannot write it")
+    return problems
+
+
 def rule_ssh_quoting(texts):
     """A remote script handed to `ssh` inside single quotes may not contain a single quote of its own.
 
@@ -761,7 +790,7 @@ RULES = (("env_names", rule_env_names), ("template_keys", rule_template_keys), (
          ("ops_step_ceiling", rule_ops_step_ceiling),
          ("record_path", rule_record_path),
          ("rollback_latch", rule_rollback_latch), ("light_path", rule_light_path),
-         ("state_dir", rule_state_dir))
+         ("state_dir", rule_state_dir), ("schedule_sidecar", rule_schedule_sidecar))
 
 FILES = {"env": ".env.example",
          "live_yaml": "config/live.example.yaml",
@@ -820,7 +849,11 @@ CLEAN = {
     "live_unit_at": "[Unit]\nAfter=toyquant-relay@%i.service\nRequires=toyquant-relay@%i.service\n"
                     "OnFailure=toyquant-notify@%n.service\n[Service]\n"
                     "EnvironmentFile=-/etc/toyquant/live.env\nEnvironmentFile=-/etc/toyquant/live-%i.env\n"
+                    "Environment=TOYQUANT_SEAT=%i\n"
                     "TimeoutStopSec=25\nKillSignal=SIGTERM\nRestart=on-failure\nStateDirectory=toyquant\n"
+                    "ExecReload=/bin/bash -c 'out=/var/lib/toyquant/schedule-%i.txt;"
+                    " python3 /opt/toyquant/tools/live/live_config.py --check /etc/toyquant/live-%i.yaml"
+                    " --write-schedule \"$out\" || exit 1; kill -HUP \"$MAINPID\"'\n"
                     "ExecCondition=/usr/bin/python3 /opt/toyquant/tools/live/liquidity_gate.py"
                     " --config /etc/toyquant/live-%i.yaml --floor-usd 5000000\n"
                     "ExecStartPre=/bin/bash -c 'python3 /opt/toyquant/tools/live/live_config.py --check"
@@ -1010,6 +1043,14 @@ def self_test():
     # A quote inside the single-quoted script: the deploy that exited 1 with no output at all.
     check("ssh_quoting", lambda t: t.update(workflow=t["workflow"].replace(
         "echo hello", "echo it's broken")), "single quote")
+    # The SIGHUP sidecar's three names: the seat the engine reads and the directory the unit's own user can write.
+    check("schedule_sidecar", lambda t: t.update(live_unit_at=t["live_unit_at"].replace(
+        "Environment=TOYQUANT_SEAT=%i", "")), "does not set `Environment=TOYQUANT_SEAT=%i`")
+    check("schedule_sidecar", lambda t: t.update(live_unit_at=t["live_unit_at"].replace(
+        "out=/var/lib/toyquant/schedule-%i.txt", "out=/tmp/schedule-%i.txt")),
+        "outside the unit's StateDirectory")
+    check("schedule_sidecar", lambda t: t.update(live_unit_at=t["live_unit_at"].replace(
+        "ExecReload=", "XExecReload=")), "no ExecReload")
     # The preflight's own engine run dialling the real order endpoint: it takes the relay's single client.
     check("preflight_isolation", lambda t: t.update(preflight=t["preflight"].replace(
         "--venue-endpoint=127.0.0.1:1", "--venue-endpoint=127.0.0.1:8766")), "single client")
