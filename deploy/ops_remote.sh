@@ -245,6 +245,17 @@ case "$ACTION" in
       sudo bash /opt/toyquant/deploy/check_health.sh
     fi
     ;;
+  reload)
+    # One seat's hot reload -- the unit's ExecReload runs the reader's --write-schedule (the SIGHUP sidecar) and signals
+    # the main process; the engine swaps the table in place and applies the row in force at the next boundary. A window
+    # or size change is therefore a dispatch, not a deploy (the owner's 2026-12-07 delegation: window changes are armed
+    # with the render). The seat is required: the reload is per-seat, and a reload of the wrong unit is a table nobody
+    # asked for.
+    [ -n "${SEAT:-}" ] || { echo "reload needs a seat (--seat 1|nes|up|dna|ol)" >&2; exit 2; }
+    sudo systemctl reload "toyquant-live@${SEAT}" || exit 1
+    sleep 2
+    sudo journalctl -u "toyquant-live@${SEAT}" -n 8 --no-pager -q || true
+    ;;
   relay-restart-guarded)
     # The guarded relay restart: the relay only, and only when the guard's three checks pass -- off-window, no live
     # session, and a deploy landed after the relay's last start. It is a separate dispatch, never a merge, and it does

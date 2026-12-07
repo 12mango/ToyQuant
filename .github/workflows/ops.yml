@@ -14,6 +14,8 @@ on:
           - status      # is it up, what does it hold, what does the account hold
           - tail-logs   # the last N journal lines, no state change
           - restart     # preflight, then a graceful restart, then the health check
+          - reload      # hot-load one seat's live yaml via the unit's ExecReload (SIGHUP): the engine swaps the schedule
+                        # and applies the row in force at the next boundary; a window change is a dispatch, not a deploy
           - relay-restart-guarded  # restart the relay only off-window, with no live session and new code (the guard)
           - retire-seat1  # remove seat 1's facts from the shared env (the fold's first step), keep the credential
           - fold-finish   # enable @up's timers and retire the plain unit's (the fold's last step)
