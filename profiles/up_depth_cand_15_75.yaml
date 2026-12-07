@@ -15,6 +15,13 @@ engine:
   extra_layers: 1
   post_only: true
   advance_debounce_ms: 40000
+  # The cooldown-shield canary (the owner's 2026-12-07 rule: test data directly, go live if feasible). The 12-03
+  # same-cell ablation on this 15/75 depth cell: undirected -4.624 -> -0.769 USD (+3.86, fills -10.6 %). Undirected
+  # (jump_directional stays false); the 2-day live read against the -3.87/-8.99 bps baseline is the canary's bar,
+  # rollback is this block's removal and one seat render.
+  jump_window_ms: 1000
+  jump_bps: 12
+  jump_cooldown_ms: 3000
   pause_ticks_per_second: 6
   fat_finger_bps: 200
   order_burst: 4
