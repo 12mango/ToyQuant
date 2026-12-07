@@ -6,8 +6,10 @@ Description=ToyQuant daily report timer
 # `[RECON] at=end` within a second of the close, so a mail five minutes later has the whole window. One timer serves
 # every seat: the report itself mails only the window that closed within its lookback and skips a seat whose last close
 # is older (2026-12-07: UP trades 09:00-12:00 and 12:30-15:30, DNA 06:00-12:00 and 15:00-18:00, NES 06:00-09:00 and
-# 18:00-21:00, OL 18:00-21:00, so 09:05, 12:05, 15:35, 18:05 and 21:05 cover every close). systemd 235 and newer read
-# the zone suffix.
+# 18:00-21:00, OL 18:00-21:00, so 09:05, 12:05, 15:35, 18:05 and 21:05 cover every close). 00:05 covers the day-boundary
+# close of a 24/7 scheduled seat, whose ACTIVE row runs to 24:00 (the UP all-day schedule, 2026-12-08). systemd 235 and
+# newer read the zone suffix.
+OnCalendar=*-*-* 00:05:00 UTC
 OnCalendar=*-*-* 09:05:00 UTC
 OnCalendar=*-*-* 12:05:00 UTC
 OnCalendar=*-*-* 15:35:00 UTC

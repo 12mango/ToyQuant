@@ -92,9 +92,16 @@ ZONES = (("UTC", timezone.utc), ("HKT", timezone(timedelta(hours=8))), ("JST", t
 
 
 def clock(text):
-    """`HH:MM` as a `time`, or a sentence naming what was given instead."""
+    """`HH:MM` as a `time`, or a sentence naming what was given instead.
+
+    `24:00` is the day's end -- the same instant as the next midnight -- and a 24/7 scheduled seat's ACTIVE row is
+    `00:01-24:00`, so the report must read it (2026-12-08, the UP all-day schedule's report path). `window_at`'s
+    crossing rule (`start >= end` -> the start belongs to the previous day) then puts the window on the right day.
+    """
     try:
         hour, minute = text.split(":")
+        if int(hour) == 24 and int(minute) == 0:
+            return time(0, 0)
         return time(int(hour), int(minute))
     except (AttributeError, ValueError):
         raise SystemExit(f"daily_report: '{text}' is not HH:MM (the window is named in UTC)")
@@ -949,6 +956,12 @@ def self_test():
             assert "lower-case letters and digits" in str(error), str(error)
         else:
             raise AssertionError(f"seat_targets accepted {bad!r}")
+    # A 24/7 scheduled seat's ACTIVE row is `00:01-24:00`: `24:00` is the day's end (the next midnight), and the report
+    # that fires just after midnight asks for yesterday's full day (the UP all-day schedule, owner 2026-12-08).
+    start, end = window_at(datetime(2026, 12, 8, 0, 5, tzinfo=timezone.utc), "00:01", "24:00")
+    assert (start, end) == (datetime(2026, 12, 7, 0, 1, tzinfo=timezone.utc),
+                            datetime(2026, 12, 8, 0, 0, tzinfo=timezone.utc)), (start, end)
+    assert window_fresh(datetime(2026, 12, 8, 0, 5, tzinfo=timezone.utc), end)
 
     assert window_at(inside, "13:30", "15:30")[1] <= inside
     after_close = datetime(2026, 11, 28, 15, 36, tzinfo=timezone.utc)
