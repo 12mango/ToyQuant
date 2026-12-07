@@ -187,6 +187,27 @@ def rule_bundled(texts):
     return problems
 
 
+def rule_timer_schedule_exclusion(texts):
+    """A seat with a `schedule:` block is clocked by the engine's FSM, so it must not also carry window timers (S8-7).
+
+    The enforcement lives in `window_timers.sh`: it reads the live yaml's `schedule:` and removes the timers instead of
+    syncing them (the 2026-12-07 Phase 5a rule). The static part proves the script makes that decision and that both
+    callers -- the bootstrap and the `--ops seat` action -- go through it, because a caller that arms timers by hand is
+    the failure the exclusion exists to prevent.
+    """
+    problems = []
+    script = texts["window_timers"]
+    if not re.search(r"grep -qE '\^schedule:'", script):
+        problems.append("deploy/window_timers.sh does not consult the live yaml's `^schedule:` block")
+    if "apply_seat" not in script:
+        problems.append("deploy/window_timers.sh has no single sync/remove decision (`apply_seat`)")
+    if "window_timers.sh" not in texts["bootstrap"]:
+        problems.append("deploy/bootstrap_server.sh does not arm a seat's timers through deploy/window_timers.sh")
+    if "window-timers.sh" not in texts["ops_remote"]:
+        problems.append("the `--ops seat` action does not sync/remove through window_timers.sh")
+    return problems
+
+
 def rule_seat_template(texts):
     """A second seat is a template unit, and a template that drifts from the unit a deploy proved is a second behaviour."""
     problems = []
@@ -800,6 +821,7 @@ RULES = (("env_names", rule_env_names), ("template_keys", rule_template_keys), (
          ("timer_install", rule_timer_install), ("report_sandbox", rule_report_sandbox),
          ("report_identity", rule_report_identity), ("deploy_start", rule_deploy_start),
          ("seat_template", rule_seat_template),
+         ("timer_schedule_exclusion", rule_timer_schedule_exclusion),
          ("calendar", rule_calendar),
          ("ops_actions", rule_ops_actions),
          ("ops_step_ceiling", rule_ops_step_ceiling),
@@ -819,6 +841,7 @@ FILES = {"env": ".env.example",
          "workflow": ".github/workflows/deploy.yml",
          "ops_workflow": ".github/workflows/ops.yml",
          "ops_remote": "deploy/ops_remote.sh",
+         "window_timers": "deploy/window_timers.sh",
          "bootstrap": "deploy/bootstrap_server.sh",
          "preflight": "deploy/preflight.sh",
          "report_timer": "deploy/toyquant-report.timer",
@@ -930,8 +953,12 @@ CLEAN = {
                   "  record)\n  RECORD=/var/lib/toyquant/live_orders.csv\n"
                   "  if [ -n \"${SEAT:-}\" ]; then RECORD=\"/var/lib/toyquant/live-${SEAT}_orders.csv\"; fi\n"
                   "  sudo bash /tmp/toyquant-record-window.sh \"$SEAT\" \"$SINCE\" \"$UNTIL\"\n"
-                  "  ;;\n",
+                  "  ;;\n"
+                  "  seat)\n  sudo bash /tmp/toyquant-window-timers.sh \"$SEAT\"\n  ;;\n",
+    "window_timers": "has_schedule() { grep -qE '^schedule:' \"$etc/live-$1.yaml\"; }\n"
+                     "apply_seat() { if has_schedule \"$1\"; then remove_seat \"$1\"; else sync_seat \"$1\"; fi; }\n",
     "bootstrap": "systemctl daemon-reload\n"
+                 "bash \"$REPO_DIR/deploy/window_timers.sh\" \"$seat\"\n"
                  "usermod -aG systemd-journal toyquant\n"
                  "install -m 0640 deploy/calendar.yaml /etc/toyquant/calendar.yaml\n"
                  "install -m 0644 deploy/toyquant-report.timer /etc/systemd/system/\n"
@@ -1060,6 +1087,13 @@ def self_test():
     # A quote inside the single-quoted script: the deploy that exited 1 with no output at all.
     check("ssh_quoting", lambda t: t.update(workflow=t["workflow"].replace(
         "echo hello", "echo it's broken")), "single quote")
+    # S8-7: the scheduled seat has no timer clock -- the script consults the schedule and both callers use the script.
+    check("timer_schedule_exclusion", lambda t: t.update(window_timers=t["window_timers"].replace(
+        "grep -qE '^schedule:'", "grep -qE '^noschedule:'")), "does not consult")
+    check("timer_schedule_exclusion", lambda t: t.update(bootstrap=t["bootstrap"].replace(
+        "bash \"$REPO_DIR/deploy/window_timers.sh\" \"$seat\"", "")), "bootstrap_server.sh")
+    check("timer_schedule_exclusion", lambda t: t.update(ops_remote=t["ops_remote"].replace(
+        "/tmp/toyquant-window-timers.sh", "/tmp/something-else.sh")), "--ops seat")
     # The SIGHUP sidecar's three names: the seat the engine reads and the directory the unit's own user can write.
     check("schedule_sidecar", lambda t: t.update(live_unit_at=t["live_unit_at"].replace(
         "Environment=TOYQUANT_SEAT=%i", "")), "does not set `Environment=TOYQUANT_SEAT=%i`")
