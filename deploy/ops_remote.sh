@@ -243,6 +243,14 @@ for row in inst:
 print(f"market-scan: instruments={len(inst)} tickers={len(tick)}")
 PYSCAN
     ;;
+  sync-report)
+    # The report script alone, for a report-layer fix that must not change the live binary (owner 2026-12-08: the DNA
+    # close's residual/equity fix). The payload travels with the dispatch; the installed copy's self-test proves the
+    # file, and the report is a timer-run oneshot -- the next fire reads the new file, nothing live restarts.
+    sudo install -m 0755 -o root -g toyquant /tmp/toyquant-daily-report.py /opt/toyquant/deploy/daily_report.py
+    sha256sum /opt/toyquant/deploy/daily_report.py
+    sudo -u toyquant python3 /opt/toyquant/deploy/daily_report.py --self-test
+    ;;
   tail-logs)
     for unit in toyquant-live toyquant-relay toyquant-guard.service toyquant-gate-patrol.service toyquant-report.service $SEAT_UNITS; do
       echo "-- $unit, last $LINES"
