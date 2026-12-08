@@ -65,6 +65,11 @@ ExecStartPost=/bin/bash -c 'python3 /opt/toyquant/deploy/notify.py --unit toyqua
 ExecReload=/bin/bash -c 'cfg=/etc/toyquant/live-%i.yaml; out=/var/lib/toyquant/schedule-%i.txt; python3 /opt/toyquant/tools/live/live_config.py --check "$cfg" --resolve-window || exit 1; python3 /opt/toyquant/tools/live/live_config.py --check "$cfg" --write-schedule "$out" --resolve-window || exit 1; kill -HUP "$MAINPID"' 
 KillSignal=SIGTERM
 TimeoutStopSec=25
+# The session's order record is one file per prefix, and the next session overwrites it (measured 2026-12-08: the
+# 12-07 records were gone by the next day, only the seat whose file had not been reused survived). The daily
+# shadow-vs-live reconciliation needs the closed session's record, so the stop archives it: one timestamped copy per
+# session under the state directory the unit already owns. `%%` is a literal percent in a unit file.
+ExecStopPost=/bin/bash -c 'f=/var/lib/toyquant/live-%i_orders.csv; [ -f "$f" ] || exit 0; mkdir -p /var/lib/toyquant/records && cp "$f" "/var/lib/toyquant/records/live-%i_orders-$(date -u +%%Y%%m%%dT%%H%%M%%SZ).csv"'
 # Phase 5a/5b (owner 2026-12-08): `Restart=always` from the plan's S7 is **not** taken. The HALTED trip is a latch in
 # the session (the process stays alive and quotes nothing), so a crash is the only exit a restart policy has to cover,
 # and `on-failure` is exactly that; `always` would additionally re-arm a timer-driven seat whose window process ended
