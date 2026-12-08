@@ -328,7 +328,26 @@ BAR_RATE_LIMITED = 2000
 BAR_FILLS = 20
 
 
-def verdict_of(lines):
+def seat_close_out():
+    """The seat's `close_out` policy from its live yaml, or None when the file is not readable.
+
+    A `close_out: false` seat ends a window holding its position, so its residual and its equity break are the
+    configuration's normal shape, not a failure; the bar must know which shape it is reading (measured 2026-12-08, the
+    DNA 12:00 close: no [WIND-DOWN] line, a -23 contract carry and a -3.476 USD equity break).
+    """
+    seat = seat_label().lower()
+    for path in (Path(f"/etc/toyquant/live-{seat}.yaml"), Path(f"/opt/toyquant/live-{seat}.yaml")):
+        try:
+            for line in path.read_text().splitlines():
+                key, _, value = line.partition(":")
+                if key.strip() == "close_out":
+                    return value.strip().lower() in ("true", "1", "yes")
+        except OSError:
+            continue
+    return None
+
+
+def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None):
     """The bar as one line: PASS or FAIL, the clause that decided it, and every clause's number beside its limit.
 
     A verdict nobody can trace is a verdict nobody reads, so a clause the journal did not carry prints `missing` instead of
@@ -352,6 +371,7 @@ def verdict_of(lines):
     capture = number("[EXECUTION]", "captured_edge_per_unit_ticks")
     markout = number("[EXECUTION]", "markout_per_unit_ticks")
     residual = number("[WIND-DOWN]", "residual")
+    residual_units = None
     if residual is None:
         # A session that runs no wind-down prints no `[WIND-DOWN]`, and the host's configuration runs none: the engine stops at
         # `--ws-seconds` instead. The position it ends on is on the reconciliation line, which is the quantity this clause is
@@ -361,11 +381,35 @@ def verdict_of(lines):
         for line in reversed([line for line in lines
                               if "[RECON]" in line and "at=end" in line and "venue_units=" in line]):
             try:
-                residual = float(field_of(line, "venue_units"))
+                residual_units = float(field_of(line, "ledger_units") or field_of(line, "venue_units"))
                 break
             except (TypeError, ValueError):
                 continue
+        if residual_units is not None and units_per_contract:
+            residual = residual_units / units_per_contract  # the raw engine units -> the 张 the bar compares
+        else:
+            residual = residual_units
     reconciled = any("[RECON]" in line and "at=end" in line and "status=ok" in line for line in lines)
+    position_recon_ok = any("[RECON]" in line and "at=end" in line and "position_break=" in line
+                            and field_of(line, "position_break") in ("0", "0.0") and "status=ok" in line
+                            for line in lines)
+    # The equity reconciliation: the venue's equity includes a carried position's unrealised PnL and the ledger's does
+    # not, so a `close_out: false` seat's break is the carry's MTM; subtract it and the same tolerance decides a real
+    # book error. A window whose journal carries no equity [RECON] leaves the clause as `n/a` -- the absence is not a
+    # met number, and it is reported rather than failing a window that never had the line (the scheduled boundaries).
+    eq_line = ""
+    for line in reversed([line for line in lines if "[RECON]" in line and "at=end" in line
+                          and "equity_break_usd=" in line]):
+        eq_line = line
+        break
+    eq_break = eq_tol = None
+    if eq_line:
+        try:
+            eq_break = float(field_of(eq_line, "equity_break_usd"))
+            eq_tol = float(field_of(eq_line, "tolerance_usd"))
+        except (TypeError, ValueError):
+            eq_break = eq_tol = None
+    eq_adjusted = None if eq_break is None else eq_break - (upl_usd or 0.0 if carry else 0.0)
     clauses = [
         ("refused", share is not None and share < BAR_REFUSED_SHARE,
          f"{'missing' if share is None else f'{share:.1%}'} < {BAR_REFUSED_SHARE:.0%}"),
@@ -376,9 +420,14 @@ def verdict_of(lines):
         ("capture", capture is not None and capture > 0.0,
          f"{'missing' if capture is None else f'{capture:+.3f}'} > 0, markout "
          f"{'missing' if markout is None else f'{markout:+.3f}'} ticks beside it"),
-        ("residual", residual is not None and abs(residual) < 0.5 and reconciled,
-         f"{'missing' if residual is None else f'{residual:.0f}'} units and [RECON] at=end "
-         f"{'ok' if reconciled else 'missing or not ok'}"),
+        ("residual", (residual is not None and abs(residual) < 0.5 and reconciled)
+         or (carry and position_recon_ok),
+         f"{'missing' if residual is None else f'{residual:.0f}'} 张 and [RECON] at=end "
+         f"{'ok' if reconciled else 'missing or not ok'}"
+         + (" (the carry is the seat's normal close; the position recon ok)" if carry and position_recon_ok else "")),
+        ("equity", eq_adjusted is None or abs(eq_adjusted) <= (eq_tol if eq_tol is not None else 0.0) + 1e-9,
+         f"{'n/a' if eq_adjusted is None else f'{eq_adjusted:+.3f} <= {eq_tol:.3f} USD'} "
+         f"{'(carry MTM excluded)' if carry and eq_adjusted is not None else ''}"),
     ]
     failed = [name for name, passed, _ in clauses if not passed]
     head = "verdict PASS" if not failed else f"verdict FAIL (failed: {', '.join(failed)})"
@@ -556,6 +605,15 @@ def account_facts():
         return {"equity": f"unavailable ({error})", "position": "unavailable", "pending": "unavailable"}
     contracts = sum(float(row.get("pos", "0") or 0) for row in (position or [])
                     if row.get("instId") in (None, okx_probe.INST))
+    # The carried position's unrealised PnL: a `close_out: false` seat ends a window holding its position, and the
+    # venue's equity includes that position's mark while the ledger's equity is the realised cash -- the difference is
+    # exactly this `upl`, and the equity reconciliation must subtract it before it calls the window a break
+    # (measured 2026-12-08: the DNA 12:00 close read -3.476 USD and the position's upl was the whole of it).
+    try:
+        upl = sum(float(row.get("upl", "0") or 0) for row in (position or [])
+                  if row.get("instId") in (None, okx_probe.INST))
+    except (TypeError, ValueError):
+        upl = None
     # `okx_probe.balance()` hands back the venue's own text (`details[ccy=USDT].eq`), not a float -- measured 2026-11-27
     # on the host: `f"{equity:,.2f}"` raised `Unknown format code 'f' for object of type 'str'`, which would have been a
     # traceback in tonight's mail instead of a report. Parse it, and say so if it does not parse.
@@ -568,6 +626,8 @@ def account_facts():
     at = datetime.now(timezone.utc)
     return {"equity": "unavailable (the venue did not answer the balance)" if amount is None else f"{amount:,.2f} USDT",
             "position": f"{contracts:g} contract(s) on {okx_probe.INST}",
+            "contracts": contracts,
+            "upl_usd": upl,
             "pending": f"{len(pending or [])} working order(s)",
             "read_at": f"{at:%Y-%m-%dT%H:%MZ}"}
 
@@ -666,6 +726,8 @@ def compose(groups, host=None, row=None):
     fills = (_usd(row.get("maker_trades")) or 0.0) + (_usd(row.get("taker_trades")) or 0.0)
     residual = (row.get("residual_units") or "").strip()
     verdict = (row.get("verdict") or "PASS").strip()
+    verdict_detail = (row.get("verdict_detail") or "").strip()
+    failed = verdict_detail.split("(failed:", 1)[1].rstrip(")").strip() if "(failed:" in verdict_detail else ""
     bps = (net / notional * 1e4) if net is not None and notional else None
     close_cost = (gross - fees - net) if None not in (gross, fees, net) else None
     if close_cost is not None and abs(close_cost) < 5e-3:
@@ -684,7 +746,7 @@ def compose(groups, host=None, row=None):
         f"0.00 U (SKIP: L4 {turnover / 1e3:.0f}k < {floor / 1e3:.0f}k)" if mode == "SKIP" and turnover and floor
         else f"{_signed(net)} U" + (f" ({bps:+.1f} bps)" if bps is not None else "")))
     if dirty:
-        subject += f" | 残余:{residual or 'n/a'}张 | {verdict}"
+        subject += f" | 残余:{residual or 'n/a'}张 | {verdict}" + (f" (failed: {failed})" if failed and verdict == "FAIL" else "")
     bar = "=" * 50
     lines = [bar,
              f"[{'ALERT' if dirty else 'LIVE'}] {seat_label()}-USDT-SWAP | "
@@ -774,7 +836,19 @@ def main():
         return 0
     text = journal_text(start_utc, end_utc)
     lines = (text or "").splitlines()
-    verdict = verdict_of(lines)
+    account = groups["account"]
+    contracts = account.get("contracts")
+    rec_units = None
+    for line in reversed([ln for ln in lines if "[RECON]" in ln and "at=end" in ln and "ledger_units=" in ln]):
+        try:
+            rec_units = float(field_of(line, "ledger_units"))
+            break
+        except (TypeError, ValueError):
+            continue
+    units_per_contract = (abs(rec_units) / abs(contracts)) if (rec_units and contracts) else None
+    carry = seat_close_out() is False
+    verdict = verdict_of(lines, units_per_contract=units_per_contract, carry=carry,
+                         upl_usd=account.get("upl_usd"))
     # A scheduled seat's window ends at an ACTIVE->STANDBY boundary, not at a process end, so the journal carries no
     # `[PORTFOLIO]`/`[PNL]` summary for it (only the boundary's `[WIND-DOWN]`). The order record is the window's own
     # evidence then: its fills, fees and realized result are booked into synthesized lines the row and the mail read, and
@@ -799,6 +873,12 @@ def main():
     # that says what the row says cannot be composed from anything else.
     row = ledger_row(start_utc, end_utc, (text or "").splitlines(), groups, environment)
     row["verdict"] = "PASS" if verdict.startswith("verdict PASS") else "FAIL"
+    row["verdict_detail"] = verdict.split(" -- ")[0]
+    if not row.get("residual_units") and rec_units is not None:
+        # The [WIND-DOWN] line is absent on a `close_out: false` seat (no settle runs): the residual is the position
+        # the [RECON] line carries, converted to the 张 the mail and the bar speak in.
+        units = units_per_contract or 1e7
+        row["residual_units"] = f"{rec_units / units:.0f}"
     subject, body = compose(groups, row=row)
     settings = notify.load_settings()
     if args.dry_run:
@@ -854,6 +934,25 @@ def self_test():
     dirty = dict(row, residual_units="12", verdict="FAIL")
     subject, _ = compose(groups, row=dirty)
     assert subject.startswith("[ALERT][UP] 2026-11-28") and "残余:12张" in subject and "FAIL" in subject, subject
+    # The 2026-12-08 DNA close: no `[WIND-DOWN]` line (a close_out: false seat leaves its carry), the [RECON] position
+    # in raw units and an equity break that is the carry's MTM. The fallback fills the 张, the carry clause passes on
+    # the position recon, the equity is adjusted by the upl, and the mail's FAIL names its clause when one real clause
+    # fails.
+    carry_lines = ["[VENUE] orders=500 refused_by_adapter=10",
+                   "[RECON] at=end position venue_units=-230000000 ledger_units=-230000000 position_break=0 "
+                   "tolerance_units=0 status=ok",
+                   "[RECON] at=end venue_equity_usd=990.367 ledger_equity_usd=993.843 equity_break_usd=-3.47632 "
+                   "tolerance_usd=0.0993843 status=break",
+                   "[PORTFOLIO] maker_trade_count=130 taker_trade_count=0",
+                   "[RISK] rate_limited_orders=0",
+                   "[EXECUTION] captured_edge_per_unit_ticks=1.2 markout_per_unit_ticks=0.3"]
+    said = verdict_of(carry_lines, units_per_contract=1e7, carry=True, upl_usd=-3.47632)
+    assert said.startswith("verdict PASS"), said
+    assert "residual: -23 张" in said, said
+    assert "equity: +0.000 <= 0.099 USD (carry MTM excluded)" in said or "carry MTM excluded" in said, said
+    dna_row = dict(row, residual_units="-23", verdict="FAIL", verdict_detail="verdict FAIL (failed: equity)")
+    subject, _ = compose(groups, row=dna_row)
+    assert "残余:-23张" in subject and "failed: equity" in subject, subject
     # A clean close omits the two audit lines that would say "0" and "ok" every good day, and the build slot reads the
     # commit from the host facts rather than printing "n/a".
     clean = {"session": {"trades": "[PORTFOLIO] maker_trade_count=44", "pnl": "[PNL] net_pnl_usd=-1.20",
