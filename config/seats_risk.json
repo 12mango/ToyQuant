@@ -1,6 +1,6 @@
 {
   "equity_usd": 989.8,
-  "note": "The owner's 2026-12-08 state: the account was topped up by 500 USDT, measured equity **989.80 USD** (--ops account 2026-12-07T17:56Z; avail 985.53, frozen 4.26). The UP seat's 2026-12-08 all-day decision is in `window`: one 00:00-24:00 session at the 20/100 cell (140-contract ladder peak 265.58 USD) -- the corrected full-day read is positive in all 24 hours and both odd/even halves, and the 15:30-18:30 carve is rejected. The shares are re-derived as ceiling/equity at the doubled account: UP 0.26834, DNA 0.22397, OL 0.01043, NES 0.04345 (sum 0.54619). The account's 1.0x is still the **max concurrent peak over the seats' UTC windows** (owner rule 2026-12-07): with UP all day the binding slice is 06:00-09:00 UP+DNA+NES = 529.43 USD = 0.535x of the measured equity, so the 1.0x no longer binds and no top-up is needed (the 20/100 all-day arm was ~1.10x before the top-up). A shortfall would still be a margin to top up, not a smaller clip. `config/account_policy.yaml`'s 750 USD / 1.5x stays the host-side backstop.",
+  "note": "The owner's 2026-12-08 state: the account was topped up by 500 USDT, measured equity **989.80 USD** (--ops account 2026-12-07T17:56Z; avail 985.53, frozen 4.26). The UP seat's 2026-12-08 all-day decision is in `window`: one 00:00-24:00 session at the 20/100 cell (140-contract ladder peak 265.58 USD) -- the corrected full-day read is positive in all 24 hours and both odd/even halves, and the 15:30-18:30 carve is rejected. The shares are re-derived as ceiling/equity at the doubled account: UP 0.26834, DNA 0.22397, OL 0.01043, NES 0.04345 (sum 0.54619). The account's 1.0x is still the **max concurrent peak over the seats' UTC windows** (owner rule 2026-12-07): with UP all day the binding slice is 06:00-09:00 UP+DNA+NES = 529.43 USD = 0.535x of the measured equity, so the 1.0x no longer binds and no top-up is needed (the 20/100 all-day arm was ~1.10x before the top-up). A shortfall would still be a margin to top up, not a smaller clip. `config/account_policy.yaml`'s 750 USD / 1.5x stays the host-side backstop. **OL retired 2026-12-08** (owner decision: the 17-day capture is 88% fees, capture minus fees and settle +0.011 USD over 17 days -- the premise does not hold; the seat was flattened 07:39Z, its pair stopped, its timers disabled and the line dropped from /etc/toyquant/seats at 07:42Z). The remaining three seats' shares and peak are unchanged; the 18:00-21:00 slice is now NES+UP.",
   "seats": {
     "dna": {
       "ct_val": 10.0,
@@ -8,13 +8,6 @@
       "note": "the live 19/98 cell (owner 2026-12-07): clip 19 / cap 98 + ladder 38 = 136 contracts = 221.68 USD; the ceiling 221.68 = 0.22397 x the 989.80 equity (re-derived after the 2026-12-08 top-up; the cell itself is unchanged)",
       "peak_contracts": 136,
       "share": 0.22397
-    },
-    "ol": {
-      "ct_val": 100.0,
-      "mark": 0.001433,
-      "note": "the funnel's frozen cell: clip 10 / cap 52 + ladder 20 = 72 contracts x 100 ctVal x 0.001433 = 10.32 USD; the ceiling 10.32 = 0.01043 x the 989.80 equity. The 2026-12-08 spliced-tape re-test reprieved the 18:00-21:00 window (+4.78 bps, 84.6 fills/day, odd/even positive) but it is thin (~+0.15 USD/day at 10/52).",
-      "peak_contracts": 72,
-      "share": 0.01043
     },
     "nes": {
       "ct_val": 10.0,
@@ -35,5 +28,5 @@
       "note": "The owner's 2026-12-08 all-day decision, replacing the two-session 15/75 + 12:30 20/100 split: one UTC-day session at 20/100 (140-contract ladder peak 265.58 USD at the 0.1897 mark = 0.26834 x the 989.80 equity). The schedule is 00:00-00:01 STANDBY + 00:01-24:00 ACTIVE (the first-minute STANDBY is the HALTED lock's day-clear window; a 23:59-24:00 STANDBY would never see a day change on a standby row). The 15:30-18:30 carve is rejected; the evidence is the corrected full-day read."
     }
   },
-  "total_share": 0.5571
+  "total_share": 0.54667
 }
