@@ -4,9 +4,12 @@
 #
 # 2026-12-08: the owner's all-day decision. The corrected full-day read (spliced UTC-day tape, 17 days) is positive in
 # all 24 hours and in both odd/even halves, so the window is the whole UTC day at 20/100 and the 15:30-18:30 carve is
-# rejected. The `window:` below stays the report/ledger clock (the env the report reads); the trading clock is the
-# profile's schedule block (00:00-00:01 STANDBY + 00:01-24:00 ACTIVE). The two old sessions still name the windows the
-# report mails on until the 5b report segmentation lands.
+# rejected. The `window:` below is the report/ledger clock and the trading clock is the profile's schedule block
+# (00:00-00:01 STANDBY + 00:01-24:00 ACTIVE). **2026-12-09**: the two clocks were two different windows (the manifest
+# still named the old 09:00/12:30 sessions while the profile traded all day -- `windows-audit.md`), so the report
+# labelled the all-day session's cumulative `[PNL]` as a 3-hour slice. The manifest now names the schedule's own ACTIVE
+# coverage (00:01-24:00), and `tools/gate/check_seats.py` refuses any manifest window that diverges from the profile's
+# schedule.
 instrument: UP-USDT-SWAP
 profile: profiles/up_all_day_20_100.yaml
 ceiling: 265.6               # max_exposure_usd: the 20/100 ladder peak (140 contracts = 265.58) + headroom; must equal the profile's, checked
@@ -17,8 +20,8 @@ ports:
 contract_size: 10
 tick_size: 0.0001
 lot_size: 1
-window:                      # UTC, the two sessions the live env runs (WINDOW_START=09:00,12:30)
-  start: "09:00,12:30"
-  stop: "12:00,15:30"
+window:                      # UTC, the all-day report clock: the profile's schedule ACTIVE row (00:01-24:00)
+  start: "00:01"
+  stop: "24:00"
 venue: inherit               # UP is the shared live.env's instrument and key; no per-seat trio
 bar: "the owner's 2026-12-08 all-day decision on the corrected full-day read (`up_full_day_spliced`: 17 UTC days, spliced tape; 15/75 +347.05 USD mid-marked, 20/100 +457.35, every one of the 24 hours positive in both odd/even halves; no carve clears); the original geometry is the w50b 28-day 12:30-15:30Z cell (closed +11.85 bps, 21/28 positive, t=+4.98, ROADMAP 2026-11-30)"

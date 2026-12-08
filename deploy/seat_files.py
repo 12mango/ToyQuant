@@ -482,7 +482,11 @@ def self_test():
         assert "RELAY_INSTRUMENT=NES-USDT-SWAP" in env, env
         assert "RELAY_CONTRACT_SIZE=10" in env and "RELAY_TICK_SIZE=0.0001" in env, env
         assert "RELAY_MARKET_LISTEN=127.0.0.1:8767" in env and "RELAY_ORDER_LISTEN=127.0.0.1:8768" in env, env
-        assert "WINDOW_START=06:00,18:00" in env and "WINDOW_STOP=09:00,21:00" in env, env
+        # The window likewise comes from the manifest, not from a literal: the 2026-12-09 reporting-clock alignment moved
+        # the NES window to the all-day 00:01-24:00, and a hardcoded pair would have pinned the old sessions forever.
+        manifest = yaml.safe_load((repo / "config" / "seats" / "nes.yaml").read_text())
+        assert f"WINDOW_START={manifest['window']['start']}" in env, env
+        assert f"WINDOW_STOP={manifest['window']['stop']}" in env, env
         # The manifest is the one author: the rendered config is the profile byte-for-byte, modulo the record prefix.
         profile_norecord = re.sub(r"(?m)^(\s*)record_orders:.*$", lambda m: m.group(1) + "record_orders: /var/lib/toyquant/live-nes", profile)
         assert rendered == profile_norecord, "rendered config diverged from the profile"

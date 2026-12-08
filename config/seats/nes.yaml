@@ -13,8 +13,8 @@ ports:
 contract_size: 10
 tick_size: 0.0001
 lot_size: 1
-window:                      # UTC, the two positive windows of the 17-day cal (comma lists -> timer drop-in)
-  start: "06:00,18:00"
-  stop: "09:00,21:00"
+window:                      # UTC, the all-day report clock: the schedule's ACTIVE coverage (00:01-24:00)
+  start: "00:01"
+  stop: "24:00"
 venue: inherit             # the shared live venue/credential; the old seat's own demo trio is retired with this file
 bar: "the 17-day cal replay (nes-experiment/cells.csv, base arm): b06_09 +2.048 USD / b09_12 +0.152 / b15_18 +0.588 / b18_21 +1.566, total +4.354; the cooldown arm cuts it to +2.033 (so both plugins are off) -- the 2026-12-03 retirement bar was the campaign CE; the owner's 2026-12-07 decision deploys live on this cal read, no forward admission"
