@@ -155,11 +155,28 @@ double LiveVenueDriver::starting_cash() const
                 "--starting-cash=venue needs a live venue: a replay has no account to ask (pass the figure, or run "
                 "with --live-orders and the relay's order channel)");
         logger_.log("[START] step=equity-query (the venue's USDT equity, which the ledger opens on)");
-        if (!live_venue_->refresh_equity() || !live_venue_->venue_equity_usd().has_value())
+        // A transient answer must not lose a whole window. Two failures are measured here: the relay's venue session
+        // is still settling when the engine connects (the order channel accepts the engine before the venue login has
+        // answered), and the venue's REST can time out. One unanswered query used to end the run: on 2026-12-08 the
+        // DNA 06:00 window died on the first answer, and the restart loop then exhausted the unit's start limit
+        // against a relay that had already left with the first engine. The bounded retry keeps the "never open on a
+        // guess" rule -- it refuses at the end of the clock -- while not reading one second of silence as a verdict.
+        constexpr int kEquityAttempts = 10;
+        constexpr auto kEquityRetryDelay = std::chrono::milliseconds(1500);
+        bool answered = false;
+        for (int attempt = 1; attempt <= kEquityAttempts && !answered; ++attempt)
+        {
+            answered = live_venue_->refresh_equity() && live_venue_->venue_equity_usd().has_value();
+            if (!answered && attempt < kEquityAttempts)
+                logger_.log("[START] equity-query attempt ", attempt, "/", kEquityAttempts,
+                            " did not answer; retrying");
+            if (!answered && attempt < kEquityAttempts) std::this_thread::sleep_for(kEquityRetryDelay);
+        }
+        if (!answered)
             throw std::runtime_error(
-                "--starting-cash=venue: the venue did not answer the equity query; refusing to open the ledger on a "
-                "guess (the operator's file is /etc/toyquant/live.env, and `tools/live/okx_probe.py equity` is the "
-                "same question)");
+                "--starting-cash=venue: the venue did not answer the equity query in " +
+                std::to_string(kEquityAttempts) + " attempts; refusing to open the ledger on a guess (the operator's "
+                "file is /etc/toyquant/live.env, and `tools/live/okx_probe.py equity` is the same question)");
         starting_cash_usd = *live_venue_->venue_equity_usd();
         if (!(starting_cash_usd > 0.0))
             throw std::runtime_error("--starting-cash=venue: the venue reports an equity of " +
