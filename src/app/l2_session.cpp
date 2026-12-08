@@ -562,11 +562,19 @@ void L2Session::apply_regime(int64_t ts_ms, double mid)
     }
     const double fair = strategy_.fair_price();
     const int64_t position = strategy_.net_position();
-    const double mtm = regime_applied_ ? position * (mid - segment_open_mid_) : 0.0;
+    // The two USD fields are position x a price difference, so the engine's quantity units must be converted the way
+    // the portfolio values them: one underlying unit is `1 / quantity_scale` of the raw quantity and worth
+    // `multiplier x price` (measured 2026-12-08: the un-scaled product was printed as basis_usd, -1.21e7 on a
+    // -8-contract position, and read as a unit mix-up in the Phase B audit).
+    const double position_scale =
+        (instrument_.quantity_scale == 0 ? 1.0 : 1.0 / static_cast<double>(instrument_.quantity_scale)) *
+        instrument_.multiplier;
+    const double mtm = regime_applied_ ? position * (mid - segment_open_mid_) * position_scale : 0.0;
     logger_.log("[REGIME_TRANSITION] ts=", ts_ms, " from=", regime_name(regime_.mode), " to=",
                 regime_name(row.mode), " clip=", row.order_size, " cap=", row.inventory_limit,
                 " spread_ticks=", row.spread_ticks, " skew_bps=", row.skew_bps, " position_units=", position,
-                " mid=", mid, " mtm_usd=", mtm, " basis_usd=", fair > 0.0 ? position * (fair - mid) : 0.0);
+                " mid=", mid, " mtm_usd=", mtm,
+                " basis_usd=", fair > 0.0 ? position * (fair - mid) * position_scale : 0.0);
     // The old window mode starts each window in a fresh process, which is what the equality test defines. A regime
     // boundary into STANDBY (or out of it into ACTIVE) therefore resets the strategy's market-view state machine; the
     // position, the account and the order bookkeeping are not part of it. The initial application is a reset too: the
@@ -671,7 +679,16 @@ void L2Session::run(ReplayDriver& replay, ReplayPacing pacing)
                     const auto view = book_.market_view(cfg_.depth_levels, cfg_.wall_gate_ms, cfg_.wall_gate_binary);
                     if (profiler_ != nullptr) profiler_->end(Stage::MarketView);
                     if (const double mid = (view.top.bid_price + view.top.ask_price) / 2.0; mid > 0.0)
+                    {
                         final_mid_ = mid;
+                        // The last valid midpoint, from the normal depth event too. This branch used to leave
+                        // `last_view_mid_` on the last full snapshot, so a scheduled boundary or the runtime state
+                        // JSON stamped a stale (or zero) mid into `[REGIME_TRANSITION]`'s mid, mtm and basis fields
+                        // (the live WS feed's normal depth event is an incremental batch, measured 2026-12-08: the
+                        // NES 21:00 boundary logged mid=0 and basis_usd=-1.21e7). The booked P&L was unaffected --
+                        // its mark is `final_mid_`, which this branch already set.
+                        last_view_mid_ = mid;
+                    }
                     pipeline_->process_l2_market_view(view);
                 }
             },
