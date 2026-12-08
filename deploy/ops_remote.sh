@@ -230,6 +230,16 @@ try:
 except Exception as error:  # a partial fetch is named, not reported as a zero
     print(f"market-scan: parse failed: {error}")
     raise SystemExit(1)
+by_id = {row["instId"]: row for row in tick}
+# The screen's fields, one compact CSV line per instrument: the spec and the touch. The full JSONs stay on the host;
+# this is what the runner copies and the local screen reads.
+print("instId,tickSz,ctVal,state,listTime,last,bidPx,askPx,bidSz,askSz,volCcy24h")
+for row in inst:
+    t = by_id.get(row["instId"], {})
+    print(",".join(str(x) for x in (
+        row["instId"], row.get("tickSz", ""), row.get("ctVal", ""), row.get("state", ""), row.get("listTime", ""),
+        t.get("last", ""), t.get("bidPx", ""), t.get("askPx", ""), t.get("bidSz", ""), t.get("askSz", ""),
+        t.get("volCcy24h", ""))))
 print(f"market-scan: instruments={len(inst)} tickers={len(tick)}")
 PYSCAN
     ;;
