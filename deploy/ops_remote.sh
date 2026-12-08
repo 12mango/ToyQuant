@@ -207,6 +207,32 @@ case "$ACTION" in
     # lever on the wire is worth.
     python3 /tmp/toyquant-venue-probe.py
     ;;
+  market-scan)
+    # One-off, read-only: the venue's full SWAP spec and the touch, fetched from the host (the API host is 403 from the
+    # developer machine, the host's egress reaches it). Two raw JSON files the workflow copies back; the screen and the
+    # shortlist run locally, and the L2/trade archives then come from static.okx.com.
+    OUT_DIR=/tmp/toyquant-market-scan
+    rm -rf "$OUT_DIR"
+    mkdir -p "$OUT_DIR"
+    curl -sS --max-time 90 "https://www.okx.com/api/v5/public/instruments?instType=SWAP" -o "$OUT_DIR/instruments.json" \
+      || echo "market-scan: the instruments fetch failed" >&2
+    curl -sS --max-time 90 "https://www.okx.com/api/v5/market/tickers?instType=SWAP" -o "$OUT_DIR/tickers.json" \
+      || echo "market-scan: the tickers fetch failed" >&2
+    ls -la "$OUT_DIR"
+    python3 - "$OUT_DIR" <<'PYSCAN'
+import json
+import sys
+from pathlib import Path
+out = Path(sys.argv[1])
+try:
+    inst = json.loads((out / "instruments.json").read_text())["data"]
+    tick = json.loads((out / "tickers.json").read_text())["data"]
+except Exception as error:  # a partial fetch is named, not reported as a zero
+    print(f"market-scan: parse failed: {error}")
+    raise SystemExit(1)
+print(f"market-scan: instruments={len(inst)} tickers={len(tick)}")
+PYSCAN
+    ;;
   tail-logs)
     for unit in toyquant-live toyquant-relay toyquant-guard.service toyquant-gate-patrol.service toyquant-report.service $SEAT_UNITS; do
       echo "-- $unit, last $LINES"
