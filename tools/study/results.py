@@ -25,6 +25,7 @@ CANONICAL = {
     "taker_fills": ("taker_trade_count",),
     "submitted": ("submitted_orders",),
     "cancels": ("cancel_requests",),
+    "capture_usd": ("captured_edge_usd",),
     "capture_ticks": ("captured_edge_per_unit_ticks",),
     "markout_ticks": ("markout_per_unit_ticks",),
     "inventory": ("strategy_net_position",),
@@ -74,11 +75,14 @@ def from_stdout(stdout: str, required: tuple[str, ...] = REQUIRED) -> dict:
 
 
 def _self_test() -> int:
-    sample = ("[EXECUTION] submitted_orders=538 cancel_requests=517 trade_reports=1101 "
+    sample = ("[EXECUTION] submitted_orders=538 cancel_requests=517 trade_reports=1101 captured_edge_usd=10.406 "
               "[STRATEGY_METRICS] fill_count=0 [PORTFOLIO] maker_trade_count=130 taker_trade_count=0 "
               "[PNL] settled_net_usd=0.30 gross_pnl_usd=1.20 net_pnl_usd=0.30")
     r = from_stdout(sample)
     assert r["settled"] == 0.30 and r["fills"] == 1101 and r["maker_fills"] == 130.0 and r["submitted"] == 538.0, r
+    # the capture in USD is the spread the fills earned (the fee/capture bar's numerator is fees against it, never
+    # gross PnL, which also carries the inventory path)
+    assert r["capture_usd"] == 10.406, r
     # a flat close carries net_pnl_usd and no settled_net_usd: the settled falls back to the net, never to zero
     flat = from_stdout("[EXECUTION] submitted_orders=10 trade_reports=0 [PORTFOLIO] maker_trade_count=0 "
                        "[PNL] net_pnl_usd=-0.07")
