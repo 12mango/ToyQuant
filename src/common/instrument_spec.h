@@ -299,6 +299,35 @@ inline InstrumentSpec okx_pieverse_swap_spec(uint64_t quantity_scale = 1000000)
 {
     return okx_swap_spec("PIEVERSE-USDT-SWAP", 0.0001, 10.0, quantity_scale);
 }
+// The full-market screen's 2026-12-08 shortlist (the tick/spread/volume gates on the host's own snapshot): six untested
+// swaps that pass the same hard rules UP passed. Registered by name for the same reason as the earlier entries -- a
+// registered symbol is a claim that its numbers are re-derivable -- with each tick and contract value from the venue's
+// own instrument table (the market-scan snapshot, 2026-12-08): WLFI and SAPIEN quote a hundredth of a cent, CP and SPK
+// a thousandth with a hundred tokens a contract, BMNR a cent with one, and EDGE a hundredth of a cent with ten.
+inline InstrumentSpec okx_wlfi_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("WLFI-USDT-SWAP", 0.00001, 10.0, quantity_scale);
+}
+inline InstrumentSpec okx_cp_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("CP-USDT-SWAP", 0.000001, 100.0, quantity_scale);
+}
+inline InstrumentSpec okx_bmnr_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("BMNR-USDT-SWAP", 0.01, 1.0, quantity_scale);
+}
+inline InstrumentSpec okx_sapien_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("SAPIEN-USDT-SWAP", 0.00001, 10.0, quantity_scale);
+}
+inline InstrumentSpec okx_spk_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("SPK-USDT-SWAP", 0.00001, 100.0, quantity_scale);
+}
+inline InstrumentSpec okx_edge_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("EDGE-USDT-SWAP", 0.0001, 10.0, quantity_scale);
+}
 // The eight instruments the screen ranked after the first four. Every figure here was read from the venue's own
 // instrument list on 2026-11-25 (`/api/v5/public/instruments?instType=SWAP`), because guessing a tick or a contract
 // value is the failure this table exists to prevent: OL's tick is 1e-6 and its contract is 100 tokens, while BLUR's
@@ -482,6 +511,36 @@ inline bool instrument_spec_of(const std::string& symbol, InstrumentSpec& out)
     if (symbol == "PIEVERSE-USDT-SWAP")
     {
         out = okx_pieverse_swap_spec();
+        return true;
+    }
+    if (symbol == "WLFI-USDT-SWAP")
+    {
+        out = okx_wlfi_swap_spec();
+        return true;
+    }
+    if (symbol == "CP-USDT-SWAP")
+    {
+        out = okx_cp_swap_spec();
+        return true;
+    }
+    if (symbol == "BMNR-USDT-SWAP")
+    {
+        out = okx_bmnr_swap_spec();
+        return true;
+    }
+    if (symbol == "SAPIEN-USDT-SWAP")
+    {
+        out = okx_sapien_swap_spec();
+        return true;
+    }
+    if (symbol == "SPK-USDT-SWAP")
+    {
+        out = okx_spk_swap_spec();
+        return true;
+    }
+    if (symbol == "EDGE-USDT-SWAP")
+    {
+        out = okx_edge_swap_spec();
         return true;
     }
     if (symbol == "OL-USDT-SWAP")
