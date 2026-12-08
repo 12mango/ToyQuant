@@ -36,6 +36,9 @@ does not.
 | `tools/gate/verify_l2.sh` | one line per tier, and the field that moved | is the gate |
 | `tools/gate/quiet.sh` | the first and last few lines of a command's output, and the log that holds the rest | hand |
 | `tools/study/okx_download_rank.py` | the archived screen re-ranked for the download decision, in the two shapes the measured instruments define | hand |
+| `tools/study/dataset.py` | the data contract's single accessor: the tz-aware UTC day (never the machine's local zone -- the research host is Asia/Hong_Kong), the tape's first/last stamp and its UTC-day span, the window slice with a coverage floor and an mtime-keyed cache, the instrument spec from the engine registry plus the same snapshot's tick/price, and the cut's first-snapshot check; the 2026-12-08/09 failures' contract | `--self-test` |
+| `tools/study/results.py` | the canonical replay-result schema: the engine's tokens mapped to one name each (`trade_reports` -> `fills`, `settled_net_usd` -> `settled` with the `net_pnl_usd` fallback for a flat close), and a result missing a required field refused by name -- a silently-zero driver column is impossible | `--self-test` |
+| `tools/study/replay.py` | the shared window-replay runner: the dataset's covered window tape, the engine invocation (the record prefix's parent created -- a missing one truncated the settle summary silently), and the validated canonical result; the equivalence with the previous path was proven on four cells | `--self-test` |
 | `tools/gate/check_docs.py` | `checked N recorded run(s), 0 mismatch(es)` | gate |
 | `tools/gate/check_written_fields.py` | `checked N metric fields, 0 unwritten` | gate |
 | `tools/gate/check_layering.py` | the include that crosses a layer boundary | gate |

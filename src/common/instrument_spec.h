@@ -328,6 +328,37 @@ inline InstrumentSpec okx_edge_swap_spec(uint64_t quantity_scale = 1000000)
 {
     return okx_swap_spec("EDGE-USDT-SWAP", 0.0001, 10.0, quantity_scale);
 }
+// The 29-pool's corrected Stage A/B Top 7 (2026-12-09): the pooled passers above the original six; each spec from the
+// same 2026-12-08 venue snapshot (tick and ctVal as the venue lists them). Registered for the Stage C replay, for the
+// reason the earlier entries give -- a registered symbol is a re-derivable measurement, not a recommendation.
+inline InstrumentSpec okx_coai_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("COAI-USDT-SWAP", 0.0001, 0.1, quantity_scale);
+}
+inline InstrumentSpec okx_softbank_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("SOFTBANK-USDT-SWAP", 0.01, 1.0, quantity_scale);
+}
+inline InstrumentSpec okx_auction_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("AUCTION-USDT-SWAP", 0.001, 0.1, quantity_scale);
+}
+inline InstrumentSpec okx_smci_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("SMCI-USDT-SWAP", 0.01, 1.0, quantity_scale);
+}
+inline InstrumentSpec okx_prove_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("PROVE-USDT-SWAP", 0.0001, 1.0, quantity_scale);
+}
+inline InstrumentSpec okx_bio_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("BIO-USDT-SWAP", 0.00001, 1.0, quantity_scale);
+}
+inline InstrumentSpec okx_cvx_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("CVX-USDT-SWAP", 0.001, 1.0, quantity_scale);
+}
 // The eight instruments the screen ranked after the first four. Every figure here was read from the venue's own
 // instrument list on 2026-11-25 (`/api/v5/public/instruments?instType=SWAP`), because guessing a tick or a contract
 // value is the failure this table exists to prevent: OL's tick is 1e-6 and its contract is 100 tokens, while BLUR's
@@ -541,6 +572,41 @@ inline bool instrument_spec_of(const std::string& symbol, InstrumentSpec& out)
     if (symbol == "EDGE-USDT-SWAP")
     {
         out = okx_edge_swap_spec();
+        return true;
+    }
+    if (symbol == "COAI-USDT-SWAP")
+    {
+        out = okx_coai_swap_spec();
+        return true;
+    }
+    if (symbol == "SOFTBANK-USDT-SWAP")
+    {
+        out = okx_softbank_swap_spec();
+        return true;
+    }
+    if (symbol == "AUCTION-USDT-SWAP")
+    {
+        out = okx_auction_swap_spec();
+        return true;
+    }
+    if (symbol == "SMCI-USDT-SWAP")
+    {
+        out = okx_smci_swap_spec();
+        return true;
+    }
+    if (symbol == "PROVE-USDT-SWAP")
+    {
+        out = okx_prove_swap_spec();
+        return true;
+    }
+    if (symbol == "BIO-USDT-SWAP")
+    {
+        out = okx_bio_swap_spec();
+        return true;
+    }
+    if (symbol == "CVX-USDT-SWAP")
+    {
+        out = okx_cvx_swap_spec();
         return true;
     }
     if (symbol == "OL-USDT-SWAP")
