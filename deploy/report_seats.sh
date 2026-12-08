@@ -109,7 +109,14 @@ PY
     for i in "${!starts[@]}"; do
       start=${starts[$i]}; stop=${stops[$i]}
       case "$start$stop" in *[!0-9:]*) echo "report: seat $seat window '$start-$stop' is not HH:MM" >&2; status=1; continue ;; esac
-      end=$(date -u -d "$(date -u +%Y-%m-%d) $stop" +%s 2>/dev/null) || { echo "report: seat $seat window close '$stop' is not a clock" >&2; status=1; continue; }
+      # A schedule's ACTIVE row may run to the day's end (`09:00-24:00` for a 24/7 seat), and `date` refuses the clock
+      # string `24:00`; the instant is the NEXT midnight, which is what the day-boundary close means (measured
+      # 2026-12-08: the first 00:05 firing after the NES all-day table failed with "'24:00' is not a clock").
+      if [ "$stop" = "24:00" ] || [ "$stop" = "00:00" ]; then
+        end=$(date -u -d "$(date -u +%Y-%m-%d) tomorrow 00:00" +%s 2>/dev/null) || { echo "report: seat $seat window close '$stop' is not a clock" >&2; status=1; continue; }
+      else
+        end=$(date -u -d "$(date -u +%Y-%m-%d) $stop" +%s 2>/dev/null) || { echo "report: seat $seat window close '$stop' is not a clock" >&2; status=1; continue; }
+      fi
       if [ "$end" -gt "$now" ]; then end=$((end - 86400)); fi
       age=$((now - end))
       if [ "$age" -lt 0 ] || [ "$age" -gt "${REPORT_LOOKBACK_S:-7200}" ]; then continue; fi

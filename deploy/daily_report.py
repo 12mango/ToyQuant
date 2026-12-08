@@ -421,6 +421,89 @@ def append_ledger(path, row):
         return f"unavailable ({error})"
 
 
+RECORD_DIR = Path("/var/lib/toyquant")
+
+
+def record_path(seat):
+    """The order record the engine writes for a seat (`--record-orders`), by the renderer's convention."""
+    name = "live" if not seat else f"live-{seat}"
+    return RECORD_DIR / f"{name}_orders.csv"
+
+
+def record_window_facts(seat, start_utc, end_utc):
+    """A window's facts from the seat's ORDER RECORD, for a window whose journal has no session summary.
+
+    A scheduled seat's ACTIVE->STANDBY close does not end the process, so the engine never prints the
+    `[PORTFOLIO]`/`[PNL]` summary a timer seat's window end prints (measured 2026-12-08: the NES 18:00-21:00 close
+    produced only `[WIND-DOWN]`, and the report skipped the window as `no session` while the seat had traded). The record
+    carries every fill with its side, price, quantity and fee, which is enough to book the window: fills, fees, notional
+    and the realized result under the average-price method the portfolio itself uses (closes realize against the carried
+    average; a flip re-bases at the flip's price). Returns None when there is no record or no fill -- a seat that never
+    traded has nothing to synthesize, and the caller keeps the journal's `no session` skip.
+    """
+    path = record_path(seat)
+    if not path.exists():
+        return None
+    lo = int(start_utc.timestamp() * 1000)
+    hi = int(end_utc.timestamp() * 1000) + SCAN_GRACE_S * 1000
+    fills = orders = 0
+    fees = notional = realized = 0.0
+    position = 0.0
+    average = 0.0
+    last_price = 0.0
+    with open(path, newline="") as handle:
+        for row in csv.DictReader(handle):
+            try:
+                stamp = int(float(row.get("ts", "0")))
+            except (TypeError, ValueError):
+                continue
+            if not (lo <= stamp <= hi):
+                continue
+            kind = row.get("kind", "")
+            if kind == "order":
+                orders += 1
+                continue
+            if kind != "report" or row.get("exec_type") != "trade":
+                continue
+            try:
+                quantity = float(row.get("qty", 0) or 0)
+                price = float(row.get("price", 0) or 0)
+            except (TypeError, ValueError):
+                continue
+            if quantity <= 0 or price <= 0:
+                continue
+            fills += 1
+            fees += float(row.get("fee", 0) or 0)
+            notional += quantity * price / 1e6
+            last_price = price
+            signed = quantity if str(row.get("side", "")).upper().startswith("B") else -quantity
+            if position == 0.0 or (position > 0) == (signed > 0):
+                total = abs(position) + abs(signed)
+                average = (abs(position) * average + abs(signed) * price) / total if total else 0.0
+                position += signed
+            else:
+                closed = min(abs(position), abs(signed))
+                # Engine units are contracts x ctVal x 1e6, so USD = units x price / 1e6 (the ctVal is inside the unit).
+                realized += closed * (price - average) / 1e6 * (1.0 if position > 0 else -1.0)
+                position += signed
+                if (position > 0 and signed > 0) or (position < 0 and signed < 0):
+                    average = price
+                if position == 0.0:
+                    average = 0.0
+    if fills == 0:
+        return None
+    unrealized = position * (last_price - average) / 1e6 if position != 0.0 else 0.0
+    net = realized + unrealized
+    return {
+        "trades": f"[PORTFOLIO] maker_trade_count={fills} taker_trade_count=0 fees_paid={fees:.8f}",
+        "pnl": (f"[PNL] gross_pnl_usd={net + fees:.8f} net_pnl_usd={net:.8f} "
+                f"gross_closed_pnl_usd={realized + fees:.8f} closed_pnl_usd={realized:.8f} "
+                f"maker_notional_usd={notional:.6f}"),
+        "execution": f"[EXECUTION] submitted_orders={orders} trade_reports={fills}",
+        "record": str(path),
+    }
+
+
 def session_facts(start_utc, end_utc, text=None):
     """The window's own journal, as the lines an operator reads.
 
@@ -692,6 +775,15 @@ def main():
     text = journal_text(start_utc, end_utc)
     lines = (text or "").splitlines()
     verdict = verdict_of(lines)
+    # A scheduled seat's window ends at an ACTIVE->STANDBY boundary, not at a process end, so the journal carries no
+    # `[PORTFOLIO]`/`[PNL]` summary for it (only the boundary's `[WIND-DOWN]`). The order record is the window's own
+    # evidence then: its fills, fees and realized result are booked into synthesized lines the row and the mail read, and
+    # the window stops being a `no session` skip (measured 2026-12-08, the NES 18:00-21:00 window).
+    if args.seat and "[PNL]" not in (text or "") and any("to=standby" in line for line in lines):
+        synthesized = record_window_facts(args.seat, start_utc, end_utc)
+        if synthesized is not None:
+            lines = lines + [synthesized["trades"], synthesized["pnl"], synthesized["execution"]]
+            text = "\n".join(lines)
     # The instrument's own context, read once: the ledger row and the mail's group are the same three numbers.
     environment = context_facts(start_utc)
     groups = {
@@ -770,6 +862,27 @@ def self_test():
     _, clean_body = compose(clean, host="toyquant-test", row=row)
     assert "期末残余" not in clean_body and "尾盘对账" not in clean_body, clean_body
     assert "commit abc1234" in clean_body, clean_body
+    # A scheduled window's facts come from the order record when the journal has no summary: a buy, a partial close and
+    # a flip, booked at the average price with a fee, inside and outside the window.
+    with tempfile.TemporaryDirectory() as record_tmp:
+        record = Path(record_tmp) / "live-nes_orders.csv"
+        record.write_text("seq,kind,order_id,symbol,side,price,qty,ts,exec_type,fee\n"
+                          "0,report,1,NES-USDT-SWAP,B,0.10,10000000,1000,trade,0.001\n"
+                          "1,report,2,NES-USDT-SWAP,S,0.12,5000000,1005,trade,0.001\n"
+                          "2,order,3,NES-USDT-SWAP,B,0.11,0,1006,,\n"
+                          "3,report,4,NES-USDT-SWAP,S,0.11,10000000,1010,trade,0.001\n"
+                          "4,report,5,NES-USDT-SWAP,B,0.09,10000000,400000,trade,0.001\n")
+        global RECORD_DIR
+        RECORD_DIR = Path(record_tmp)
+        facts = record_window_facts("nes", datetime(1970, 1, 1, 0, 0, 0, tzinfo=timezone.utc),
+                                    datetime(1970, 1, 1, 0, 0, 2, tzinfo=timezone.utc))
+        assert facts is not None and "maker_trade_count=3" in facts["trades"], facts
+        assert "trade_reports=3" in facts["execution"], facts
+        # 1 contract bought at 0.10; 0.5 closed at 0.12 (+0.10 USD); the flip's 0.5 closed at 0.11 (+0.05 USD); the
+        # out-of-window row at ts 400 s is excluded. ctVal 10 is inside the engine unit: USD = units x price / 1e6.
+        closed = float(re.search(r" closed_pnl_usd=([-0-9.e]+)", facts["pnl"]).group(1))
+        assert abs(closed - 0.15) < 1e-9, facts["pnl"]
+        RECORD_DIR = Path("/var/lib/toyquant")
     # The gate's row line is collected into the facts, so a live mail's L4 floor is a number rather than n/a (the
     # 2026-12-07 NES mail read n/a while the floor file had 50,000).
     gate_text = "instrument=NES-USDT-SWAP turnover_24h_usd=38000 floor_usd=50000 order_venue=live verdict=open"
