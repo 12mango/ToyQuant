@@ -185,6 +185,8 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         else if (config.signal_mode == "micro") base_config.signal.signal_mode = L2SignalMode::Micro;
         else if (config.signal_mode == "depth_noguard") base_config.signal.signal_mode = L2SignalMode::Depth;
         base_config.signal.imbalance_shift_bps = config.depth_shift_bps;
+        base_config.signal.inventory_tier_frac = config.inventory_tier_frac;
+        base_config.signal.inventory_tier_bps = config.inventory_tier_bps;
         base_config.signal.wall_gate_ms = config.wall_gate_ms;
         base_config.signal.wall_gate_binary = config.wall_gate_binary;
         base_config.signal.wall_gate_norm_raw = config.wall_gate_norm_raw;

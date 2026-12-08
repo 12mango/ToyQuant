@@ -189,6 +189,12 @@ struct AppConfig
     // 2-tick shift, so every recorded run is unchanged.
     uint64_t depth_levels = 5;
     double depth_shift_bps = 0.0;
+    // From --inventory-tier-frac / --inventory-tier-bps: the state-conditional inventory tier (the D2 UP 12:30-15:30
+    // arm, `private/docs/research/design_up_1230_inventory.md`). When |position|/cap >= frac (0 = off) the quote center
+    // steps `tier_bps` toward the reducing side -- a step, not the linear skew the as50 cell recorded as negative
+    // control. Replay-only until the registered layer-2 bar passes; 0 leaves every recorded run unchanged.
+    double inventory_tier_frac = 0.0;
+    double inventory_tier_bps = 0.0;
     // From --flow-guard / --trade-window / --toxicity-flow-threshold: the trade-flow guards on active_l2. The
     // defaults are the factory's (on, 16, 0.65); a run that names none reproduces every recorded row.
     bool flow_guard = true;

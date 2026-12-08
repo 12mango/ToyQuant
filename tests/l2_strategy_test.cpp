@@ -257,6 +257,59 @@ int main()
         assert(comfort_orders[1].price > coupled_orders[1].price);
     }
 
+    // The state-conditional inventory tier (the D2 UP 12:30-15:30 arm): a step of the center toward the reducing
+    // side when the position reaches the threshold, and nothing below it. A stepped form rather than the linear
+    // skew, because the linear as50 cell is the recorded negative control. The seed is the same long in both.
+    {
+        L2MarketMakerBase plain(L2MarketMakerBaseConfig{
+            .risk = {.inventory_limit = 100},
+            .quote = {.order_size = 10, .base_spread = 2.0, .tick_size = 0.5},
+            .signal = {.imbalance_shift = 1.0},
+        });
+        L2MarketMakerBase tiered(L2MarketMakerBaseConfig{
+            .risk = {.inventory_limit = 100},
+            .quote = {.order_size = 10, .base_spread = 2.0, .tick_size = 0.5},
+            .signal = {.imbalance_shift = 1.0, .inventory_tier_frac = 0.3, .inventory_tier_bps = 10.0},
+        });
+        const auto seed_long = [&view](L2MarketMakerBase& strategy, uint64_t qty)
+        {
+            strategy.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.0, static_cast<uint64_t>(qty), 10});
+            strategy.on_order_update(ExecutionReport{.order_id = 10,
+                                                     .side = exchange::Side::Buy,
+                                                     .exec_type = ExecType::Trade,
+                                                     .symbol = view.symbol.str(),
+                                                     .price = 6421.0,
+                                                     .quantity = qty,
+                                                     .owner = "MarketMaker"});
+        };
+        seed_long(plain, 90);
+        seed_long(tiered, 90);
+        const auto plain_orders = plain.on_l2_market_view(view);
+        const auto tiered_orders = tiered.on_l2_market_view(view);
+        assert(plain_orders.size() == 2 && tiered_orders.size() == 2);
+        // a long position: the reducing side is the ask, so the center steps down and both quotes follow it
+        assert(tiered_orders[0].price < plain_orders[0].price);
+        assert(tiered_orders[1].price < plain_orders[1].price);
+        // a position below the threshold keeps the base quotes
+        L2MarketMakerBase small_plain(L2MarketMakerBaseConfig{
+            .risk = {.inventory_limit = 100},
+            .quote = {.order_size = 10, .base_spread = 2.0, .tick_size = 0.5},
+            .signal = {.imbalance_shift = 1.0},
+        });
+        L2MarketMakerBase small_tiered(L2MarketMakerBaseConfig{
+            .risk = {.inventory_limit = 100},
+            .quote = {.order_size = 10, .base_spread = 2.0, .tick_size = 0.5},
+            .signal = {.imbalance_shift = 1.0, .inventory_tier_frac = 0.3, .inventory_tier_bps = 10.0},
+        });
+        seed_long(small_plain, 20);
+        seed_long(small_tiered, 20);
+        const auto small_plain_orders = small_plain.on_l2_market_view(view);
+        const auto small_tiered_orders = small_tiered.on_l2_market_view(view);
+        assert(small_plain_orders.size() == 2 && small_tiered_orders.size() == 2);
+        assert(std::abs(small_plain_orders[0].price - small_tiered_orders[0].price) < 1e-9);
+        assert(std::abs(small_plain_orders[1].price - small_tiered_orders[1].price) < 1e-9);
+    }
+
     // The reduce-only exit: inside the wind-down, the closing side is a taker at the touch for what is carried and
     // never more, so the last minutes flatten without opening the other side and without the close's cross. The
     // passive wind-down, by contrast, quotes the full clip at the target above the touch.

@@ -75,6 +75,8 @@ constexpr std::string_view kThrottleUnitsPrefix = "--throttle-units=";
 constexpr std::string_view kAmendInsteadOfCancelFlag = "--amend-instead-of-cancel";
 constexpr std::string_view kDepthLevelsPrefix = "--depth-levels=";
 constexpr std::string_view kDepthShiftBpsPrefix = "--depth-shift-bps=";
+constexpr std::string_view kInventoryTierFracPrefix = "--inventory-tier-frac=";
+constexpr std::string_view kInventoryTierBpsPrefix = "--inventory-tier-bps=";
 // The wall-persistence gate: how long a book level must stand before its quantity counts as credible depth, and
 // whether a young level is zeroed (binary) or weighted by its age (smooth).
 constexpr std::string_view kWallGateMsPrefix = "--wall-gate-ms=";
@@ -295,6 +297,9 @@ void print_usage(const char* executable)
         std::cerr << "   depth: --depth-levels=N (1-50, default 5) is how many book levels the depth imbalance sums; "
                      "--depth-shift-bps=D replaces the fixed 2-tick depth shift with D basis points of the reference "
                      "price, so one signal travels across tick regimes\n";
+        std::cerr << "   inventory tier: --inventory-tier-frac=F (0-1, off by default) and --inventory-tier-bps=B step the "
+                     "quote center B basis points toward the reducing side when |position|/cap reaches F -- the "
+                     "state-conditional skew of the D2 UP 12:30-15:30 arm, replay-only\n";
         std::cerr << "   flow nowcast: --hawkes-tau-ms=T sets the taker intensity's exponential decay (100-60000 ms), "
                      "and --hawkes-ratio=R pulls the side the flow is hitting while its share exceeds R (0<R<=1; off by "
                      "default); --hawkes-move-bps=M conditions the pull on the 1 s mid return already exceeding M bps; "
@@ -1252,6 +1257,28 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.depth_shift_bps = bps;
             }
+            else if (flag.compare(0, kInventoryTierFracPrefix.size(), kInventoryTierFracPrefix) == 0)
+            {
+                double frac = 0.0;
+                std::istringstream stream(flag.substr(kInventoryTierFracPrefix.size()));
+                if (!(stream >> frac) || frac < 0.0 || frac > 1.0)
+                {
+                    error = "--inventory-tier-frac is the |position|/cap threshold in [0, 1] (0 leaves the tier off)";
+                    return false;
+                }
+                cfg.inventory_tier_frac = frac;
+            }
+            else if (flag.compare(0, kInventoryTierBpsPrefix.size(), kInventoryTierBpsPrefix) == 0)
+            {
+                double bps = 0.0;
+                std::istringstream stream(flag.substr(kInventoryTierBpsPrefix.size()));
+                if (!(stream >> bps) || bps < 0.0 || bps > 1000.0)
+                {
+                    error = "--inventory-tier-bps is the tier's center step in basis points of the fair price";
+                    return false;
+                }
+                cfg.inventory_tier_bps = bps;
+            }
             else if (flag.compare(0, kWallGateMsPrefix.size(), kWallGateMsPrefix) == 0)
             {
                 uint64_t ms = 0;
@@ -2003,6 +2030,18 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             cfg.strategy_name != "adaptive_l2")
         {
             error = "--depth-shift-bps is the active_l2 depth signal's shift: it needs --strategy active_l2";
+            return false;
+        }
+        if ((cfg.inventory_tier_frac > 0.0 || cfg.inventory_tier_bps > 0.0) &&
+            cfg.strategy_name != "active_l2" && cfg.strategy_name != "adaptive_l2")
+        {
+            error = "--inventory-tier-frac/--inventory-tier-bps are the active_l2 inventory tier: it needs "
+                    "--strategy active_l2";
+            return false;
+        }
+        if (cfg.inventory_tier_frac > 0.0 && cfg.inventory_tier_bps <= 0.0)
+        {
+            error = "--inventory-tier-frac needs --inventory-tier-bps above zero";
             return false;
         }
         // The generated parse writes the enum's string from the schema; the allowed values are checked here so a

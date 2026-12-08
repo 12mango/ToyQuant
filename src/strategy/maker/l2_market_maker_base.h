@@ -210,6 +210,11 @@ struct L2MarketMakerBaseConfig
         // gate's null at +22 % orders / +23 % cancels; the Hawkes arms' nulls).
         double obi_adverse_threshold{0.0};
         double obi_adverse_ticks{1.0};
+        // The state-conditional inventory tier (the D2 UP 12:30-15:30 arm): when |position|/cap >=
+        // `inventory_tier_frac` (0 = off), the center steps `inventory_tier_bps` toward the reducing side -- a step,
+        // not the linear skew the as50 cell recorded as a negative control. Every other state keeps the base quotes.
+        double inventory_tier_frac{0.0};
+        double inventory_tier_bps{0.0};
         double trade_imbalance_shift{1.0};
         // Turns on the two flow guards. It sits next to the mode because it belongs to the signal choice,
         // and it used to be implied by `toxicity_flow_threshold <= 1.0`, a comparison that reads like
@@ -808,7 +813,16 @@ class L2MarketMakerBase : public Strategy
         double as_skew_shift = 0.0;
         if (config_.risk.as_skew_bps > 0.0 && fair_price > 0.0)
             as_skew_shift = inventory_ratio * (config_.risk.as_skew_bps / 1e4) * fair_price * session_remaining_fraction();
-        const double total_shift = inventory_shift + as_skew_shift;
+        double total_shift = inventory_shift + as_skew_shift;
+        // The state-conditional inventory tier: a step of the center toward the side that would reduce the position,
+        // only at or beyond the threshold. It adds no cancel of its own (it changes only the target this refresh
+        // already computes), and a run naming neither flag keeps the recorded arithmetic.
+        if (config_.signal.inventory_tier_frac > 0.0 && config_.signal.inventory_tier_bps > 0.0 &&
+            fair_price > 0.0 && std::abs(inventory_ratio) >= config_.signal.inventory_tier_frac)
+        {
+            const double tier_shift = (config_.signal.inventory_tier_bps / 1e4) * fair_price;
+            total_shift += inventory_ratio > 0.0 ? tier_shift : -tier_shift;
+        }
         double weak_flow_spread_shift = 0.0;
         if (config_.signal.flow_guard && std::abs(flow) > config_.signal.weak_flow_threshold &&
             std::abs(inventory_ratio) > config_.quote.neutral_inventory_band)
