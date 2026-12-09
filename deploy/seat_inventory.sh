@@ -27,6 +27,9 @@ SERVICE_USER=${SERVICE_USER:-toyquant}
 # pre-open cap on sum(ceiling)/equity. The write-time budget (max_total_ceiling_usd) is seat_files.py's, not this script's.
 POLICY=${POLICY:-/opt/toyquant/config/account_policy.yaml}
 REPO_DIR=${REPO_DIR:-/opt/toyquant}
+# The engine's runtime state files (`--runtime-json=/var/lib/toyquant/runtime-<seat>.json`): the pid each live engine
+# wrote, which is what the running-flags section reads its own command line from.
+RUNTIME_DIR=${RUNTIME_DIR:-/var/lib/toyquant}
 # The pre-window check, run here in report mode: one row a seat, and a seat that would fail its own window fails this
 # inventory too, so `--ops seats` answers "is this host able to open every seat" and not only "what is on it".
 SEAT_READY=${SEAT_READY:-$REPO_DIR/deploy/seat_ready.py}
@@ -173,14 +176,27 @@ self_test() {
   printf 'up\nnes\n' > "$scratch/seats"
   printf 'RELAY_ORDER_VENUE=wss://ws.okx.com:8443/ws/v5/private\n' > "$scratch/live.env"
   make_ready_stub "$scratch"
-  ETC_DIR=$scratch SEAT_READY=$scratch/seat_ready.py SYSTEMCTL=/bin/echo JOURNALCTL=/bin/echo RUNUSER=env PROBE=/bin/false \
-    bash "$0" > "$scratch/out.txt" 2> "$scratch/err.txt"
+  # The running-flags section: one runtime state whose pid is a live process (this shell, which carries none of the
+  # checked engine flags) and one whose pid is not a process at all. The section must read the pid the engine wrote and
+  # name a dead pid instead of counting it as a running engine.
+  mkdir -p "$scratch/runtime"
+  printf '{"pid": %d}\n' "$$" > "$scratch/runtime/runtime-up.json"
+  printf '{"pid": 999999999}\n' > "$scratch/runtime/runtime-nes.json"
+  ETC_DIR=$scratch RUNTIME_DIR=$scratch/runtime SEAT_READY=$scratch/seat_ready.py SYSTEMCTL=/bin/echo JOURNALCTL=/bin/echo \
+    RUNUSER=env PROBE=/bin/false bash "$0" > "$scratch/out.txt" 2> "$scratch/err.txt"
   status=$?
   for needle in "UP-USDT-SWAP" "NES-USDT-SWAP" "sum: exposure 220 USD across 2 seat(s)" "8765" "8766" "8767" "8768"; do
     if ! grep -qF "$needle" "$scratch/out.txt"; then
       echo "self-test: missing '$needle'" >&2; cat "$scratch/out.txt" >&2; rm -rf "$scratch"; return 1
     fi
   done
+  if ! grep -q "seat up pid .*none of the checked flags" "$scratch/out.txt"; then
+    echo "self-test: the running-flags section did not read the pid's command line" >&2
+    cat "$scratch/out.txt" >&2; rm -rf "$scratch"; return 1
+  fi
+  if ! grep -qF "seat nes: runtime pid '999999999' is not a live process" "$scratch/out.txt"; then
+    echo "self-test: a dead runtime pid was not named" >&2; cat "$scratch/out.txt" >&2; rm -rf "$scratch"; return 1
+  fi
   # The default-instrument warning: both scratch envs leave RELAY_INSTRUMENT/RELAY_ORDER_INST_CODE to the shared file.
   if ! grep -q "names no RELAY_INSTRUMENT" "$scratch/err.txt"; then
     echo "self-test: the default-instrument warning did not fire" >&2; cat "$scratch/err.txt" >&2; rm -rf "$scratch"; return 1
@@ -348,6 +364,35 @@ if [ -f "$ETC_DIR/seats" ]; then
     bash "$0" --facts "$seat"
   done
 fi
+
+# **What each running engine was started with, not what the next start will read.** The facts above come from the yaml;
+# a flag change arms on the next start, so the yaml says what is armed and the process's own argv says what is in force
+# -- the two together are the arming-state check. The runtime JSON carries no jump fields, so this reads the pid the
+# engine wrote and its `/proc/<pid>/cmdline` (world-readable); `--schedule=` is printed as the rows it carries because
+# the all-day seats' sizes live there rather than in `--order-size=`. Measured 2026-12-09: the jump flags and the 1.5x
+# DNA sizes were rendered at 13:52Z and the seats restarted at 14:51-58Z; this is the read that says the restart took.
+echo
+echo "== the running engines' own flags (started with, not the yaml)"
+for seat in $(seats_list); do
+  runtime="$RUNTIME_DIR/runtime-$seat.json"
+  if [ ! -f "$runtime" ]; then
+    echo "seat $seat: no runtime state (the engine has not run since its last render)"
+    continue
+  fi
+  pid=$(python3 -c 'import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get("pid", ""))
+except Exception:
+    print("")' "$runtime" 2>/dev/null)
+  if [ -z "$pid" ] || [ ! -r "/proc/$pid/cmdline" ]; then
+    echo "seat $seat: runtime pid '${pid:-none}' is not a live process"
+    continue
+  fi
+  flags=$(tr '\0' '\n' < "/proc/$pid/cmdline" \
+          | grep -E '^--(jump-window-ms|jump-bps|jump-cooldown-ms|order-size|inventory-limit|schedule)=' \
+          | paste -sd' ' -) || flags=""
+  echo "seat $seat pid $pid: ${flags:-none of the checked flags is on its command line}"
+done
 
 # **The question a launch actually asks.** The table above says what the host carries; this says whether each seat
 # could open its window right now, by the same script the unit's ExecCondition runs: the L4 floor row (2026-12-06: a
