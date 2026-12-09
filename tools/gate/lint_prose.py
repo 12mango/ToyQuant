@@ -612,7 +612,11 @@ def main():
                         # refuses a missing one as a failure rather than as a skip.
                         # `tools/study/window_sigma.py` also owns `--cap-usd`: the fully-loaded notional the noise bound is
                         # quoted against, which is a property of the window being measured rather than of the engine.
-                        "--floor-usd", "--cap-usd"}:
+                        # `deploy/relay_restart_guard.py` owns this one: the explicit maintenance marker that lets the
+                        # guarded relay restart during DNA's sleep without the venue-flat probe and the new-code
+                        # comparison -- never outside DNA's sleep, so it cannot bypass the quiet window itself. Named
+                        # in `docs/TOOLS.md` with the tool and its all-day amendment.
+                        "--floor-usd", "--cap-usd", "--force-maintenance"}:
             problems.append(f"{flag} is mentioned in a document and is not a flag the binary accepts")
     for model in sorted(models):
         if model not in text.lower():
