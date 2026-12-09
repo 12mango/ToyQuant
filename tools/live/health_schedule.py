@@ -23,6 +23,12 @@ import live_config  # noqa: E402
 
 def schedule_rows(config: Path) -> list[tuple[int, int, str, str, str, str, str]]:
     values = live_config.parse(config.read_text(), str(config))
+    if not any(section == "schedule" for section, _ in values):
+        # A windowed seat (`ws_seconds` plus the window timers) carries no schedule table: that is a state the caller
+        # reports, not an error. Measured 2026-12-09 15:01Z, `--ops status --seat dna` printed an uncaught
+        # `ValueError: schedule: the block is empty` because this called `live_config.schedule_rows` unconditionally,
+        # which made the tool's own `if not rows` branch unreachable for the DNA/OL shape.
+        return []
     return live_config.schedule_rows(values)
 
 
@@ -165,6 +171,12 @@ schedule:
         cfg.write_text(config)
         rows = schedule_rows(cfg)
         assert len(rows) == 5
+        # A windowed seat (ws_seconds + the window timer) has no schedule block: the tool reports that as a state, not
+        # as the `schedule: the block is empty` exception the 2026-12-09 15:01Z DNA status read raised.
+        windowed = Path(tmp) / "windowed.yaml"
+        windowed.write_text("link:\n  market_endpoint: 127.0.0.1:8775\nengine:\n  symbol: DNA-USDT-SWAP\n"
+                            "  strategy: active_l2\n  ws_seconds: 21600\n")
+        assert schedule_rows(windowed) == []
         state = {"regime": "active", "order_size": 10000000, "inventory_limit": 190000000,
                  "spread_ticks": 3.0, "skew_bps": 0.0, "last_event_utc_ms": 1793610038691,
                  "schedule_hash": config_hash(rows), "schedule_rows": 5, "position_units": 0,
