@@ -616,7 +616,9 @@ def main():
                         # guarded relay restart during DNA's sleep without the venue-flat probe and the new-code
                         # comparison -- never outside DNA's sleep, so it cannot bypass the quiet window itself. Named
                         # in `docs/TOOLS.md` with the tool and its all-day amendment.
-                        "--floor-usd", "--cap-usd", "--force-maintenance"}:
+                        # `tools/ops/disk_guard.py`-style tool-owned flags: `--self-test-prune` is the prune mode's
+                        # self-test, named in docs/TOOLS.md with the tool's maintenance half.
+                        "--floor-usd", "--cap-usd", "--force-maintenance", "--self-test-prune"}:
             problems.append(f"{flag} is mentioned in a document and is not a flag the binary accepts")
     for model in sorted(models):
         if model not in text.lower():

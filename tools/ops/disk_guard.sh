@@ -29,6 +29,57 @@ self_test() {
 
 if [ "${1:-}" = "--self-test" ]; then self_test; exit $?; fi
 
+# The maintenance half: the cuts cache and the run records are the two regenerable trees that grow with every batch
+# (measured 2026-12-09: out/cuts 86 GB, of which 56 GB was the stale `continuous` set and 29 GB was closed lines'
+# symbols). `--prune` is a dry run; `--apply` deletes. The allowlist is the live seats' instruments plus the symbols a
+# current line still uses (KEEP_SYMBOLS overrides it).
+prune() {
+  local apply=${1:-0} OUT=${PRUNE_ROOT:-$HOME/tq-roots/out}
+  local KEEP=${KEEP_SYMBOLS:-UP-USDT-SWAP,DNA-USDT-SWAP,NES-USDT-SWAP,HMSTR-USDT-SWAP,TRB-USDT-SWAP,AEON-USDT-SWAP,XIAOMI-USDT-SWAP,JELLYJELLY-USDT-SWAP,SOFTBANK-USDT-SWAP}
+  local freed=0 kept=0 removed=0 d sym
+  for d in "$OUT"/cuts/rebuilt/*/; do
+    [ -d "$d" ] || continue
+    sym=$(basename "$d")
+    if printf '%s' ",$KEEP," | grep -q ",$sym,"; then
+      kept=$((kept + 1))
+      continue
+    fi
+    removed=$((removed + 1))
+    freed=$((freed + $(du -sk "$d" 2>/dev/null | awk '{print $1}')))
+    [ "$apply" = 1 ] && rm -rf "$d"
+  done
+  for d in "$OUT"/cuts/continuous "$OUT"/cuts/rebuilt/*.jsonl; do
+    [ -e "$d" ] || continue
+    removed=$((removed + 1))
+    freed=$((freed + $(du -sk "$d" 2>/dev/null | awk '{print $1}')))
+    [ "$apply" = 1 ] && rm -rf "$d"
+  done
+  printf 'disk_guard prune: %s %d tree(s), kept %d symbol(s), %d MB (%d GB)\n' \
+    "$([ "$apply" = 1 ] && echo removed || echo 'would remove')" "$removed" "$kept" "$freed" "$((freed / 1024))"
+  [ "$apply" = 1 ] || echo "disk_guard prune: dry run -- pass --apply to delete"
+}
+
+prune_self_test() {
+  local tmp out code
+  tmp=$(mktemp -d)
+  mkdir -p "$tmp/cuts/rebuilt/AAA-USDT-SWAP" "$tmp/cuts/rebuilt/HMSTR-USDT-SWAP" "$tmp/cuts/continuous"
+  : > "$tmp/cuts/rebuilt/AAA-USDT-SWAP/x.jsonl"
+  : > "$tmp/cuts/rebuilt/HMSTR-USDT-SWAP/x.jsonl"
+  : > "$tmp/cuts/continuous/x.jsonl"
+  out=$(PRUNE_ROOT="$tmp" KEEP_SYMBOLS=HMSTR-USDT-SWAP bash "$0" --prune 2>&1); code=$?
+  [ "$code" -eq 0 ] || { echo "disk_guard prune self-test: dry run failed: $out" >&2; return 1; }
+  printf '%s' "$out" | grep -q "would remove 2 tree" || { echo "disk_guard prune self-test: dry run count: $out" >&2; return 1; }
+  [ -d "$tmp/cuts/rebuilt/AAA-USDT-SWAP" ] || { echo "disk_guard prune self-test: the dry run deleted" >&2; return 1; }
+  out=$(PRUNE_ROOT="$tmp" KEEP_SYMBOLS=HMSTR-USDT-SWAP bash "$0" --prune --apply 2>&1)
+  [ -d "$tmp/cuts/rebuilt/AAA-USDT-SWAP" ] && { echo "disk_guard prune self-test: --apply kept a closed tree" >&2; return 1; }
+  [ -d "$tmp/cuts/rebuilt/HMSTR-USDT-SWAP" ] || { echo "disk_guard prune self-test: --apply removed an allowed tree" >&2; return 1; }
+  rm -rf "$tmp"
+  echo "disk_guard prune self-test OK (dry run names and keeps; --apply removes only the closed trees)"
+}
+
+if [ "${1:-}" = "--self-test-prune" ]; then prune_self_test; exit $?; fi
+if [ "${1:-}" = "--prune" ]; then prune "${2:+$([ "${2:-}" = "--apply" ] && echo 1 || echo 0)}" ; exit $?; fi
+
 if [ "${1:-}" = "--free-gb" ]; then
   free=$2
 else

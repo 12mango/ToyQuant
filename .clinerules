@@ -230,6 +230,7 @@ rule, that page the case.
   descriptors,
   `/tmp/tq/<verb>.out` and `.exit`; `tools/gate/detach.sh <name> [seconds] -- <command>` elsewhere. Read `.exit` for *whether*, the log for
   *what*; a `sleep` over ~30 s is detached.
+- **A batch that downloads or builds cuts ends with the disk maintenance, not with the result.** The regenerable trees are the ones that grow: the cuts cache and the order-log `records/`. Run `tools/ops/disk_guard.sh --prune` (dry run) then `--apply` after every batch that builds blocks, keeping only the live seats' symbols and the current lines' symbols in `KEEP_SYMBOLS`; a closed line's cuts are deleted, not kept (they re-derive from `data/`), and a download that is not needed by an open line is evicted with `data_inventory --prune` (audited) rather than left. Measured 2026-12-09: out/cuts 86 GB with 56 GB of stale `continuous` cuts after three rounds of block replays.
 - **A download is launched detached before it is started.** Detached, `flush=True`, `--skip-existing`,
   `.exit` at the end.
 - **Polling is a file read, and never the same file twice in a row.** Read `/tmp/<name>.exit` (absent = running), then do real work;
