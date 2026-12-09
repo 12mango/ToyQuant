@@ -223,8 +223,27 @@ def render_yaml_from_profile(profile_path, seat):
     return text
 
 
+def active_seat_names(etc):
+    """The seats the host says it runs, from `/etc/toyquant/seats`; None when the file is absent (a legacy host).
+
+    A seat's pair is only a budget claim while the seat can trade. A retired seat keeps its two files (`--ops
+    retire-seat` backs them up and drops the line), and a left-behind pair spends a ceiling on an account it cannot
+    touch: measured 2026-12-09, the host's `live-ol.yaml` (10.32) and the folded plain unit's `live.yaml` (200) put the
+    sum at 751.4 against the 750 policy and refused the UP/NES render.
+    """
+    path = Path(etc) / "seats"
+    if not path.exists():
+        return None
+    names = set()
+    for line in path.read_text(errors="replace").splitlines():
+        name = line.split("#", 1)[0].strip()
+        if name:
+            names.add(name)
+    return names
+
+
 def existing_seats(etc):
-    """What the host already carries: each seat's ceiling and its two ports, seat 1 included.
+    """What the host's *active* seats already carry: each ceiling and its two ports, seat 1 included.
 
     Read from the files rather than from a registry, because the files are what the units start from -- a seat enabled in
     `/etc/toyquant/seats` whose config was edited by hand is still a seat, and a sum that trusted a list would miss it.
@@ -232,15 +251,34 @@ def existing_seats(etc):
     and the ports, and the units load it), so a retired seat's leftover yaml must not spend a ceiling on an account it
     cannot trade. Measured 2026-12-07: `/etc/toyquant/live-1.yaml` (160 USD) survived the fold with no `live-1.env` and
     pushed the writer's sum over the account policy on the first render after the resizing.
+    **A pair whose seat is not active is not a claim either** (2026-12-09): a named seat's pair counts only while the
+    seat is listed, and seat 1's plain pair counts only until the fold renders `live-up.yaml` -- after that the plain
+    unit is retired and the deploy's bootstrap re-seeds `live.yaml` from the template on every deploy, so the file is
+    not evidence that seat 1 trades.
     """
+    names = active_seat_names(etc)
+    up_rendered = (Path(etc) / "live-up.yaml").exists()
+
+    def active(path):
+        if not path.with_suffix(".env").exists():
+            return False
+        if names is None:
+            return True
+        if path.name == "live.yaml":
+            return not up_rendered
+        return path.name[len("live-"):-len(".yaml")] in names
+
     ceilings, ports = {}, {}
     for path in sorted(Path(etc).glob("live*.yaml")):
-        if not path.with_suffix(".env").exists():
+        if not active(path):
             continue
         match = re.search(r"(?m)^\s*max_exposure_usd:\s*([0-9.]+)", path.read_text(errors="replace"))
         if match:
             ceilings[path.name] = float(match.group(1))
     for path in sorted(Path(etc).glob("live*.env")):
+        # The port check stays on **every** env file, active or not: a false collision only refuses a render, and an
+        # env whose yaml is gone may still be the file a unit's drop-in names. The budget is the side that must count
+        # only seats that can trade.
         for name, value in re.findall(r"(?m)^(RELAY_(?:MARKET|ORDER)_LISTEN)=127\.0\.0\.1:(\d+)", path.read_text(errors="replace")):
             ports.setdefault(path.name, {})[name] = value
     return ceilings, ports
@@ -448,6 +486,28 @@ def self_test():
         (Path(etc) / "live-orphan.yaml").write_text("engine:\n  max_exposure_usd: 900\n")
         install(etc, str(repo), "nes", dict(good, max_exposure_usd="100"))
         (Path(etc) / "live-orphan.yaml").unlink()
+    # The active-seat budget (2026-12-09): a retired seat's pair and the folded plain unit's config are not claims.
+    # The host carried live-ol.yaml (10.32) and the folded live.yaml (200) and refused the UP/NES render at 751.4 > 750.
+    with tempfile.TemporaryDirectory() as etc_fold:
+        etc_fold = Path(etc_fold)
+        (etc_fold / "seats").write_text("nes\n")
+        (etc_fold / "live-up.yaml").write_text("engine:\n  max_exposure_usd: 100\n")
+        (etc_fold / "live-up.env").write_text("RELAY_INSTRUMENT=NES-USDT-SWAP\n")
+        (etc_fold / "live.yaml").write_text("engine:\n  max_exposure_usd: 900\n")     # the folded plain unit
+        (etc_fold / "live.env").write_text("RELAY_API_KEY=secret\n")
+        (etc_fold / "live-retired.yaml").write_text("engine:\n  max_exposure_usd: 900\n")  # a retired named seat
+        (etc_fold / "live-retired.env").write_text("RELAY_INSTRUMENT=NES-USDT-SWAP\n")
+        # 900 + 900 would refuse; only the active up (100) and the rendered nes (100) count: 200 <= 750.
+        install(str(etc_fold), str(repo), "nes", dict(good, max_exposure_usd="100"))
+        assert (etc_fold / "live-nes.yaml").exists()
+        # The same two files with live-up.yaml gone: the plain pair counts again (a pre-fold host), so the sum refuses.
+        (etc_fold / "live-up.yaml").unlink()
+        try:
+            install(str(etc_fold), str(repo), "nes", dict(good, max_exposure_usd="100"))
+        except SystemExit as error:
+            assert "sum to" in str(error), str(error)
+        else:
+            raise AssertionError("seat_files counted the folded plain unit as gone and still accepted the sum")
     # The carry-over: a call that names only the window keys must leave the seat's own facts alone -- the defect this
     # function was written for, measured on NES 2026-12-01.
     with tempfile.TemporaryDirectory() as tmp:

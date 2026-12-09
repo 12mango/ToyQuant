@@ -23,7 +23,12 @@ TOOL=/tmp/toyquant-okx-probe.py
 # `1` is seat 1, the same spelling `seat_inventory.sh` uses in its table. The read is before the first use of
 # `$FACTS`: with `set -u`, a use above this assignment is an unbound-variable exit (measured 2026-12-01, the first
 # dispatch after the body became a tracked script).
-FACTS=$(sudo bash /tmp/toyquant-seat-inventory.sh --facts "${SEAT:-1}" 2>&1) || true
+# The facts read is one seat's: a comma list (`--ops seat up,nes`) names several, and the inventory's `--facts` takes
+# one name -- a list used to print `live-up,nes.env is missing` on every multi-seat dispatch (2026-12-09). The first
+# name is the account's anchor instrument; the branch's own probes name each seat separately.
+FIRST_SEAT=${SEAT:-1}
+FIRST_SEAT=${FIRST_SEAT%%,*}
+FACTS=$(sudo bash /tmp/toyquant-seat-inventory.sh --facts "$FIRST_SEAT" 2>&1) || true
 INST=$(printf '%s\n' "$FACTS" | sed -n 's/^instrument=//p')
 # The instrument is the relay's, read from the operator's file: the tool's own default is BTC, and a status
 # that reports another instrument's position is a report about nothing. An empty answer is said out loud
@@ -619,6 +624,17 @@ PYSCAN
       orphan=$((orphan + 1))
     done < <(sudo find /etc/toyquant -maxdepth 1 -name 'live*.yaml' 2>/dev/null | sort)
     echo "removed_orphan_yaml=$orphan"
+    # Class 3 (owner 2026-12-09): the retired plain unit's config. The fold moved seat 1 to `toyquant-live@up` and
+    # disabled the plain unit, but `/etc/toyquant/live.yaml` stays behind; it is not an orphan (its `live.env` is the
+    # shared credential file), so class 1 cannot see it, and the deploy's bootstrap re-seeds it from the template
+    # whenever it is missing. The conditions are the host's own: the fold is complete (`live-up.yaml` exists) and the
+    # plain unit is disabled. `live.env` STAYS -- the templates load it first for the account's credentials.
+    retired1=0
+    if sudo test -f /etc/toyquant/live.yaml && sudo test -f /etc/toyquant/live-up.yaml        && ! sudo systemctl is-enabled --quiet toyquant-live 2>/dev/null; then
+      echo "removing /etc/toyquant/live.yaml (the retired plain unit's config; live.env stays as the shared credential)"
+      sudo rm -f -- /etc/toyquant/live.yaml && retired1=$((retired1 + 1))
+    fi
+    echo "removed_retired_seat1_yaml=$retired1"
     bak=0
     while IFS= read -r f; do
       [ -n "$f" ] || continue
