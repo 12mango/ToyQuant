@@ -51,6 +51,7 @@ A window whose record is empty is a finding, not a quiet day: `--ops orders
 | step | command | the state it leaves |
 |---|---|---|
 | stop the seat | `bash tools/ops/dispatch_deploy.sh run --ops stop --seat <seat>` | the engine answers SIGTERM by cancelling what it holds; the action then prints the position it left |
+| cancel what is resting | `bash tools/ops/dispatch_deploy.sh run --ops cancel --seat <seat>` | every order the venue still lists is cancelled; the pending read after it is the verification, and `answers=0` means nothing rested |
 | close what is left | `bash tools/ops/dispatch_deploy.sh run --ops flatten --seat <seat>` | one `reduceOnly` market order per open side, then the position and the equity |
 | read the record | `bash tools/ops/dispatch_deploy.sh run --ops orders --seat <seat>` | the last rows with their refusal reasons, which is the evidence the halt decision is made on |
 

@@ -363,6 +363,22 @@ PYSCAN
     probe equity
     exit "$FLATTEN_STATUS"
     ;;
+  cancel)
+    # The venue's resting orders for this seat's instrument, cancelled: the ending after a `stop` that left a quote the
+    # engine could not cancel before its shutdown deadline. `stop`'s own sweep and `flatten` are both bounded -- the
+    # first by the 10 s deadline, the second is a position close and touches no resting order -- so a leftover order
+    # survives both, and a session restarted on top of it carries a quote no process owns. Read-only besides the
+    # cancels. The pending read after it is the verification, and a non-zero exit is the job's failure rather than a
+    # line in a green log.
+    if sudo env INST_ID="${INST:-BTC-USDT-SWAP}" python3 "$TOOL" cancel; then
+      CANCEL_STATUS=0
+    else
+      CANCEL_STATUS=$?
+    fi
+    echo "-- after the cancel (cancel exit=$CANCEL_STATUS)"
+    probe pending
+    exit "$CANCEL_STATUS"
+    ;;
   account)
     # The read-only half of the enablement: what the key may do, the account level and position mode, the USDT cushion
     # and the instrument's cross leverage. It places nothing, so it is safe to ask before a seat is switched on.

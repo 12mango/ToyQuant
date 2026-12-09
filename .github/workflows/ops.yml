@@ -1,9 +1,10 @@
 name: ops
 
 # The host's own controls, from a browser: a dispatch menu rather than an SSH session. Nothing here trades by itself --
-# `stop` asks the engine to cancel what it holds on the way out, and `flatten` closes what is left at the market with
-# `reduceOnly` -- but `restart`, `stop` and `flatten` change a live session, so the workflow is dispatch-only and
-# serialised. `ledger` reads the window series; `report` appends a row for a window named by `at` and mails nothing.
+# `stop` asks the engine to cancel what it holds on the way out, `cancel` removes what a stop left resting at the venue,
+# and `flatten` closes what is left at the market with `reduceOnly` -- but `restart`, `stop` and `flatten` change a live
+# session, so the workflow is dispatch-only and serialised. `ledger` reads the window series; `report` appends a row for
+# a window named by `at` and mails nothing.
 on:
   workflow_dispatch:
     inputs:
@@ -21,6 +22,7 @@ on:
           - fold-finish   # enable @up's timers and retire the plain unit's (the fold's last step)
           - retire-seat   # stop a seat's pair, disable its window timers and drop it from /etc/toyquant/seats (--seat)
           - stop        # graceful stop (the engine cancels what it holds), then show what is left
+          - cancel      # cancel every resting order the venue still lists for the seat's instrument, then show what is left
           - flatten     # close the venue's position at the market, reduceOnly, then show what is left
           - diagnose    # why systemd and this repository disagree: the units it knows, and what is on disk
           - cleanup     # remove a retired seat's orphan yaml (no env beside it) and live*.bak* older than a day

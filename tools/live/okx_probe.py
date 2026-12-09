@@ -224,6 +224,24 @@ def pending():
              "state": row.get("state"), "px": row.get("px")} for row in data]
 
 
+def cancel_orders():
+    """Cancel every order the venue still lists as pending for INST, one answer per order.
+
+    The ending `stop` and `flatten` do not give: `stop` prints what it could not cancel before its own shutdown
+    deadline, and `flatten` closes a position without touching a resting order. A seat restarted on top of a resting
+    order carries a quote no process owns -- it fills into a position nothing reconciles. The venue's `orders-pending`
+    list is the input rather than a local table, so an order placed by a process that has since exited is still
+    cancelled. `answers=0` is a success: the account rested nothing.
+    """
+    answers = []
+    for row in pending():
+        body = json.dumps({"instId": INST, "ordId": row["ordId"]})
+        payload = request("POST", "/api/v5/trade/cancel-order", body)
+        data = (payload.get("data") or [{}])[0]
+        answers.append({"ordId": row["ordId"], "code": payload.get("code"), "sCode": data.get("sCode"),
+                        "sMsg": data.get("sMsg") or payload.get("msg", "")})
+    return answers
+
 
 def place(side, contracts="1"):
     """One IOC contract at the venue's own touch, which is how a position nobody's ledger knows about gets made.
@@ -701,6 +719,17 @@ def main():
               "codes": [answer.get("code") for answer in answers],
               "messages": [((answer.get("data") or [{}])[0].get("sMsg") or answer.get("msg", "")) for answer in answers]})
         return 0 if all(answer.get("code") == "0" for answer in answers) else 1
+    if command == "cancel":
+        # The action after a stop that left a resting order: cancel what the venue lists, then read `pending` again.
+        # `answers=0` means the account rested nothing, which is the same success `flatten`'s `orders=0` is.
+        answers = cancel_orders()
+        emit({"cmd": "cancel", "instId": INST, "answers": len(answers),
+              "ordIds": [answer.get("ordId") for answer in answers],
+              "codes": [answer.get("code") for answer in answers],
+              "sCodes": [answer.get("sCode") for answer in answers],
+              "messages": [answer.get("sMsg") for answer in answers]})
+        return 0 if all(answer.get("code") == "0" and answer.get("sCode") in (None, "0")
+                        for answer in answers) else 1
     if command == "config":
         instrument = sys.argv[2] if len(sys.argv) > 2 else ""
         emit({"cmd": "config", "instId": instrument or None, **account_config(instrument or None)})

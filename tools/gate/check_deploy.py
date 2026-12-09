@@ -289,7 +289,8 @@ def rule_ops_actions(texts):
     for action, script in (("seats", "seat_inventory.sh"), ("seat-start", "start_seat.sh"),
                            ("profile", "install_profile.sh"), ("retire-seat", "retire_seat.sh"),
                            ("unlock", "unlock_seat.sh"),
-                           ("orders", "order_summary.py"), ("record", "record_window.sh")):
+                           ("orders", "order_summary.py"), ("record", "record_window.sh"),
+                           ("cancel", "okx_probe.py")):
         names = (script, "toyquant-" + script.replace("_", "-"))
         if f"- {action}" not in ops:
             problems.append(f"ops.yml does not offer the '{action}' action in its choices")
@@ -977,7 +978,7 @@ CLEAN = {
                 "sudo bash /opt/toyquant/deploy/preflight.sh\n"
                 "if systemctl is-active --quiet toyquant-live; then sudo bash /opt/toyquant/deploy/check_health.sh; fi\n"
                 "ssh host '\nset -euo pipefail\necho hello\n'\n",
-    "ops_workflow": "- seats\n- seat-start\n- retire-seat\n- orders\n- record\n- profile\n- unlock\n"
+    "ops_workflow": "- seats\n- seat-start\n- retire-seat\n- orders\n- record\n- profile\n- unlock\n- cancel\n"
                     "      - name: Send\n        run: |\n          scp deploy/ops_remote.sh host:/tmp/toyquant-ops-remote.sh\n"
                     "      - name: Run the action\n        run: |\n"
                     "          ssh host 'bash /tmp/toyquant-ops-remote.sh'\n",
@@ -997,6 +998,7 @@ CLEAN = {
                   "  if [ -n \"${SEAT:-}\" ]; then RECORD=\"/var/lib/toyquant/live-${SEAT}_orders.csv\"; fi\n"
                   "  sudo bash /tmp/toyquant-record-window.sh \"$SEAT\" \"$SINCE\" \"$UNTIL\"\n"
                   "  ;;\n"
+                  "  cancel)\n  sudo env INST_ID=x python3 /tmp/toyquant-okx-probe.py cancel\n  ;;\n"
                   "  seat)\n  sudo bash /tmp/toyquant-window-timers.sh \"$SEAT\"\n  ;;\n"
                   "  unlock)\n  sudo bash /tmp/toyquant-unlock-seat.sh \"$SEAT\"\n  ;;\n",
     "patrol_unit": "[Service]\nExecStart=/usr/bin/python3 /opt/toyquant/deploy/gate_patrol.py\n",
