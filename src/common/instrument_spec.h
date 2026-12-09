@@ -463,6 +463,44 @@ inline InstrumentSpec okx_xiaomi_swap_spec(uint64_t quantity_scale = 1000000)
 {
     return okx_swap_spec("XIAOMI-USDT-SWAP", 0.001, 1.0, quantity_scale);
 }
+
+// The R1 robustness screen's eight survivors (2026-12-09): the Stage B passers that cleared the pulse/trend filters and
+// the stability ranking, sent to the 23-day validation. None was in the registry; the replay refuses an unregistered
+// symbol by name before a fill. Each tick and contract value is the venue's own instrument table through the host's
+// 2026-12-08 snapshot (`out/runtime/market-scan/scan.csv`), the same source the batches above name; registered to be
+// measured, not as a recommendation.
+inline InstrumentSpec okx_trb_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("TRB-USDT-SWAP", 0.01, 0.1, quantity_scale);
+}
+inline InstrumentSpec okx_icp_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("ICP-USDT-SWAP", 0.001, 0.01, quantity_scale);
+}
+inline InstrumentSpec okx_jto_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("JTO-USDT-SWAP", 0.0001, 1.0, quantity_scale);
+}
+inline InstrumentSpec okx_render_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("RENDER-USDT-SWAP", 0.001, 1.0, quantity_scale);
+}
+inline InstrumentSpec okx_aixbt_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("AIXBT-USDT-SWAP", 0.00001, 10.0, quantity_scale);
+}
+inline InstrumentSpec okx_hmstr_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("HMSTR-USDT-SWAP", 0.0000001, 100.0, quantity_scale);
+}
+inline InstrumentSpec okx_xtz_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("XTZ-USDT-SWAP", 0.0001, 1.0, quantity_scale);
+}
+inline InstrumentSpec okx_pi_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("PI-USDT-SWAP", 0.00001, 1.0, quantity_scale);
+}
 // in this repository where the fee is not a multiple of a tick — one tick on a hundred dollar share is one
 // basis point, and a retail commission of a few tenths of a cent a share is a fraction of it, where the
 // perpetuals this repository traded before paid tens of ticks or more. The commission is per share and the rate
@@ -726,6 +764,14 @@ inline bool instrument_spec_of(const std::string& symbol, InstrumentSpec& out)
     if (symbol == "AEON-USDT-SWAP") { out = okx_aeon_swap_spec(); return true; }
     if (symbol == "JELLYJELLY-USDT-SWAP") { out = okx_jellyjelly_swap_spec(); return true; }
     if (symbol == "XIAOMI-USDT-SWAP") { out = okx_xiaomi_swap_spec(); return true; }
+    if (symbol == "TRB-USDT-SWAP") { out = okx_trb_swap_spec(); return true; }
+    if (symbol == "ICP-USDT-SWAP") { out = okx_icp_swap_spec(); return true; }
+    if (symbol == "JTO-USDT-SWAP") { out = okx_jto_swap_spec(); return true; }
+    if (symbol == "RENDER-USDT-SWAP") { out = okx_render_swap_spec(); return true; }
+    if (symbol == "AIXBT-USDT-SWAP") { out = okx_aixbt_swap_spec(); return true; }
+    if (symbol == "HMSTR-USDT-SWAP") { out = okx_hmstr_swap_spec(); return true; }
+    if (symbol == "XTZ-USDT-SWAP") { out = okx_xtz_swap_spec(); return true; }
+    if (symbol == "PI-USDT-SWAP") { out = okx_pi_swap_spec(); return true; }
     if (symbol == "SPY")
     {
         out = us_equity_spec(symbol);
