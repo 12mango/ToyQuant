@@ -339,6 +339,34 @@ inline InstrumentSpec okx_softbank_swap_spec(uint64_t quantity_scale = 1000000)
 {
     return okx_swap_spec("SOFTBANK-USDT-SWAP", 0.01, 1.0, quantity_scale);
 }
+
+// The P4 admission batch's seven crypto ranks 9-16 (2026-12-09): none was in the registry and the replay refuses an
+// unregistered symbol before a fill. Tick and contract value from the venue's own table through the host's 2026-12-08
+// snapshot (out/runtime/market-scan/scan.csv), the same source the batches above name; registered to be measured.
+inline InstrumentSpec okx_quant_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("QUANT-USDT-SWAP", 0.1, 0.01, quantity_scale);
+}
+inline InstrumentSpec okx_lpt_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("LPT-USDT-SWAP", 0.001, 0.1, quantity_scale);
+}
+inline InstrumentSpec okx_flow_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("FLOW-USDT-SWAP", 0.00001, 10.0, quantity_scale);
+}
+inline InstrumentSpec okx_order_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("ORDER-USDT-SWAP", 0.00001, 10.0, quantity_scale);
+}
+inline InstrumentSpec okx_lqty_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("LQTY-USDT-SWAP", 0.0001, 1.0, quantity_scale);
+}
+inline InstrumentSpec okx_ygg_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("YGG-USDT-SWAP", 0.00001, 1.0, quantity_scale);
+}
 inline InstrumentSpec okx_auction_swap_spec(uint64_t quantity_scale = 1000000)
 {
     return okx_swap_spec("AUCTION-USDT-SWAP", 0.001, 0.1, quantity_scale);
@@ -673,6 +701,12 @@ inline bool instrument_spec_of(const std::string& symbol, InstrumentSpec& out)
         out = okx_softbank_swap_spec();
         return true;
     }
+    if (symbol == "QUANT-USDT-SWAP") { out = okx_quant_swap_spec(); return true; }
+    if (symbol == "LPT-USDT-SWAP") { out = okx_lpt_swap_spec(); return true; }
+    if (symbol == "FLOW-USDT-SWAP") { out = okx_flow_swap_spec(); return true; }
+    if (symbol == "ORDER-USDT-SWAP") { out = okx_order_swap_spec(); return true; }
+    if (symbol == "LQTY-USDT-SWAP") { out = okx_lqty_swap_spec(); return true; }
+    if (symbol == "YGG-USDT-SWAP") { out = okx_ygg_swap_spec(); return true; }
     if (symbol == "AUCTION-USDT-SWAP")
     {
         out = okx_auction_swap_spec();
