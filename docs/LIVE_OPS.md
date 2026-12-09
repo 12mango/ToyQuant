@@ -31,7 +31,12 @@ part of a standard action.
 | the report | `bash tools/ops/dispatch_deploy.sh run --ops report --at <ISO>` | the ledger row's `window_start_utc` names the window the record spans |
 
 A window whose record is empty is a finding, not a quiet day: `--ops orders
---seat <seat>` prints the record's counts by kind and by reason.
+--seat <seat>` prints the record's counts by kind and by reason. The engine
+truncates its order record at every session start, so the unit's last
+`ExecStartPre` rotates the previous session aside first
+(`/var/lib/toyquant/record-archive/`, the 30 newest sessions and a 2 GB cap a
+seat): a record read late is looked up there, and `--ops fills` reads the venue
+when the fills are older than the archive.
 
 ## Promoting a profile or a new instrument
 

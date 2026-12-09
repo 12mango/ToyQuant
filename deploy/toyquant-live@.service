@@ -54,6 +54,10 @@ ExecStartPre=/usr/bin/python3 /opt/toyquant/tools/live/calendar_gate.py --config
 # 8765/8766 would wait for seat 1's relay and start against the wrong book. The script is tracked and testable for the same
 # reason `wait_for_ports.sh` is -- systemd parses an Exec line for escapes before bash ever sees it.
 ExecStartPre=/bin/bash /opt/toyquant/deploy/wait_for_seat_ports.sh
+# The LAST pre-start step: the recorder opens `<prefix>_orders.csv` with trunc, so the previous session's fills are moved
+# into the seat's archive here, before the engine can destroy them. It exits 0 on every failure by design -- an archive
+# that could not be taken must never cost a live window.
+ExecStartPre=/bin/bash /opt/toyquant/deploy/rotate_order_record.sh %i
 # Phase 5a S5: the runtime state JSON the health check reads against the expected schedule row. The unit names the path
 # rather than the seat's trading configuration, and it lives in the unit's own StateDirectory so the health tool's
 # `--state .../runtime-<seat>.json` name and the HALTED lock's directory are the same directory.

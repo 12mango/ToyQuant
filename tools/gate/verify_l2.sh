@@ -670,6 +670,10 @@ tier1() {
   # The three public context columns: the 24-hour arithmetic, the floor on a short series, and the rule that a venue
   # refusal is an empty cell with a reason rather than a zero. The report and the backtest join both read this module.
   python3 tools/live/venue_context.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The order record's rotation: the engine opens its record with trunc, so the rotation runs as the unit's last
+  # ExecStartPre to move the previous session aside. The self-test pins the missing-record pass, a rotation, the
+  # session cap and the unwritable-archive exit-0 rule (an archive must never cost a window).
+  bash deploy/rotate_order_record.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The window series' reader: the `window` verb rebuilds the CSV out of an `--ops ledger` job log, and the first row the
   # deployed report wrote carried a quoted `verdict_detail` with a comma in it (measured 2026-12-09 15:04Z: the naive
   # comma count read 27 columns against 26 and the whole series was refused). Its self-test pins the quoted cell.
