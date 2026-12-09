@@ -670,6 +670,10 @@ tier1() {
   # The three public context columns: the 24-hour arithmetic, the floor on a short series, and the rule that a venue
   # refusal is an empty cell with a reason rather than a zero. The report and the backtest join both read this module.
   python3 tools/live/venue_context.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The window series' reader: the `window` verb rebuilds the CSV out of an `--ops ledger` job log, and the first row the
+  # deployed report wrote carried a quoted `verdict_detail` with a comma in it (measured 2026-12-09 15:04Z: the naive
+  # comma count read 27 columns against 26 and the whole series was refused). Its self-test pins the quoted cell.
+  python3 tools/ops/window_ledger.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The join that puts those columns beside a sweep's per-day rows: the cache round-trip, the blank-not-zero rule and
   # the day it cannot fill, which is the shape that decides whether a cross-month row is readable at all.
   python3 tools/study/env_columns.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1

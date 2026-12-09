@@ -36,7 +36,7 @@ FILLS = ("maker_trades", "taker_trades")
 # Columns that are words rather than numbers. `verdict` joined them on 2026-11-28 and this reader did not know it, so
 # `float("PASS")` would have raised the first time anybody pointed `--table` at a real ledger; the list is the file's
 # text columns and a new one belongs here in the same edit that writes it.
-TEXT_COLUMNS = ("window_start_utc", "window_end_utc", "read_at", "source", "verdict")
+TEXT_COLUMNS = ("window_start_utc", "window_end_utc", "read_at", "source", "verdict", "verdict_detail")
 # What the ops `ledger` action prints: the CSV's header, then up to twenty rows, each behind the runner's own prefix.
 HEADER = "window_start_utc,"
 ROW = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z,[^\n]*)$")
@@ -65,6 +65,11 @@ def read_rows(source):
             handle.close()
 
 
+def _fields(text):
+    """One CSV line's fields, quotes respected: a cell holding a comma is one field, not two."""
+    return next(csv.reader([text]))
+
+
 def rows_from_log(text):
     """The ledger CSV out of a job log, as `--ops ledger` printed it.
 
@@ -74,6 +79,11 @@ def rows_from_log(text):
     reads, and a log with no CSV in it is an error rather than an empty file: an artifact present but empty is the
     failure this function exists to refuse (the 2026-11-28 lesson -- a driver echoed `exit=0` over four CSVs holding one
     header line each).
+
+    Fields are split with `csv.reader`, not on commas: a quoted cell carrying a comma is one field. Measured
+    2026-12-09 15:04Z, the first row the deployed report wrote for the DNA 06-12 window carried
+    `verdict_detail="verdict FAIL (failed: residual, equity)"`, whose comma made the naive count read 27 columns
+    against the header's 26 and `dispatch_deploy.sh window` refused the whole series.
     """
     header = None
     found = {}
@@ -86,15 +96,16 @@ def rows_from_log(text):
         if header is None or match is None:
             continue
         row = match.group(1).rstrip()
-        found[row.split(",", 1)[0]] = row
+        found[_fields(row)[0]] = row
     if header is None or not found:
         raise SystemExit("window_ledger: no ledger CSV in that log -- the ops `ledger` action prints a header starting "
                          f"`{HEADER}` and up to twenty rows; a log without them is a different action's output")
-    width = header.count(",") + 1
+    width = len(_fields(header))
     for row in found.values():
-        if row.count(",") + 1 != width:
-            raise SystemExit(f"window_ledger: {row.split(',', 1)[0]} has {row.count(',') + 1} columns against the "
-                             f"header's {width} -- a cell holding a comma, or a header and a row from two versions")
+        fields = _fields(row)
+        if len(fields) != width:
+            raise SystemExit(f"window_ledger: {fields[0]} has {len(fields)} columns against the header's {width} -- "
+                             f"a cell holding a comma, or a header and a row from two versions")
     return header, [found[key] for key in sorted(found)]
 
 
@@ -252,6 +263,19 @@ def self_test():
     rebuilt_rows = parse_rows(io.StringIO(rebuilt_header + "\n" + "".join(row + "\n" for row in rebuilt)))
     assert rebuilt_rows[1]["verdict"] == "PASS" and rebuilt_rows[1]["submitted_orders"] == 343.0, rebuilt_rows[1]
     assert [fills_of(row) for row in rebuilt_rows] == [12.0, 34.0], rebuilt_rows
+    # A quoted cell holding a comma is one field, not two: measured 2026-12-09 15:04Z, the DNA 06-12 row's
+    # `verdict_detail="verdict FAIL (failed: residual, equity)"` made the naive comma count read 27 columns against a
+    # header of 26, and the `window` verb refused the whole series on its first row from the deployed report.
+    quoted_header = "window_start_utc,window_end_utc,sessions,verdict,verdict_detail\n"
+    quoted_log = ("2026-12-09T15:04:00.0000000Z " + quoted_header.rstrip("\n") + "\n"
+                  "2026-12-09T15:04:00.0000000Z 2026-12-09T06:00Z,12:00Z,3,FAIL,"
+                  "\"verdict FAIL (failed: residual, equity)\"\n")
+    quoted_header_out, quoted_rows = rows_from_log(quoted_log)
+    quoted_fields = _fields(quoted_rows[0])
+    assert len(quoted_fields) == len(_fields(quoted_header_out)) == 5, quoted_fields
+    assert quoted_fields[4] == "verdict FAIL (failed: residual, equity)", quoted_fields
+    quoted_parsed = parse_rows(io.StringIO(quoted_header_out + "\n" + quoted_rows[0] + "\n"))
+    assert quoted_parsed[0]["verdict_detail"] == "verdict FAIL (failed: residual, equity)", quoted_parsed
     # A log without the CSV is refused, not written empty: the failure mode of a pull that silently succeeds.
     try:
         rows_from_log("2026-11-28T16:48:01.0000000Z hello\n")
