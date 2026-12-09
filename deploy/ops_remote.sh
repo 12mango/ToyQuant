@@ -206,6 +206,14 @@ case "$ACTION" in
     # GitHub's 21,000-character step limit and every dispatch answered 422 with nothing run (measured 2026-11-30).
     sudo bash /tmp/toyquant-record-window.sh "${SEAT:-}" "${SINCE:-}" "${UNTIL:-}"
     ;;
+  fills)
+    # Read-only: the venue's own fill records for this seat's instrument over [SINCE, UNTIL], one CSV row a fill and a
+    # summary line with `net_contracts`. The engine's order record is truncated at every session start, so the venue is
+    # the only party that still holds a past window's fills -- this is the forensics half of a reconciliation break
+    # (`[RECON] at=end venue vs ledger`). It places nothing, needs no window, and may run beside a live session.
+    if [ -z "${SINCE:-}" ] || [ -z "${UNTIL:-}" ]; then echo "fills needs --since and --until (ISO UTC)" >&2; exit 2; fi
+    sudo env INST_ID="${INST:-BTC-USDT-SWAP}" python3 "$TOOL" fills "$SINCE" "$UNTIL" || exit $?
+    ;;
   probe-venue)
     # Read-only by construction, so it may run beside a live window: DNS, the TCP connect, the TLS handshake and
     # one unauthenticated GET per name, from the host that trades -- the only machine whose numbers say what a

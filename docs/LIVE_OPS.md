@@ -11,7 +11,7 @@ part of a standard action.
 | check | command | what a pass looks like |
 |---|---|---|
 | the tree itself | `bash tools/ops/tq.sh status` | `HEAD` and the handoff agree, `queue: 0`, `roots` ok, `registry` 0 uncovered, `live template: ok` |
-| every seat on the host | `bash tools/ops/dispatch_deploy.sh run --ops seats` | one line a seat: ceiling, both ports, the unit, the ceiling sum against the equity |
+| every seat on the host | `bash tools/ops/dispatch_deploy.sh run --ops seats` | one line a seat: ceiling, both ports, the unit, the ceiling sum against the equity, and each active seat's **live venue vs runtime-ledger position** (`status=ok`) |
 | this seat's pair | `bash tools/ops/dispatch_deploy.sh run --ops status --seat <seat>` | the seat's unit `active`, `NRestarts=0`, `[RECON] ... status=ok` |
 | would it start | `bash tools/ops/dispatch_deploy.sh run --ops seat-probe --seat <seat>` | the last `[START] step=...` is the session line; the probe refuses inside 13:25-15:35 UTC by design |
 | the venue's band | the probe's own line | the book's mid inside the venue's price band, not at its edge |
@@ -26,6 +26,7 @@ part of a standard action.
 | step | command | what it must reconcile |
 |---|---|---|
 | the window's row | `bash tools/ops/dispatch_deploy.sh window` | submissions, cancels, post-only declines, rate-limited, refresh and pause counts |
+| the venue's fills | `bash tools/ops/dispatch_deploy.sh run --ops fills --seat <seat> --since <ISO> --until <ISO>` | one CSV row a fill and a `net_contracts` summary, read from the venue because the order record is truncated at the next session start |
 | the day's record | `bash tools/ops/dispatch_deploy.sh record --since <ISO> --until <ISO>` | fills, fees, the post-only split, the round trip's p50/p90/p99 |
 | the report | `bash tools/ops/dispatch_deploy.sh run --ops report --at <ISO>` | the ledger row's `window_start_utc` names the window the record spans |
 

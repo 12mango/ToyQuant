@@ -394,6 +394,41 @@ except Exception:
   echo "seat $seat pid $pid: ${flags:-none of the checked flags is on its command line}"
 done
 
+# **The live break, not the window-end one.** `[RECON] at=end` is written only when a session ends, so a fill the engine
+# never heard (a market-feed gap) stays invisible until the close. This reads the venue's position and the engine's own
+# runtime ledger side by side, in the engine's unit (contracts x ctVal x 1e6), so an inventory read can catch a break
+# while the window is still open. Read-only: one position GET and one spec GET a seat.
+echo
+echo "== live position: the venue vs the engine's runtime ledger"
+for seat in $(seats_list); do
+  runtime="$RUNTIME_DIR/runtime-$seat.json"
+  cfg="$ETC_DIR/live-$seat.yaml"
+  envfile="$ETC_DIR/live-$seat.env"
+  instrument=$(yaml_number "$cfg" symbol)
+  [ -n "$instrument" ] || instrument=$(env_value "$envfile" RELAY_INSTRUMENT)
+  if [ ! -f "$runtime" ] || [ -z "$instrument" ]; then
+    echo "seat $seat: no runtime state or instrument"
+    continue
+  fi
+  ledger_units=$(python3 -c 'import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get("position_units", ""))
+except Exception:
+    print("")' "$runtime" 2>/dev/null)
+  venue_contracts=$("$RUNUSER" -u "$SERVICE_USER" -- env INST_ID="$instrument" /usr/bin/python3 "$PROBE" position 2>/dev/null \
+                    | sed -n 's/.*"pos": *"\(-\{0,1\}[0-9.]*\)".*/\1/p' | head -1)
+  ct_val=$("$RUNUSER" -u "$SERVICE_USER" -- /usr/bin/python3 "$PROBE" spec "$instrument" 2>/dev/null \
+           | sed -n 's/.*"ctVal": *\([0-9.eE+-]*\).*/\1/p' | head -1)
+  if [ -z "$ledger_units" ] || [ -z "$venue_contracts" ] || [ -z "$ct_val" ]; then
+    echo "seat $seat: position unavailable (ledger '${ledger_units:-?}' venue '${venue_contracts:-?}' ctVal '${ct_val:-?}')"
+    continue
+  fi
+  # shellcheck disable=SC2016
+  printf '%s %s %s %s\n' "$seat" "$venue_contracts" "$ledger_units" "$ct_val" | awk '{v = $2 * $4 * 1e6; b = v - $3;
+    printf "seat %s: venue %+.0f contract(s) = %+.0f units, ledger %+.0f units, position_break=%+.0f status=%s\n",
+           $1, $2, v, $3, b, (b == 0 ? "ok" : "break")}'
+done
+
 # **The question a launch actually asks.** The table above says what the host carries; this says whether each seat
 # could open its window right now, by the same script the unit's ExecCondition runs: the L4 floor row (2026-12-06: a
 # host one deploy behind, the gate exited 255 and the window never opened), the order instrument code against the

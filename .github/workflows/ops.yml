@@ -35,6 +35,7 @@ on:
           - seat-start  # repair one seat's file identity and start its pair (the unit's ExecStartPre does the config check)
           - orders      # the order record, summarised: counts by kind and by reason, then the last rows
           - record      # the whole order record for a window (--since/--until), row by row, for the reader that calibrates
+          - fills       # read-only: the venue's own fills for the seat's instrument over --since/--until (a break's forensics)
           - seats       # the host inventory: every seat, its ceiling and ports, its unit and last [RECON], the sum against the account
           - ledger      # the window series: one row per closed window, as daily_report.py appended it
           - report      # run the report now for the window `at` names: writes the ledger row, mails nothing
@@ -58,7 +59,7 @@ on:
         description: report only -- the UTC instant whose window to report (empty = now)
         default: ""
       since:
-        description: record only -- the window's first instant, ISO-8601 UTC (empty = the record's first row)
+        description: record/fills -- the range's first instant, ISO-8601 UTC (empty = the record's first row)
         default: ""
       until:
         description: record only -- the window's end, ISO-8601 UTC, exclusive (empty = the record's last row)

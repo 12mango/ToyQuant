@@ -243,6 +243,47 @@ def cancel_orders():
     return answers
 
 
+def iso_ms(text):
+    """An ISO-8601 instant (the `Z` suffix accepted) as epoch milliseconds."""
+    from datetime import datetime, timezone
+    moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return int(moment.timestamp() * 1000)
+
+
+def fills_history(inst, begin_ms, end_ms, step_ms=3_600_000):
+    """The venue's own fill records for one instrument over [begin_ms, end_ms], one hourly slice a query.
+
+    Read-only, and the forensics half of a reconciliation break: the engine's order record is truncated at every session
+    start, so the venue is the only party that still holds a past window's fills. The endpoint's page is 100 rows and a
+    busy seat's day can exceed that, so the range is sliced by the hour (a normal seat stays far inside one page) and
+    rows are deduped by tradeId; a slice that still returns a full page prints a warning rather than silently truncating.
+    """
+    rows, seen = [], set()
+    cursor = begin_ms
+    while cursor < end_ms:
+        stop = min(cursor + step_ms, end_ms)
+        query = urllib.parse.urlencode({"instType": "SWAP", "instId": inst, "begin": str(cursor),
+                                        "end": str(stop), "limit": "100"})
+        payload = request("GET", "/api/v5/trade/fills-history?" + query)
+        data = payload.get("data") or []
+        if len(data) >= 100:
+            print(f"okx_probe: fills {inst} {cursor}-{stop} returned a full page (100); the slice may be truncated",
+                  file=sys.stderr)
+        for row in data:
+            key = row.get("tradeId") or row.get("ordId")
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append({name: row.get(name) for name in
+                         ("ts", "ordId", "tradeId", "side", "posSide", "fillSz", "fillPx", "fee", "feeCcy",
+                          "execType")})
+        cursor = stop
+    rows.sort(key=lambda row: int(row.get("ts") or 0))
+    return rows
+
+
 def place(side, contracts="1"):
     """One IOC contract at the venue's own touch, which is how a position nobody's ledger knows about gets made.
 
@@ -730,6 +771,37 @@ def main():
               "messages": [answer.get("sMsg") for answer in answers]})
         return 0 if all(answer.get("code") == "0" and answer.get("sCode") in (None, "0")
                         for answer in answers) else 1
+    if command == "fills":
+        # The venue's own fills over an explicit range: one CSV row a fill, then a summary line. `net_contracts` is the
+        # signed sum of the fills (buy positive, sell negative) -- the number a break is compared with, beside the
+        # engine's own ledger position in the same contract unit.
+        if len(sys.argv) < 4:
+            raise SystemExit("okx_probe: fills needs BEGIN and END, ISO-8601 UTC instants (e.g. 2026-12-09T06:00:00Z)")
+        begin_ms, end_ms = iso_ms(sys.argv[2]), iso_ms(sys.argv[3])
+        if end_ms <= begin_ms:
+            raise SystemExit("okx_probe: fills' END must be after BEGIN")
+        rows = fills_history(INST, begin_ms, end_ms)
+        print("ts,ordId,tradeId,side,posSide,fillSz,fillPx,fee,feeCcy,execType")
+        net = fee_total = 0.0
+        for row in rows:
+            try:
+                size = float(row.get("fillSz") or 0)
+            except ValueError:
+                size = 0.0
+            if row.get("side") == "buy":
+                net += size
+            elif row.get("side") == "sell":
+                net -= size
+            try:
+                fee_total += float(row.get("fee") or 0)
+            except ValueError:
+                pass
+            print(",".join(str(row.get(name, "")) for name in
+                           ("ts", "ordId", "tradeId", "side", "posSide", "fillSz", "fillPx", "fee", "feeCcy",
+                            "execType")))
+        emit({"cmd": "fills", "instId": INST, "begin": sys.argv[2], "end": sys.argv[3], "n": len(rows),
+              "net_contracts": net, "fee": fee_total})
+        return 0
     if command == "config":
         instrument = sys.argv[2] if len(sys.argv) > 2 else ""
         emit({"cmd": "config", "instId": instrument or None, **account_config(instrument or None)})
