@@ -103,6 +103,10 @@ rule, that page the case.
 
 ## 3. Actions, commands and trial and error
 
+- **A new session boots with `tools/ops/resume.sh`, not with the tree.** It prints the state card (HEAD, origin, the
+  handoff's block, the live seats, the private ledger's newest rows, the queue); `.handoff.md` is a card, and
+  `docs/SESSION_START.md` maps each task to the one file and first command that owns it. A session that re-learns how
+  to deploy from scratch is paying for the same lesson twice.
 - **Plan before acting, and put the plan in the reply.** What will change and why opens the task.
 - **Match the check to what changed; the full gate is a commit-time cost, not a per-edit one.** Measured on this
   host:

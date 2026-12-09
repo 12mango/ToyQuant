@@ -37,6 +37,20 @@ else
 fi
 
 echo
+echo "== seats (tracked manifests; the host's live state is separate)"
+seats=$(ls "$ROOT/config/seats"/*.yaml 2>/dev/null | xargs -r -n1 basename | sed 's/\.yaml$//' | tr '\n' ' ')
+echo "config/seats: ${seats:-none}   (a seat's host env is private; docs/SESSION_START.md names the read)"
+echo
+echo "== records (the private lane; absent on a public clone)"
+ledger="$ROOT/private/docs/research/ledger.csv"
+if [ -f "$ledger" ]; then
+  tail -n +2 "$ledger" | awk -F, 'END { n = NR } { rows[NR] = $1 "\t" $4 "\t" $5 } END { print n " row(s); last 3:"; for (i = NR - 2; i <= NR; i++) if (i > 0) print "  " rows[i] }'
+  newest=$(ls -t "$ROOT/private/docs/research"/*.md 2>/dev/null | head -3 | xargs -r -n1 basename | tr '\n' ' ')
+  echo "newest private pages: ${newest:-none}"
+else
+  echo "no private lane in this tree -- the public tree carries no research records"
+fi
+echo
 echo "== queue"
 if [ -x "$ROOT/tools/ops/jobq.sh" ] || [ -f "$ROOT/tools/ops/jobq.sh" ]; then
   table=$(bash "$ROOT/tools/ops/jobq.sh" status 2>&1)
@@ -67,6 +81,7 @@ fi
 
 echo
 echo "== where the numbers are"
+echo "the atlas:   docs/SESSION_START.md                                    (task -> owner file and first command)"
 echo "sweep rows:  python3 tools/study/sweep_summary.py --read <csv>...   (CE(0.02) on every line)"
 echo "knob logs:   python3 tools/study/knob_summary.py out/jobs/<name>.log"
 echo "the window:  bash tools/ops/dispatch_deploy.sh window              (row into out/runtime/)"

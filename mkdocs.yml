@@ -33,6 +33,7 @@ theme:
 
 nav:
   - Home: index.md
+  - Starting a new session: SESSION_START.md
   - The Core (what and how):
       - User Guide:
           - Modes, flags and data contracts: USER_GUIDE.md
