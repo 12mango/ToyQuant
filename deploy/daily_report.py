@@ -836,19 +836,6 @@ def main():
         return 0
     text = journal_text(start_utc, end_utc)
     lines = (text or "").splitlines()
-    account = groups["account"]
-    contracts = account.get("contracts")
-    rec_units = None
-    for line in reversed([ln for ln in lines if "[RECON]" in ln and "at=end" in ln and "ledger_units=" in ln]):
-        try:
-            rec_units = float(field_of(line, "ledger_units"))
-            break
-        except (TypeError, ValueError):
-            continue
-    units_per_contract = (abs(rec_units) / abs(contracts)) if (rec_units and contracts) else None
-    carry = seat_close_out() is False
-    verdict = verdict_of(lines, units_per_contract=units_per_contract, carry=carry,
-                         upl_usd=account.get("upl_usd"))
     # A scheduled seat's window ends at an ACTIVE->STANDBY boundary, not at a process end, so the journal carries no
     # `[PORTFOLIO]`/`[PNL]` summary for it (only the boundary's `[WIND-DOWN]`). The order record is the window's own
     # evidence then: its fills, fees and realized result are booked into synthesized lines the row and the mail read, and
@@ -869,6 +856,23 @@ def main():
         "environment": environment_group(environment),
         "host": host_facts(),
     }
+    # The account/contracts half (and the verdict that reads the reconciled units against them) is computed after the
+    # groups exist: this file builds `groups` here and `account = groups["account"]` used to sit above it, which made
+    # every report run die with `UnboundLocalError: groups` (measured 2026-12-09, `toyquant-report.service` exit 1 and
+    # no window rows in the series). The order is: groups -> account/units/verdict -> the row.
+    account = groups["account"]
+    contracts = account.get("contracts")
+    rec_units = None
+    for line in reversed([ln for ln in lines if "[RECON]" in ln and "at=end" in ln and "ledger_units=" in ln]):
+        try:
+            rec_units = float(field_of(line, "ledger_units"))
+            break
+        except (TypeError, ValueError):
+            continue
+    units_per_contract = (abs(rec_units) / abs(contracts)) if (rec_units and contracts) else None
+    carry = seat_close_out() is False
+    verdict = verdict_of(lines, units_per_contract=units_per_contract, carry=carry,
+                         upl_usd=account.get("upl_usd"))
     # The row is built before the first compose: its numbers are the subject and the body's first section, so a mail
     # that says what the row says cannot be composed from anything else.
     row = ledger_row(start_utc, end_utc, (text or "").splitlines(), groups, environment)
