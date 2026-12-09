@@ -13,6 +13,16 @@ nothing that trades):
 
 When all three pass it restarts the relay and waits for its ports; the preflight is the caller's, not this script's.
 
+**The config-activation amendment (owner 2026-12-09, the painless-update scheme).** A profile/manifest change needs no
+deploy: the seats' yaml is rendered by `--ops seat`, and the engine reads the keys that are not the schedule only at a
+start (the SIGHUP reload swaps the schedule, not the jump/sizing keys). So a rendered yaml that is newer than its
+running unit is a *config waiting for the next start*: the controlled path accepts it in place of guard 3, still
+requiring DNA's sleep and the flat venue -- a windowed seat (DNA) takes the config at its next window start without a
+restart, and an all-day seat (UP/NES) takes it in this controlled window.
+
+    deploy/relay_restart_guard.py --check     # the config row shows the pending seats
+    deploy/relay_restart_guard.py             # the controlled restart when the window is on and the venue is flat
+
 **The all-day amendment (owner 2026-12-09).** UP and NES trade the all-day schedule and DNA is the only seat with a
 sleep window (06:00-12:00 and 15:00-18:00 UTC), so guard 1 can never pass again and the action would block forever.
 The controlled path replaces guard 1 + guard 2 with a maintenance window:
@@ -119,7 +129,26 @@ def venue_flat(venue):
     return True
 
 
-def decide(now_hhmm, engine_states, seat_windows, deployed_mtime, relay_start, venue, force=False):
+def config_changed(seats):
+    """The seats whose rendered yaml is newer than their running unit -- a config waiting for the next start."""
+    pending = []
+    for seat in seats:
+        yaml_path = ETC / f"live-{seat}.yaml"
+        if not yaml_path.exists():
+            continue
+        unit = f"toyquant-live@{seat}"
+        started = subprocess.run(["systemctl", "show", "-p", "ActiveEnterTimestamp", "--value", unit],
+                                 capture_output=True, text=True).stdout.strip()
+        if not started:
+            continue
+        epoch = subprocess.run(["date", "-d", started, "+%s"], capture_output=True, text=True).stdout.strip()
+        if epoch and yaml_path.stat().st_mtime > int(epoch) + 1:
+            pending.append(seat)
+    return pending
+
+
+def decide(now_hhmm, engine_states, seat_windows, deployed_mtime, relay_start, venue, force=False,
+           config_pending=False):
     """The guard rows and whether the restart may proceed; `venue` is the per-instrument probe (None = unknown)."""
     windows = [pair for pairs in seat_windows.values() for pair in pairs] or list(DEFAULT_WINDOWS)
     normal_window = not in_trading_window(now_hhmm, windows)
@@ -134,10 +163,12 @@ def decide(now_hhmm, engine_states, seat_windows, deployed_mtime, relay_start, v
                           f"relay_start={relay_start or '?'}"),
     ]
     normal = normal_window and not active and code_ok
-    controlled = quiet and (flat or force) and (code_ok or force)
+    controlled = quiet and (flat or force) and (code_ok or config_pending or force)
     rows += [
         ("dna_sleep", quiet, f"now={now_hhmm} dna_windows={seat_windows.get(DNA)}"),
         ("venue_flat", flat, f"venue={venue}"),
+        ("config", bool(config_pending), "a seat's yaml is newer than its running unit" if config_pending
+         else "no rendered config waiting"),
         ("maintenance", force, "forced by --force-maintenance" if force else "not forced"),
     ]
     return rows, normal or controlled, normal, controlled
@@ -245,7 +276,13 @@ def self_test():
     assert ok and controlled and not normal, rows
     rows, ok, _, _ = decide("03:30", ["active"], all_day, 200, 100, {"UP-USDT-SWAP": {"pos": 0, "pending": 3}})
     assert not ok, rows
-    # No new code: the automatic controlled path refuses; the explicit force passes inside DNA's sleep only.
+    # A rendered config newer than the running unit opens the controlled path in place of new code (the painless-update
+    # scheme): DNA's sleep + a flat venue + config_pending, with no deploy.
+    rows, ok, normal, controlled = decide("03:30", ["active", "active"], all_day, 200, 100, flat, False, True)
+    assert ok and controlled and not normal, rows
+    # No new code and no pending config: the automatic controlled path refuses.
+
+    # The refused case with no new code: the automatic controlled path refuses; the explicit force passes inside DNA's sleep only.
     rows, ok, _, _ = decide("03:30", ["active"], all_day, 100, 200, flat)
     assert not ok, rows
     rows, ok, _, _ = decide("03:30", ["active"], all_day, 100, 200, flat, force=True)
@@ -256,7 +293,7 @@ def self_test():
     rows, ok, normal, _ = decide("10:00", ["inactive"], {"dna": [("12:30", "15:30")]}, 200, 100, None)
     assert ok and normal, rows
     print("relay_restart_guard self-test OK (window edges, session states, the newer-deploy guard, the manifest windows, "
-          "and the all-day controlled path: DNA sleep + a flat venue, or --force-maintenance, with the force still "
+          "and the all-day controlled path: DNA sleep + a flat venue + new code or a pending config, or --force-maintenance, with the force still "
           "gated by DNA's sleep)")
     return 0
 
@@ -287,8 +324,17 @@ def main(argv):
 
     seat_windows = load_seat_windows(MANIFESTS)
     venue = probe_venue(seat_instruments())
+    try:
+        seat_names = [line.split("#", 1)[0].strip() for line in (ETC / "seats").read_text(encoding="utf-8",
+                                                                                             errors="replace").splitlines()]
+        seat_names = [name for name in seat_names if name]
+    except OSError:
+        seat_names = []
+    pending = config_changed(seat_names)
+    if pending:
+        print(f"guard config: rendered config waiting for {', '.join(pending)}", flush=True)
     rows, allowed, normal, controlled = decide(now, states, seat_windows, deployed_mtime, relay_start, venue,
-                                               args.force_maintenance)
+                                               args.force_maintenance, bool(pending))
     for name, ok, detail in rows:
         print(f"guard {name}: {'pass' if ok else 'refuse'} ({detail})", flush=True)
     print(f"guard path: {'normal' if normal else ('controlled-maintenance' if controlled else 'refused')}", flush=True)
