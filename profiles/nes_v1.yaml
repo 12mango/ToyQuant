@@ -18,6 +18,12 @@ engine:
   extra_layers: 1
   post_only: true
   advance_debounce_ms: 40000
+  # The stiffer jump cooldown, armed on the owner's 2026-12-09 decision after the P1 blind-OOS read: NES's worst-3-day
+  # inventory cut 82% (tail ratio 0.18), mean -1.385 -> +0.041 USD/day, 86.2% ordinary-day capture retention, Sharpe
+  # -6.0 -> 0.31. Same recorded trigger as UP: 12 bps inside 1000 ms, 5000 ms cooldown.
+  jump_window_ms: 1000
+  jump_bps: 12
+  jump_cooldown_ms: 5000
   pause_ticks_per_second: 6
   fat_finger_bps: 200
   order_burst: 4

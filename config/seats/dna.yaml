@@ -7,7 +7,7 @@
 # engineering sample, not an admission (recorded in the DNA card).
 instrument: DNA-USDT-SWAP
 profile: profiles/dna_v1.yaml
-ceiling: 221.68              # max_exposure_usd: 0.4554 x 486.84; must equal the profile's, checked
+ceiling: 332.52              # max_exposure_usd: 1.5x the 0.4554 x 486.84 share on the owner's 2026-12-09 decision (the P3 capacity read); must equal the profile's, checked
 floor: 50000                 # L4 floor; must equal config/liquidity_floors.json, checked
 ports:
   market: 8775

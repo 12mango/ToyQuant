@@ -13,8 +13,10 @@ engine:
   signal_mode: depth
   base_spread_ticks: 3
   refresh_price_ticks: 1
-  order_size: 190000000
-  inventory_limit: 980000000
+  # 1.5x of the 190M/980M D3 cell on the owner's 2026-12-09 decision (the P3 capacity read: mean +1.703 ->
+  # +2.000 USD/day, +46% capture, max single-day drawdown unchanged -4.22 -> -3.99).
+  order_size: 285000000
+  inventory_limit: 1470000000
   extra_layers: 1
   post_only: true
   advance_debounce_ms: 40000
@@ -23,7 +25,7 @@ engine:
   order_burst: 4
   max_orders_per_second: 20
   # A placeholder: install_profile derives floor(equity * EXPOSURE_SHARE) at install time (0.4554x of 486.84 = 221.68).
-  max_exposure_usd: 221.68
+  max_exposure_usd: 332.52
   kill_switch_loss_usd: 24.9
   settle_residual: true
   settle_slippage_ticks: 0.0
