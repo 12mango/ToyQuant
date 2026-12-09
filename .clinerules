@@ -457,16 +457,21 @@ Two lanes, one engineered. **Core** -- `src/`, `tests/`, `deploy/`, `tools/gate`
 Why `tools/study/`'s forty-six scripts are not moved: **forty-four of them are named by a page** (measured
 2026-12-01: the marked blocks re-run them), so a clone would lack the published citations. They are exempt from *new* maintenance, not from being the evidence. A one-off no page quotes goes to `research/`.
 
-**The research discipline, approved 2026-12-04 (the Track B closure's three lessons):**
+**The research discipline, approved 2026-12-04 (the Track B closure's three lessons); amended 2026-12-10 (the
+forward-paper gate removed on the owner's decision -- a tested parameter goes live directly):**
 - **The OOS is a budget, not a resource.** A line gets **one pre-registered out-of-sample read**; after it the line
-  either closes or waits for **forward** data, and a parameter is never retried on the read sample. A method closure
-  reopens only through a changed state, resolution, execution or holding with a new registered bar.
+  either closes or waits for data from a later window, and a parameter is never retried on the read sample. A method
+  closure reopens only through a changed state, resolution, execution or holding with a new registered bar.
 - **The family significance is the default gate.** A family's best cell must clear the `N_eff`-corrected hurdle and
   the deflated probability (`tools/study/significance.py`) before it can be called a candidate. A marginal pass is
   reported as marginal, not as a pass.
-- **Forward paper trading precedes live.** A candidate that passed the IS runs two to four weeks on paper or recorded
-  data for the engineering and the signal's consistency before any live order; this is also the forward
-  out-of-sample the budget above names.
+- **A tested parameter goes live directly; no forward paper/recorded queue is a gate.** Owner decision
+  2026-12-10: a candidate that clears its registered test bar (the line's IS/OOS read, or the line's registered test) is
+  sized by the safe capacity cell and goes live. The 2026-12-04 "two to four weeks on paper or recorded data" gate is
+  **superseded**: it added weeks without adding evidence, and the engineering it duplicated is the release path's own
+  (the profile reader, `--ops seat-probe`, the L4 floor and `seat_ready` preflight, the sizing guard). Its one durable
+  part is kept: a new candidate is still measured against its registered bar before it is sized, and a marginal pass is
+  still reported as marginal.
 - **A line opens with a one-page mechanism-and-literature baseline, not with a run.** Approved 2026-12-05 after the
   UP filter / `w50b` round, where the order was reversed: the filter experiment ran, the verdict was written, and
   only then was the literature read -- and the literature then said what the data had already shown (a volatility
