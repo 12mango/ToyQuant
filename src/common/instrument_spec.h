@@ -455,6 +455,14 @@ inline InstrumentSpec okx_jellyjelly_swap_spec(uint64_t quantity_scale = 1000000
 {
     return okx_swap_spec("JELLYJELLY-USDT-SWAP", 0.00001, 100.0, quantity_scale);
 }
+
+// The 7-day OOS refresh's one new Top-10 entrant (2026-12-09, after the P4 backfill published the 2026-12-07
+// evening tape): XIAOMI-USDT-SWAP, tick 0.001 on a contract of one token at the 2026-12-08 snapshot's 3.171 price
+// (3.15 bps a tick). Registered to be measured, same source and same reason as the nine above.
+inline InstrumentSpec okx_xiaomi_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("XIAOMI-USDT-SWAP", 0.001, 1.0, quantity_scale);
+}
 // in this repository where the fee is not a multiple of a tick — one tick on a hundred dollar share is one
 // basis point, and a retail commission of a few tenths of a cent a share is a fraction of it, where the
 // perpetuals this repository traded before paid tens of ticks or more. The commission is per share and the rate
@@ -717,6 +725,7 @@ inline bool instrument_spec_of(const std::string& symbol, InstrumentSpec& out)
     if (symbol == "WLD-USDT-SWAP") { out = okx_wld_swap_spec(); return true; }
     if (symbol == "AEON-USDT-SWAP") { out = okx_aeon_swap_spec(); return true; }
     if (symbol == "JELLYJELLY-USDT-SWAP") { out = okx_jellyjelly_swap_spec(); return true; }
+    if (symbol == "XIAOMI-USDT-SWAP") { out = okx_xiaomi_swap_spec(); return true; }
     if (symbol == "SPY")
     {
         out = us_equity_spec(symbol);
