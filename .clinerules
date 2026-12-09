@@ -465,6 +465,14 @@ forward-paper gate removed on the owner's decision -- a tested parameter goes li
 - **The family significance is the default gate.** A family's best cell must clear the `N_eff`-corrected hurdle and
   the deflated probability (`tools/study/significance.py`) before it can be called a candidate. A marginal pass is
   reported as marginal, not as a pass.
+- **A theory-grounded failure is decomposed before it is recorded.** A part whose mechanism has a named model and whose
+  first orthogonal test misses its bar is never labelled failed on the aggregate P&L. The flow itemisation separates
+  what the arm actually lost -- capture (fills, and the edge per fill), the inventory path, the fees -- the trigger-time
+  state split where the lever is state dependent, and the day distribution (the oscillation-share and trigger-count
+  split). Only that decomposition tells a mechanism that cannot work here (closed as a restriction with its failure
+  boundary) from a threshold/cooldown/inventory coupling that was never aligned (re-tested with the corrected
+  parameters). First applied 2026-12-10 to the directional jump arm, whose -50% on UP was a fill-count loss with an
+  improved inventory path, not the adverse selection the aggregate implied.
 - **A tested parameter goes live directly; no forward paper/recorded queue is a gate.** Owner decision
   2026-12-10: a candidate that clears its registered test bar (the line's IS/OOS read, or the line's registered test) is
   sized by the safe capacity cell and goes live. The 2026-12-04 "two to four weeks on paper or recorded data" gate is
