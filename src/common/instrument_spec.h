@@ -412,6 +412,49 @@ inline InstrumentSpec okx_allo_swap_spec(uint64_t quantity_scale = 1000000)
 {
     return okx_swap_spec("ALLO-USDT-SWAP", 0.00001, 10.0, quantity_scale);
 }
+
+// The v3 screen's Top-10 candidates (2026-12-09): nine swaps the q75 Stage A/B and the single OOS test sent to
+// Stage C, none of them in the registry before. Each tick and contract value comes from the venue's own instrument
+// table through the host's 2026-12-08 snapshot (`out/runtime/market-scan/scan.csv`, the same source the earlier
+// batches name); a wrong tick or contract value prices every fill by the wrong factor without failing anywhere, so
+// the numbers are copied from that table and the comment names the source. Registered to be measured -- a registered
+// symbol is a claim that its numbers are re-derivable, not a recommendation.
+inline InstrumentSpec okx_ada_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("ADA-USDT-SWAP", 0.0001, 100.0, quantity_scale);
+}
+inline InstrumentSpec okx_parti_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("PARTI-USDT-SWAP", 0.00001, 10.0, quantity_scale);
+}
+inline InstrumentSpec okx_mmt_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("MMT-USDT-SWAP", 0.0001, 10.0, quantity_scale);
+}
+inline InstrumentSpec okx_minimax_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("MINIMAX-USDT-SWAP", 0.01, 1.0, quantity_scale);
+}
+inline InstrumentSpec okx_fet_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("FET-USDT-SWAP", 0.0001, 10.0, quantity_scale);
+}
+inline InstrumentSpec okx_crv_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("CRV-USDT-SWAP", 0.0001, 1.0, quantity_scale);
+}
+inline InstrumentSpec okx_wld_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("WLD-USDT-SWAP", 0.0001, 1.0, quantity_scale);
+}
+inline InstrumentSpec okx_aeon_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("AEON-USDT-SWAP", 0.00001, 10.0, quantity_scale);
+}
+inline InstrumentSpec okx_jellyjelly_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("JELLYJELLY-USDT-SWAP", 0.00001, 100.0, quantity_scale);
+}
 // in this repository where the fee is not a multiple of a tick — one tick on a hundred dollar share is one
 // basis point, and a retail commission of a few tenths of a cent a share is a fraction of it, where the
 // perpetuals this repository traded before paid tens of ticks or more. The commission is per share and the rate
@@ -664,6 +707,16 @@ inline bool instrument_spec_of(const std::string& symbol, InstrumentSpec& out)
         out = okx_allo_swap_spec();
         return true;
     }
+    // The v3 Top-10's nine unregistered symbols (2026-12-09): the Stage C replay resolves the instrument here.
+    if (symbol == "ADA-USDT-SWAP") { out = okx_ada_swap_spec(); return true; }
+    if (symbol == "PARTI-USDT-SWAP") { out = okx_parti_swap_spec(); return true; }
+    if (symbol == "MMT-USDT-SWAP") { out = okx_mmt_swap_spec(); return true; }
+    if (symbol == "MINIMAX-USDT-SWAP") { out = okx_minimax_swap_spec(); return true; }
+    if (symbol == "FET-USDT-SWAP") { out = okx_fet_swap_spec(); return true; }
+    if (symbol == "CRV-USDT-SWAP") { out = okx_crv_swap_spec(); return true; }
+    if (symbol == "WLD-USDT-SWAP") { out = okx_wld_swap_spec(); return true; }
+    if (symbol == "AEON-USDT-SWAP") { out = okx_aeon_swap_spec(); return true; }
+    if (symbol == "JELLYJELLY-USDT-SWAP") { out = okx_jellyjelly_swap_spec(); return true; }
     if (symbol == "SPY")
     {
         out = us_equity_spec(symbol);
