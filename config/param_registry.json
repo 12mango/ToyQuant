@@ -118,6 +118,27 @@
     "quadrant": "efficacy",
     "unit": "switch"
   },
+  "engine.kill_switch_reduce_only": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "the 2026-12-10 12-03/12-04 frozen-book attribution (kill latched, the opening side kept quoting)",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "switch"
+  },
+  "engine.reduce_only_offset_ticks": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "the 2026-12-10 12-03/12-04 frozen-book attribution (kill latched, the opening side kept quoting)",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "ticks"
+  },
+  "engine.reduce_only_taker_after_s": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "the 2026-12-10 12-03/12-04 frozen-book attribution (kill latched, the opening side kept quoting)",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "seconds"
+  },
   "engine.jump_ticks": {
     "authority": "AGENT_TUNABLE",
     "evidence_ref": "the 2026-12-06 12-03 cooldown ablation",

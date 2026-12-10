@@ -479,6 +479,12 @@ struct AppConfig
     // current fair at once instead of being held at its pre-jump price by the queue-hold rule (the measured fill loss
     // of the directional arm). Off by default, so every recorded run stands; it does nothing without --jump-directional.
     bool jump_safe_reprice = false;
+    // The reduce-only kill: instead of the halted stop, the opening side goes silent and a closing side keeps
+    // quoting (clamped to the position, leaned in by reduce_only_offset_ticks, and crossing after
+    // reduce_only_taker_after_s without a reduction). Off by default; the halting latch itself is unchanged.
+    bool kill_switch_reduce_only = false;
+    double reduce_only_offset_ticks = 0.0;
+    double reduce_only_taker_after_s = 0.0;
     // The asymmetric refresh: a quote that would move towards the market waits until the fair price has been still
     // for this long, while a quote that retreats goes out at once. 0 leaves the symmetric behaviour every recorded
     // run was measured with.

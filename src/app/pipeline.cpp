@@ -478,6 +478,8 @@ void Pipeline::submit_strategy_actions(uint64_t ts, std::vector<StrategyOrder> o
             kill_switch_closed_quantity_ = halted.closed_quantity;
             kill_switch_close_bps_ = halted.total_bps;
         }
+        if (risk_pipeline_.kill_switch_triggered() && kill_switch_reduce_only_)
+            strategy_.set_kill_mode(KillMode::ReduceOnly);
     }
 
     // What the rest of the account already holds, for the hard cap, which is the account's rather than this

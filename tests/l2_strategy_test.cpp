@@ -916,6 +916,50 @@ int main()
         }
     }
 
+    // The reduce-only kill mode (the 2026-12-10 P2 arm): the opening side is silent, the closing side is clamped to
+    // the carried position (never a flip), and a flat position emits nothing -- the strategy layer of the loss latch,
+    // with the pipeline's exits_only gate as the last line.
+    {
+        L2MarketMakerBase shedding(L2MarketMakerBaseConfig{
+            .risk = {.inventory_limit = 100},
+            .quote = {.order_size = 10, .base_spread = 1.0, .tick_size = 0.5},
+            .signal = {.signal_mode = L2SignalMode::Baseline},
+        });
+        L2MarketView kill_view = view;
+        kill_view.ts = 5000000;
+        shedding.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.0, 3, 77});
+        shedding.on_order_update(ExecutionReport{.order_id = 77,
+                                                 .side = exchange::Side::Buy,
+                                                 .exec_type = ExecType::Trade,
+                                                 .symbol = view.symbol.str(),
+                                                 .price = 6421.0,
+                                                 .quantity = 3,
+                                                 .owner = "MarketMaker"});
+        assert(shedding.net_position() == 3);
+        shedding.set_kill_mode(KillMode::ReduceOnly);
+        const auto shed = shedding.on_l2_market_view(kill_view);
+        assert(!shed.empty());
+        for (const auto& order : shed)
+        {
+            assert(order.side == Side::Sell);         // the opening buy side is silent
+            assert(order.quantity <= 3);              // the close is clamped to the carried position
+            assert(order.reduce_only);                // the venue is told reduce-only as well
+        }
+        // Flat under the kill mode: nothing is placed, and the mode clears back to the ordinary quote.
+        shedding.on_order_submitted(StrategyOrder{Side::Sell, view.symbol.str(), 6422.0, 3, 78});
+        shedding.on_order_update(ExecutionReport{.order_id = 78,
+                                                 .side = exchange::Side::Sell,
+                                                 .exec_type = ExecType::Trade,
+                                                 .symbol = view.symbol.str(),
+                                                 .price = 6422.0,
+                                                 .quantity = 3,
+                                                 .owner = "MarketMaker"});
+        assert(shedding.net_position() == 0);
+        assert(shedding.on_l2_market_view(kill_view).empty());
+        shedding.set_kill_mode(KillMode::None);
+        assert(shedding.on_l2_market_view(kill_view).size() == 2);
+    }
+
     // The displayed-imbalance hysteresis (the owner's 2026-12-07 UP direction 4): a one-sided touch widens the thin
     // side's new quote by the hysteresis' ticks and leaves the other side alone. The fixture's touch is bid-heavy
     // (141360 vs 18640), so the ask is the thin side; the signal acts at quote placement and only this flag differs

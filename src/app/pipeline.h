@@ -225,6 +225,10 @@ class Pipeline
         risk_pipeline_.set_kill_switch_loss_usd(loss);
     }
 
+    // The loss latch's reduce-only mode: the strategy is told to keep a clamped closing side instead of the whole book
+    // going quiet; the pipeline's own exits_only gate still refuses every adding order.
+    void set_kill_switch_reduce_only(bool on) { kill_switch_reduce_only_ = on; }
+
     // The two controls the non-market-making line added: a price band around the current midpoint, in
     // basis points, and a token bucket on submissions. Both are off at zero.
     void set_fat_finger_bps(double bps)
@@ -426,6 +430,8 @@ class Pipeline
 
     OrderLedger ledger_;
     Strategy& strategy_;
+    // The loss latch's reduce-only mode (set once at construction time by the application).
+    bool kill_switch_reduce_only_{false};
     IMatchingEngine& engine_;
     Portfolio& portfolio_;
     double tick_size_;

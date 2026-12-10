@@ -316,6 +316,21 @@ params:
     unit: usd
     evidence_ref: "owner decision 2026-12-06 (the tail is the daily loss kill switch; beta 0.05 -> 0.07, stop 24.9 -> 32 in [29.70, 34.1])"
     derived_from: "beta_eq * E with beta 0.07 (owner 2026-12-06), bounded below by k * Cap_eff * sigma_win (tools/study/window_sigma.py); the live stop is 32"
+  engine.kill_switch_reduce_only:
+    name: engine.kill_switch_reduce_only
+    type: boolean
+    default: false  # app_config.h: kill_switch_reduce_only = false
+    range: {values: [true, false]}  # the flag's presence: it is a switch, not an argument
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--kill-switch-reduce-only"
+    cpp_field: kill_switch_reduce_only
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: switch
+    evidence_ref: "the 2026-12-10 12-03/12-04 frozen-book attribution (kill latched, the opening side kept quoting)"
   engine.layer_step_bps:
     name: engine.layer_step_bps
     type: number
@@ -620,6 +635,36 @@ params:
     authority: AGENT_TUNABLE
     unit: switch
     evidence_ref: "ROADMAP 2026-12-01 (the exit's settled line)"
+  engine.reduce_only_offset_ticks:
+    name: engine.reduce_only_offset_ticks
+    type: number
+    default: 0.0  # app_config.h: reduce_only_offset_ticks = 0.0
+    range: {min: 0}  # app_config.cpp: "--reduce-only-offset-ticks must not be negative"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--reduce-only-offset-ticks"
+    cpp_field: reduce_only_offset_ticks
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: ticks
+    evidence_ref: "the 2026-12-10 12-03/12-04 frozen-book attribution (kill latched, the opening side kept quoting)"
+  engine.reduce_only_taker_after_s:
+    name: engine.reduce_only_taker_after_s
+    type: number
+    default: 0.0  # app_config.h: reduce_only_taker_after_s = 0.0
+    range: {min: 0}  # app_config.cpp: "--reduce-only-taker-after-s must not be negative"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--reduce-only-taker-after-s"
+    cpp_field: reduce_only_taker_after_s
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: seconds
+    evidence_ref: "the 2026-12-10 12-03/12-04 frozen-book attribution (kill latched, the opening side kept quoting)"
   engine.refresh_price_ticks:
     name: engine.refresh_price_ticks
     type: integer

@@ -141,6 +141,8 @@ struct StrategyFactoryConfig
     double jump_bps = 0.0;
     bool jump_directional = false;
     bool jump_safe_reprice = false;
+    double reduce_only_offset_ticks = 0.0;
+    double reduce_only_taker_after_s = 0.0;
     // The asymmetric refresh: only the side that would move towards the market waits for the fair to settle. 0 leaves
     // the symmetric behaviour.
     uint64_t advance_debounce_ms = 0;

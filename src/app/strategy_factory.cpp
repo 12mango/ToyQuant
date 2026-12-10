@@ -255,6 +255,8 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.quote.max_depth_ratio = config.max_depth_ratio;
         if (config.depth_ladder_max > 0) base_config.quote.depth_ladder_max = config.depth_ladder_max;
         base_config.risk.flatten_band_units = config.flatten_band_units;
+        base_config.risk.reduce_only_offset_ticks = config.reduce_only_offset_ticks;
+        base_config.risk.reduce_only_taker_after_s = config.reduce_only_taker_after_s;
         auto active_config = make_active_l2_config(base_config);
         // A zero leaves the strategy's own threshold, so a run that does not ask for the halt to move is unchanged.
         if (config.pause_ticks_per_second > 0.0)

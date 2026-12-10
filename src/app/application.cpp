@@ -238,6 +238,8 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .jump_bps = cfg_.jump_bps,
         .jump_directional = cfg_.jump_directional,
         .jump_safe_reprice = cfg_.jump_safe_reprice,
+        .reduce_only_offset_ticks = cfg_.reduce_only_offset_ticks,
+        .reduce_only_taker_after_s = cfg_.reduce_only_taker_after_s,
         .advance_debounce_ms = cfg_.advance_debounce_ms,
         .close_side_ticks_override = cfg_.close_side_ticks,
         .extra_layers = cfg_.extra_layers,
@@ -342,6 +344,7 @@ void Application::apply_pipeline_limits(Pipeline& pipeline) const
     pipeline.set_position_limit(cfg_.position_limit);
     pipeline.set_hard_exposure_limit_usd(cfg_.max_exposure_usd);
     pipeline.set_kill_switch_loss_usd(cfg_.kill_switch_loss_usd);
+    pipeline.set_kill_switch_reduce_only(cfg_.kill_switch_reduce_only);
     pipeline.set_fat_finger_bps(cfg_.fat_finger_bps);
     pipeline.set_order_rate_limit(cfg_.max_orders_per_second, cfg_.order_burst);
     pipeline.set_time_in_force(cfg_.time_in_force, cfg_.time_in_force_set);

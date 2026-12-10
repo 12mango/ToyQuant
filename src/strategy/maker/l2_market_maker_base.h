@@ -95,6 +95,10 @@ struct L2MarketMakerBaseConfig
         // one that gets filled first. The adding side keeps `base_spread`, and both stay outside the touch. Zero, the
         // default, leaves the symmetric distance alone.
         double close_side_ticks{0.0};
+        // The reduce-only kill's closing side: the inward lean in ticks and the timeout after which a closing order
+        // crosses the spread as a taker. Both zero leave the passive quote exactly where it was.
+        double reduce_only_offset_ticks{0.0};
+        double reduce_only_taker_after_s{0.0};
     };
 
     // The quote block: sizes, spreads, the tick, the refresh cadence, the layers and the amend policy -- how a quote is shaped once the signal says where.
@@ -353,7 +357,68 @@ class L2MarketMakerBase : public Strategy
                              orders.end());
             }
         }
+        if (kill_mode_ != KillMode::None)
+            orders = apply_kill_mode(orders, view);
         return orders;
+    }
+
+    // The loss latch's reduce-only mode: the opening side is silent, the closing side keeps quoting clamped to
+    // `abs(position_) - pending_close_qty` and leaned in by the configured ticks, and a flat position cancels
+    // everything and stays silent. The pipeline's exits_only gate remains the last line, so no order here can flip.
+    std::vector<StrategyOrder> apply_kill_mode(std::vector<StrategyOrder> orders, const L2MarketView& view)
+    {
+        if (kill_mode_ != KillMode::ReduceOnly) return orders;
+        if (position_ == 0)
+        {
+            if (!open_orders_.empty() || cancel_pending_) cancel_pending_ = true;
+            return {};
+        }
+        const bool closing_is_sell = position_ > 0;
+        const bool opening_is_sell = !closing_is_sell;
+        int64_t pending = 0;
+        for (const auto& entry : open_orders_)
+            if ((entry.second.side == Side::Sell) == closing_is_sell)
+                pending += static_cast<int64_t>(entry.second.quantity);
+        int64_t room = std::abs(position_) - pending;
+        if (room <= 0) return {};
+        for (const auto& entry : open_orders_)
+            if ((entry.second.side == Side::Sell) == opening_is_sell)
+            {
+                request_cancel_side(opening_is_sell ? Side::Sell : Side::Buy);
+                break;
+            }
+        const uint64_t units = clock_units_per_second(last_view_ts_);
+        const bool taker_armed =
+            config_.risk.reduce_only_taker_after_s > 0.0 && units > 0 && kill_ts_ > 0 &&
+            static_cast<double>(last_view_ts_ - std::max<uint64_t>(kill_ts_, last_reduce_ts_)) >
+                config_.risk.reduce_only_taker_after_s * static_cast<double>(units);
+        std::vector<StrategyOrder> out;
+        out.reserve(orders.size());
+        for (auto& order : orders)
+        {
+            if ((order.side == Side::Sell) != closing_is_sell) continue;
+            if (room <= 0) break;
+            const uint64_t quantity = std::min<uint64_t>(order.quantity, static_cast<uint64_t>(room));
+            if (quantity == 0) continue;
+            order.quantity = quantity;
+            order.reduce_only = true;
+            order.post_only = false;
+            if (taker_armed)
+            {
+                const double touch = closing_is_sell ? view.top.bid_price : view.top.ask_price;
+                if (touch > 0.0) order.price = touch;
+                order.time_in_force = TimeInForce::Ioc;
+            }
+            else if (config_.risk.reduce_only_offset_ticks > 0.0 && order.price > 0.0)
+            {
+                const double offset = config_.risk.reduce_only_offset_ticks * config_.quote.tick_size;
+                order.price = closing_is_sell ? order.price - offset : order.price + offset;
+                if (order.price <= 0.0) continue;
+            }
+            room -= static_cast<int64_t>(quantity);
+            out.push_back(order);
+        }
+        return out;
     }
 
     // The quote path proper: what the per-view decision builds. Split out so the hold arm can cancel and drop the
@@ -568,6 +633,7 @@ class L2MarketMakerBase : public Strategy
         const int64_t signed_quantity = report.side == exchange::Side::Buy ? execution : -execution;
         const int64_t previous = position_;
         position_ += signed_quantity;
+        if (std::abs(position_) < std::abs(previous)) last_reduce_ts_ = last_view_ts_;
         if (previous == 0 || (previous > 0) != (position_ > 0))
         {
             average_entry_ = report.price;
@@ -992,6 +1058,18 @@ class L2MarketMakerBase : public Strategy
     }
 
     RegimeMode regime() const { return regime_; }
+
+    // The session's loss-latch hand-down: the reduce-only mode with its own clock (the moment it was armed and the
+    // last reduction), so the timeout arm can tell how long the position has been stuck.
+    void set_kill_mode(KillMode mode) override
+    {
+        if (mode == KillMode::ReduceOnly && kill_mode_ != KillMode::ReduceOnly)
+        {
+            kill_ts_ = last_view_ts_;
+            last_reduce_ts_ = 0;
+        }
+        kill_mode_ = mode;
+    }
 
     // The market-view/quote state machine a fresh process starts with. The position, the average entry, the open and
     // submitted orders and the account are the account's, not the view's, and are deliberately left alone; the open
@@ -1529,6 +1607,10 @@ class L2MarketMakerBase : public Strategy
     bool cancel_pending_{false};
     // The safe-side re-price one-shot request (honoured by needs_refresh).
     bool force_full_refresh_{false};
+    // The loss latch's reduce-only state (see apply_kill_mode): its mode, the arming view and the last reducing fill.
+    KillMode kill_mode_{KillMode::None};
+    uint64_t kill_ts_{0};
+    uint64_t last_reduce_ts_{0};
     // The directional pull's two flags: one per side, so a bid freeze does not pull the ask.
     bool cancel_side_pending_bid_{false};
     bool cancel_side_pending_ask_{false};

@@ -149,6 +149,14 @@ class SubmittedOrders
     std::unordered_set<uint64_t> ids_;
 };
 
+enum class KillMode : uint8_t
+{
+    None,
+    // The loss latch's reduce-only halt: the opening side is silent, a closing side keeps quoting (clamped to the
+    // carried position) and the moment the position is flat everything is cancelled and the strategy stays silent.
+    ReduceOnly
+};
+
 class Strategy
 {
    public:
@@ -163,6 +171,10 @@ class Strategy
         (void)spread_ticks;
         (void)skew_bps;
     }
+
+    // The session hands the reduce-only kill mode down when its loss latch trips (the mode is cleared when the latch
+    // expires); a strategy that cannot shed a position leaves it as the no-op it is.
+    virtual void set_kill_mode(KillMode mode) { (void)mode; }
 
     // The engine's fair value at the last view (the regime transition's basis line marks the position against it);
     // 0.0 for a strategy that carries no fair price.

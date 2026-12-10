@@ -447,6 +447,15 @@ void L2Session::trip_halted()
 {
     if (halted_ || seat_.empty())
         return;
+    // The reduce-only arm: the loss latch still refuses every adding order (the pipeline's exits_only gate), but the
+    // strategy keeps a clamped closing side instead of the whole book going quiet. No halted lock is written: the seat
+    // keeps running and the next day's latch expiry is the pipeline's own.
+    if (cfg_.kill_switch_reduce_only)
+    {
+        strategy_.set_kill_mode(KillMode::ReduceOnly);
+        logger_.log("[KILL] seat=", seat_, " mode=reduce_only: the opening side is silent, the closing side keeps quoting");
+        return;
+    }
     const int64_t now = wall_clock_ms();
     const std::string path = halted_lock_path(state_dir_, seat_, now);
     const std::string reason = "kill switch: loss_limit_usd=" + std::to_string(cfg_.kill_switch_loss_usd) +
@@ -475,6 +484,7 @@ void L2Session::clear_halted_state()
     }
     halted_ = false;
     halted_day_ = -1;
+    strategy_.set_kill_mode(KillMode::None);
     if (schedule_.empty())
     {
         // Without a schedule the day's first STANDBY is the day boundary itself: the seat goes back to its base quoting.
