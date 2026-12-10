@@ -102,6 +102,10 @@ struct StrategyMetrics
     // rate from these instead of inferring it from the order stream. Zero on every strategy that does not run it.
     uint64_t depth_depletion_triggers_bid{0};
     uint64_t depth_depletion_triggers_ask{0};
+    // The ML toxicity gate's per-side arming counts (the M2 line, replay-only): a replay reads the gate's rate from
+    // these instead of inferring it from the order stream; zero on every run with the gate off.
+    uint64_t ml_toxicity_triggers_bid{0};
+    uint64_t ml_toxicity_triggers_ask{0};
     bool available{false};
 
     std::string to_log_string() const
@@ -129,7 +133,9 @@ struct StrategyMetrics
                << " toxicity_amends=" << toxicity_amends
                << " toxicity_refreshes=" << toxicity_refreshes
                << " depth_depletion_triggers_bid=" << depth_depletion_triggers_bid
-               << " depth_depletion_triggers_ask=" << depth_depletion_triggers_ask;
+               << " depth_depletion_triggers_ask=" << depth_depletion_triggers_ask
+               << " ml_toxicity_triggers_bid=" << ml_toxicity_triggers_bid
+               << " ml_toxicity_triggers_ask=" << ml_toxicity_triggers_ask;
         return stream.str();
     }
 };

@@ -189,6 +189,43 @@ class TickLadder
         return result;
     }
 
+    // The best `levels` populated slots as (tick, quantity), best first: the same bounded walk as `top_levels`, with each
+    // level recorded rather than aggregated (the ML toxicity gate's 10-level OFI input). Returns how many were written;
+    // the caller pads the rest. The arrays must hold at least `levels` entries.
+    std::size_t snapshot_levels(std::size_t levels, PriceTick* ticks, uint64_t* quantities) const
+    {
+        if (levels == 0 || best_ == kNoBest) return 0;
+        std::size_t found = 0;
+        const auto record_slot = [&](std::size_t slot)
+        {
+            const uint64_t quantity = quantity_[slot];
+            if (quantity == 0) return false;
+            ticks[found] = base_ + static_cast<PriceTick>(slot);
+            quantities[found] = quantity;
+            return ++found == levels;
+        };
+        if (descending_)
+        {
+            std::size_t slot = slot_of(best_);
+            for (;;)
+            {
+                if (record_slot(slot)) break;
+                if (slot == 0) break;
+                --slot;
+            }
+        }
+        else
+        {
+            const std::size_t slots = quantity_.size();
+            for (std::size_t slot = slot_of(best_);;)
+            {
+                if (record_slot(slot)) break;
+                if (++slot >= slots) break;
+            }
+        }
+        return found;
+    }
+
     // The index-th best level. Returns false when this side holds fewer levels, and writes neither
     // out-parameter then: the result is `[[nodiscard]]` because ignoring it turns "there is no such
     // level" into "the level above still holds that quantity".

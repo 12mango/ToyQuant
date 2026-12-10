@@ -92,6 +92,10 @@ constexpr std::string_view kHawkesRatioPrefix = "--hawkes-ratio=";
 constexpr std::string_view kHawkesMovePrefix = "--hawkes-move-bps=";
 // The inventory-scaled clip (the large-tick volume skew): <percent>:<scale> bands on the adding side's new quotes.
 constexpr std::string_view kVolumeSkewPrefix = "--volume-skew=";
+// The ML toxicity gate (the M2 line, replay-only): the frozen cal quantile cell, the retreat's ticks and its TTL.
+constexpr std::string_view kMlToxicityQuantilePrefix = "--ml-toxicity-quantile=";
+constexpr std::string_view kMlToxicityTicksPrefix = "--ml-toxicity-ticks=";
+constexpr std::string_view kMlToxicityTtlPrefix = "--ml-toxicity-ttl-ms=";
 constexpr std::string_view kHawkesHoldPrefix = "--hawkes-hold-ms=";
 // The displayed-imbalance hysteresis: the touch imbalance magnitude and the thin side's widening in ticks.
 constexpr std::string_view kObiAdverseThresholdPrefix = "--obi-adverse-threshold=";
@@ -287,6 +291,9 @@ void print_usage(const char* executable)
                      "percent inside 500 ms (the sweep's pre-warning; the other side stays); "
                      "--volume-skew=<percent>:<scale>,... scales the adding side's new quotes by the band the carried "
                      "inventory has crossed (the large-tick volume control; empty is off); "
+                     "--ml-toxicity-quantile=<0|1|2|5> arms the frozen GBDT-B toxicity gate at the cal top "
+                     "1%/2%/5% threshold with --ml-toxicity-ticks=N and --ml-toxicity-ttl-ms=T (the M2 replay arms; "
+                     "the #4's 2 ticks/300 ms action by default, replay-only until the screening passes); "
                      "--runtime-json=PATH is where a live session writes its runtime state (regime, parameters, position, schedule hash, "
                      "next boundary, halted latch) for the health check; "
                      "--schedule=`<start>-<stop>,<mode>,<clip>,<cap>,<spread>,<skew>` rows joined by ';' is the "
@@ -1424,6 +1431,39 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                           { return a.first < b.first; });
                 cfg.volume_skew = std::move(bands);
             }
+            else if (flag.compare(0, kMlToxicityQuantilePrefix.size(), kMlToxicityQuantilePrefix) == 0)
+            {
+                int quantile = 0;
+                std::istringstream stream(std::string(flag.substr(kMlToxicityQuantilePrefix.size())));
+                if (!(stream >> quantile) || (quantile != 0 && quantile != 1 && quantile != 2 && quantile != 5))
+                {
+                    error = "--ml-toxicity-quantile is 0 (off), 1, 2 or 5 -- the cal top 1%/2%/5% frozen threshold";
+                    return false;
+                }
+                cfg.ml_toxicity_quantile = quantile;
+            }
+            else if (flag.compare(0, kMlToxicityTicksPrefix.size(), kMlToxicityTicksPrefix) == 0)
+            {
+                double ticks = 0.0;
+                std::istringstream stream(std::string(flag.substr(kMlToxicityTicksPrefix.size())));
+                if (!(stream >> ticks) || ticks <= 0.0 || ticks > 100.0)
+                {
+                    error = "--ml-toxicity-ticks is the ML gate's retreat distance in ticks, in (0, 100]";
+                    return false;
+                }
+                cfg.ml_toxicity_ticks = ticks;
+            }
+            else if (flag.compare(0, kMlToxicityTtlPrefix.size(), kMlToxicityTtlPrefix) == 0)
+            {
+                double ttl = 0.0;
+                std::istringstream stream(std::string(flag.substr(kMlToxicityTtlPrefix.size())));
+                if (!(stream >> ttl) || ttl <= 0.0 || ttl > 600000.0)
+                {
+                    error = "--ml-toxicity-ttl-ms is the ML gate's retreat time-to-live in ms, in (0, 600000]";
+                    return false;
+                }
+                cfg.ml_toxicity_ttl_ms = ttl;
+            }
             else if (flag.compare(0, kObiAdverseThresholdPrefix.size(), kObiAdverseThresholdPrefix) == 0)
             {
                 double threshold = 0.0;
@@ -2131,6 +2171,11 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         if (!cfg.volume_skew.empty() && cfg.strategy_name != "active_l2")
         {
             error = "--volume-skew is the active_l2 inventory-scaled clip: it needs --strategy active_l2";
+            return false;
+        }
+        if (cfg.ml_toxicity_quantile > 0 && cfg.strategy_name != "active_l2")
+        {
+            error = "--ml-toxicity-quantile is the active_l2 toxicity gate: it needs --strategy active_l2";
             return false;
         }
         if ((cfg.hawkes_ratio > 0 || cfg.hawkes_tau_ms > 0) && cfg.strategy_name != "active_l2" &&

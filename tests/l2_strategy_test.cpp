@@ -1016,6 +1016,77 @@ int main()
         assert(on.metrics().depth_depletion_triggers_bid == 1);
     }
 
+    // The ML toxicity gate (the M2 line): the frozen GBDT-B's p over the cal top-1% threshold retreats the side the
+    // state is toxic on. The state below is reproducible from the view sequence alone -- a 90% bid top-five collapse,
+    // a 20 bps 1 s mid range and a sell-side print leaving the taker share at -1 -- which scores p ~ 0.057 on the bid
+    // (tau 0.0269) and ~0.015 on the ask (tau 0.0264), so exactly one side arms; the model-only arm also proves the
+    // depth window is kept when the #4's flags are off, and the union of the #4 and the ML latches retreats a side
+    // once rather than twice.
+    {
+        const auto ml_view = [](uint64_t ts, double bid_px, double ask_px, uint64_t size, uint64_t bid5, uint64_t ask5)
+        {
+            L2MarketView v{};
+            v.ts = ts;
+            v.top = TopOfBook{bid_px, size, ask_px, size};
+            v.bid_depth = bid5;
+            v.ask_depth = ask5;
+            v.bid_top5_depth = bid5;
+            v.ask_top5_depth = ask5;
+            v.micro_price = (bid_px + ask_px) / 2.0;
+            return v;
+        };
+        auto make = [](bool ml, bool dd)
+        {
+            return ActiveL2MarketMaker(ActiveL2MarketMakerConfig{
+                .base = L2MarketMakerBaseConfig{
+                    .risk = {.inventory_limit = 100},
+                    .quote = {.order_size = 2, .base_spread = 1.0, .tick_size = 0.5},
+                    .signal = {.signal_mode = L2SignalMode::Baseline},
+                },
+                .volatility_alpha = 0.0,
+                .pause_after_ticks_per_second = 1.0e9,
+                .depth_depletion_pct = dd ? 20.0 : 0.0,
+                .depth_depletion_ticks = dd ? 1.0 : 0.0,
+                .depth_depletion_ttl_ms = dd ? 400.0 : 0.0,
+                .ml_toxicity_quantile = ml ? 1 : 0,
+                .ml_toxicity_ticks = 1.0,
+                .ml_toxicity_ttl_ms = 400.0});
+        };
+        ActiveL2MarketMaker plain = make(false, false);
+        ActiveL2MarketMaker ml = make(true, false);
+        ActiveL2MarketMaker both = make(true, true);
+        const L2MarketView calm = ml_view(2000000, 99.95, 100.05, 10, 1000, 1000);
+        plain.on_l2_market_view(calm);
+        ml.on_l2_market_view(calm);
+        both.on_l2_market_view(calm);
+        const MarketTrade print{.ts = 2000050, .price = 100.0, .quantity = 10, .aggressor_side = Side::Sell};
+        plain.on_market_trade(print);
+        ml.on_market_trade(print);
+        both.on_market_trade(print);
+        const L2MarketView crushed = ml_view(2000100, 100.1, 100.3, 10, 100, 1000);
+        const auto plain_orders = plain.on_l2_market_view(crushed);
+        const auto ml_orders = ml.on_l2_market_view(crushed);
+        const auto both_orders = both.on_l2_market_view(crushed);
+        const auto side_price = [](const std::vector<StrategyOrder>& orders, Side side)
+        {
+            double price = 0.0;
+            for (const auto& order : orders)
+                if (order.side == side) price = order.price;
+            return price;
+        };
+        assert(side_price(plain_orders, Side::Buy) > 0.0);
+        assert(side_price(ml_orders, Side::Buy) > 0.0);
+        // The bid alone retreats one tick (0.5) on the ML arm; the ask is untouched.
+        assert(std::abs(side_price(ml_orders, Side::Buy) - (side_price(plain_orders, Side::Buy) - 0.5)) < 1e-12);
+        assert(std::abs(side_price(ml_orders, Side::Sell) - side_price(plain_orders, Side::Sell)) < 1e-12);
+        assert(ml.metrics().ml_toxicity_triggers_bid == 1);
+        assert(ml.metrics().ml_toxicity_triggers_ask == 0);
+        assert(plain.metrics().ml_toxicity_triggers_bid == 0);
+        assert(plain.metrics().ml_toxicity_triggers_ask == 0);
+        // The union, not the sum: both detectors armed here, and the bid still moves by exactly one tick.
+        assert(std::abs(side_price(both_orders, Side::Buy) - side_price(ml_orders, Side::Buy)) < 1e-12);
+    }
+
     // The inventory-scaled clip (the large-tick volume skew): at half the inventory cap the adding side's new quote is
     // 0.75 of its size while the closing side keeps the full size; with the band table empty both sides quote as before.
     {

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "strategy/maker/l2_market_maker_base.h"
+#include "strategy/maker/ml_toxicity_model.h"
 
 struct ActiveL2MarketMakerConfig
 {
@@ -56,6 +57,13 @@ struct ActiveL2MarketMakerConfig
     double depth_depletion_pct{0.0};
     double depth_depletion_ticks{0.0};
     double depth_depletion_ttl_ms{0.0};
+    // The ML toxicity gate (the M2 line, replay-only until the screening passes): the cal-frozen GBDT-B's p over the
+    // frozen quantile retreats a side with `ml_toxicity_ticks` for `ml_toxicity_ttl_ms` -- the #4's own 2-tick/300 ms
+    // action, and the union of the two latches retreats each side once. `ml_toxicity_quantile` is 1/2/5 (the cal top
+    // 1%/2%/5% threshold), 0 is off.
+    int ml_toxicity_quantile{0};
+    double ml_toxicity_ticks{0.0};
+    double ml_toxicity_ttl_ms{0.0};
     // The inventory-scaled clip (the large-tick volume skew, the 2026-12-10 arm): `<|position|/cap percent>:<scale>`
     // bands. Below the first percent the adding side quotes full size; each band it crosses scales the adding side's
     // NEW quotes, while the prices and the closing side keep their size. Empty is off.
@@ -96,12 +104,14 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
             return L2MarketMakerBase::on_l2_market_view(view);
         update_volatility(view.top, view.ts);
         update_jump(view.top, view.ts);
+        update_depth_window(view);
         update_depth_depletion(view);
+        update_ml_toxicity(view);
         if (view.top.bid_price > 0.0 && view.top.ask_price > 0.0) ++valid_views_;
         if (!warmup_complete()) return {};
         if (should_pause(view.ts)) return pause();
         std::vector<StrategyOrder> orders = L2MarketMakerBase::on_l2_market_view(view);
-        apply_depth_retreat(orders, view);
+        apply_retreats(orders, view);
         apply_inventory_clip(orders);
         if (!config_.jump_directional) return orders;
         // The directional shield: pull the frozen side only (a cancel queued by the ledger if the order is still in
@@ -125,16 +135,25 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     // affected side only (a bid collapse retreats the bid; the ask is untouched -- the P1 two-sided lesson stands). The
     // latch is the retreat's own until-bound; a side re-arms only after its drop has recovered below half the threshold,
     // so a depth flickering at the threshold cannot turn into a cancel/place storm against the venue's rate limits.
-    void update_depth_depletion(const L2MarketView& view)
+    // The 500 ms top-five window the #4 trigger and the ML gate both read. The sample keeping lives here rather than
+    // in the #4's method because the model-only arm turns the #4's flags off and still needs the window.
+    void update_depth_window(const L2MarketView& view)
     {
-        if (config_.depth_depletion_pct <= 0.0 || config_.depth_depletion_ticks <= 0.0 ||
-            config_.depth_depletion_ttl_ms == 0.0 || view.ts == 0)
-            return;
+        const bool depth_depletion_on = config_.depth_depletion_pct > 0.0 && config_.depth_depletion_ticks > 0.0 &&
+                                        config_.depth_depletion_ttl_ms > 0.0;
+        if ((!depth_depletion_on && config_.ml_toxicity_quantile <= 0) || view.ts == 0) return;
         depth_samples_.emplace_back(view.ts, std::make_pair(view.bid_top5_depth, view.ask_top5_depth));
         // Keep the last sample at or before the window's start: the drop is measured against it (the study's
         // t - 500 ms ruler), so the trim must not drop it before the comparison.
         while (depth_samples_.size() > 1 && view.ts - depth_samples_[1].first > 500)
             depth_samples_.pop_front();
+    }
+
+    void update_depth_depletion(const L2MarketView& view)
+    {
+        if (config_.depth_depletion_pct <= 0.0 || config_.depth_depletion_ticks <= 0.0 ||
+            config_.depth_depletion_ttl_ms == 0.0 || view.ts == 0 || depth_samples_.empty())
+            return;
         const auto& baseline = depth_samples_.front();
         if (baseline.first >= view.ts) return;
         const double threshold = config_.depth_depletion_pct / 100.0;
@@ -163,20 +182,147 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         }
     }
 
-    // The retreat itself: the affected side's resting orders are pulled and its new quotes go N ticks further out; the
-    // other side is untouched.
-    void apply_depth_retreat(std::vector<StrategyOrder>& orders, const L2MarketView& view)
+    // The ML toxicity gate (the M2 line, replay-only until the screening passes): the cal-frozen GBDT-B scored at a
+    // 100 ms cadence over the M1 B feature set -- the side's 500 ms top-five drop, the drop-gated refill, the 10-level
+    // OFI, the spread, L1/L5, the 1 s mid range and the taker share -- and a side whose p clears the frozen cal quantile
+    // retreats with the #4's own action. The features read only the history at or before the view (ex-ante by
+    // construction, the M0 contract); the model and the thresholds are in `ml_toxicity_model.h` (generated, frozen).
+    void update_ml_toxicity(const L2MarketView& view)
     {
-        if (config_.depth_depletion_ticks <= 0.0 || view.ts == 0) return;
-        const double retreat = config_.depth_depletion_ticks * config_.base.quote.tick_size;
-        if (view.ts < bid_retreat_until_)
+        if (config_.ml_toxicity_quantile <= 0 || view.ts == 0) return;
+        // The 10-level OFI's per-update contribution (Cont-Cucuringu-Zhang eq. 2), from the previous view's levels.
+        if (ml_has_prev_levels_)
         {
+            MlOfiSample sample{view.ts, {}};
+            for (std::size_t n = 0; n < L2MarketView::kSnapshotLevels; ++n)
+            {
+                const auto& pb = ml_prev_bid_levels_[n];
+                const auto& nb = view.bid_levels[n];
+                const auto& pa = ml_prev_ask_levels_[n];
+                const auto& na = view.ask_levels[n];
+                const double bid_event = (nb.price >= pb.price ? nb.size : 0.0) - (nb.price <= pb.price ? pb.size : 0.0);
+                const double ask_event = (na.price <= pa.price ? na.size : 0.0) - (na.price >= pa.price ? pa.size : 0.0);
+                sample.ofi[n] = bid_event - ask_event;
+            }
+            ml_ofi_samples_.push_back(sample);
+        }
+        ml_prev_bid_levels_ = view.bid_levels;
+        ml_prev_ask_levels_ = view.ask_levels;
+        ml_has_prev_levels_ = true;
+        while (ml_ofi_samples_.size() > 1 && view.ts - ml_ofi_samples_[1].ts > 500) ml_ofi_samples_.pop_front();
+        if (view.top.bid_price > 0.0 && view.top.ask_price > 0.0)
+        {
+            ml_mid_samples_.emplace_back(view.ts, (view.top.bid_price + view.top.ask_price) / 2.0);
+            while (ml_mid_samples_.size() > 1 && view.ts - ml_mid_samples_[1].first > 1000) ml_mid_samples_.pop_front();
+        }
+        // The gate's evaluation cadence is the training grid's 100 ms (the M0 contract), not every update: the model
+        // learned the feature distribution at that cadence.
+        if (view.ts < ml_next_eval_ts_) return;
+        ml_next_eval_ts_ = view.ts + 100;
+        if (depth_samples_.empty() || view.top.bid_price <= 0.0 || view.top.ask_price <= 0.0) return;
+        uint64_t bid5_old = view.bid_top5_depth, ask5_old = view.ask_top5_depth;
+        uint64_t bid5_min = view.bid_top5_depth, ask5_min = view.ask_top5_depth;
+        for (const auto& sample : depth_samples_)
+        {
+            bid5_min = std::min(bid5_min, sample.second.first);
+            ask5_min = std::min(ask5_min, sample.second.second);
+        }
+        bid5_old = depth_samples_.front().second.first;
+        ask5_old = depth_samples_.front().second.second;
+        const auto drop = [](uint64_t before, uint64_t now)
+        {
+            return before > 0 ? (static_cast<double>(before) - static_cast<double>(now)) / static_cast<double>(before)
+                              : 0.0;
+        };
+        const auto refill = [](uint64_t before, uint64_t now, uint64_t low)
+        {
+            return before > low ? (static_cast<double>(now) - static_cast<double>(low)) /
+                                      (static_cast<double>(before) - static_cast<double>(low))
+                                : 0.0;
+        };
+        const double mid = (view.top.bid_price + view.top.ask_price) / 2.0;
+        const double spread = mid > 0.0 ? (view.top.ask_price - view.top.bid_price) / mid * 1e4 : 0.0;
+        const double top5_total = static_cast<double>(view.bid_top5_depth) + static_cast<double>(view.ask_top5_depth);
+        const double l1_l5 = top5_total > 0.0
+                                 ? (static_cast<double>(view.top.bid_size) + static_cast<double>(view.top.ask_size)) /
+                                       top5_total
+                                 : 0.0;
+        double rv = 0.0;
+        if (ml_mid_samples_.size() > 1)
+        {
+            double low = ml_mid_samples_.front().second;
+            double high = low;
+            double sum = 0.0;
+            for (const auto& sample : ml_mid_samples_)
+            {
+                low = std::min(low, sample.second);
+                high = std::max(high, sample.second);
+                sum += sample.second;
+            }
+            const double mean = sum / static_cast<double>(ml_mid_samples_.size());
+            rv = mean > 0.0 ? (high - low) / mean * 1e4 : 0.0;
+        }
+        std::array<double, L2MarketView::kSnapshotLevels> ofi{};
+        for (const auto& sample : ml_ofi_samples_)
+            for (std::size_t n = 0; n < ofi.size(); ++n) ofi[n] += sample.ofi[n];
+        double trade_net = 0.0;
+        double trade_abs = 0.0;
+        for (const auto& sample : ml_trade_samples_)
+        {
+            trade_net += sample.second;
+            trade_abs += std::abs(sample.second);
+        }
+        const double taker = trade_abs > 0.0 ? trade_net / trade_abs : 0.0;
+        double x_bid[toyquant::ml_toxicity::kFeatureCount] = {
+            drop(bid5_old, view.bid_top5_depth), refill(bid5_old, view.bid_top5_depth, bid5_min),
+            bid5_old > bid5_min ? 1.0 : 0.0, spread, l1_l5, rv,
+            ofi[0], ofi[1], ofi[2], ofi[3], ofi[4], ofi[5], ofi[6], ofi[7], ofi[8], ofi[9], taker};
+        double x_ask[toyquant::ml_toxicity::kFeatureCount] = {
+            drop(ask5_old, view.ask_top5_depth), refill(ask5_old, view.ask_top5_depth, ask5_min),
+            ask5_old > ask5_min ? 1.0 : 0.0, spread, l1_l5, rv,
+            ofi[0], ofi[1], ofi[2], ofi[3], ofi[4], ofi[5], ofi[6], ofi[7], ofi[8], ofi[9], taker};
+        using namespace toyquant::ml_toxicity;
+        const int q = config_.ml_toxicity_quantile;
+        const double tau_bid = q == 1 ? bid::kTauTop1 : q == 2 ? bid::kTauTop2 : bid::kTauTop5;
+        const double tau_ask = q == 1 ? ask::kTauTop1 : q == 2 ? ask::kTauTop2 : ask::kTauTop5;
+        const uint64_t ttl = static_cast<uint64_t>(config_.ml_toxicity_ttl_ms);
+        if (bid::probability(x_bid) > tau_bid && view.ts >= ml_bid_retreat_until_)
+        {
+            ml_bid_retreat_until_ = view.ts + ttl;
+            ++ml_toxicity_triggers_bid_;
+        }
+        if (ask::probability(x_ask) > tau_ask && view.ts >= ml_ask_retreat_until_)
+        {
+            ml_ask_retreat_until_ = view.ts + ttl;
+            ++ml_toxicity_triggers_ask_;
+        }
+    }
+
+    // The retreat itself: one side's resting orders are pulled and its new quotes go N ticks further out; the other
+    // side is untouched. The #4's and the ML gate's latches are a union -- a side retreats once with the ticks of the
+    // detector that armed it, never twice for a double trigger.
+    void apply_retreats(std::vector<StrategyOrder>& orders, const L2MarketView& view)
+    {
+        if (view.ts == 0) return;
+        const bool dd_on = config_.depth_depletion_ticks > 0.0;
+        const bool ml_on = config_.ml_toxicity_ticks > 0.0;
+        const bool bid = (dd_on && view.ts < bid_retreat_until_) || (ml_on && view.ts < ml_bid_retreat_until_);
+        const bool ask = (dd_on && view.ts < ask_retreat_until_) || (ml_on && view.ts < ml_ask_retreat_until_);
+        if (!bid && !ask) return;
+        const auto ticks_of = [&](uint64_t dd_until, uint64_t ml_until)
+        {
+            return (dd_on && view.ts < dd_until) ? config_.depth_depletion_ticks : config_.ml_toxicity_ticks;
+        };
+        if (bid)
+        {
+            const double retreat = ticks_of(bid_retreat_until_, ml_bid_retreat_until_) * config_.base.quote.tick_size;
             request_cancel_side(Side::Buy);
             for (auto& order : orders)
                 if (order.side == Side::Buy && order.price - retreat > 0.0) order.price -= retreat;
         }
-        if (view.ts < ask_retreat_until_)
+        if (ask)
         {
+            const double retreat = ticks_of(ask_retreat_until_, ml_ask_retreat_until_) * config_.base.quote.tick_size;
             request_cancel_side(Side::Sell);
             for (auto& order : orders)
                 if (order.side == Side::Sell) order.price += retreat;
@@ -241,6 +387,15 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     {
         L2MarketMakerBase::on_market_trade(trade);
         ++market_trades_;
+        // The ML gate's taker-share window: the aggressor-signed notional over the last 500 ms.
+        if (config_.ml_toxicity_quantile > 0 && trade.ts > 0 && trade.quantity > 0)
+        {
+            const double notional = trade.price * static_cast<double>(trade.quantity) *
+                                    (trade.aggressor_side == Side::Buy ? 1.0 : -1.0);
+            ml_trade_samples_.emplace_back(trade.ts, notional);
+            while (ml_trade_samples_.size() > 1 && trade.ts - ml_trade_samples_[1].first > 500)
+                ml_trade_samples_.pop_front();
+        }
     }
 
     StrategyMetrics metrics() const override
@@ -253,6 +408,8 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         // the pre-warning fired and on which side.
         result.depth_depletion_triggers_bid = depth_depletion_triggers_bid_;
         result.depth_depletion_triggers_ask = depth_depletion_triggers_ask_;
+        result.ml_toxicity_triggers_bid = ml_toxicity_triggers_bid_;
+        result.ml_toxicity_triggers_ask = ml_toxicity_triggers_ask_;
         return result;
     }
 
@@ -454,6 +611,24 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     // runtime state. They are reporting counters, like `jump_pauses_`, and the view-state reset leaves them alone.
     uint64_t depth_depletion_triggers_bid_{0};
     uint64_t depth_depletion_triggers_ask_{0};
+    // The ML toxicity gate's state: the 500 ms OFI ring (per update), the 500 ms trade ring, the 1 s mid ring, the
+    // previous view's level snapshots, the 100 ms evaluation clock and the per-side retreat latches and counters.
+    struct MlOfiSample
+    {
+        uint64_t ts{0};
+        std::array<double, L2MarketView::kSnapshotLevels> ofi{};
+    };
+    std::deque<MlOfiSample> ml_ofi_samples_;
+    std::deque<std::pair<uint64_t, double>> ml_trade_samples_;
+    std::deque<std::pair<uint64_t, double>> ml_mid_samples_;
+    std::array<DepthLevelSnapshot, L2MarketView::kSnapshotLevels> ml_prev_bid_levels_{};
+    std::array<DepthLevelSnapshot, L2MarketView::kSnapshotLevels> ml_prev_ask_levels_{};
+    bool ml_has_prev_levels_{false};
+    uint64_t ml_next_eval_ts_{0};
+    uint64_t ml_bid_retreat_until_{0};
+    uint64_t ml_ask_retreat_until_{0};
+    uint64_t ml_toxicity_triggers_bid_{0};
+    uint64_t ml_toxicity_triggers_ask_{0};
     // The range the last window held, in ticks: the state the toxicity switch reads, kept even when no cooldown is set.
     double jump_range_ticks_{0.0};
     // The same range in bps of the current mid, the ruler `jump_bps` reads.

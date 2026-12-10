@@ -1,12 +1,26 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 
 #include "common/symbol.h"
 #include "orderbook/top_of_book.h"
 
+// One level of the top-of-book snapshot the ML toxicity gate's 10-level OFI reads.
+struct DepthLevelSnapshot
+{
+    double price{0.0};
+    double size{0.0};
+};
+
 struct L2MarketView
 {
+    // The top-ten level snapshots (price, size), best first: the ML toxicity gate's 10-level OFI input. The slots past
+    // the side's level count repeat the last level's price with size 0 (the study's padding), so a missing level's OFI
+    // contribution is zero on both sides.
+    static constexpr std::size_t kSnapshotLevels = 10;
+    std::array<DepthLevelSnapshot, kSnapshotLevels> bid_levels{};
+    std::array<DepthLevelSnapshot, kSnapshotLevels> ask_levels{};
     // An interned handle rather than a `std::string`: the book sets it once and the pipeline reads it on every event,
     // so what travels is sixteen bytes instead of a copy of the name.
     SymbolName symbol;

@@ -162,6 +162,23 @@ L2MarketView L2OrderBook::market_view(std::size_t levels, uint64_t gate_ms, bool
     const TickLadder::TopLevels ask5 = asks_.top_levels(5, timestamp_, gate_ms, gate_binary);
     view.bid_top5_depth = bid5.depth;
     view.ask_top5_depth = ask5.depth;
+    // The top-ten snapshots for the ML toxicity gate: the same bounded walk, recorded per level; the missing slots
+    // repeat the last level's price with size 0 (the study's padding) so the 10-level OFI compares like with like.
+    PriceTick snap_ticks[L2MarketView::kSnapshotLevels] = {};
+    uint64_t snap_sizes[L2MarketView::kSnapshotLevels] = {};
+    for (int side = 0; side < 2; ++side)
+    {
+        const TickLadder& ladder = side == 0 ? bids_ : asks_;
+        auto& levels = side == 0 ? view.bid_levels : view.ask_levels;
+        const std::size_t count = ladder.snapshot_levels(L2MarketView::kSnapshotLevels, snap_ticks, snap_sizes);
+        for (std::size_t i = 0; i < L2MarketView::kSnapshotLevels; ++i)
+        {
+            if (i < count)
+                levels[i] = DepthLevelSnapshot{price_from_tick(snap_ticks[i]), static_cast<double>(snap_sizes[i])};
+            else
+                levels[i] = DepthLevelSnapshot{count > 0 ? price_from_tick(snap_ticks[count - 1]) : 0.0, 0.0};
+        }
+    }
     view.bid_depth_credible = bid.depth_credible;
     view.ask_depth_credible = ask.depth_credible;
     const double credible_total = view.bid_depth_credible + view.ask_depth_credible;

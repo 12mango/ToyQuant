@@ -264,6 +264,9 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         active_config.depth_depletion_pct = config.depth_depletion_pct;
         active_config.depth_depletion_ticks = config.depth_depletion_ticks;
         active_config.depth_depletion_ttl_ms = config.depth_depletion_ttl_ms;
+        active_config.ml_toxicity_quantile = config.ml_toxicity_quantile;
+        active_config.ml_toxicity_ticks = config.ml_toxicity_ticks;
+        active_config.ml_toxicity_ttl_ms = config.ml_toxicity_ttl_ms;
         // The inventory-scaled clip: the band table, empty (off) unless the run named it.
         active_config.volume_skew = config.volume_skew;
         // A zero leaves the strategy's own threshold, so a run that does not ask for the halt to move is unchanged.

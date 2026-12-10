@@ -151,6 +151,10 @@ struct StrategyFactoryConfig
     double depth_depletion_pct = 0.0;
     double depth_depletion_ticks = 0.0;
     double depth_depletion_ttl_ms = 0.0;
+    // The ML toxicity gate (the M2 line): the frozen cal quantile cell (1/2/5, 0 off) and the retreat's ticks/ttl.
+    int ml_toxicity_quantile = 0;
+    double ml_toxicity_ticks = 2.0;
+    double ml_toxicity_ttl_ms = 300.0;
     // The inventory-scaled clip (the large-tick volume skew): `<percent>:<scale>` bands, empty is off.
     std::vector<std::pair<double, double>> volume_skew;
     // The asymmetric refresh: only the side that would move towards the market waits for the fair to settle. 0 leaves

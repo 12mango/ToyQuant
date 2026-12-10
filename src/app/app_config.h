@@ -499,6 +499,12 @@ struct AppConfig
     double depth_depletion_pct = 0.0;
     double depth_depletion_ticks = 0.0;
     double depth_depletion_ttl_ms = 0.0;
+    // The ML toxicity gate (the M2 line, replay-only): the cal-frozen GBDT-B's p over the frozen cal quantile retreats
+    // a side with `ml_toxicity_ticks` for `ml_toxicity_ttl_ms`. `ml_toxicity_quantile` is 1/2/5 (the cal top
+    // 1%/2%/5% threshold), 0 is off; the defaults are the #4's own 2 ticks / 300 ms action.
+    int ml_toxicity_quantile = 0;
+    double ml_toxicity_ticks = 2.0;
+    double ml_toxicity_ttl_ms = 300.0;
     // The inventory-scaled clip (the large-tick volume skew, the 2026-12-10 arm): `<|position|/cap percent>:<scale>`
     // bands; empty is off. The adding side's NEW quotes scale by the band the carried inventory has crossed, while
     // the prices and the closing side keep their size. Replay/CLI only until an arm passes (the schema key is added

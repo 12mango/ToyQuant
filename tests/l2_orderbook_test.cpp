@@ -31,6 +31,14 @@ int main()
     // the top-five figure equals the full depth.
     assert(view.bid_top5_depth == 30);
     assert(view.ask_top5_depth == 32);
+    // The ten-level snapshots (the ML toxicity gate's 10-level OFI): best first, and the slots past the side's count
+    // repeat the last level's price with size 0, so a missing level's OFI contribution is zero on both sides.
+    assert(std::abs(view.bid_levels[0].price - 100.0) < 1e-9 && view.bid_levels[0].size == 10.0);
+    assert(std::abs(view.bid_levels[1].price - 99.0) < 1e-9 && view.bid_levels[1].size == 20.0);
+    assert(std::abs(view.bid_levels[2].price - 99.0) < 1e-9 && view.bid_levels[2].size == 0.0);
+    assert(std::abs(view.ask_levels[0].price - 101.0) < 1e-9 && view.ask_levels[0].size == 11.0);
+    assert(std::abs(view.ask_levels[1].price - 102.0) < 1e-9 && view.ask_levels[1].size == 21.0);
+    assert(std::abs(view.ask_levels[2].price - 102.0) < 1e-9 && view.ask_levels[2].size == 0.0);
     assert(view.depth_imbalance < 0.0);
     assert(view.micro_price > view.top.bid_price);
 
