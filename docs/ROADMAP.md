@@ -176,6 +176,16 @@ above 2) fails the arm: the point is to move the binding cap, not to trade the v
 the 58:1 quote split is the strategy's own; more than 20 fills with a markout below the replay's says the extra orders
 were adverse selection, and the budget is a feature rather than a bug.
 
+**Amended 2026-12-10 (the owner's report-split decision).** The one `refused` clause is two, because the adapter's
+refusals and the venue's are different failures: `adapter_cap_refused` (the local session/quantity caps, counted as a
+count -- zero expected once `venue_max_orders=20000` is live) and `venue_rejected` (the venue's own order rejections
+against the attempts, at this same 20% line, with the restart-window `51016` client-id collisions shown but excluded
+from it). The `residual` and `equity` clauses read the seat's shape: a continuous (`schedule:`-driven) seat passes the
+residual on a cross-day carry inside its inventory cap -- or on a window with no day-end close in it at all -- and the
+equity within a 10 bps allowance for the venue's unmodelled funding; a windowed seat keeps the close-to-flat rule. A
+pre-split journal (no `[VENUE] venue_rejected=`) reports the migration on the new clause rather than inventing a number.
+The strategy's own lines -- the 20% share, 2,000 rate, 20 fills, capture > 0 -- are unchanged.
+
 **Read on 2026-11-28, and its one failing clause was an instrument defect.** The window answered the card: refusals 0.0%,
 **34 fills** against 12, capture +2.662 ticks, markout +1.221, residual 0 with `[RECON] at=end ok` -- four of the five
 clauses met -- while `rate_limited` read 11,086. That last number was not the strategy's: the risk bucket's clock divided a

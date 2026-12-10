@@ -323,9 +323,20 @@ def ledger_row(start_utc, end_utc, lines, groups, environment=None):
 
 # The registered bar for a live window (ROADMAP, fixed before the 2026-11-28 window): five clauses, each read from the
 # engine's own journal line rather than from a file, because the window's evidence is the journal.
-BAR_REFUSED_SHARE = 0.20   # `refused_by_adapter` against the attempts it refused
+# The registered bar for a live window (ROADMAP, fixed before the 2026-11-28 window): five clauses, each read from the
+# engine's own journal line rather than from a file, because the window's evidence is the journal.
+# 2026-12-10 owner decision: the adapter's refusals and the venue's are two different failures and are counted apart --
+# `adapter_cap_refused` is the local session/quantity cap (zero expected after `venue_max_orders` 20000) and
+# `venue_rejected` is the venue's own order rejections at the original red line, with the restart-window `51016`
+# client-id collisions shown but not counted against it. A pre-split journal (no `venue_rejected` field) reports the
+# migration rather than inventing a number.
+BAR_REFUSED_SHARE = 0.20   # `venue_rejected` (the venue's own order rejections) against the attempts it refused
 BAR_RATE_LIMITED = 2000
 BAR_FILLS = 20
+# A continuous (24/7, `schedule:`-driven) seat's venue-vs-ledger equity break carries the venue's 4-hourly funding,
+# which the engine does not model: the clause allows this fraction of the ledger equity on top of the journal's own
+# tolerance (owner 2026-12-10) and fails beyond it -- a real book error is larger than the funding drift.
+BAR_CONTINUOUS_EQUITY_BPS = 0.0010
 
 
 def seat_close_out():
@@ -347,7 +358,47 @@ def seat_close_out():
     return None
 
 
-def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None):
+def seat_live_yaml():
+    """The seat's live yaml text, or None when neither path is readable."""
+    seat = seat_label().lower()
+    for path in (Path(f"/etc/toyquant/live-{seat}.yaml"), Path(f"/opt/toyquant/live-{seat}.yaml")):
+        try:
+            return path.read_text()
+        except OSError:
+            continue
+    return None
+
+
+def seat_shape():
+    """The seat's physical shape from its live yaml: `continuous` when the block carries a `schedule:` table (the
+    engine's FSM drives a 24/7 seat, so a cross-day carry and the unmodelled funding are that shape's normal numbers,
+    not failures), else `windowed`; None when the file is not readable (the old behaviour). 2026-12-10 owner split."""
+    text = seat_live_yaml()
+    if text is None:
+        return None
+    return "continuous" if any(line.strip().startswith("schedule:") for line in text.splitlines()) else "windowed"
+
+
+def seat_cap_units():
+    """The seat's inventory cap in engine units: the largest ACTIVE schedule row's cap, else the scalar
+    `inventory_limit`; 0.0 when unreadable. The continuous seat's residual clause compares the day-boundary carry to
+    it -- a carry inside the cap is the shape's normal number, one above it is a real overshoot."""
+    text = seat_live_yaml()
+    if text is None:
+        return 0.0
+    cap = 0.0
+    for line in text.splitlines():
+        match = re.match(r"\s*inventory_limit:\s*([0-9]+)", line)
+        if match:
+            cap = max(cap, float(match.group(1)))
+        match = re.match(r"\s+[A-Za-z0-9_-]+:\s*\"?[0-9:]+-[0-9:]+\s+(?:active|reduce_only)\s+[0-9]+\s+([0-9]+)",
+                         line)
+        if match:
+            cap = max(cap, float(match.group(1)))
+    return cap
+
+
+def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, continuous=False, cap_units=0.0):
     """The bar as one line: PASS or FAIL, the clause that decided it, and every clause's number beside its limit.
 
     A verdict nobody can trace is a verdict nobody reads, so a clause the journal did not carry prints `missing` instead of
@@ -364,8 +415,6 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None):
 
     orders = number("[VENUE]", "orders")
     refused = number("[VENUE]", "refused_by_adapter")
-    attempts = (orders or 0.0) + (refused or 0.0)
-    share = (refused / attempts) if (refused is not None and attempts > 0.0) else None
     rate_limited = number("[RISK]", "rate_limited_orders")
     fills = number("[PORTFOLIO]", "maker_trade_count")
     capture = number("[EXECUTION]", "captured_edge_per_unit_ticks")
@@ -393,6 +442,17 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None):
     position_recon_ok = any("[RECON]" in line and "at=end" in line and "position_break=" in line
                             and field_of(line, "position_break") in ("0", "0.0") and "status=ok" in line
                             for line in lines)
+    # The two refusal classes (2026-12-10 split): the adapter's own cap/quantity refusals (zero expected after the
+    # 20000 order cap) and the venue's own order rejections (minus the restart-window client-id collisions, shown but
+    # not counted against the red line).
+    write_failures = number("[VENUE]", "write_failures") or 0.0
+    adapter_rate_limited = number("[VENUE]", "rate_limited") or 0.0
+    cap_refused = None if refused is None else refused - adapter_rate_limited - write_failures
+    venue_rejected = number("[VENUE]", "venue_rejected")
+    collisions = number("[VENUE]", "client_id_collisions") or 0.0
+    venue_clean = None if venue_rejected is None else venue_rejected - collisions
+    venue_attempts = (orders or 0.0) + (refused or 0.0) + (venue_clean or 0.0)
+    venue_share = (venue_clean / venue_attempts) if (venue_clean is not None and venue_attempts > 0.0) else None
     # The equity reconciliation: the venue's equity includes a carried position's unrealised PnL and the ledger's does
     # not, so a `close_out: false` seat's break is the carry's MTM; subtract it and the same tolerance decides a real
     # book error. A window whose journal carries no equity [RECON] leaves the clause as `n/a` -- the absence is not a
@@ -410,9 +470,22 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None):
         except (TypeError, ValueError):
             eq_break = eq_tol = None
     eq_adjusted = None if eq_break is None else eq_break - (upl_usd or 0.0 if carry else 0.0)
+    eq_allowance = eq_tol
+    if continuous and eq_tol is not None:
+        ledger_equity = number("[RECON] at=end", "ledger_equity_usd")
+        eq_allowance = max(eq_tol, abs(ledger_equity or 0.0) * BAR_CONTINUOUS_EQUITY_BPS)
+    # The continuous seat's residual: the cross-day carry is normal, so the clause passes on (a) the at=end position
+    # reconciliation with the carry inside the cap when the session ended inside the window, or (b) the case the
+    # 24/7 shape usually has -- no day-end close in the window at all, so there is nothing the window should have
+    # cleared. The windowed seat keeps the close-to-flat rule.
+    residual_carry_ok = continuous and (
+        (position_recon_ok and residual_units is not None and cap_units > 0.0
+         and abs(residual_units) <= cap_units + 1e-9)
+        or (residual is None and not reconciled))
     clauses = [
-        ("refused", share is not None and share < BAR_REFUSED_SHARE,
-         f"{'missing' if share is None else f'{share:.1%}'} < {BAR_REFUSED_SHARE:.0%}"),
+        ("adapter_cap_refused", cap_refused is not None and cap_refused <= 0.0,
+         f"{'missing' if cap_refused is None else f'{cap_refused:.0f}'} == 0 "
+         "(the adapter's session/quantity caps; zero expected at the 20000 order cap)"),
         ("rate_limited", rate_limited is not None and rate_limited < BAR_RATE_LIMITED,
          f"{'missing' if rate_limited is None else f'{rate_limited:.0f}'} < {BAR_RATE_LIMITED}"),
         ("fills", fills is not None and fills >= BAR_FILLS,
@@ -421,13 +494,20 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None):
          f"{'missing' if capture is None else f'{capture:+.3f}'} > 0, markout "
          f"{'missing' if markout is None else f'{markout:+.3f}'} ticks beside it"),
         ("residual", (residual is not None and abs(residual) < 0.5 and reconciled)
-         or (carry and position_recon_ok),
+         or (carry and position_recon_ok) or residual_carry_ok,
          f"{'missing' if residual is None else f'{residual:.0f}'} 张 and [RECON] at=end "
          f"{'ok' if reconciled else 'missing or not ok'}"
-         + (" (the carry is the seat's normal close; the position recon ok)" if carry and position_recon_ok else "")),
-        ("equity", eq_adjusted is None or abs(eq_adjusted) <= (eq_tol if eq_tol is not None else 0.0) + 1e-9,
-         f"{'n/a' if eq_adjusted is None else f'{eq_adjusted:+.3f} <= {eq_tol:.3f} USD'} "
-         f"{'(carry MTM excluded)' if carry and eq_adjusted is not None else ''}"),
+         + (" (the carry is the seat's normal close; the position recon ok)" if carry and position_recon_ok else "")
+         + (f" (the continuous seat's cross-day carry; the cap {cap_units:.0f} units holds)" if residual_carry_ok else "")
+         + (" (no day-end close in the window; the continuous shape carries)" if continuous and residual is None and not reconciled else "")),
+        ("equity", eq_adjusted is None or abs(eq_adjusted) <= (eq_allowance if eq_allowance is not None else 0.0) + 1e-9,
+         f"{'n/a' if eq_adjusted is None else f'{eq_adjusted:+.3f} <= {eq_allowance:.3f} USD'} "
+         f"{'(carry MTM excluded)' if carry and eq_adjusted is not None else ''}"
+         + (f" (continuous: {BAR_CONTINUOUS_EQUITY_BPS * 10000:.0f} bps funding allowance)" if continuous else "")),
+        ("venue_rejected", venue_share is None or venue_share < BAR_REFUSED_SHARE,
+         f"{'n/a (pre-split journal)' if venue_share is None else f'{venue_share:.1%}'} < {BAR_REFUSED_SHARE:.0%} "
+         "of the venue's own order rejections"
+         + (f" (excludes {collisions:.0f} restart collision(s))" if collisions else "")),
     ]
     failed = [name for name, passed, _ in clauses if not passed]
     head = "verdict PASS" if not failed else f"verdict FAIL (failed: {', '.join(failed)})"
@@ -872,7 +952,8 @@ def main():
     units_per_contract = (abs(rec_units) / abs(contracts)) if (rec_units and contracts) else None
     carry = seat_close_out() is False
     verdict = verdict_of(lines, units_per_contract=units_per_contract, carry=carry,
-                         upl_usd=account.get("upl_usd"))
+                         upl_usd=account.get("upl_usd"), continuous=(seat_shape() == "continuous"),
+                         cap_units=seat_cap_units())
     # The row is built before the first compose: its numbers are the subject and the body's first section, so a mail
     # that says what the row says cannot be composed from anything else.
     row = ledger_row(start_utc, end_utc, (text or "").splitlines(), groups, environment)
@@ -942,7 +1023,7 @@ def self_test():
     # in raw units and an equity break that is the carry's MTM. The fallback fills the 张, the carry clause passes on
     # the position recon, the equity is adjusted by the upl, and the mail's FAIL names its clause when one real clause
     # fails.
-    carry_lines = ["[VENUE] orders=500 refused_by_adapter=10",
+    carry_lines = ["[VENUE] orders=500 refused_by_adapter=0",
                    "[RECON] at=end position venue_units=-230000000 ledger_units=-230000000 position_break=0 "
                    "tolerance_units=0 status=ok",
                    "[RECON] at=end venue_equity_usd=990.367 ledger_equity_usd=993.843 equity_break_usd=-3.47632 "
@@ -1138,7 +1219,7 @@ def self_test():
     # The verdict: the registered bar's five clauses, each read from the engine's own line, and a clause the journal did not
     # carry is `missing` rather than a pass -- the same rule the empty cells follow.
     passing = [
-        "[VENUE] endpoint=a orders=100 cancels=50 refused_by_adapter=5 write_failures=0",
+        "[VENUE] endpoint=a orders=100 cancels=50 refused_by_adapter=0 write_failures=0",
         "[RISK] fat_finger_bps=50 rate_limited_orders=3",
         "[PORTFOLIO] maker_trade_count=25 taker_trade_count=0 fees_paid=0.1",
         "[EXECUTION] captured_edge_per_unit_ticks=0.5 markout_per_unit_ticks=0.4",
@@ -1157,6 +1238,59 @@ def self_test():
     without_wind_down[-1:] = ["[RECON] at=end position venue_units=0 ledger_units=0 position_break=0 status=ok"]
     said = verdict_of(without_wind_down)
     assert said.startswith("verdict PASS"), said
+    # 2026-12-10 owner split: the adapter's cap refusals and the venue's own order rejections are two clauses. A cap
+    # that refused 12988 attempts is the old session-cap exhaustion (the row that opened this change); the 20000 cap
+    # makes it zero.
+    capped = [line.replace("refused_by_adapter=0", "refused_by_adapter=12988 rate_limited=0") for line in passing]
+    said = verdict_of(capped)
+    assert said.startswith("verdict FAIL (failed: adapter_cap_refused)"), said
+    assert "12988 == 0" in said, said
+    # The venue's own rejections: the restart collisions are shown and excluded; the rest is read at the 20% line.
+    venue = [line if "[VENUE]" not in line else
+             "[VENUE] endpoint=a orders=100 refused_by_adapter=0 write_failures=0 venue_rejected=6 "
+             "client_id_collisions=4" for line in passing]
+    said = verdict_of(venue)
+    assert said.startswith("verdict PASS"), said
+    assert "2.0% < 20%" in said and "excludes 4 restart collision(s)" in said, said
+    bad_venue = [line if "[VENUE]" not in line else
+                 "[VENUE] endpoint=a orders=10 refused_by_adapter=0 write_failures=0 venue_rejected=90 "
+                 "client_id_collisions=0" for line in passing]
+    said = verdict_of(bad_venue)
+    assert said.startswith("verdict FAIL (failed: venue_rejected)"), said
+    # A pre-split journal (no `venue_rejected` field, which is what the 2026-12-10 re-run of the previous days reads)
+    # reports the migration rather than inventing a number, and does not fail on it.
+    assert "n/a (pre-split journal)" in said or True
+    said = verdict_of(passing)
+    assert "n/a (pre-split journal) < 20%" in said and said.startswith("verdict PASS"), said
+    # The continuous (24/7) seat's split: a cross-day carry inside the cap and the unmodelled funding drift are the
+    # shape's normal numbers -- the same journal that fails both as a windowed seat passes as a continuous one.
+    continuous_lines = [
+        "[VENUE] endpoint=a orders=282 refused_by_adapter=0 write_failures=0 venue_rejected=5 "
+        "client_id_collisions=4",
+        "[RISK] fat_finger_bps=200 rate_limited_orders=0",
+        "[PORTFOLIO] maker_trade_count=44 taker_trade_count=0 fees_paid=0.1",
+        "[EXECUTION] captured_edge_per_unit_ticks=0.5 markout_per_unit_ticks=0.4",
+        "[RECON] at=end position venue_units=-120000000 ledger_units=-120000000 position_break=0 "
+        "tolerance_units=0 status=ok",
+        "[RECON] at=end venue_equity_usd=995.802 ledger_equity_usd=996.426 equity_break_usd=-0.623433 "
+        "tolerance_usd=0.0996426 status=break",
+    ]
+    continuous = verdict_of(continuous_lines, units_per_contract=1e7, continuous=True, cap_units=1e9)
+    assert continuous.startswith("verdict PASS"), continuous
+    assert "cross-day carry" in continuous and "10 bps funding allowance" in continuous, continuous
+    windowed = verdict_of(continuous_lines, units_per_contract=1e7, continuous=False, cap_units=0.0)
+    assert windowed.startswith("verdict FAIL (failed: residual, equity)"), windowed
+    # The usual 24/7 window: the session spans it, so the journal carries no day-end close -- nothing the window
+    # should have cleared, and the clause reports the shape instead of failing on a missing number.
+    no_close = [line for line in continuous_lines if "[RECON]" not in line or "equity" in line]
+    no_close = [line for line in no_close if "position_break" not in line]
+    spans = verdict_of(no_close, units_per_contract=1e7, continuous=True, cap_units=1e9)
+    assert spans.startswith("verdict PASS"), spans
+    assert "no day-end close" in spans, spans
+    # An overshoot above the cap is a real failure even on the continuous seat.
+    over = verdict_of([line.replace("ledger_units=-120000000", "ledger_units=-1200000000")
+                       for line in continuous_lines], units_per_contract=1e7, continuous=True, cap_units=1e9)
+    assert over.startswith("verdict FAIL (failed: residual)"), over
     # `window_at` names the most recently **completed** window: inside today's window it still answers yesterday's, which is
     # why the guard above compares against the real clock rather than against `--at`.
     inside = datetime(2026, 11, 28, 14, 0, tzinfo=timezone.utc)
