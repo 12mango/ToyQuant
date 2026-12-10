@@ -100,6 +100,8 @@ constexpr std::string_view kMlToxicityInventoryPrefix = "--ml-toxicity-inventory
 constexpr std::string_view kMlToxicityModelPrefix = "--ml-toxicity-model=";
 constexpr std::string_view kMlToxicityBandPrefix = "--ml-toxicity-band=";
 constexpr std::string_view kMlToxicityExtremeTakerPrefix = "--ml-toxicity-extreme-taker=";
+constexpr std::string_view kMlFeatureDumpPrefix = "--dump-ml-features=";
+constexpr std::string_view kMlFeatureDumpEveryPrefix = "--dump-ml-every=";
 constexpr std::string_view kHawkesHoldPrefix = "--hawkes-hold-ms=";
 // The displayed-imbalance hysteresis: the touch imbalance magnitude and the thin side's widening in ticks.
 constexpr std::string_view kObiAdverseThresholdPrefix = "--obi-adverse-threshold=";
@@ -305,7 +307,9 @@ void print_usage(const char* executable)
                      "--ml-toxicity-model=<1|2> picks the frozen model: 1 the M2 GBDT-B, 2 the S2 cost-weighted refit; "
                      "--ml-toxicity-band=<lo>:<hi> (with --ml-toxicity-extreme-taker=F) arms the S3 conditional vote: "
                      "the model fires only inside that depth-drop band, and below it only on the top-0.5% score with "
-                     "the taker flow extreme; "
+                     "the taker flow extreme; --dump-ml-features=PREFIX (replay-only) writes one CSV row per view of "
+                     "the 17-dim feature assembly the gate reads (with the mid, the tick bps and the #4 latches) for "
+                     "the ML v2 panel, one row every --dump-ml-every=N views (default 1); "
                      "--runtime-json=PATH is where a live session writes its runtime state (regime, parameters, position, schedule hash, "
                      "next boundary, halted latch) for the health check; "
                      "--schedule=`<start>-<stop>,<mode>,<clip>,<cap>,<spread>,<skew>` rows joined by ';' is the "
@@ -1486,6 +1490,27 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     return false;
                 }
                 cfg.ml_toxicity_inventory_frac = frac;
+            }
+            else if (flag.compare(0, kMlFeatureDumpPrefix.size(), kMlFeatureDumpPrefix) == 0)
+            {
+                const std::string prefix = std::string(flag.substr(kMlFeatureDumpPrefix.size()));
+                if (prefix.empty())
+                {
+                    error = "--dump-ml-features is a non-empty CSV prefix";
+                    return false;
+                }
+                cfg.ml_feature_dump = prefix;
+            }
+            else if (flag.compare(0, kMlFeatureDumpEveryPrefix.size(), kMlFeatureDumpEveryPrefix) == 0)
+            {
+                int every = 0;
+                std::istringstream stream(std::string(flag.substr(kMlFeatureDumpEveryPrefix.size())));
+                if (!(stream >> every) || every < 1 || every > 1000)
+                {
+                    error = "--dump-ml-every is the per-view dump stride, 1 to 1000";
+                    return false;
+                }
+                cfg.ml_feature_dump_every = every;
             }
             else if (flag.compare(0, kMlToxicityBandPrefix.size(), kMlToxicityBandPrefix) == 0)
             {

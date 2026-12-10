@@ -28,6 +28,7 @@
 #include "app/heartbeat.h"
 #include "app/session_state.h"
 #include "app/strategy_factory.h"
+#include "strategy/maker/ml_toxicity_model.h"
 #include "app/close_out_controller.h"
 #include "app/l2_session.h"
 #include "app/reload_signal.h"
@@ -60,6 +61,33 @@
 
 namespace
 {
+// The R1 feature export (replay-only): one CSV per session, one row per view of the engine's own feature assembly.
+std::function<void(uint64_t, double, double, const double*, const double*, bool, bool)> ml_feature_sink_for(
+    const std::string& prefix, int every)
+{
+    if (prefix.empty()) return {};
+    const int stride = every > 0 ? every : 1;
+    auto file = std::make_shared<std::ofstream>(prefix + ".csv", std::ios::trunc);
+    if (!*file) return {};
+    *file << "ts,mid,tick_bps";
+    for (int i = 1; i <= toyquant::ml_toxicity::kFeatureCount; ++i) *file << ",bid_" << i;
+    for (int i = 1; i <= toyquant::ml_toxicity::kFeatureCount; ++i) *file << ",ask_" << i;
+    *file << ",dd_bid,dd_ask\n";
+    auto counter = std::make_shared<uint64_t>(0);
+    return [file, counter, stride](uint64_t ts, double mid, double tick_bps, const double* bid, const double* ask,
+                                   bool dd_bid, bool dd_ask)
+    {
+        if ((*counter)++ % static_cast<uint64_t>(stride) != 0) return;
+        std::ostream& out = *file;
+        out.precision(10);
+        out << ts << ',' << mid << ',' << tick_bps;
+        for (int i = 0; i < toyquant::ml_toxicity::kFeatureCount; ++i) out << ',' << bid[i];
+        for (int i = 0; i < toyquant::ml_toxicity::kFeatureCount; ++i) out << ',' << ask[i];
+        out << ',' << (dd_bid ? 1 : 0) << ',' << (dd_ask ? 1 : 0) << '\n';
+    };
+}
+
+
 // The schedule name app_config accepted, as the strategy's own enum. app_config is the one that validates the
 // three names, so an unrecognised string cannot reach here.
 ExecutionAlgo execution_algo_of(const std::string& name)
@@ -252,6 +280,7 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .ml_toxicity_per_view = cfg_.ml_toxicity_per_view,
         .ml_toxicity_inventory_frac = cfg_.ml_toxicity_inventory_frac,
         .ml_toxicity_model = cfg_.ml_toxicity_model,
+        .ml_feature_sink = ml_feature_sink_for(cfg_.ml_feature_dump, cfg_.ml_feature_dump_every),
         .ml_toxicity_band_lo_pct = cfg_.ml_toxicity_band_lo_pct,
         .ml_toxicity_band_hi_pct = cfg_.ml_toxicity_band_hi_pct,
         .ml_toxicity_extreme_taker = cfg_.ml_toxicity_extreme_taker,

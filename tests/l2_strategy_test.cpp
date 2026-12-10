@@ -1154,6 +1154,41 @@ int main()
         assert(deep.metrics().ml_toxicity_triggers_ask == 0);
         assert(banded.metrics().ml_toxicity_triggers_bid == 1);
         assert(banded.metrics().ml_toxicity_triggers_ask == 0);
+        // The R1 feature export: with only the sink set (no gate), every view emits one row of the same assembly the
+        // gate reads -- the dumped rows are the engine's numbers, not a re-derivation.
+        std::vector<std::array<double, 40>> dumped;
+        auto sink = [&dumped](uint64_t ts, double mid, double tick_bps, const double* bid, const double* ask,
+                              bool dd_bid, bool dd_ask)
+        {
+            std::array<double, 40> row{};
+            row[0] = static_cast<double>(ts);
+            row[1] = mid;
+            row[2] = tick_bps;
+            for (int i = 0; i < 17; ++i) row[3 + i] = bid[i];
+            for (int i = 0; i < 17; ++i) row[20 + i] = ask[i];
+            row[37] = dd_bid ? 1.0 : 0.0;
+            row[38] = dd_ask ? 1.0 : 0.0;
+            dumped.push_back(row);
+        };
+        ActiveL2MarketMaker exporter = ActiveL2MarketMaker(ActiveL2MarketMakerConfig{
+            .base = L2MarketMakerBaseConfig{
+                .risk = {.inventory_limit = 100},
+                .quote = {.order_size = 2, .base_spread = 1.0, .tick_size = 0.5},
+                .signal = {.signal_mode = L2SignalMode::Baseline},
+            },
+            .volatility_alpha = 0.0,
+            .pause_after_ticks_per_second = 1.0e9,
+            .ml_feature_sink = sink});
+        const L2MarketView calm5 = ml_view(7000000, 99.95, 100.05, 10, 1000, 1000);
+        exporter.on_l2_market_view(calm5);
+        exporter.on_l2_market_view(ml_view(7000050, 100.1, 100.3, 10, 100, 1000));
+        assert(dumped.size() == 2);
+        assert(dumped[1][0] == 7000050.0);
+        assert(std::abs(dumped[1][1] - 100.2) < 1e-9);
+        assert(std::abs(dumped[1][2] - 0.5 / 100.2 * 1e4) < 1e-6);
+        assert(std::abs(dumped[1][3] - 0.9) < 1e-9);   // the bid's 500 ms top-five drop
+        assert(std::abs(dumped[1][20]) < 1e-12);       // the ask did not drop
+        assert(dumped[1][37] == 0.0 && dumped[1][38] == 0.0);
     }
 
     // The inventory-scaled clip (the large-tick volume skew): at half the inventory cap the adding side's new quote is

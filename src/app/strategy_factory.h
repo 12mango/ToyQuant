@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -158,6 +159,7 @@ struct StrategyFactoryConfig
     bool ml_toxicity_per_view = false;
     double ml_toxicity_inventory_frac = 0.0;
     int ml_toxicity_model = 1;
+    std::function<void(uint64_t, double, double, const double*, const double*, bool, bool)> ml_feature_sink;
     double ml_toxicity_band_lo_pct = 0.0;
     double ml_toxicity_band_hi_pct = 0.0;
     double ml_toxicity_extreme_taker = 0.0;

@@ -519,6 +519,9 @@ struct AppConfig
     double ml_toxicity_band_lo_pct = 0.0;
     double ml_toxicity_band_hi_pct = 0.0;
     double ml_toxicity_extreme_taker = 0.0;
+    // The R1 feature export (replay-only): the CSV prefix the per-view feature rows are written to; empty is off.
+    std::string ml_feature_dump;
+    int ml_feature_dump_every = 1;
     // The inventory-scaled clip (the large-tick volume skew, the 2026-12-10 arm): `<|position|/cap percent>:<scale>`
     // bands; empty is off. The adding side's NEW quotes scale by the band the carried inventory has crossed, while
     // the prices and the closing side keep their size. Replay/CLI only until an arm passes (the schema key is added

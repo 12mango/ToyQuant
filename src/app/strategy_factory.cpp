@@ -270,6 +270,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         active_config.ml_toxicity_per_view = config.ml_toxicity_per_view;
         active_config.ml_toxicity_inventory_frac = config.ml_toxicity_inventory_frac;
         active_config.ml_toxicity_model = config.ml_toxicity_model;
+        active_config.ml_feature_sink = config.ml_feature_sink;
         active_config.ml_toxicity_band_lo_pct = config.ml_toxicity_band_lo_pct;
         active_config.ml_toxicity_band_hi_pct = config.ml_toxicity_band_hi_pct;
         active_config.ml_toxicity_extreme_taker = config.ml_toxicity_extreme_taker;
