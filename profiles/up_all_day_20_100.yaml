@@ -55,7 +55,10 @@ link:
   venue_endpoint: 127.0.0.1:8766
   order_latency_us: 100000
   cancel_latency_us: 100000
-  venue_max_orders: 3000
+  # The session order cap, raised 3000 -> 20000 on the owner's 2026-12-10 decision: the pre-restart session sent
+  # 3001 orders and had 12988 of its 15989 submissions refused by this cap for the rest of its 14 h, so the seat's
+  # useful life was bounded by it. The rate bound (20/s) and the loss kill (32 USD) stay the real backstops.
+  venue_max_orders: 20000
   venue_orders_per_second: 20
 
 # The all-day table: a tiling of the UTC day, the engine's own units for the size pair (clip 20 = 200000000,
