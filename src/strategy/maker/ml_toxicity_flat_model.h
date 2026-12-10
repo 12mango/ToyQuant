@@ -386,6 +386,17 @@ inline bool FlatModel::load(const std::string& path, std::string& error)
                     (bid ? "bid" : "ask") + " nodes";
             return false;
         }
+        // The writer numbers the nodes in pre-order, so both children come after the parent. The walk's termination
+        // is that strictly increasing index: a corrupt bundle whose children pointed backwards could otherwise cycle
+        // forever inside the scoring path. The exporter's `add` builds exactly this order; a bundle that does not is
+        // a writer's defect and is rejected here rather than hanging a replay.
+        if (node.left <= static_cast<std::int32_t>(local) || node.right <= static_cast<std::int32_t>(local))
+        {
+            error = path + ": node table [" + std::to_string(i) + "]: children (" + std::to_string(node.left) + ", " +
+                    std::to_string(node.right) + ") do not come after the parent, the pre-order numbering the walk "
+                    "relies on";
+            return false;
+        }
     }
 
     feature_count_ = static_cast<int>(feature_count);
