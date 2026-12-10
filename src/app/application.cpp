@@ -246,6 +246,7 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .depth_depletion_pct = cfg_.depth_depletion_pct,
         .depth_depletion_ticks = cfg_.depth_depletion_ticks,
         .depth_depletion_ttl_ms = cfg_.depth_depletion_ttl_ms,
+        .volume_skew = cfg_.volume_skew,
         .advance_debounce_ms = cfg_.advance_debounce_ms,
         .close_side_ticks_override = cfg_.close_side_ticks,
         .extra_layers = cfg_.extra_layers,

@@ -56,6 +56,10 @@ struct ActiveL2MarketMakerConfig
     double depth_depletion_pct{0.0};
     double depth_depletion_ticks{0.0};
     double depth_depletion_ttl_ms{0.0};
+    // The inventory-scaled clip (the large-tick volume skew, the 2026-12-10 arm): `<|position|/cap percent>:<scale>`
+    // bands. Below the first percent the adding side quotes full size; each band it crosses scales the adding side's
+    // NEW quotes, while the prices and the closing side keep their size. Empty is off.
+    std::vector<std::pair<double, double>> volume_skew;
     uint64_t warmup_trades{0};
     uint64_t warmup_views{0};
 };
@@ -98,6 +102,7 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         if (should_pause(view.ts)) return pause();
         std::vector<StrategyOrder> orders = L2MarketMakerBase::on_l2_market_view(view);
         apply_depth_retreat(orders, view);
+        apply_inventory_clip(orders);
         if (!config_.jump_directional) return orders;
         // The directional shield: pull the frozen side only (a cancel queued by the ledger if the order is still in
         // flight) and drop its new quotes; the other side stays in the book to catch the post-sweep refill.
@@ -145,12 +150,16 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         {
             bid_retreat_until_ = view.ts + static_cast<uint64_t>(config_.depth_depletion_ttl_ms);
             bid_depletion_recovered_ = false;
+            // The v2 plan's counter (P0.1): every arming is one observation, so the live canary can compare the
+            // retreat's rate with the replay's instead of guessing it from the order stream.
+            ++depth_depletion_triggers_bid_;
         }
         if (ask_drop < threshold * 0.5) ask_depletion_recovered_ = true;
         if (view.ts >= ask_retreat_until_ && ask_drop >= threshold && ask_depletion_recovered_)
         {
             ask_retreat_until_ = view.ts + static_cast<uint64_t>(config_.depth_depletion_ttl_ms);
             ask_depletion_recovered_ = false;
+            ++depth_depletion_triggers_ask_;
         }
     }
 
@@ -171,6 +180,32 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
             request_cancel_side(Side::Sell);
             for (auto& order : orders)
                 if (order.side == Side::Sell) order.price += retreat;
+        }
+    }
+
+    // The inventory-scaled clip (the large-tick volume skew): the adding side's new quotes shrink with the carried
+    // inventory while the price stays at the live spread. The closing side and every price are untouched; the floor is
+    // the venue's minimum quantity, so a scaled quote is never refused by its own size.
+    void apply_inventory_clip(std::vector<StrategyOrder>& orders)
+    {
+        if (config_.volume_skew.empty() || config_.base.risk.inventory_limit <= 0) return;
+        const int64_t held = net_position();
+        if (held == 0) return;
+        const double ratio =
+            std::abs(static_cast<double>(held)) / static_cast<double>(config_.base.risk.inventory_limit);
+        double scale = 1.0;
+        for (const auto& band : config_.volume_skew)
+            if (ratio >= band.first) scale = band.second;
+        if (scale >= 1.0) return;
+        const uint64_t floor = std::max<uint64_t>(1, config_.base.quote.min_order_quantity);
+        for (auto& order : orders)
+        {
+            const bool adding =
+                (held > 0 && order.side == Side::Buy) || (held < 0 && order.side == Side::Sell);
+            if (!adding) continue;
+            const auto scaled =
+                static_cast<uint64_t>(std::floor(static_cast<double>(order.quantity) * scale));
+            order.quantity = std::max(floor, scaled);
         }
     }
 
@@ -214,6 +249,10 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         result.risk_pause_count = risk_pause_count_;
         result.edge_gate_skips = edge_gate_skips();
         result.min_spread_skips = min_spread_skips();
+        // P0.1: the #4 retreat's per-side arming counts, so the run's own line (and the runtime state) names how often
+        // the pre-warning fired and on which side.
+        result.depth_depletion_triggers_bid = depth_depletion_triggers_bid_;
+        result.depth_depletion_triggers_ask = depth_depletion_triggers_ask_;
         return result;
     }
 
@@ -411,6 +450,10 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     uint64_t ask_cooldown_until_{0};
     uint64_t jump_cooldown_until_{0};
     uint64_t jump_pauses_{0};
+    // The #4 retreat's reporting counters (P0.1): the per-side arming counts, read by [STRATEGY_METRICS] and the
+    // runtime state. They are reporting counters, like `jump_pauses_`, and the view-state reset leaves them alone.
+    uint64_t depth_depletion_triggers_bid_{0};
+    uint64_t depth_depletion_triggers_ask_{0};
     // The range the last window held, in ticks: the state the toxicity switch reads, kept even when no cooldown is set.
     double jump_range_ticks_{0.0};
     // The same range in bps of the current mid, the ruler `jump_bps` reads.

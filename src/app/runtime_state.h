@@ -27,6 +27,10 @@ struct RuntimeState
     int64_t last_event_utc_ms{0};
     long pid{0};
     bool halted{false};
+    // The #4 depth-depletion retreat's per-side arming counts (P0.1): the live canary's own measurement of how often
+    // the pre-warning fired, which the order stream alone cannot separate from the ordinary re-quote.
+    uint64_t depth_depletion_triggers_bid{0};
+    uint64_t depth_depletion_triggers_ask{0};
 };
 
 // The JSON, one line: stable keys, no whitespace beyond the separators, so a shell check can read it and a diff reads.

@@ -98,6 +98,10 @@ struct StrategyMetrics
     // switch that does nothing, which is the defect the amend's first arm had already been caught by once.
     uint64_t toxicity_amends{0};
     uint64_t toxicity_refreshes{0};
+    // The #4 depth-depletion retreat's per-side arming counts (the v2 plan's P0.1): a live canary reads the retreat's
+    // rate from these instead of inferring it from the order stream. Zero on every strategy that does not run it.
+    uint64_t depth_depletion_triggers_bid{0};
+    uint64_t depth_depletion_triggers_ask{0};
     bool available{false};
 
     std::string to_log_string() const
@@ -123,7 +127,9 @@ struct StrategyMetrics
                << " buy_quote_count=" << buy_quote_count
                << " sell_quote_count=" << sell_quote_count
                << " toxicity_amends=" << toxicity_amends
-               << " toxicity_refreshes=" << toxicity_refreshes;
+               << " toxicity_refreshes=" << toxicity_refreshes
+               << " depth_depletion_triggers_bid=" << depth_depletion_triggers_bid
+               << " depth_depletion_triggers_ask=" << depth_depletion_triggers_ask;
         return stream.str();
     }
 };

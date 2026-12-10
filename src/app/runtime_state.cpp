@@ -56,7 +56,9 @@ std::string runtime_state_json(const RuntimeState& state)
         << ",\"last_transition_utc\":\"" << escape(state.last_transition_utc) << "\""
         << ",\"last_event_utc_ms\":" << state.last_event_utc_ms
         << ",\"pid\":" << state.pid
-        << ",\"halted\":" << (state.halted ? "true" : "false") << "}\n";
+        << ",\"halted\":" << (state.halted ? "true" : "false")
+        << ",\"depth_depletion_triggers_bid\":" << state.depth_depletion_triggers_bid
+        << ",\"depth_depletion_triggers_ask\":" << state.depth_depletion_triggers_ask << "}\n";
     return out.str();
 }
 

@@ -90,6 +90,8 @@ constexpr std::string_view kHawkesTauPrefix = "--hawkes-tau-ms=";
 constexpr std::string_view kHawkesRatioPrefix = "--hawkes-ratio=";
 // The conditional arm's 1 s move threshold (bps).
 constexpr std::string_view kHawkesMovePrefix = "--hawkes-move-bps=";
+// The inventory-scaled clip (the large-tick volume skew): <percent>:<scale> bands on the adding side's new quotes.
+constexpr std::string_view kVolumeSkewPrefix = "--volume-skew=";
 constexpr std::string_view kHawkesHoldPrefix = "--hawkes-hold-ms=";
 // The displayed-imbalance hysteresis: the touch imbalance magnitude and the thin side's widening in ticks.
 constexpr std::string_view kObiAdverseThresholdPrefix = "--obi-adverse-threshold=";
@@ -283,6 +285,8 @@ void print_usage(const char* executable)
                      "in at 0.3 of a tick; --depth-depletion-pct=P with --depth-depletion-ticks=N and "
                      "--depth-depletion-ttl-ms=T retreats one side by N ticks for T ms when its top-five depth falls P "
                      "percent inside 500 ms (the sweep's pre-warning; the other side stays); "
+                     "--volume-skew=<percent>:<scale>,... scales the adding side's new quotes by the band the carried "
+                     "inventory has crossed (the large-tick volume control; empty is off); "
                      "--runtime-json=PATH is where a live session writes its runtime state (regime, parameters, position, schedule hash, "
                      "next boundary, halted latch) for the health check; "
                      "--schedule=`<start>-<stop>,<mode>,<clip>,<cap>,<spread>,<skew>` rows joined by ';' is the "
@@ -1385,6 +1389,41 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.hawkes_hold_ms = hold;
             }
+            else if (flag.compare(0, kVolumeSkewPrefix.size(), kVolumeSkewPrefix) == 0)
+            {
+                // `<percent>:<scale>` bands, comma separated: percent is |position|/inventory_limit, scale the
+                // multiplier on the adding side's new quote quantity.
+                const std::string spec = std::string(flag.substr(kVolumeSkewPrefix.size()));
+                std::vector<std::pair<double, double>> bands;
+                std::size_t start = 0;
+                while (start <= spec.size())
+                {
+                    const std::size_t comma = spec.find(',', start);
+                    const std::string item = spec.substr(
+                        start, comma == std::string::npos ? std::string::npos : comma - start);
+                    const std::size_t colon = item.find(':');
+                    double percent = 0.0;
+                    double scale = 0.0;
+                    std::istringstream percent_stream(item.substr(0, colon));
+                    std::istringstream scale_stream(colon == std::string::npos ? std::string{}
+                                                                                : item.substr(colon + 1));
+                    if (colon == std::string::npos || !(percent_stream >> percent) ||
+                        !(scale_stream >> scale) || percent <= 0.0 || percent > 100.0 || scale <= 0.0 ||
+                        scale > 1.0)
+                    {
+                        error = "--volume-skew is <percent>:<scale> bands, comma separated, percent in (0, 100] "
+                                "and scale in (0, 1]";
+                        return false;
+                    }
+                    bands.emplace_back(percent / 100.0, scale);
+                    if (comma == std::string::npos) break;
+                    start = comma + 1;
+                }
+                std::sort(bands.begin(), bands.end(),
+                          [](const std::pair<double, double>& a, const std::pair<double, double>& b)
+                          { return a.first < b.first; });
+                cfg.volume_skew = std::move(bands);
+            }
             else if (flag.compare(0, kObiAdverseThresholdPrefix.size(), kObiAdverseThresholdPrefix) == 0)
             {
                 double threshold = 0.0;
@@ -2087,6 +2126,11 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         if (cfg.hawkes_ratio > 0 && cfg.hawkes_tau_ms <= 0)
         {
             error = "--hawkes-ratio needs --hawkes-tau-ms (the decay the share is measured over)";
+            return false;
+        }
+        if (!cfg.volume_skew.empty() && cfg.strategy_name != "active_l2")
+        {
+            error = "--volume-skew is the active_l2 inventory-scaled clip: it needs --strategy active_l2";
             return false;
         }
         if ((cfg.hawkes_ratio > 0 || cfg.hawkes_tau_ms > 0) && cfg.strategy_name != "active_l2" &&

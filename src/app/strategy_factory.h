@@ -2,6 +2,8 @@
 
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "app/trend_params.h"
 #include "common/instrument_spec.h"
@@ -149,6 +151,8 @@ struct StrategyFactoryConfig
     double depth_depletion_pct = 0.0;
     double depth_depletion_ticks = 0.0;
     double depth_depletion_ttl_ms = 0.0;
+    // The inventory-scaled clip (the large-tick volume skew): `<percent>:<scale>` bands, empty is off.
+    std::vector<std::pair<double, double>> volume_skew;
     // The asymmetric refresh: only the side that would move towards the market waits for the fair to settle. 0 leaves
     // the symmetric behaviour.
     uint64_t advance_debounce_ms = 0;

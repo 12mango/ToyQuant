@@ -372,6 +372,11 @@ void L2Session::refresh_runtime_state()
     state.halted = pipeline_ != nullptr && pipeline_->kill_switch_triggered();
     if (state.halted)
         state.regime = "halted";
+    // P0.1: the #4 retreat's per-side arming counts travel with the same heartbeat as the regime and the position, so
+    // the canary's read needs no journal parse and no inference from the order stream.
+    const StrategyMetrics strategy_metrics = strategy_.metrics();
+    state.depth_depletion_triggers_bid = strategy_metrics.depth_depletion_triggers_bid;
+    state.depth_depletion_triggers_ask = strategy_metrics.depth_depletion_triggers_ask;
     std::string error;
     if (!write_runtime_state(cfg_.runtime_json_path, state, error))
         logger_.log("[RUNTIME] ", error);

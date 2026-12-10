@@ -1000,6 +1000,67 @@ int main()
         for (std::size_t i = 0; i < plain.size() && i < retreated.size(); ++i)
             if (plain[i].side == Side::Sell) ask_same = std::abs(plain[i].price - retreated[i].price) < 1e-12;
         assert(ask_same);
+        // P0.1: the retreat's per-side counter. The bid collapse arms the bid once and leaves the ask counter at zero;
+        // the flag-off strategy counts nothing at all -- so a live session's rate is a measurement, not an inference.
+        assert(on.metrics().depth_depletion_triggers_bid == 1);
+        assert(on.metrics().depth_depletion_triggers_ask == 0);
+        assert(off.metrics().depth_depletion_triggers_bid == 0);
+        assert(off.metrics().depth_depletion_triggers_ask == 0);
+        // The other side arms independently: the bid recovers (a rise feeds the recovery latch) while the ask collapses.
+        L2MarketView crushed_ask = crushed;
+        crushed_ask.ts += 600;
+        crushed_ask.bid_top5_depth = 1000;
+        crushed_ask.ask_top5_depth = 400;
+        on.on_l2_market_view(crushed_ask);
+        assert(on.metrics().depth_depletion_triggers_ask == 1);
+        assert(on.metrics().depth_depletion_triggers_bid == 1);
+    }
+
+    // The inventory-scaled clip (the large-tick volume skew): at half the inventory cap the adding side's new quote is
+    // 0.75 of its size while the closing side keeps the full size; with the band table empty both sides quote as before.
+    {
+        auto make = [&](bool on)
+        {
+            ActiveL2MarketMakerConfig config{
+                .base = L2MarketMakerBaseConfig{
+                    .risk = {.inventory_limit = 100},
+                    .quote = {.order_size = 4, .base_spread = 1.0, .tick_size = 0.5},
+                    .signal = {.signal_mode = L2SignalMode::Baseline},
+                },
+                .volatility_alpha = 0.0,
+                .pause_after_ticks_per_second = 1.0e9,
+            };
+            if (on) config.volume_skew = {{0.30, 0.75}, {0.60, 0.50}, {0.85, 0.25}};
+            return ActiveL2MarketMaker(config);
+        };
+        L2MarketView quiet = view;
+        quiet.ts = 4000000;
+        auto sizes = [&](ActiveL2MarketMaker& maker)
+        {
+            maker.on_order_submitted(StrategyOrder{Side::Buy, quiet.symbol.str(), 6421.0, 50, 801});
+            maker.on_order_update(ExecutionReport{.order_id = 801,
+                                                  .side = exchange::Side::Buy,
+                                                  .exec_type = ExecType::Trade,
+                                                  .symbol = quiet.symbol.str(),
+                                                  .price = 6421.0,
+                                                  .quantity = 50,
+                                                  .owner = "MarketMaker"});
+            const auto quotes = maker.on_l2_market_view(quiet);
+            uint64_t buy = 0;
+            uint64_t sell = 0;
+            for (const auto& order : quotes)
+            {
+                if (order.side == Side::Buy) buy = order.quantity;
+                if (order.side == Side::Sell) sell = order.quantity;
+            }
+            return std::make_pair(buy, sell);
+        };
+        ActiveL2MarketMaker off = make(false);
+        ActiveL2MarketMaker on = make(true);
+        const auto plain = sizes(off);
+        const auto scaled = sizes(on);
+        assert(plain.first == 4 && plain.second == 4);      // off: the live symmetric size on both sides
+        assert(scaled.first == 3 && scaled.second == 4);    // the adding bid at 50% of the cap; the closing ask full
     }
 
     // The A-S skew's clock mode (the P3 unit-test gap): the same inventory and view, with the session clock past its

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "app/trend_params.h"
@@ -498,6 +499,11 @@ struct AppConfig
     double depth_depletion_pct = 0.0;
     double depth_depletion_ticks = 0.0;
     double depth_depletion_ttl_ms = 0.0;
+    // The inventory-scaled clip (the large-tick volume skew, the 2026-12-10 arm): `<|position|/cap percent>:<scale>`
+    // bands; empty is off. The adding side's NEW quotes scale by the band the carried inventory has crossed, while
+    // the prices and the closing side keep their size. Replay/CLI only until an arm passes (the schema key is added
+    // with the live cell, the Hawkes precedent).
+    std::vector<std::pair<double, double>> volume_skew;
     double reduce_only_offset_ticks = 0.0;
     double reduce_only_taker_after_s = 0.0;
     // The asymmetric refresh: a quote that would move towards the market waits until the fair price has been still
