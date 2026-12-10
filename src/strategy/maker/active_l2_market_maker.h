@@ -9,6 +9,7 @@
 
 #include "strategy/maker/l2_market_maker_base.h"
 #include "strategy/maker/ml_toxicity_model.h"
+#include "strategy/maker/ml_toxicity_model_s2.h"
 
 struct ActiveL2MarketMakerConfig
 {
@@ -69,6 +70,8 @@ struct ActiveL2MarketMakerConfig
     // The S1 inventory asymmetry: beyond this fraction of the cap the gate retreats only the exposure-increasing side,
     // the reducing side only when its score clears the top 0.5% threshold. 0 is off.
     double ml_toxicity_inventory_frac{0.0};
+    // Which frozen model the gate scores with: 1 = the M2 GBDT-B, 2 = the S2 cost-weighted refit. Replay-only.
+    int ml_toxicity_model{1};
     // The inventory-scaled clip (the large-tick volume skew, the 2026-12-10 arm): `<|position|/cap percent>:<scale>`
     // bands. Below the first percent the adding side quotes full size; each band it crosses scales the adding side's
     // NEW quotes, while the prices and the closing side keep their size. Empty is off.
@@ -290,9 +293,16 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
             ask5_old > ask5_min ? 1.0 : 0.0, spread, l1_l5, rv,
             ofi[0], ofi[1], ofi[2], ofi[3], ofi[4], ofi[5], ofi[6], ofi[7], ofi[8], ofi[9], taker};
         using namespace toyquant::ml_toxicity;
+        const bool s2 = config_.ml_toxicity_model == 2;
         const int q = config_.ml_toxicity_quantile;
-        const double tau_bid = q == 1 ? bid::kTauTop1 : q == 2 ? bid::kTauTop2 : bid::kTauTop5;
-        const double tau_ask = q == 1 ? ask::kTauTop1 : q == 2 ? ask::kTauTop2 : ask::kTauTop5;
+        const double tau_bid = q == 1 ? (s2 ? bid_s2::kTauTop1 : bid::kTauTop1)
+                              : q == 2 ? (s2 ? bid_s2::kTauTop2 : bid::kTauTop2)
+                                       : (s2 ? bid_s2::kTauTop5 : bid::kTauTop5);
+        const double tau_ask = q == 1 ? (s2 ? ask_s2::kTauTop1 : ask::kTauTop1)
+                              : q == 2 ? (s2 ? ask_s2::kTauTop2 : ask::kTauTop2)
+                                       : (s2 ? ask_s2::kTauTop5 : ask::kTauTop5);
+        const double tau_extreme_bid = s2 ? bid_s2::kTauTop0_5 : bid::kTauTop0_5;
+        const double tau_extreme_ask = s2 ? ask_s2::kTauTop0_5 : ask::kTauTop0_5;
         // The S1 inventory asymmetry: a carried position beyond the band means one side is helping to close and the
         // other is adding; the gate must not scare the closing side out of the market (it only answers the extreme
         // top-0.5% score there), while the adding side keeps the regular threshold.
@@ -303,10 +313,10 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
                                inventory_frac > config_.ml_toxicity_inventory_frac;
         const bool bid_reducing = asymmetry && held < 0;
         const bool ask_reducing = asymmetry && held > 0;
-        const double p_bid = bid::probability(x_bid);
-        const double p_ask = ask::probability(x_ask);
-        const bool bid_armed = bid_reducing ? p_bid > bid::kTauTop0_5 : p_bid > tau_bid;
-        const bool ask_armed = ask_reducing ? p_ask > ask::kTauTop0_5 : p_ask > tau_ask;
+        const double p_bid = s2 ? bid_s2::probability(x_bid) : bid::probability(x_bid);
+        const double p_ask = s2 ? ask_s2::probability(x_ask) : ask::probability(x_ask);
+        const bool bid_armed = bid_reducing ? p_bid > tau_extreme_bid : p_bid > tau_bid;
+        const bool ask_armed = ask_reducing ? p_ask > tau_extreme_ask : p_ask > tau_ask;
         const uint64_t ttl = static_cast<uint64_t>(config_.ml_toxicity_ttl_ms);
         if (bid_armed && view.ts >= ml_bid_retreat_until_)
         {

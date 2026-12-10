@@ -511,6 +511,8 @@ struct AppConfig
     // The S1 inventory asymmetry: with |position|/inventory_limit above this fraction, the ML gate retreats only the
     // exposure-increasing side; the reducing side is exempt unless its score clears the top 0.5% threshold. 0 is off.
     double ml_toxicity_inventory_frac = 0.0;
+    // Which frozen model the gate scores with: 1 = the M2 GBDT-B, 2 = the S2 weighted refit. Replay-only.
+    int ml_toxicity_model = 1;
     // The inventory-scaled clip (the large-tick volume skew, the 2026-12-10 arm): `<|position|/cap percent>:<scale>`
     // bands; empty is off. The adding side's NEW quotes scale by the band the carried inventory has crossed, while
     // the prices and the closing side keep their size. Replay/CLI only until an arm passes (the schema key is added

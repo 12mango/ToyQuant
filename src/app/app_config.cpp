@@ -97,6 +97,7 @@ constexpr std::string_view kMlToxicityQuantilePrefix = "--ml-toxicity-quantile="
 constexpr std::string_view kMlToxicityTicksPrefix = "--ml-toxicity-ticks=";
 constexpr std::string_view kMlToxicityTtlPrefix = "--ml-toxicity-ttl-ms=";
 constexpr std::string_view kMlToxicityInventoryPrefix = "--ml-toxicity-inventory-frac=";
+constexpr std::string_view kMlToxicityModelPrefix = "--ml-toxicity-model=";
 constexpr std::string_view kHawkesHoldPrefix = "--hawkes-hold-ms=";
 // The displayed-imbalance hysteresis: the touch imbalance magnitude and the thin side's widening in ticks.
 constexpr std::string_view kObiAdverseThresholdPrefix = "--obi-adverse-threshold=";
@@ -299,6 +300,7 @@ void print_usage(const char* executable)
                      "(the S0 cadence arm; the model and the thresholds are unchanged); "
                      "--ml-toxicity-inventory-frac=F (>0, <=1) arms the S1 inventory asymmetry: beyond F of the cap the "
                      "gate retreats only the exposure-increasing side, the reducing side only on the top 0.5% score; "
+                     "--ml-toxicity-model=<1|2> picks the frozen model: 1 the M2 GBDT-B, 2 the S2 cost-weighted refit; "
                      "--runtime-json=PATH is where a live session writes its runtime state (regime, parameters, position, schedule hash, "
                      "next boundary, halted latch) for the health check; "
                      "--schedule=`<start>-<stop>,<mode>,<clip>,<cap>,<spread>,<skew>` rows joined by ';' is the "
@@ -1479,6 +1481,17 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     return false;
                 }
                 cfg.ml_toxicity_inventory_frac = frac;
+            }
+            else if (flag.compare(0, kMlToxicityModelPrefix.size(), kMlToxicityModelPrefix) == 0)
+            {
+                int model = 0;
+                std::istringstream stream(std::string(flag.substr(kMlToxicityModelPrefix.size())));
+                if (!(stream >> model) || (model != 1 && model != 2))
+                {
+                    error = "--ml-toxicity-model is 1 (the M2 GBDT-B) or 2 (the S2 weighted refit)";
+                    return false;
+                }
+                cfg.ml_toxicity_model = model;
             }
             else if (flag == "--ml-toxicity-per-view")
             {

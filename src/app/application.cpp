@@ -251,6 +251,7 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .ml_toxicity_ttl_ms = cfg_.ml_toxicity_ttl_ms,
         .ml_toxicity_per_view = cfg_.ml_toxicity_per_view,
         .ml_toxicity_inventory_frac = cfg_.ml_toxicity_inventory_frac,
+        .ml_toxicity_model = cfg_.ml_toxicity_model,
         .volume_skew = cfg_.volume_skew,
         .advance_debounce_ms = cfg_.advance_debounce_ms,
         .close_side_ticks_override = cfg_.close_side_ticks,
