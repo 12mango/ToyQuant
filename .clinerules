@@ -473,6 +473,17 @@ forward-paper gate removed on the owner's decision -- a tested parameter goes li
   boundary) from a threshold/cooldown/inventory coupling that was never aligned (re-tested with the corrected
   parameters). First applied 2026-12-10 to the directional jump arm, whose -50% on UP was a fill-count loss with an
   improved inventory path, not the adverse selection the aggregate implied.
+- **An attribution decomposition is not a second read; the OOS is a rolling window; the DSR is a power
+  statement.** Owner decision 2026-12-10, after the 13-day batch read: (i) splitting a failed OOS bundle into its
+  already-locked members (no new parameter, no threshold chosen on the read sample) is a compliant audit diagnostic and
+  needs no OOS budget -- the gate exists to stop a parameter search on the read window, not to keep a failure
+  unattributed; (ii) each 5-7 days of new archived L2 joins the same rolling validation set (the 11-24..12-06 slice is
+  the first slice, not the only exam), and a market-state purged K-fold over the accumulated 36+ days is the stability
+  test; (iii) a candidate whose business metrics pass and whose DSR misses only because the sample is short is **not**
+  closed: the minimum track-record length (MinTRL) is computed and the candidate enters the silent-recording pool,
+  re-scored as the sample grows; (iv) a trial with zero degrees of freedom (a dead flag whose cell reproduces its
+  baseline bit-for-bit) is not a trial and does not enter M, and the per-line M counts only the arms that could produce
+  a different configuration, uniformly across lines.
 - **A tested parameter goes live directly; no forward paper/recorded queue is a gate.** Owner decision
   2026-12-10: a candidate that clears its registered test bar (the line's IS/OOS read, or the line's registered test) is
   sized by the safe capacity cell and goes live. The 2026-12-04 "two to four weeks on paper or recorded data" gate is
