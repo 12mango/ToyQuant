@@ -184,7 +184,12 @@ from it). The `residual` and `equity` clauses read the seat's shape: a continuou
 residual on a cross-day carry inside its inventory cap -- or on a window with no day-end close in it at all -- and the
 equity within a 10 bps allowance for the venue's unmodelled funding; a windowed seat keeps the close-to-flat rule. A
 pre-split journal (no `[VENUE] venue_rejected=`) reports the migration on the new clause rather than inventing a number.
-The strategy's own lines -- the 20% share, 2,000 rate, 20 fills, capture > 0 -- are unchanged.
+On a **shared account** (`/etc/toyquant/seats` lists more than one seat) the equity clause reports the break and does
+**not** fail on it: the engine's `[RECON]` equity side is the account's whole equity while its ledger side is this
+seat's book, so the break carries the other seats' P&L (measured 2026-12-10: the NES mail's -6.178 USD while the seat
+read +0.04 and the venue account 992.05); the seat's own quantity stays under the position recon, and the account-level
+reconciliation belongs to the seats inventory, not a per-seat mail. The strategy's own lines -- the 20% share, 2,000
+rate, 20 fills, capture > 0 -- are unchanged.
 
 **Read on 2026-11-28, and its one failing clause was an instrument defect.** The window answered the card: refusals 0.0%,
 **34 fills** against 12, capture +2.662 ticks, markout +1.221, residual 0 with `[RECON] at=end ok` -- four of the five

@@ -398,7 +398,26 @@ def seat_cap_units():
     return cap
 
 
-def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, continuous=False, cap_units=0.0):
+def account_is_shared():
+    """True when the host runs more than one seat on the shared account (`/etc/toyquant/seats` lists the seats).
+
+    2026-12-10, the NES 00:05 mail's `equity: -6.178 <= 0.100 USD`: the engine's `[RECON]` equity side is the *account's*
+    whole equity while its ledger side is this seat's own book, so on a shared account the break carries the other
+    seats' P&L and cannot be read as this seat's book error. The seat's own quantity is still checked by the position
+    recon; the account-level reconciliation is the seats inventory's, not a per-seat mail's.
+    """
+    for path in (Path("/etc/toyquant/seats"), Path("/opt/toyquant/seats")):
+        try:
+            lines = path.read_text().splitlines()
+        except OSError:
+            continue
+        names = [line.split()[0] for line in lines if line.strip() and not line.lstrip().startswith("#")]
+        return len(names) > 1
+    return False
+
+
+def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, continuous=False, cap_units=0.0,
+               shared_account=False):
     """The bar as one line: PASS or FAIL, the clause that decided it, and every clause's number beside its limit.
 
     A verdict nobody can trace is a verdict nobody reads, so a clause the journal did not carry prints `missing` instead of
@@ -500,10 +519,13 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
          + (" (the carry is the seat's normal close; the position recon ok)" if carry and position_recon_ok else "")
          + (f" (the continuous seat's cross-day carry; the cap {cap_units:.0f} units holds)" if residual_carry_ok else "")
          + (" (no day-end close in the window; the continuous shape carries)" if continuous and residual is None and not reconciled else "")),
-        ("equity", eq_adjusted is None or abs(eq_adjusted) <= (eq_allowance if eq_allowance is not None else 0.0) + 1e-9,
-         f"{'n/a' if eq_adjusted is None else f'{eq_adjusted:+.3f} <= {eq_allowance:.3f} USD'} "
-         f"{'(carry MTM excluded)' if carry and eq_adjusted is not None else ''}"
-         + (f" (continuous: {BAR_CONTINUOUS_EQUITY_BPS * 10000:.0f} bps funding allowance)" if continuous else "")),
+        ("equity", eq_adjusted is None or shared_account
+         or abs(eq_adjusted) <= (eq_allowance if eq_allowance is not None else 0.0) + 1e-9,
+         (f"{'n/a' if eq_adjusted is None else f'{eq_adjusted:+.3f}'} USD (shared account: the account's equity, "
+          "not this seat's book)") if shared_account else
+         (f"{'n/a' if eq_adjusted is None else f'{eq_adjusted:+.3f} <= {eq_allowance:.3f} USD'} "
+          f"{'(carry MTM excluded)' if carry and eq_adjusted is not None else ''}"
+          + (f" (continuous: {BAR_CONTINUOUS_EQUITY_BPS * 10000:.0f} bps funding allowance)" if continuous else ""))),
         ("venue_rejected", venue_share is None or venue_share < BAR_REFUSED_SHARE,
          f"{'n/a (pre-split journal)' if venue_share is None else f'{venue_share:.1%}'} < {BAR_REFUSED_SHARE:.0%} "
          "of the venue's own order rejections"
@@ -953,7 +975,7 @@ def main():
     carry = seat_close_out() is False
     verdict = verdict_of(lines, units_per_contract=units_per_contract, carry=carry,
                          upl_usd=account.get("upl_usd"), continuous=(seat_shape() == "continuous"),
-                         cap_units=seat_cap_units())
+                         cap_units=seat_cap_units(), shared_account=account_is_shared())
     # The row is built before the first compose: its numbers are the subject and the body's first section, so a mail
     # that says what the row says cannot be composed from anything else.
     row = ledger_row(start_utc, end_utc, (text or "").splitlines(), groups, environment)
@@ -1287,6 +1309,17 @@ def self_test():
     spans = verdict_of(no_close, units_per_contract=1e7, continuous=True, cap_units=1e9)
     assert spans.startswith("verdict PASS"), spans
     assert "no day-end close" in spans, spans
+    # The shared account's equity break (2026-12-10, the NES 00:05 mail: -6.178 USD): the venue side is the account,
+    # the ledger side one seat's book, so the clause reports it and passes; the windowed/single-seat case keeps the fail.
+    shared_break = [line for line in continuous_lines if "equity" not in line]
+    shared_break.append("[RECON] at=end venue_equity_usd=992.049 ledger_equity_usd=998.227 equity_break_usd=-6.178 "
+                        "tolerance_usd=0.099 status=break")
+    shared = verdict_of(shared_break, units_per_contract=1e7, continuous=True, cap_units=1e9, shared_account=True)
+    assert shared.startswith("verdict PASS"), shared
+    assert "shared account: the account's equity, not this seat's book" in shared, shared
+    single = verdict_of(shared_break, units_per_contract=1e7, continuous=True, cap_units=1e9)
+    assert single.startswith("verdict FAIL (failed: equity)"), single
+    assert "-6.178 <= " in single, single
     # An overshoot above the cap is a real failure even on the continuous seat.
     over = verdict_of([line.replace("ledger_units=-120000000", "ledger_units=-1200000000")
                        for line in continuous_lines], units_per_contract=1e7, continuous=True, cap_units=1e9)
