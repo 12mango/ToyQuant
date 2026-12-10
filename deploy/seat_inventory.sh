@@ -34,6 +34,22 @@ RUNTIME_DIR=${RUNTIME_DIR:-/var/lib/toyquant}
 # inventory too, so `--ops seats` answers "is this host able to open every seat" and not only "what is on it".
 SEAT_READY=${SEAT_READY:-$REPO_DIR/deploy/seat_ready.py}
 
+# One venue GET with a 15 s timeout and up to three attempts, the failure reason printed rather than swallowed. The spec
+# GET read an empty ctVal for all three seats on 2026-12-10 (the probe's stderr was suppressed and there was no retry),
+# so the live-position row said '?' three times; this makes the next occurrence answer with its reason.
+probe_get() {
+  local attempt out err
+  err=$(mktemp)
+  for attempt in 1 2 3; do
+    out=$(timeout 15 "$RUNUSER" -u "$SERVICE_USER" -- /usr/bin/python3 "$PROBE" "$@" 2>"$err")
+    if [ "$?" -eq 0 ] && [ -n "$out" ]; then rm -f "$err"; printf '%s' "$out"; return 0; fi
+    [ "$attempt" -lt 3 ] && sleep 0.5
+  done
+  printf 'probe %s failed after 3 attempts: %s\n' "$*" "$(head -c 200 "$err" | tr '\n' ' ')" >&2
+  rm -f "$err"
+  return 1
+}
+
 problems=0
 warnings=0
 fail() { echo "seat_inventory: FAIL $*" >&2; problems=$((problems + 1)); }
@@ -419,9 +435,9 @@ try:
     print(json.load(open(sys.argv[1])).get("position_units", ""))
 except Exception:
     print("")' "$runtime" 2>/dev/null)
-  venue_contracts=$("$RUNUSER" -u "$SERVICE_USER" -- env INST_ID="$instrument" /usr/bin/python3 "$PROBE" position 2>/dev/null \
+  venue_contracts=$(INST_ID="$instrument" probe_get position \
                     | sed -n 's/.*"pos": *"\(-\{0,1\}[0-9.]*\)".*/\1/p' | head -1)
-  ct_val=$("$RUNUSER" -u "$SERVICE_USER" -- /usr/bin/python3 "$PROBE" spec "$instrument" 2>/dev/null \
+  ct_val=$(probe_get spec "$instrument" \
            | sed -n 's/.*"ctVal": *\([0-9.eE+-]*\).*/\1/p' | head -1)
   if [ -z "$ledger_units" ] || [ -z "$venue_contracts" ] || [ -z "$ct_val" ]; then
     echo "seat $seat: position unavailable (ledger '${ledger_units:-?}' venue '${venue_contracts:-?}' ctVal '${ct_val:-?}')"
