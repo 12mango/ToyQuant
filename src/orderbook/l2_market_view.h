@@ -17,6 +17,10 @@ struct L2MarketView
     double depth_imbalance{0.0};
     uint64_t bid_depth{0};
     uint64_t ask_depth{0};
+    // The top-five sums, beside the configured-depth sums: the depth-depletion state machine's ruler (the v2 #4) is
+    // the first five levels, while the strategy's configured depth (200-400 on the live books) is the liquidity view.
+    uint64_t bid_top5_depth{0};
+    uint64_t ask_top5_depth{0};
     // The same two sums with each level weighted by its age (`L2OrderBook::market_view`'s wall-gate arguments). The
     // imbalance over them is what the wall-persistence gate hands the strategy; 0/0 leaves the credible imbalance at
     // zero, which the strategy reads as "no depth", i.e. the mid.

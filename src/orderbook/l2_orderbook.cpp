@@ -156,6 +156,12 @@ L2MarketView L2OrderBook::market_view(std::size_t levels, uint64_t gate_ms, bool
                          ask.quantity};
     view.bid_depth = bid.depth;
     view.ask_depth = ask.depth;
+    // The top-five sums for the v2 depth-depletion detector: two extra bounded five-step walks, and only when the
+    // touch is valid. The configured `levels` walk above stays the strategy's own depth view.
+    const TickLadder::TopLevels bid5 = bids_.top_levels(5, timestamp_, gate_ms, gate_binary);
+    const TickLadder::TopLevels ask5 = asks_.top_levels(5, timestamp_, gate_ms, gate_binary);
+    view.bid_top5_depth = bid5.depth;
+    view.ask_top5_depth = ask5.depth;
     view.bid_depth_credible = bid.depth_credible;
     view.ask_depth_credible = ask.depth_credible;
     const double credible_total = view.bid_depth_credible + view.ask_depth_credible;

@@ -27,6 +27,10 @@ int main()
     const auto view = book.market_view();
     assert(view.bid_depth == 30);
     assert(view.ask_depth == 32);
+    // The top-five sums (the v2 depth-depletion ruler): a two-level side sums the same two levels, so on this fixture
+    // the top-five figure equals the full depth.
+    assert(view.bid_top5_depth == 30);
+    assert(view.ask_top5_depth == 32);
     assert(view.depth_imbalance < 0.0);
     assert(view.micro_price > view.top.bid_price);
 
