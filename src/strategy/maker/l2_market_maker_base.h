@@ -1054,10 +1054,15 @@ class L2MarketMakerBase : public Strategy
             // and as `--base-spread-ticks` does, and the factory's own conversion is `ticks x tick_size`.
             config_.quote.base_spread = spread_ticks * config_.quote.tick_size;
         }
-        config_.risk.as_skew_bps = skew_bps;
+        // The row's static skew and the CLI/profile's A-S time skew are different levers: a row that names a non-zero
+        // skew overrides the run's value, a zero or an unspecified row keeps it. Assigning unconditionally is what made
+        // `--as-skew-bps` inert: the session applies the ACTIVE regime with zeros and zeroed the flag on every session.
+        if (skew_bps > 0.0) config_.risk.as_skew_bps = skew_bps;
     }
 
     RegimeMode regime() const { return regime_; }
+
+    double as_skew_bps() const override { return config_.risk.as_skew_bps; }
 
     // The session's loss-latch hand-down: the reduce-only mode with its own clock (the moment it was armed and the
     // last reduction), so the timeout arm can tell how long the position has been stuck.

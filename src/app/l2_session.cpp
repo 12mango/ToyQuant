@@ -345,7 +345,7 @@ void L2Session::refresh_runtime_state()
                                 ? regime_.inventory_limit
                                 : static_cast<uint64_t>(std::max<int64_t>(0, cfg_.inventory_limit_override));
     state.spread_ticks = scheduled && regime_applied_ ? regime_.spread_ticks : cfg_.base_spread_ticks;
-    state.skew_bps = scheduled && regime_applied_ ? regime_.skew_bps : cfg_.as_skew_bps;
+    state.skew_bps = strategy_.as_skew_bps();
     state.position_units = strategy_.net_position();
     state.mid = last_view_mid_;
     if (scheduled)
