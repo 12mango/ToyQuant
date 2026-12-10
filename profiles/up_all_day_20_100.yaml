@@ -30,6 +30,11 @@ engine:
   jump_window_ms: 1000
   jump_bps: 12
   jump_cooldown_ms: 5000
+  # The v2 #4 depth-depletion pre-warning (the locked 30/2t/300 cell): the top-five depth falling 30% inside 500 ms
+  # retreats the affected side 2 ticks for 300 ms; the other side stays. The NES/DNA profiles keep it absent (0/off).
+  depth_depletion_pct: 30
+  depth_depletion_ticks: 2
+  depth_depletion_ttl_ms: 300
   pause_ticks_per_second: 6
   fat_finger_bps: 200
   order_burst: 4
