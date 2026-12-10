@@ -522,6 +522,10 @@ struct AppConfig
     // The R1 feature export (replay-only): the CSV prefix the per-view feature rows are written to; empty is off.
     std::string ml_feature_dump;
     int ml_feature_dump_every = 1;
+    // The v2 external flat model (replay-only): the bundle `--ml-toxicity-flat-model` names. Empty is off, and the
+    // gate scores with the compile-time model above; a live run refuses the flag, because the v2 model has no live
+    // cell until the owner promotes one. The bundle carries every fold's trees and the fold's per-instrument tau.
+    std::string ml_flat_model_path;
     // The inventory-scaled clip (the large-tick volume skew, the 2026-12-10 arm): `<|position|/cap percent>:<scale>`
     // bands; empty is off. The adding side's NEW quotes scale by the band the carried inventory has crossed, while
     // the prices and the closing side keep their size. Replay/CLI only until an arm passes (the schema key is added

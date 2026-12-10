@@ -29,6 +29,7 @@
 #include "app/session_state.h"
 #include "app/strategy_factory.h"
 #include "strategy/maker/ml_toxicity_model.h"
+#include "strategy/maker/ml_toxicity_flat_model.h"
 #include "app/close_out_controller.h"
 #include "app/l2_session.h"
 #include "app/reload_signal.h"
@@ -161,7 +162,19 @@ std::string application_log_path(bool discard_output)
 }
 }  // namespace
 
-Application::Application(const AppConfig& cfg) : cfg_(cfg) {}
+Application::Application(const AppConfig& cfg) : cfg_(cfg)
+{
+    // The v2 external model is a startup input, not a per-view lookup: a missing or corrupt bundle fails here, before
+    // a single event is read, and names the file and the offending field. The parser has already refused it live.
+    if (!cfg_.ml_flat_model_path.empty())
+    {
+        auto model = std::make_shared<toyquant::ml_toxicity::FlatModel>();
+        std::string error;
+        if (!model->load(cfg_.ml_flat_model_path, error))
+            throw std::runtime_error("--ml-toxicity-flat-model: " + error);
+        ml_flat_model_ = std::move(model);
+    }
+}
 
 InstrumentSpec Application::instrument_for(const std::string& symbol) const
 {
@@ -284,6 +297,7 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .ml_toxicity_band_lo_pct = cfg_.ml_toxicity_band_lo_pct,
         .ml_toxicity_band_hi_pct = cfg_.ml_toxicity_band_hi_pct,
         .ml_toxicity_extreme_taker = cfg_.ml_toxicity_extreme_taker,
+        .ml_flat_model = ml_flat_model_,
         .volume_skew = cfg_.volume_skew,
         .advance_debounce_ms = cfg_.advance_debounce_ms,
         .close_side_ticks_override = cfg_.close_side_ticks,

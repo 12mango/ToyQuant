@@ -12,6 +12,11 @@
 #include "strategy/execution/execution_l2.h"
 #include "strategy/strategy.h"
 
+namespace toyquant::ml_toxicity
+{
+class FlatModel;
+}
+
 // Everything only the frozen L1 line reads. Five flat fields became one member so that the live
 // configuration does not sit beside knobs it never touches, and so that the one place an L1 type is
 // visible in this header is a single name a reader can skip. `FlowAwareMarketMakerConfig` still comes
@@ -163,6 +168,8 @@ struct StrategyFactoryConfig
     double ml_toxicity_band_lo_pct = 0.0;
     double ml_toxicity_band_hi_pct = 0.0;
     double ml_toxicity_extreme_taker = 0.0;
+    // The v2 external flat model, shared with the application that loaded it (null when the run names no bundle).
+    std::shared_ptr<const toyquant::ml_toxicity::FlatModel> ml_flat_model;
     // The inventory-scaled clip (the large-tick volume skew): `<percent>:<scale>` bands, empty is off.
     std::vector<std::pair<double, double>> volume_skew;
     // The asymmetric refresh: only the side that would move towards the market waits for the fair to settle. 0 leaves

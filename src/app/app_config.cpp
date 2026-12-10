@@ -102,6 +102,7 @@ constexpr std::string_view kMlToxicityBandPrefix = "--ml-toxicity-band=";
 constexpr std::string_view kMlToxicityExtremeTakerPrefix = "--ml-toxicity-extreme-taker=";
 constexpr std::string_view kMlFeatureDumpPrefix = "--dump-ml-features=";
 constexpr std::string_view kMlFeatureDumpEveryPrefix = "--dump-ml-every=";
+constexpr std::string_view kMlFlatModelPrefix = "--ml-toxicity-flat-model=";
 constexpr std::string_view kHawkesHoldPrefix = "--hawkes-hold-ms=";
 // The displayed-imbalance hysteresis: the touch imbalance magnitude and the thin side's widening in ticks.
 constexpr std::string_view kObiAdverseThresholdPrefix = "--obi-adverse-threshold=";
@@ -310,6 +311,9 @@ void print_usage(const char* executable)
                      "the taker flow extreme; --dump-ml-features=PREFIX (replay-only) writes one CSV row per view of "
                      "the 17-dim feature assembly the gate reads (with the mid, the tick bps and the #4 latches) for "
                      "the ML v2 panel, one row every --dump-ml-every=N views (default 1); "
+                     "--ml-toxicity-flat-model=PATH (replay-only) loads the v2 walk-forward's external bundle at "
+                     "startup -- every fold's trees, its half-open window and the fold's per-instrument tau -- and the "
+                     "gate scores with it (a retrain is a bundle swap, not a rebuild); "
                      "--runtime-json=PATH is where a live session writes its runtime state (regime, parameters, position, schedule hash, "
                      "next boundary, halted latch) for the health check; "
                      "--schedule=`<start>-<stop>,<mode>,<clip>,<cap>,<spread>,<skew>` rows joined by ';' is the "
@@ -1512,6 +1516,16 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.ml_feature_dump_every = every;
             }
+            else if (flag.compare(0, kMlFlatModelPrefix.size(), kMlFlatModelPrefix) == 0)
+            {
+                const std::string path = std::string(flag.substr(kMlFlatModelPrefix.size()));
+                if (path.empty())
+                {
+                    error = "--ml-toxicity-flat-model is a non-empty bundle path";
+                    return false;
+                }
+                cfg.ml_flat_model_path = path;
+            }
             else if (flag.compare(0, kMlToxicityBandPrefix.size(), kMlToxicityBandPrefix) == 0)
             {
                 const std::string spec = std::string(flag.substr(kMlToxicityBandPrefix.size()));
@@ -2048,6 +2062,20 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     "part of --live-orders: without it the venue is the in-process matcher, and an endpoint that "
                     "reaches nothing is worse than no flag";
             return false;
+        }
+        if (!cfg.ml_flat_model_path.empty())
+        {
+            if (cfg.mode != AppMode::L2Replay)
+            {
+                error = "--ml-toxicity-flat-model is l2_replay only: the bundle's fold windows are the replay clock's";
+                return false;
+            }
+            if (cfg.live_orders)
+            {
+                error = "--ml-toxicity-flat-model is replay-only: the v2 model has no live cell until the owner "
+                        "promotes one, and a live seat keeps the compile-time model it was sized on";
+                return false;
+            }
         }
         if (!cfg.order_log_path.empty())
         {

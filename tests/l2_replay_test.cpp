@@ -259,4 +259,32 @@ int main()
         AppConfig rejected;
         assert(!parse_config(static_cast<int>(typo_argv.size()), typo_argv.data(), rejected, error));
     }
+
+    // The v2 external model is replay-only: the flag parses on `l2_replay` (its loader runs at startup, not here), and
+    // the same command with `--live-orders` is refused by name rather than silently ignored -- a live seat keeps the
+    // compile-time model it was sized on until the owner promotes a v2 cell.
+    {
+        std::vector<std::string> replay{"toy_quant", "l2_replay", trades_path.string(), depth_path.string(),
+                                        "BTC-PERPETUAL", "0", "active_l2", "1", "prorata",
+                                        "--ml-toxicity-flat-model=/tmp/tq_flat_parser_probe.bin"};
+        std::vector<char*> replay_argv;
+        for (auto& token : replay)
+            replay_argv.push_back(token.data());
+        AppConfig parsed;
+        std::string flat_error;
+        assert(parse_config(static_cast<int>(replay_argv.size()), replay_argv.data(), parsed, flat_error));
+        assert(parsed.ml_flat_model_path == "/tmp/tq_flat_parser_probe.bin");
+
+        std::vector<std::string> live{"toy_quant", "l2_replay", trades_path.string(), depth_path.string(),
+                                      "BTC-PERPETUAL", "0", "active_l2", "1", "prorata",
+                                      "--ml-toxicity-flat-model=/tmp/tq_flat_parser_probe.bin", "--live-orders",
+                                      "--venue-endpoint=127.0.0.1:8768", "--venue-max-orders=100"};
+        std::vector<char*> live_argv;
+        for (auto& token : live)
+            live_argv.push_back(token.data());
+        AppConfig refused;
+        std::string live_error;
+        assert(!parse_config(static_cast<int>(live_argv.size()), live_argv.data(), refused, live_error));
+        assert(live_error.find("replay-only") != std::string::npos);
+    }
 }

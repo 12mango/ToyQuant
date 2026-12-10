@@ -5,10 +5,12 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <utility>
 #include <vector>
 
 #include "strategy/maker/l2_market_maker_base.h"
+#include "strategy/maker/ml_toxicity_flat_model.h"
 #include "strategy/maker/ml_toxicity_model.h"
 #include "strategy/maker/ml_toxicity_model_s2.h"
 
@@ -78,6 +80,10 @@ struct ActiveL2MarketMakerConfig
     std::function<void(uint64_t ts, double mid, double tick_bps, const double* bid, const double* ask, bool dd_bid,
                        bool dd_ask)>
         ml_feature_sink;
+    // The v2 external flat model (replay-only): when set, the gate scores with it -- the fold chosen by the view's own
+    // clock and the fold's per-instrument tau -- instead of the compile-time M2/S2 model. The scoring path of the
+    // loader allocates nothing; null leaves every recorded run unchanged.
+    std::shared_ptr<const toyquant::ml_toxicity::FlatModel> ml_flat_model;
     // The S3 conditional vote: the model fires only inside the depth-drop band, or below it only on the top-0.5%
     // score with the taker flow extreme. `ml_toxicity_band_lo_pct` 0 disables the S3 logic.
     double ml_toxicity_band_lo_pct{0.0};
@@ -160,7 +166,8 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     {
         const bool depth_depletion_on = config_.depth_depletion_pct > 0.0 && config_.depth_depletion_ticks > 0.0 &&
                                         config_.depth_depletion_ttl_ms > 0.0;
-        const bool ml_active = config_.ml_toxicity_quantile > 0 || static_cast<bool>(config_.ml_feature_sink);
+        const bool ml_active = config_.ml_toxicity_quantile > 0 || static_cast<bool>(config_.ml_feature_sink) ||
+                               static_cast<bool>(config_.ml_flat_model);
         if ((!depth_depletion_on && !ml_active) || view.ts == 0) return;
         depth_samples_.emplace_back(view.ts, std::make_pair(view.bid_top5_depth, view.ask_top5_depth));
         // Keep the last sample at or before the window's start: the drop is measured against it (the study's
@@ -326,7 +333,7 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     {
         if (view.ts == 0) return;
         const bool export_on = static_cast<bool>(config_.ml_feature_sink);
-        if (config_.ml_toxicity_quantile <= 0 && !export_on) return;
+        if (config_.ml_toxicity_quantile <= 0 && !export_on && !config_.ml_flat_model) return;
         update_ml_histories(view);
         if (depth_samples_.empty() || view.top.bid_price <= 0.0 || view.top.ask_price <= 0.0) return;
         MlFeatures features;
@@ -335,18 +342,49 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         if (export_on)
             config_.ml_feature_sink(view.ts, features.mid, features.tick_bps, features.bid, features.ask,
                                     view.ts < bid_retreat_until_, view.ts < ask_retreat_until_);
-        if (config_.ml_toxicity_quantile <= 0) return;
+        if (config_.ml_toxicity_quantile <= 0 && !config_.ml_flat_model) return;
         double* x_bid = features.bid;
         double* x_ask = features.ask;
         const double bid_drop = x_bid[0];
         const double ask_drop = x_ask[0];
         const double taker = x_bid[16];
+        const bool flat_on = static_cast<bool>(config_.ml_flat_model);
         // The gate's evaluation cadence: the training grid's 100 ms by default (the M0 contract -- the model learned
-        // the feature distribution there), or every view for the S0 cadence arm, which must otherwise be identical.
-        if (!config_.ml_toxicity_per_view)
+        // the feature distribution there), or every view for the S0 cadence arm and for the v2 flat model, whose panel
+        // rows are every view (the cadence the v2 contract trains on).
+        if (!config_.ml_toxicity_per_view && !flat_on)
         {
             if (view.ts < ml_next_eval_ts_) return;
             ml_next_eval_ts_ = view.ts + 100;
+        }
+        if (flat_on)
+        {
+            // The v2 external model (R3's replay path): the fold is the retrain round owning the view's clock and the
+            // threshold is that fold's frozen tau_i for this instrument -- so the v1 S1/S3 modifiers do not apply, and
+            // the action is the #4's own retreat via the shared latch union. A timestamp outside every fold, or an
+            // instrument the bundle does not carry, leaves the gate OFF rather than clamping it into a neighbouring
+            // round, which would score the market with a model trained for another window.
+            const int fold = config_.ml_flat_model->fold_for_ts(view.ts);
+            if (ml_flat_symbol_index_ < 0)
+                ml_flat_symbol_index_ = config_.ml_flat_model->symbol_index(view.symbol.str());
+            if (fold < 0 || ml_flat_symbol_index_ < 0) return;
+            const double p_bid_flat = config_.ml_flat_model->probability(fold, 0, x_bid);
+            const double p_ask_flat = config_.ml_flat_model->probability(fold, 1, x_ask);
+            const double tau_bid_flat = config_.ml_flat_model->tau(fold, ml_flat_symbol_index_, 0);
+            const double tau_ask_flat = config_.ml_flat_model->tau(fold, ml_flat_symbol_index_, 1);
+            if (p_bid_flat < 0.0 || p_ask_flat < 0.0 || tau_bid_flat < 0.0 || tau_ask_flat < 0.0) return;
+            const uint64_t ttl = static_cast<uint64_t>(config_.ml_toxicity_ttl_ms);
+            if (p_bid_flat > tau_bid_flat && view.ts >= ml_bid_retreat_until_)
+            {
+                ml_bid_retreat_until_ = view.ts + ttl;
+                ++ml_toxicity_triggers_bid_;
+            }
+            if (p_ask_flat > tau_ask_flat && view.ts >= ml_ask_retreat_until_)
+            {
+                ml_ask_retreat_until_ = view.ts + ttl;
+                ++ml_toxicity_triggers_ask_;
+            }
+            return;
         }
         using namespace toyquant::ml_toxicity;
         const bool s2 = config_.ml_toxicity_model == 2;
@@ -494,7 +532,9 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         L2MarketMakerBase::on_market_trade(trade);
         ++market_trades_;
         // The ML gate's taker-share window: the aggressor-signed notional over the last 500 ms.
-        if ((config_.ml_toxicity_quantile > 0 || static_cast<bool>(config_.ml_feature_sink)) && trade.ts > 0 &&
+        if ((config_.ml_toxicity_quantile > 0 || static_cast<bool>(config_.ml_feature_sink) ||
+             static_cast<bool>(config_.ml_flat_model)) &&
+            trade.ts > 0 &&
             trade.quantity > 0)
         {
             const double notional = trade.price * static_cast<double>(trade.quantity) *
@@ -732,6 +772,9 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     std::array<DepthLevelSnapshot, L2MarketView::kSnapshotLevels> ml_prev_ask_levels_{};
     bool ml_has_prev_levels_{false};
     uint64_t ml_next_eval_ts_{0};
+    // The v2 flat bundle's symbol row, resolved from the first view's symbol; -1 until then (and -1 forever when the
+    // bundle carries no row for this instrument, which makes the gate refuse rather than score the wrong tau).
+    int ml_flat_symbol_index_{-1};
     uint64_t ml_bid_retreat_until_{0};
     uint64_t ml_ask_retreat_until_{0};
     uint64_t ml_toxicity_triggers_bid_{0};

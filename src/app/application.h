@@ -1,6 +1,7 @@
 #pragma once
 
 #include <fstream>
+#include <memory>
 #include <string>
 
 #include "app/app_config.h"
@@ -11,6 +12,11 @@ class IMarketEventReader;
 struct InstrumentSpec;
 struct MatchingEngineConfig;
 struct StrategyFactoryConfig;
+
+namespace toyquant::ml_toxicity
+{
+class FlatModel;
+}
 
 class Application
 {
@@ -60,4 +66,7 @@ class Application
     void run_legacy_udp_mode() const;
 
     AppConfig cfg_;
+    // The v2 external model, loaded once from `--ml-toxicity-flat-model` when the run names it. Owned by the
+    // application so the two-book path builds both strategies on the same loaded bundle.
+    std::shared_ptr<const toyquant::ml_toxicity::FlatModel> ml_flat_model_;
 };
