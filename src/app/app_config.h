@@ -505,6 +505,9 @@ struct AppConfig
     int ml_toxicity_quantile = 0;
     double ml_toxicity_ticks = 2.0;
     double ml_toxicity_ttl_ms = 300.0;
+    // The S0 cadence-isolation arm: evaluate the ML gate at every view instead of the training grid's 100 ms throttle.
+    // Replay-only, inert without `ml_toxicity_quantile`; the model and the thresholds are unchanged.
+    bool ml_toxicity_per_view = false;
     // The inventory-scaled clip (the large-tick volume skew, the 2026-12-10 arm): `<|position|/cap percent>:<scale>`
     // bands; empty is off. The adding side's NEW quotes scale by the band the carried inventory has crossed, while
     // the prices and the closing side keep their size. Replay/CLI only until an arm passes (the schema key is added

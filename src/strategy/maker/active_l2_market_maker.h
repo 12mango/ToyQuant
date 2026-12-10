@@ -64,6 +64,8 @@ struct ActiveL2MarketMakerConfig
     int ml_toxicity_quantile{0};
     double ml_toxicity_ticks{0.0};
     double ml_toxicity_ttl_ms{0.0};
+    // The S0 cadence arm: bypass the 100 ms evaluation throttle (the model and the thresholds stay frozen).
+    bool ml_toxicity_per_view{false};
     // The inventory-scaled clip (the large-tick volume skew, the 2026-12-10 arm): `<|position|/cap percent>:<scale>`
     // bands. Below the first percent the adding side quotes full size; each band it crosses scales the adding side's
     // NEW quotes, while the prices and the closing side keep their size. Empty is off.
@@ -215,10 +217,13 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
             ml_mid_samples_.emplace_back(view.ts, (view.top.bid_price + view.top.ask_price) / 2.0);
             while (ml_mid_samples_.size() > 1 && view.ts - ml_mid_samples_[1].first > 1000) ml_mid_samples_.pop_front();
         }
-        // The gate's evaluation cadence is the training grid's 100 ms (the M0 contract), not every update: the model
-        // learned the feature distribution at that cadence.
-        if (view.ts < ml_next_eval_ts_) return;
-        ml_next_eval_ts_ = view.ts + 100;
+        // The gate's evaluation cadence: the training grid's 100 ms by default (the M0 contract -- the model learned
+        // the feature distribution there), or every view for the S0 cadence arm, which must otherwise be identical.
+        if (!config_.ml_toxicity_per_view)
+        {
+            if (view.ts < ml_next_eval_ts_) return;
+            ml_next_eval_ts_ = view.ts + 100;
+        }
         if (depth_samples_.empty() || view.top.bid_price <= 0.0 || view.top.ask_price <= 0.0) return;
         uint64_t bid5_old = view.bid_top5_depth, ask5_old = view.ask_top5_depth;
         uint64_t bid5_min = view.bid_top5_depth, ask5_min = view.ask_top5_depth;

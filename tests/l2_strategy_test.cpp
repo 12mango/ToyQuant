@@ -1035,7 +1035,7 @@ int main()
             v.micro_price = (bid_px + ask_px) / 2.0;
             return v;
         };
-        auto make = [](bool ml, bool dd)
+        auto make = [](bool ml, bool dd, bool per_view = false)
         {
             return ActiveL2MarketMaker(ActiveL2MarketMakerConfig{
                 .base = L2MarketMakerBaseConfig{
@@ -1050,7 +1050,8 @@ int main()
                 .depth_depletion_ttl_ms = dd ? 400.0 : 0.0,
                 .ml_toxicity_quantile = ml ? 1 : 0,
                 .ml_toxicity_ticks = 1.0,
-                .ml_toxicity_ttl_ms = 400.0});
+                .ml_toxicity_ttl_ms = 400.0,
+                .ml_toxicity_per_view = per_view});
         };
         ActiveL2MarketMaker plain = make(false, false);
         ActiveL2MarketMaker ml = make(true, false);
@@ -1085,6 +1086,23 @@ int main()
         assert(plain.metrics().ml_toxicity_triggers_ask == 0);
         // The union, not the sum: both detectors armed here, and the bid still moves by exactly one tick.
         assert(std::abs(side_price(both_orders, Side::Buy) - side_price(ml_orders, Side::Buy)) < 1e-12);
+        // The S0 cadence switch: at a view 50 ms after the last evaluation the grid strategy has not looked yet while
+        // the per-view one scores it and arms the bid -- same frozen model, same threshold, same state.
+        ActiveL2MarketMaker grid_cadence = make(true, false, false);
+        ActiveL2MarketMaker view_cadence = make(true, false, true);
+        const L2MarketView calm2 = ml_view(3000000, 99.95, 100.05, 10, 1000, 1000);
+        grid_cadence.on_l2_market_view(calm2);
+        view_cadence.on_l2_market_view(calm2);
+        const MarketTrade print2{.ts = 3000010, .price = 100.0, .quantity = 10, .aggressor_side = Side::Sell};
+        grid_cadence.on_market_trade(print2);
+        view_cadence.on_market_trade(print2);
+        const L2MarketView mid_grid = ml_view(3000050, 100.1, 100.3, 10, 100, 1000);
+        const auto grid_cadence_orders = grid_cadence.on_l2_market_view(mid_grid);
+        const auto view_cadence_orders = view_cadence.on_l2_market_view(mid_grid);
+        assert(view_cadence.metrics().ml_toxicity_triggers_bid == 1);
+        assert(grid_cadence.metrics().ml_toxicity_triggers_bid == 0);
+        assert(std::abs(side_price(view_cadence_orders, Side::Buy) -
+                        (side_price(grid_cadence_orders, Side::Buy) - 0.5)) < 1e-12);
     }
 
     // The inventory-scaled clip (the large-tick volume skew): at half the inventory cap the adding side's new quote is

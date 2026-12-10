@@ -294,6 +294,8 @@ void print_usage(const char* executable)
                      "--ml-toxicity-quantile=<0|1|2|5> arms the frozen GBDT-B toxicity gate at the cal top "
                      "1%/2%/5% threshold with --ml-toxicity-ticks=N and --ml-toxicity-ttl-ms=T (the M2 replay arms; "
                      "the #4's 2 ticks/300 ms action by default, replay-only until the screening passes); "
+                     "--ml-toxicity-per-view evaluates that gate at every view instead of the training grid's 100 ms "
+                     "(the S0 cadence arm; the model and the thresholds are unchanged); "
                      "--runtime-json=PATH is where a live session writes its runtime state (regime, parameters, position, schedule hash, "
                      "next boundary, halted latch) for the health check; "
                      "--schedule=`<start>-<stop>,<mode>,<clip>,<cap>,<spread>,<skew>` rows joined by ';' is the "
@@ -1463,6 +1465,10 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     return false;
                 }
                 cfg.ml_toxicity_ttl_ms = ttl;
+            }
+            else if (flag == "--ml-toxicity-per-view")
+            {
+                cfg.ml_toxicity_per_view = true;
             }
             else if (flag.compare(0, kObiAdverseThresholdPrefix.size(), kObiAdverseThresholdPrefix) == 0)
             {
