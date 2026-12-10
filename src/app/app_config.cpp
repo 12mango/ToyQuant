@@ -98,6 +98,8 @@ constexpr std::string_view kMlToxicityTicksPrefix = "--ml-toxicity-ticks=";
 constexpr std::string_view kMlToxicityTtlPrefix = "--ml-toxicity-ttl-ms=";
 constexpr std::string_view kMlToxicityInventoryPrefix = "--ml-toxicity-inventory-frac=";
 constexpr std::string_view kMlToxicityModelPrefix = "--ml-toxicity-model=";
+constexpr std::string_view kMlToxicityBandPrefix = "--ml-toxicity-band=";
+constexpr std::string_view kMlToxicityExtremeTakerPrefix = "--ml-toxicity-extreme-taker=";
 constexpr std::string_view kHawkesHoldPrefix = "--hawkes-hold-ms=";
 // The displayed-imbalance hysteresis: the touch imbalance magnitude and the thin side's widening in ticks.
 constexpr std::string_view kObiAdverseThresholdPrefix = "--obi-adverse-threshold=";
@@ -301,6 +303,9 @@ void print_usage(const char* executable)
                      "--ml-toxicity-inventory-frac=F (>0, <=1) arms the S1 inventory asymmetry: beyond F of the cap the "
                      "gate retreats only the exposure-increasing side, the reducing side only on the top 0.5% score; "
                      "--ml-toxicity-model=<1|2> picks the frozen model: 1 the M2 GBDT-B, 2 the S2 cost-weighted refit; "
+                     "--ml-toxicity-band=<lo>:<hi> (with --ml-toxicity-extreme-taker=F) arms the S3 conditional vote: "
+                     "the model fires only inside that depth-drop band, and below it only on the top-0.5% score with "
+                     "the taker flow extreme; "
                      "--runtime-json=PATH is where a live session writes its runtime state (regime, parameters, position, schedule hash, "
                      "next boundary, halted latch) for the health check; "
                      "--schedule=`<start>-<stop>,<mode>,<clip>,<cap>,<spread>,<skew>` rows joined by ';' is the "
@@ -1481,6 +1486,34 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     return false;
                 }
                 cfg.ml_toxicity_inventory_frac = frac;
+            }
+            else if (flag.compare(0, kMlToxicityBandPrefix.size(), kMlToxicityBandPrefix) == 0)
+            {
+                const std::string spec = std::string(flag.substr(kMlToxicityBandPrefix.size()));
+                const std::size_t colon = spec.find(':');
+                double lo = 0.0;
+                double hi = 0.0;
+                std::istringstream lo_stream(spec.substr(0, colon));
+                std::istringstream hi_stream(colon == std::string::npos ? std::string{} : spec.substr(colon + 1));
+                if (colon == std::string::npos || !(lo_stream >> lo) || !(hi_stream >> hi) ||
+                    lo <= 0.0 || hi <= lo || hi > 100.0)
+                {
+                    error = "--ml-toxicity-band is <lo>:<hi> depth-drop percents, 0 < lo < hi <= 100";
+                    return false;
+                }
+                cfg.ml_toxicity_band_lo_pct = lo;
+                cfg.ml_toxicity_band_hi_pct = hi;
+            }
+            else if (flag.compare(0, kMlToxicityExtremeTakerPrefix.size(), kMlToxicityExtremeTakerPrefix) == 0)
+            {
+                double taker = 0.0;
+                std::istringstream stream(std::string(flag.substr(kMlToxicityExtremeTakerPrefix.size())));
+                if (!(stream >> taker) || taker < 0.0 || taker > 1.0)
+                {
+                    error = "--ml-toxicity-extreme-taker is the |taker share| the S3 quiet-time path requires, in [0, 1]";
+                    return false;
+                }
+                cfg.ml_toxicity_extreme_taker = taker;
             }
             else if (flag.compare(0, kMlToxicityModelPrefix.size(), kMlToxicityModelPrefix) == 0)
             {

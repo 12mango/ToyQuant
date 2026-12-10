@@ -513,6 +513,12 @@ struct AppConfig
     double ml_toxicity_inventory_frac = 0.0;
     // Which frozen model the gate scores with: 1 = the M2 GBDT-B, 2 = the S2 weighted refit. Replay-only.
     int ml_toxicity_model = 1;
+    // The S3 conditional vote: with the band on the model fires only inside this depth-drop band (the #4's own 30%
+    // threshold is the hard trigger above it), or below it only on the top-0.5% score with the taker flow extreme in
+    // the adverse direction. `ml_toxicity_band_lo_pct` 0 disables the S3 logic.
+    double ml_toxicity_band_lo_pct = 0.0;
+    double ml_toxicity_band_hi_pct = 0.0;
+    double ml_toxicity_extreme_taker = 0.0;
     // The inventory-scaled clip (the large-tick volume skew, the 2026-12-10 arm): `<|position|/cap percent>:<scale>`
     // bands; empty is off. The adding side's NEW quotes scale by the band the carried inventory has crossed, while
     // the prices and the closing side keep their size. Replay/CLI only until an arm passes (the schema key is added

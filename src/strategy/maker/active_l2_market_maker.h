@@ -72,6 +72,11 @@ struct ActiveL2MarketMakerConfig
     double ml_toxicity_inventory_frac{0.0};
     // Which frozen model the gate scores with: 1 = the M2 GBDT-B, 2 = the S2 cost-weighted refit. Replay-only.
     int ml_toxicity_model{1};
+    // The S3 conditional vote: the model fires only inside the depth-drop band, or below it only on the top-0.5%
+    // score with the taker flow extreme. `ml_toxicity_band_lo_pct` 0 disables the S3 logic.
+    double ml_toxicity_band_lo_pct{0.0};
+    double ml_toxicity_band_hi_pct{0.0};
+    double ml_toxicity_extreme_taker{0.0};
     // The inventory-scaled clip (the large-tick volume skew, the 2026-12-10 arm): `<|position|/cap percent>:<scale>`
     // bands. Below the first percent the adding side quotes full size; each band it crosses scales the adding side's
     // NEW quotes, while the prices and the closing side keep their size. Empty is off.
@@ -284,12 +289,14 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
             trade_abs += std::abs(sample.second);
         }
         const double taker = trade_abs > 0.0 ? trade_net / trade_abs : 0.0;
+        const double bid_drop = drop(bid5_old, view.bid_top5_depth);
+        const double ask_drop = drop(ask5_old, view.ask_top5_depth);
         double x_bid[toyquant::ml_toxicity::kFeatureCount] = {
-            drop(bid5_old, view.bid_top5_depth), refill(bid5_old, view.bid_top5_depth, bid5_min),
+            bid_drop, refill(bid5_old, view.bid_top5_depth, bid5_min),
             bid5_old > bid5_min ? 1.0 : 0.0, spread, l1_l5, rv,
             ofi[0], ofi[1], ofi[2], ofi[3], ofi[4], ofi[5], ofi[6], ofi[7], ofi[8], ofi[9], taker};
         double x_ask[toyquant::ml_toxicity::kFeatureCount] = {
-            drop(ask5_old, view.ask_top5_depth), refill(ask5_old, view.ask_top5_depth, ask5_min),
+            ask_drop, refill(ask5_old, view.ask_top5_depth, ask5_min),
             ask5_old > ask5_min ? 1.0 : 0.0, spread, l1_l5, rv,
             ofi[0], ofi[1], ofi[2], ofi[3], ofi[4], ofi[5], ofi[6], ofi[7], ofi[8], ofi[9], taker};
         using namespace toyquant::ml_toxicity;
@@ -315,8 +322,26 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         const bool ask_reducing = asymmetry && held > 0;
         const double p_bid = s2 ? bid_s2::probability(x_bid) : bid::probability(x_bid);
         const double p_ask = s2 ? ask_s2::probability(x_ask) : ask::probability(x_ask);
-        const bool bid_armed = bid_reducing ? p_bid > tau_extreme_bid : p_bid > tau_bid;
-        const bool ask_armed = ask_reducing ? p_ask > tau_extreme_ask : p_ask > tau_ask;
+        // The S3 conditional vote (the owner's 2026-12-10 approval): with the band on the model fires only when the
+        // side's 500 ms depth drop sits inside the pre-warning band (the #4's own 30% threshold is the hard trigger
+        // above it), or below the band only on the top-0.5% score with the taker flow extreme in the adverse
+        // direction -- the structural guard against the ordinary-day pulls.
+        const bool s3 = config_.ml_toxicity_band_lo_pct > 0.0;
+        const double band_lo = config_.ml_toxicity_band_lo_pct / 100.0;
+        const double band_hi = config_.ml_toxicity_band_hi_pct / 100.0;
+        const double flow_extreme = config_.ml_toxicity_extreme_taker;
+        const bool band_bid = bid_drop >= band_lo && bid_drop < band_hi;
+        const bool band_ask = ask_drop >= band_lo && ask_drop < band_hi;
+        const bool quiet_bid = bid_drop < band_lo;
+        const bool quiet_ask = ask_drop < band_lo;
+        const bool extreme_bid = quiet_bid && p_bid > tau_extreme_bid &&
+                                 (flow_extreme <= 0.0 || taker <= -flow_extreme);
+        const bool extreme_ask = quiet_ask && p_ask > tau_extreme_ask &&
+                                 (flow_extreme <= 0.0 || taker >= flow_extreme);
+        const bool bid_armed = s3 ? ((band_bid && p_bid > tau_bid) || extreme_bid)
+                                  : (bid_reducing ? p_bid > tau_extreme_bid : p_bid > tau_bid);
+        const bool ask_armed = s3 ? ((band_ask && p_ask > tau_ask) || extreme_ask)
+                                  : (ask_reducing ? p_ask > tau_extreme_ask : p_ask > tau_ask);
         const uint64_t ttl = static_cast<uint64_t>(config_.ml_toxicity_ttl_ms);
         if (bid_armed && view.ts >= ml_bid_retreat_until_)
         {

@@ -1035,7 +1035,8 @@ int main()
             v.micro_price = (bid_px + ask_px) / 2.0;
             return v;
         };
-        auto make = [](bool ml, bool dd, bool per_view = false, double inventory_frac = 0.0, int quantile = 1)
+        auto make = [](bool ml, bool dd, bool per_view = false, double inventory_frac = 0.0, int quantile = 1,
+                       double band_lo = 0.0, double band_hi = 0.0, double extreme_taker = 0.0)
         {
             return ActiveL2MarketMaker(ActiveL2MarketMakerConfig{
                 .base = L2MarketMakerBaseConfig{
@@ -1052,7 +1053,10 @@ int main()
                 .ml_toxicity_ticks = 1.0,
                 .ml_toxicity_ttl_ms = 400.0,
                 .ml_toxicity_per_view = per_view,
-                .ml_toxicity_inventory_frac = inventory_frac});
+                .ml_toxicity_inventory_frac = inventory_frac,
+                .ml_toxicity_band_lo_pct = band_lo,
+                .ml_toxicity_band_hi_pct = band_hi,
+                .ml_toxicity_extreme_taker = extreme_taker});
         };
         ActiveL2MarketMaker plain = make(false, false);
         ActiveL2MarketMaker ml = make(true, false);
@@ -1132,6 +1136,24 @@ int main()
         assert(sym.metrics().ml_toxicity_triggers_ask == 1);
         assert(asym.metrics().ml_toxicity_triggers_bid == 1);
         assert(asym.metrics().ml_toxicity_triggers_ask == 0);
+        // The S3 conditional vote: with the 15-30% band the deep collapse (90%) sits outside the model's band -- the
+        // #4's hard trigger owns it -- and the model does not arm; a 20% drop inside the band arms the bid.
+        const auto feed_state = [&](ActiveL2MarketMaker& strategy, uint64_t t0, uint64_t bid5_at_eval)
+        {
+            const L2MarketView calm4 = ml_view(t0, 99.95, 100.05, 10, 1000, 1000);
+            strategy.on_l2_market_view(calm4);
+            const MarketTrade print4{.ts = t0 + 10, .price = 100.0, .quantity = 10, .aggressor_side = Side::Sell};
+            strategy.on_market_trade(print4);
+            strategy.on_l2_market_view(ml_view(t0 + 50, 100.1, 100.3, 10, bid5_at_eval, 1000));
+        };
+        ActiveL2MarketMaker deep = make(true, false, true, 0.0, 1, 15.0, 30.0, 0.5);
+        ActiveL2MarketMaker banded = make(true, false, true, 0.0, 1, 15.0, 30.0, 0.5);
+        feed_state(deep, 5000000, 100);     // a 90% drop: outside the band
+        feed_state(banded, 6000000, 800);   // a 20% drop: inside the band
+        assert(deep.metrics().ml_toxicity_triggers_bid == 0);
+        assert(deep.metrics().ml_toxicity_triggers_ask == 0);
+        assert(banded.metrics().ml_toxicity_triggers_bid == 1);
+        assert(banded.metrics().ml_toxicity_triggers_ask == 0);
     }
 
     // The inventory-scaled clip (the large-tick volume skew): at half the inventory cap the adding side's new quote is
