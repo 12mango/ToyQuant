@@ -1035,7 +1035,7 @@ int main()
             v.micro_price = (bid_px + ask_px) / 2.0;
             return v;
         };
-        auto make = [](bool ml, bool dd, bool per_view = false)
+        auto make = [](bool ml, bool dd, bool per_view = false, double inventory_frac = 0.0, int quantile = 1)
         {
             return ActiveL2MarketMaker(ActiveL2MarketMakerConfig{
                 .base = L2MarketMakerBaseConfig{
@@ -1048,10 +1048,11 @@ int main()
                 .depth_depletion_pct = dd ? 20.0 : 0.0,
                 .depth_depletion_ticks = dd ? 1.0 : 0.0,
                 .depth_depletion_ttl_ms = dd ? 400.0 : 0.0,
-                .ml_toxicity_quantile = ml ? 1 : 0,
+                .ml_toxicity_quantile = ml ? quantile : 0,
                 .ml_toxicity_ticks = 1.0,
                 .ml_toxicity_ttl_ms = 400.0,
-                .ml_toxicity_per_view = per_view});
+                .ml_toxicity_per_view = per_view,
+                .ml_toxicity_inventory_frac = inventory_frac});
         };
         ActiveL2MarketMaker plain = make(false, false);
         ActiveL2MarketMaker ml = make(true, false);
@@ -1103,6 +1104,34 @@ int main()
         assert(grid_cadence.metrics().ml_toxicity_triggers_bid == 0);
         assert(std::abs(side_price(view_cadence_orders, Side::Buy) -
                         (side_price(grid_cadence_orders, Side::Buy) - 0.5)) < 1e-12);
+        // The S1 inventory asymmetry: with a long position beyond the band the gate arms only the exposure-increasing
+        // side (the bid); the reducing side (the ask) stays quoting unless its score clears the top 0.5% cell. The q5
+        // threshold arms both sides without the asymmetry, which is the comparison.
+        const auto fill_long = [](ActiveL2MarketMaker& strategy, uint64_t id, uint64_t quantity)
+        {
+            strategy.on_order_submitted(StrategyOrder{Side::Buy, "", 100.0, quantity, id});
+            strategy.on_order_update(ExecutionReport{.order_id = id, .side = exchange::Side::Buy,
+                                                     .exec_type = ExecType::Trade, .symbol = "", .price = 100.0,
+                                                     .quantity = quantity, .owner = "MarketMaker"});
+        };
+        ActiveL2MarketMaker asym = make(true, false, true, 0.30, 5);
+        ActiveL2MarketMaker sym = make(true, false, true, 0.0, 5);
+        fill_long(asym, 9001, 31);
+        fill_long(sym, 9001, 31);
+        assert(asym.net_position() == 31 && sym.net_position() == 31);
+        const L2MarketView calm3 = ml_view(4000000, 99.95, 100.05, 10, 1000, 1000);
+        asym.on_l2_market_view(calm3);
+        sym.on_l2_market_view(calm3);
+        const MarketTrade print3{.ts = 4000010, .price = 100.0, .quantity = 10, .aggressor_side = Side::Sell};
+        asym.on_market_trade(print3);
+        sym.on_market_trade(print3);
+        const L2MarketView crushed3 = ml_view(4000050, 100.1, 100.3, 10, 100, 1000);
+        asym.on_l2_market_view(crushed3);
+        sym.on_l2_market_view(crushed3);
+        assert(sym.metrics().ml_toxicity_triggers_bid == 1);
+        assert(sym.metrics().ml_toxicity_triggers_ask == 1);
+        assert(asym.metrics().ml_toxicity_triggers_bid == 1);
+        assert(asym.metrics().ml_toxicity_triggers_ask == 0);
     }
 
     // The inventory-scaled clip (the large-tick volume skew): at half the inventory cap the adding side's new quote is

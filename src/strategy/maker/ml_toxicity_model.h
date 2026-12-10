@@ -25,6 +25,7 @@ struct TreeNode
 };
 
 namespace bid {
+constexpr double kTauTop0_5 = 0.035364999258753325;
 constexpr double kTauTop1 = 0.026940674250202867;
 constexpr double kTauTop2 = 0.020086209012515552;
 constexpr double kTauTop5 = 0.01452742708933755;
@@ -338,6 +339,7 @@ inline double probability(const double* x)
 
 
 namespace ask {
+constexpr double kTauTop0_5 = 0.03326368818202529;
 constexpr double kTauTop1 = 0.026352276197535426;
 constexpr double kTauTop2 = 0.02047591728943264;
 constexpr double kTauTop5 = 0.013556164337308078;

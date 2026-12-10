@@ -96,6 +96,7 @@ constexpr std::string_view kVolumeSkewPrefix = "--volume-skew=";
 constexpr std::string_view kMlToxicityQuantilePrefix = "--ml-toxicity-quantile=";
 constexpr std::string_view kMlToxicityTicksPrefix = "--ml-toxicity-ticks=";
 constexpr std::string_view kMlToxicityTtlPrefix = "--ml-toxicity-ttl-ms=";
+constexpr std::string_view kMlToxicityInventoryPrefix = "--ml-toxicity-inventory-frac=";
 constexpr std::string_view kHawkesHoldPrefix = "--hawkes-hold-ms=";
 // The displayed-imbalance hysteresis: the touch imbalance magnitude and the thin side's widening in ticks.
 constexpr std::string_view kObiAdverseThresholdPrefix = "--obi-adverse-threshold=";
@@ -296,6 +297,8 @@ void print_usage(const char* executable)
                      "the #4's 2 ticks/300 ms action by default, replay-only until the screening passes); "
                      "--ml-toxicity-per-view evaluates that gate at every view instead of the training grid's 100 ms "
                      "(the S0 cadence arm; the model and the thresholds are unchanged); "
+                     "--ml-toxicity-inventory-frac=F (>0, <=1) arms the S1 inventory asymmetry: beyond F of the cap the "
+                     "gate retreats only the exposure-increasing side, the reducing side only on the top 0.5% score; "
                      "--runtime-json=PATH is where a live session writes its runtime state (regime, parameters, position, schedule hash, "
                      "next boundary, halted latch) for the health check; "
                      "--schedule=`<start>-<stop>,<mode>,<clip>,<cap>,<spread>,<skew>` rows joined by ';' is the "
@@ -1465,6 +1468,17 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     return false;
                 }
                 cfg.ml_toxicity_ttl_ms = ttl;
+            }
+            else if (flag.compare(0, kMlToxicityInventoryPrefix.size(), kMlToxicityInventoryPrefix) == 0)
+            {
+                double frac = 0.0;
+                std::istringstream stream(std::string(flag.substr(kMlToxicityInventoryPrefix.size())));
+                if (!(stream >> frac) || frac < 0.0 || frac > 1.0)
+                {
+                    error = "--ml-toxicity-inventory-frac is |position|/cap in [0, 1] (0 disables the asymmetry)";
+                    return false;
+                }
+                cfg.ml_toxicity_inventory_frac = frac;
             }
             else if (flag == "--ml-toxicity-per-view")
             {

@@ -66,6 +66,9 @@ struct ActiveL2MarketMakerConfig
     double ml_toxicity_ttl_ms{0.0};
     // The S0 cadence arm: bypass the 100 ms evaluation throttle (the model and the thresholds stay frozen).
     bool ml_toxicity_per_view{false};
+    // The S1 inventory asymmetry: beyond this fraction of the cap the gate retreats only the exposure-increasing side,
+    // the reducing side only when its score clears the top 0.5% threshold. 0 is off.
+    double ml_toxicity_inventory_frac{0.0};
     // The inventory-scaled clip (the large-tick volume skew, the 2026-12-10 arm): `<|position|/cap percent>:<scale>`
     // bands. Below the first percent the adding side quotes full size; each band it crosses scales the adding side's
     // NEW quotes, while the prices and the closing side keep their size. Empty is off.
@@ -290,13 +293,27 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         const int q = config_.ml_toxicity_quantile;
         const double tau_bid = q == 1 ? bid::kTauTop1 : q == 2 ? bid::kTauTop2 : bid::kTauTop5;
         const double tau_ask = q == 1 ? ask::kTauTop1 : q == 2 ? ask::kTauTop2 : ask::kTauTop5;
+        // The S1 inventory asymmetry: a carried position beyond the band means one side is helping to close and the
+        // other is adding; the gate must not scare the closing side out of the market (it only answers the extreme
+        // top-0.5% score there), while the adding side keeps the regular threshold.
+        const int64_t held = net_position();
+        const double cap = config_.base.risk.inventory_limit;
+        const double inventory_frac = cap > 0 ? std::abs(static_cast<double>(held)) / cap : 0.0;
+        const bool asymmetry = config_.ml_toxicity_inventory_frac > 0.0 &&
+                               inventory_frac > config_.ml_toxicity_inventory_frac;
+        const bool bid_reducing = asymmetry && held < 0;
+        const bool ask_reducing = asymmetry && held > 0;
+        const double p_bid = bid::probability(x_bid);
+        const double p_ask = ask::probability(x_ask);
+        const bool bid_armed = bid_reducing ? p_bid > bid::kTauTop0_5 : p_bid > tau_bid;
+        const bool ask_armed = ask_reducing ? p_ask > ask::kTauTop0_5 : p_ask > tau_ask;
         const uint64_t ttl = static_cast<uint64_t>(config_.ml_toxicity_ttl_ms);
-        if (bid::probability(x_bid) > tau_bid && view.ts >= ml_bid_retreat_until_)
+        if (bid_armed && view.ts >= ml_bid_retreat_until_)
         {
             ml_bid_retreat_until_ = view.ts + ttl;
             ++ml_toxicity_triggers_bid_;
         }
-        if (ask::probability(x_ask) > tau_ask && view.ts >= ml_ask_retreat_until_)
+        if (ask_armed && view.ts >= ml_ask_retreat_until_)
         {
             ml_ask_retreat_until_ = view.ts + ttl;
             ++ml_toxicity_triggers_ask_;

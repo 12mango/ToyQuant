@@ -268,6 +268,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         active_config.ml_toxicity_ticks = config.ml_toxicity_ticks;
         active_config.ml_toxicity_ttl_ms = config.ml_toxicity_ttl_ms;
         active_config.ml_toxicity_per_view = config.ml_toxicity_per_view;
+        active_config.ml_toxicity_inventory_frac = config.ml_toxicity_inventory_frac;
         // The inventory-scaled clip: the band table, empty (off) unless the run named it.
         active_config.volume_skew = config.volume_skew;
         // A zero leaves the strategy's own threshold, so a run that does not ask for the halt to move is unchanged.
