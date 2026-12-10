@@ -1002,6 +1002,47 @@ int main()
         assert(ask_same);
     }
 
+    // The A-S skew's clock mode (the P3 unit-test gap): the same inventory and view, with the session clock past its
+    // close (the fraction 0) against the steady tau (the fraction 1) -- the quotes must separate by the full skew.
+    {
+        auto make = [&](bool steady)
+        {
+            return L2MarketMakerBase(L2MarketMakerBaseConfig{
+                .risk = {.inventory_limit = 100,
+                         .wind_down_end_minute = 1080.0,
+                         .as_skew_bps = 4.0,   // ~2.6 USD at full inventory: a grid-visible lean without the touch clamp
+                         .session_start_minute = 360.0,
+                         .as_skew_steady = steady},
+                .quote = {.order_size = 2, .base_spread = 1.0, .tick_size = 0.5},
+                .signal = {.signal_mode = L2SignalMode::Baseline},
+            });
+        };
+        L2MarketMakerBase session = make(false);
+        L2MarketMakerBase steady = make(true);
+        for (auto* s : {&session, &steady})
+        {
+            s->on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.0, 50, 501});
+            s->on_order_update(ExecutionReport{.order_id = 501,
+                                               .side = exchange::Side::Buy,
+                                               .exec_type = ExecType::Trade,
+                                               .symbol = view.symbol.str(),
+                                               .price = 6421.0,
+                                               .quantity = 50,
+                                               .owner = "MarketMaker"});
+        }
+        assert(session.net_position() == 50 && steady.net_position() == 50);
+        L2MarketView late = view;
+        late.ts = 1793561200000ULL;   // 2026-11-01 19:26 UTC in milliseconds: past the 18:00 close, fraction 0
+        const auto session_orders = session.on_l2_market_view(late);
+        const auto steady_orders = steady.on_l2_market_view(late);
+        double session_bid = 0.0, steady_bid = 0.0;
+        for (const auto& order : session_orders) if (order.side == Side::Buy) session_bid = order.price;
+        for (const auto& order : steady_orders) if (order.side == Side::Buy) steady_bid = order.price;
+        assert(session_bid > 0.0 && steady_bid > 0.0);
+        // A long position shifts both quotes down; the ask is clamped at the touch, so the bid is where the lean shows.
+        assert(steady_bid < session_bid);
+    }
+
     // The displayed-imbalance hysteresis (the owner's 2026-12-07 UP direction 4): a one-sided touch widens the thin
     // side's new quote by the hysteresis' ticks and leaves the other side alone. The fixture's touch is bid-heavy
     // (141360 vs 18640), so the ask is the thin side; the signal acts at quote placement and only this flag differs
