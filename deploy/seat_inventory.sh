@@ -388,8 +388,12 @@ except Exception:
     echo "seat $seat: runtime pid '${pid:-none}' is not a live process"
     continue
   fi
+  # The keys the inventory exists to prove are on the running process: the risk/clock pair the seats are read by, the
+  # schedule, and the v2 state machine's keys + the owner's order cap. A key this pattern omits is a key the same
+  # render's verification cannot see (found 2026-12-10: the #4 `depth-depletion-*` and `venue-max-orders` were
+  # invisible while the seats carried them).
   flags=$(tr '\0' '\n' < "/proc/$pid/cmdline" \
-          | grep -E '^--(jump-window-ms|jump-bps|jump-cooldown-ms|order-size|inventory-limit|schedule)=' \
+          | grep -E '^--(jump-window-ms|jump-bps|jump-cooldown-ms|order-size|inventory-limit|schedule|depth-depletion-pct|depth-depletion-ticks|depth-depletion-ttl-ms|venue-max-orders)=' \
           | paste -sd' ' -) || flags=""
   echo "seat $seat pid $pid: ${flags:-none of the checked flags is on its command line}"
 done
