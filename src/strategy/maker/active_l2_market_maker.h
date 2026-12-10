@@ -51,6 +51,11 @@ struct ActiveL2MarketMakerConfig
     bool jump_directional{false};
     // The safe-side re-price on a directional freeze (default off).
     bool jump_safe_reprice{false};
+    // The depth-depletion pre-warning (the v2 #4): the top-five depth drop percent over the 500 ms window, the retreat
+    // distance in ticks (the affected side only) and the retreat's time-to-live. All zero disable it.
+    double depth_depletion_pct{0.0};
+    double depth_depletion_ticks{0.0};
+    double depth_depletion_ttl_ms{0.0};
     uint64_t warmup_trades{0};
     uint64_t warmup_views{0};
 };
@@ -87,10 +92,12 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
             return L2MarketMakerBase::on_l2_market_view(view);
         update_volatility(view.top, view.ts);
         update_jump(view.top, view.ts);
+        update_depth_depletion(view);
         if (view.top.bid_price > 0.0 && view.top.ask_price > 0.0) ++valid_views_;
         if (!warmup_complete()) return {};
         if (should_pause(view.ts)) return pause();
         std::vector<StrategyOrder> orders = L2MarketMakerBase::on_l2_market_view(view);
+        apply_depth_retreat(orders, view);
         if (!config_.jump_directional) return orders;
         // The directional shield: pull the frozen side only (a cancel queued by the ledger if the order is still in
         // flight) and drop its new quotes; the other side stays in the book to catch the post-sweep refill.
@@ -109,6 +116,64 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         return orders;
     }
 
+    // The v2 #4 detector: the top-five depth drop over the 500 ms window, one side at a time. The retreat is the
+    // affected side only (a bid collapse retreats the bid; the ask is untouched -- the P1 two-sided lesson stands). The
+    // latch is the retreat's own until-bound; a side re-arms only after its drop has recovered below half the threshold,
+    // so a depth flickering at the threshold cannot turn into a cancel/place storm against the venue's rate limits.
+    void update_depth_depletion(const L2MarketView& view)
+    {
+        if (config_.depth_depletion_pct <= 0.0 || config_.depth_depletion_ticks <= 0.0 ||
+            config_.depth_depletion_ttl_ms == 0.0 || view.ts == 0)
+            return;
+        depth_samples_.emplace_back(view.ts, std::make_pair(view.bid_top5_depth, view.ask_top5_depth));
+        // Keep the last sample at or before the window's start: the drop is measured against it (the study's
+        // t - 500 ms ruler), so the trim must not drop it before the comparison.
+        while (depth_samples_.size() > 1 && view.ts - depth_samples_[1].first > 500)
+            depth_samples_.pop_front();
+        const auto& baseline = depth_samples_.front();
+        if (baseline.first >= view.ts) return;
+        const double threshold = config_.depth_depletion_pct / 100.0;
+        const auto drop = [](uint64_t before, uint64_t now)
+        {
+            return before > 0 ? (static_cast<double>(before) - static_cast<double>(now)) / static_cast<double>(before)
+                              : 0.0;
+        };
+        const double bid_drop = drop(baseline.second.first, view.bid_top5_depth);
+        const double ask_drop = drop(baseline.second.second, view.ask_top5_depth);
+        if (bid_drop < threshold * 0.5) bid_depletion_recovered_ = true;
+        if (view.ts >= bid_retreat_until_ && bid_drop >= threshold && bid_depletion_recovered_)
+        {
+            bid_retreat_until_ = view.ts + static_cast<uint64_t>(config_.depth_depletion_ttl_ms);
+            bid_depletion_recovered_ = false;
+        }
+        if (ask_drop < threshold * 0.5) ask_depletion_recovered_ = true;
+        if (view.ts >= ask_retreat_until_ && ask_drop >= threshold && ask_depletion_recovered_)
+        {
+            ask_retreat_until_ = view.ts + static_cast<uint64_t>(config_.depth_depletion_ttl_ms);
+            ask_depletion_recovered_ = false;
+        }
+    }
+
+    // The retreat itself: the affected side's resting orders are pulled and its new quotes go N ticks further out; the
+    // other side is untouched.
+    void apply_depth_retreat(std::vector<StrategyOrder>& orders, const L2MarketView& view)
+    {
+        if (config_.depth_depletion_ticks <= 0.0 || view.ts == 0) return;
+        const double retreat = config_.depth_depletion_ticks * config_.base.quote.tick_size;
+        if (view.ts < bid_retreat_until_)
+        {
+            request_cancel_side(Side::Buy);
+            for (auto& order : orders)
+                if (order.side == Side::Buy && order.price - retreat > 0.0) order.price -= retreat;
+        }
+        if (view.ts < ask_retreat_until_)
+        {
+            request_cancel_side(Side::Sell);
+            for (auto& order : orders)
+                if (order.side == Side::Sell) order.price += retreat;
+        }
+    }
+
     // Phase 5a: the subclass's view-derived state (the volatility estimate, the jump detector's samples and freezes,
     // the warmup counters) is part of the market-view state the regime boundary resets. Without the warmup counters
     // reset, the continuous process quotes at the first ACTIVE view while a fresh window run is still warming up --
@@ -123,6 +188,11 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         last_ts_ = 0;
         volatility_ticks_ = 0.0;
         jump_samples_.clear();
+        depth_samples_.clear();
+        bid_retreat_until_ = 0;
+        ask_retreat_until_ = 0;
+        bid_depletion_recovered_ = true;
+        ask_depletion_recovered_ = true;
         bid_cooldown_until_ = 0;
         ask_cooldown_until_ = 0;
         jump_cooldown_until_ = 0;
@@ -329,6 +399,14 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     // The cooldown's own state: the samples inside the window, when it ends, and how often it was armed.
     std::deque<std::pair<uint64_t, double>> jump_samples_;
     // The directional freezes: one clock per side, armed by the jump in that direction (the shield's whole state).
+    // The depth-depletion state: a 500 ms window of the top-five sums and the per-side retreat clocks. The latch is the
+    // retreat's own until-bound; a side re-arms only after its drop has recovered below half the threshold (the
+    // debounce), so a depth flickering at the threshold cannot turn into a cancel/place storm.
+    std::deque<std::pair<uint64_t, std::pair<uint64_t, uint64_t>>> depth_samples_;
+    uint64_t bid_retreat_until_{0};
+    uint64_t ask_retreat_until_{0};
+    bool bid_depletion_recovered_{true};
+    bool ask_depletion_recovered_{true};
     uint64_t bid_cooldown_until_{0};
     uint64_t ask_cooldown_until_{0};
     uint64_t jump_cooldown_until_{0};

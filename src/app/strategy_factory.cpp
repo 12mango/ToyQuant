@@ -261,6 +261,9 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.as_skew_vol_scale_ref = config.as_skew_vol_scale_ref;
         base_config.risk.as_skew_inward_round = config.as_skew_inward_round;
         auto active_config = make_active_l2_config(base_config);
+        active_config.depth_depletion_pct = config.depth_depletion_pct;
+        active_config.depth_depletion_ticks = config.depth_depletion_ticks;
+        active_config.depth_depletion_ttl_ms = config.depth_depletion_ttl_ms;
         // A zero leaves the strategy's own threshold, so a run that does not ask for the halt to move is unchanged.
         if (config.pause_ticks_per_second > 0.0)
             active_config.pause_after_ticks_per_second = config.pause_ticks_per_second;

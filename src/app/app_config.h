@@ -493,6 +493,11 @@ struct AppConfig
     // its shifted target is at least 0.3 tick into the move. Off by default -- it is measured as its own arm, not a
     // side effect of naming a skew.
     bool as_skew_inward_round = false;
+    // The depth-depletion pre-warning (the v2 #4): the top-five depth drop percent over the 500 ms window, the bid
+    // retreat distance in ticks and the retreat's time-to-live. All zero leave every recorded run unchanged.
+    double depth_depletion_pct = 0.0;
+    double depth_depletion_ticks = 0.0;
+    double depth_depletion_ttl_ms = 0.0;
     double reduce_only_offset_ticks = 0.0;
     double reduce_only_taker_after_s = 0.0;
     // The asymmetric refresh: a quote that would move towards the market waits until the fair price has been still

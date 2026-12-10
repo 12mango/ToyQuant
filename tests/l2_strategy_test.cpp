@@ -960,6 +960,48 @@ int main()
         assert(shedding.on_l2_market_view(kill_view).size() == 2);
     }
 
+    // The depth-depletion pre-warning (#4): a 500 ms top-five collapse on the bid retreats the bid only, and only the
+    // armed side's price moves -- the ask stays where the flag-off strategy puts it.
+    {
+        auto make = [](bool on)
+        {
+            return ActiveL2MarketMaker(ActiveL2MarketMakerConfig{
+                .base = L2MarketMakerBaseConfig{
+                    .risk = {.inventory_limit = 100},
+                    .quote = {.order_size = 2, .base_spread = 1.0, .tick_size = 0.5},
+                    .signal = {.signal_mode = L2SignalMode::Baseline},
+                },
+                .volatility_alpha = 0.0,
+                .pause_after_ticks_per_second = 1.0e9,
+                .depth_depletion_pct = on ? 20.0 : 0.0,
+                .depth_depletion_ticks = on ? 1.0 : 0.0,
+                .depth_depletion_ttl_ms = on ? 400.0 : 0.0});
+        };
+        ActiveL2MarketMaker off = make(false);
+        ActiveL2MarketMaker on = make(true);
+        L2MarketView calm = view;
+        calm.ts = 2000000;
+        calm.bid_top5_depth = 1000;
+        calm.ask_top5_depth = 1000;
+        off.on_l2_market_view(calm);
+        on.on_l2_market_view(calm);
+        L2MarketView crushed = calm;
+        crushed.ts += 600;          // past the 500 ms window: the collapse is measured
+        crushed.bid_top5_depth = 500;   // a 50% drop on the bid
+        const auto plain = off.on_l2_market_view(crushed);
+        const auto retreated = on.on_l2_market_view(crushed);
+        double plain_bid = 0.0, retreated_bid = 0.0;
+        for (const auto& order : plain) if (order.side == Side::Buy) plain_bid = order.price;
+        for (const auto& order : retreated) if (order.side == Side::Buy) retreated_bid = order.price;
+        assert(plain_bid > 0.0);
+        assert(retreated_bid > 0.0);
+        assert(retreated_bid < plain_bid);   // the bid alone moves out by the retreat distance
+        bool ask_same = true;
+        for (std::size_t i = 0; i < plain.size() && i < retreated.size(); ++i)
+            if (plain[i].side == Side::Sell) ask_same = std::abs(plain[i].price - retreated[i].price) < 1e-12;
+        assert(ask_same);
+    }
+
     // The displayed-imbalance hysteresis (the owner's 2026-12-07 UP direction 4): a one-sided touch widens the thin
     // side's new quote by the hysteresis' ticks and leaves the other side alone. The fixture's touch is bid-heavy
     // (141360 vs 18640), so the ask is the thin side; the signal acts at quote placement and only this flag differs

@@ -132,6 +132,27 @@
     "quadrant": "efficacy",
     "unit": "switch"
   },
+  "engine.depth_depletion_pct": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "the 2026-12-10 depth-depletion study (the 500 ms/20-30% first-jump lead 115-150 ms, lift 5-8.5)",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "percent"
+  },
+  "engine.depth_depletion_ticks": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "the 2026-12-10 depth-depletion study (the 500 ms/20-30% first-jump lead 115-150 ms, lift 5-8.5)",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "ticks"
+  },
+  "engine.depth_depletion_ttl_ms": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "the 2026-12-10 depth-depletion study (the 500 ms/20-30% first-jump lead 115-150 ms, lift 5-8.5)",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "milliseconds"
+  },
   "engine.as_skew_inward_round": {
     "authority": "AGENT_TUNABLE",
     "evidence_ref": "the 2026-12-10 P3 audit: the rounding must be its own arm, not a side effect of the skew",

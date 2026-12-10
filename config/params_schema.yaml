@@ -150,6 +150,51 @@ params:
     authority: OWNER_ONLY
     unit: bps
     evidence_ref: "ROADMAP 2026-11-30 close calibration"
+  engine.depth_depletion_pct:
+    name: engine.depth_depletion_pct
+    type: number
+    default: 0.0  # app_config.h: depth_depletion_pct = 0.0
+    range: {min: 0}  # app_config.cpp: "--depth-depletion-pct must not be negative"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--depth-depletion-pct"
+    cpp_field: depth_depletion_pct
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: percent
+    evidence_ref: "the 2026-12-10 depth-depletion study (the 500 ms/20-30% first-jump lead 115-150 ms, lift 5-8.5)"
+  engine.depth_depletion_ticks:
+    name: engine.depth_depletion_ticks
+    type: number
+    default: 0.0  # app_config.h: depth_depletion_ticks = 0.0
+    range: {min: 0}  # app_config.cpp: "--depth-depletion-ticks must not be negative"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--depth-depletion-ticks"
+    cpp_field: depth_depletion_ticks
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: ticks
+    evidence_ref: "the 2026-12-10 depth-depletion study (the 500 ms/20-30% first-jump lead 115-150 ms, lift 5-8.5)"
+  engine.depth_depletion_ttl_ms:
+    name: engine.depth_depletion_ttl_ms
+    type: number
+    default: 0.0  # app_config.h: depth_depletion_ttl_ms = 0.0
+    range: {min: 0}  # app_config.cpp: "--depth-depletion-ttl-ms must not be negative"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--depth-depletion-ttl-ms"
+    cpp_field: depth_depletion_ttl_ms
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: milliseconds
+    evidence_ref: "the 2026-12-10 depth-depletion study (the 500 ms/20-30% first-jump lead 115-150 ms, lift 5-8.5)"
   engine.depth_ladder_max:
     name: engine.depth_ladder_max
     type: integer
