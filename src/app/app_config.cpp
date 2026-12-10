@@ -278,6 +278,8 @@ void print_usage(const char* executable)
                      "(and the same --wind-down-end) leans both quotes against the carried position by B bps at full "
                      "inventory and a full session remaining, relaxing to nothing at the close -- Avellaneda-Stoikov's "
                      "(T - t) clock, one dimension because the greeks are folded into B; "
+                     "--as-skew-steady keeps a 24/7 seat on a constant tau and --as-skew-vol-scale-ref=R scales B by "
+                     "clamp((sigma_local/R)^2, 0.5, 2.5); "
                      "--runtime-json=PATH is where a live session writes its runtime state (regime, parameters, position, schedule hash, "
                      "next boundary, halted latch) for the health check; "
                      "--schedule=`<start>-<stop>,<mode>,<clip>,<cap>,<spread>,<skew>` rows joined by ';' is the "

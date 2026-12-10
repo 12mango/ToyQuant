@@ -240,6 +240,8 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .jump_safe_reprice = cfg_.jump_safe_reprice,
         .reduce_only_offset_ticks = cfg_.reduce_only_offset_ticks,
         .reduce_only_taker_after_s = cfg_.reduce_only_taker_after_s,
+        .as_skew_steady = cfg_.as_skew_steady,
+        .as_skew_vol_scale_ref = cfg_.as_skew_vol_scale_ref,
         .advance_debounce_ms = cfg_.advance_debounce_ms,
         .close_side_ticks_override = cfg_.close_side_ticks,
         .extra_layers = cfg_.extra_layers,

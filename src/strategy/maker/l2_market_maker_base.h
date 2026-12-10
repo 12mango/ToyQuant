@@ -99,6 +99,9 @@ struct L2MarketMakerBaseConfig
         // crosses the spread as a taker. Both zero leave the passive quote exactly where it was.
         double reduce_only_offset_ticks{0.0};
         double reduce_only_taker_after_s{0.0};
+        // The A-S skew's clock (a 24/7 seat's steady tau) and its dimensionless volatility scaling (0 = off).
+        bool as_skew_steady{false};
+        double as_skew_vol_scale_ref{0.0};
     };
 
     // The quote block: sizes, spreads, the tick, the refresh cadence, the layers and the amend policy -- how a quote is shaped once the signal says where.
@@ -889,7 +892,24 @@ class L2MarketMakerBase : public Strategy
         // proportional shift above rather than replacing it, so a run that names neither knob behaves as every recorded row.
         double as_skew_shift = 0.0;
         if (config_.risk.as_skew_bps > 0.0 && fair_price > 0.0)
-            as_skew_shift = inventory_ratio * (config_.risk.as_skew_bps / 1e4) * fair_price * session_remaining_fraction();
+        {
+            // The clock: the session fraction (T - t) for the finite windows, the steady-state constant tau for a
+            // 24/7 seat (owner 2026-12-10: UP/NES are continuous sessions; DNA/PI keep the session clock).
+            const double clock = config_.risk.as_skew_steady ? 1.0 : session_remaining_fraction();
+            // The dimensionless scaling: the fixed bps means "ordinary volatility, full inventory"; the local square
+            // ratio, clamped to [0.5, 2.5], keeps one bps meaningful across instruments and volatility regimes.
+            double scale = 1.0;
+            if (config_.risk.as_skew_vol_scale_ref > 0.0)
+            {
+                const double vol = flow_volatility_ticks();
+                if (vol > 0.0)
+                {
+                    const double ratio = vol / config_.risk.as_skew_vol_scale_ref;
+                    scale = std::min(2.5, std::max(0.5, ratio * ratio));
+                }
+            }
+            as_skew_shift = inventory_ratio * (config_.risk.as_skew_bps / 1e4) * fair_price * clock * scale;
+        }
         double total_shift = inventory_shift + as_skew_shift;
         // The state-conditional inventory tier: a step of the center toward the side that would reduce the position,
         // only at or beyond the threshold. It adds no cancel of its own (it changes only the target this refresh
@@ -908,6 +928,26 @@ class L2MarketMakerBase : public Strategy
                                     config_.quote.tick_size) * config_.quote.tick_size;
         double raw_ask = std::ceil((fair_price + half_width - total_shift + weak_flow_spread_shift) /
                                    config_.quote.tick_size) * config_.quote.tick_size;
+        // The large-tick no-dead-zone rule (owner 2026-12-10): with the A-S skew on, the closing side rounds towards
+        // the trade when its target sits at least 0.3 of a tick into the move -- on UP's 5.56 bps tick a sub-tick skew
+        // otherwise rounds away and the first adverse contracts are never worked. The touch clamps below keep both
+        // sides passive.
+        if (config_.risk.as_skew_bps > 0.0 && config_.quote.tick_size > 0.0 && position_ != 0)
+        {
+            const double inward_frac = 0.3;
+            if (position_ > 0)
+            {
+                const double target = fair_price + half_width - total_shift;
+                const double inside = std::floor(target / config_.quote.tick_size) * config_.quote.tick_size;
+                if (target - inside >= inward_frac * config_.quote.tick_size) raw_ask = inside;
+            }
+            else
+            {
+                const double target = fair_price - half_width - total_shift;
+                const double inside = std::ceil(target / config_.quote.tick_size) * config_.quote.tick_size;
+                if (inside - target >= inward_frac * config_.quote.tick_size) raw_bid = inside;
+            }
+        }
         // The displayed-imbalance hysteresis: widen the thin side instead of stepping into it. A one-sided touch is the
         // book a sweep walks through; moving the thin side's target T ticks further from the mid is the "do not step
         // up" form. It changes only the target this refresh already computes, so it adds no cancel of its own.

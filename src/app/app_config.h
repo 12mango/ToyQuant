@@ -483,6 +483,12 @@ struct AppConfig
     // quoting (clamped to the position, leaned in by reduce_only_offset_ticks, and crossing after
     // reduce_only_taker_after_s without a reduction). Off by default; the halting latch itself is unchanged.
     bool kill_switch_reduce_only = false;
+    // The A-S skew's clock: off is the session fraction (T - t), on is the steady-state constant tau for a 24/7 seat
+    // whose day has no natural close. Zero-as-off keeps every recorded run on the session clock.
+    bool as_skew_steady = false;
+    // The skew's volatility scaling: the A-S bps times clamp((sigma_local / this reference)^2, 0.5, 2.5); 0 disables the
+    // scaling and leaves the fixed bps every recorded run carries.
+    double as_skew_vol_scale_ref = 0.0;
     double reduce_only_offset_ticks = 0.0;
     double reduce_only_taker_after_s = 0.0;
     // The asymmetric refresh: a quote that would move towards the market waits until the fair price has been still

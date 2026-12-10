@@ -184,6 +184,10 @@ class Strategy
     // runtime state reads this rather than the row, so a zero row no longer masks the flag.
     virtual double as_skew_bps() const { return 0.0; }
 
+    // The strategy's own flow-volatility estimate (ticks/second): the A-S scaling reads it; a strategy without one
+    // leaves it at zero and the scaling off.
+    virtual double flow_volatility_ticks() const { return 0.0; }
+
     // Phase 5a: a regime transition into STANDBY (or out of it into ACTIVE) resets the market-view state machine, so
     // the next ACTIVE window starts as a fresh process would -- the equality the old window mode defines. The
     // position, the account and the order bookkeeping are NOT part of the view state and must survive.

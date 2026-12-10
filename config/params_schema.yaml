@@ -60,6 +60,36 @@ params:
     authority: OWNER_ONLY
     unit: switch
     evidence_ref: "CHANGELOG 2026-11-25 amend-on-toxicity"
+  engine.as_skew_steady:
+    name: engine.as_skew_steady
+    type: boolean
+    default: false  # app_config.h: as_skew_steady = false
+    range: {values: [true, false]}  # the flag's presence: it is a switch, not an argument
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--as-skew-steady"
+    cpp_field: as_skew_steady
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: switch
+    evidence_ref: "the 2026-12-10 P3 baseline (the A-S skew: the steady clock for the 24/7 seats, the dimensionless sigma scaling, the large-tick rounding)"
+  engine.as_skew_vol_scale_ref:
+    name: engine.as_skew_vol_scale_ref
+    type: number
+    default: 0.0  # app_config.h: as_skew_vol_scale_ref = 0.0
+    range: {min: 0}  # app_config.cpp: "--as-skew-vol-scale-ref must not be negative"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--as-skew-vol-scale-ref"
+    cpp_field: as_skew_vol_scale_ref
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: ticks_per_second
+    evidence_ref: "the 2026-12-10 P3 baseline (the A-S skew: the steady clock for the 24/7 seats, the dimensionless sigma scaling, the large-tick rounding)"
   engine.base_spread_ticks:
     name: engine.base_spread_ticks
     type: number

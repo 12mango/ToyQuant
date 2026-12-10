@@ -114,6 +114,8 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     // reset, the continuous process quotes at the first ACTIVE view while a fresh window run is still warming up --
     // measured 2026-12-07: the 06:00-09:00 NES window 10 fills vs the schedule segment 6, a 20 ms first-quote offset
     // that snowballed. The run's reporting counters (`risk_pause_count_`, `jump_pauses_`) are left alone.
+    double flow_volatility_ticks() const override { return volatility_ticks_; }
+
     void reset_view_state() override
     {
         L2MarketMakerBase::reset_view_state();
