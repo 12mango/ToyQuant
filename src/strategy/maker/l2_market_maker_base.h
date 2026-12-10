@@ -102,6 +102,7 @@ struct L2MarketMakerBaseConfig
         // The A-S skew's clock (a 24/7 seat's steady tau) and its dimensionless volatility scaling (0 = off).
         bool as_skew_steady{false};
         double as_skew_vol_scale_ref{0.0};
+        bool as_skew_inward_round{false};
     };
 
     // The quote block: sizes, spreads, the tick, the refresh cadence, the layers and the amend policy -- how a quote is shaped once the signal says where.
@@ -932,7 +933,8 @@ class L2MarketMakerBase : public Strategy
         // the trade when its target sits at least 0.3 of a tick into the move -- on UP's 5.56 bps tick a sub-tick skew
         // otherwise rounds away and the first adverse contracts are never worked. The touch clamps below keep both
         // sides passive.
-        if (config_.risk.as_skew_bps > 0.0 && config_.quote.tick_size > 0.0 && position_ != 0)
+        if (config_.risk.as_skew_inward_round && config_.risk.as_skew_bps > 0.0 &&
+            config_.quote.tick_size > 0.0 && position_ != 0)
         {
             const double inward_frac = 0.3;
             if (position_ > 0)

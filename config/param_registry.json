@@ -132,6 +132,13 @@
     "quadrant": "efficacy",
     "unit": "switch"
   },
+  "engine.as_skew_inward_round": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "the 2026-12-10 P3 audit: the rounding must be its own arm, not a side effect of the skew",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "switch"
+  },
   "engine.as_skew_vol_scale_ref": {
     "authority": "AGENT_TUNABLE",
     "evidence_ref": "the 2026-12-10 P3 baseline (the A-S skew: the steady clock for the 24/7 seats, the dimensionless sigma scaling, the large-tick rounding)",

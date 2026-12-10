@@ -145,6 +145,7 @@ struct StrategyFactoryConfig
     double reduce_only_taker_after_s = 0.0;
     bool as_skew_steady = false;
     double as_skew_vol_scale_ref = 0.0;
+    bool as_skew_inward_round = false;
     // The asymmetric refresh: only the side that would move towards the market waits for the fair to settle. 0 leaves
     // the symmetric behaviour.
     uint64_t advance_debounce_ms = 0;

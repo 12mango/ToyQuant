@@ -489,6 +489,10 @@ struct AppConfig
     // The skew's volatility scaling: the A-S bps times clamp((sigma_local / this reference)^2, 0.5, 2.5); 0 disables the
     // scaling and leaves the fixed bps every recorded run carries.
     double as_skew_vol_scale_ref = 0.0;
+    // The large-tick inward rounding: with the skew on, the closing side moves a whole tick towards the trade when
+    // its shifted target is at least 0.3 tick into the move. Off by default -- it is measured as its own arm, not a
+    // side effect of naming a skew.
+    bool as_skew_inward_round = false;
     double reduce_only_offset_ticks = 0.0;
     double reduce_only_taker_after_s = 0.0;
     // The asymmetric refresh: a quote that would move towards the market waits until the fair price has been still
