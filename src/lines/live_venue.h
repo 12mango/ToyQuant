@@ -77,6 +77,12 @@ struct LiveVenueCounters
     // dropped here rather than counted as a state-machine fault downstream, where it would also release the
     // order's pending quantity a second time.
     uint64_t duplicate_reports{0};
+    // The venue's own rejections and the one class that is a restart artifact (2026-12-10 owner decision, the daily
+    // report's split): `venue_rejections` counts the REJECT frames that are not a cancel answer (`51400`), and
+    // `client_id_collisions` the `51016` subset -- the new session re-issuing an order id the venue still holds. The
+    // report excludes the collision class from its red line and watches the rest.
+    uint64_t venue_rejections{0};
+    uint64_t client_id_collisions{0};
     // A frame the decoder did not understand. Counted rather than ignored, because a venue's new field must
     // not look like a venue that said nothing.
     uint64_t frames_dropped{0};

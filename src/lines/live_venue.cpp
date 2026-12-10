@@ -409,6 +409,11 @@ bool LiveVenue::on_frame(std::string_view frame)
             else if (reason != "venue")
                 report.reject_detail = std::string(reason);
         }
+        // The daily report's split (owner 2026-12-10): a cancel answer (`51400`, the order had already ended) is not
+        // an order rejection; the `51016` class is the restart artifact and is counted apart so the report can show it
+        // without failing the red line on it.
+        if (report.reject_detail != "51400") ++counters_.venue_rejections;
+        if (report.reject_detail == "51016") ++counters_.client_id_collisions;
     }
     else
     {

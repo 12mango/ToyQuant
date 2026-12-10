@@ -628,6 +628,17 @@ void Application::run_l2_session_mode() const
     // The venue's account against the ledger's opening balance, before anything is quoted.
     if (live_driver.enabled()) live_driver.log_start_recon(session.portfolio(), starting_cash_usd);
     session.build_pipeline();
+    // The live order-id seed (2026-12-10): the venue's clOrdId is this engine's order id and a live process starts its
+    // sequence at 1, so a restart re-issues ids the venue may still hold -- refused as `51016 client order id already
+    // exists` (4 in the first 20 minutes after the 2026-12-10 restart). The wall-clock seed is unique per start; a
+    // replay keeps 1..N, so every recorded run is unchanged.
+    if (live_driver.enabled())
+    {
+        const auto epoch_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  std::chrono::system_clock::now().time_since_epoch())
+                                  .count();
+        session.pipeline().set_next_order_id(live_order_id_seed(epoch_ms));
+    }
     // The venue's answers carry no timestamp; a recorded order leg is released on the run's own market clock.
     if (live_driver.enabled()) live_driver.attach_pipeline(session.pipeline());
     session.configure([this](Pipeline& pipeline) { apply_pipeline_limits(pipeline); });

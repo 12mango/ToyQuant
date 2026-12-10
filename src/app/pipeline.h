@@ -22,6 +22,15 @@
 #include "strategy/strategy.h"
 #include "utils/stage_profiler.h"
 
+// The live session's order-id seed (2026-12-10): the engine's order id is the venue's `clOrdId`, and a live process
+// starts its sequence at 1 -- a restart re-issues ids the venue may still hold, which it refuses with
+// `venue:51016 client order id already exists`. A wall-clock millisecond value is unique per start, positive and
+// digit-only; a replay keeps its 1..N sequence, so the recorded runs are unchanged.
+inline uint64_t live_order_id_seed(int64_t epoch_ms)
+{
+    return epoch_ms > 0 ? static_cast<uint64_t>(epoch_ms) : 1;
+}
+
 class Pipeline
 {
    public:

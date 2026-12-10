@@ -24,6 +24,8 @@ int main()
     state.last_event_utc_ms = 1793610038691;
     state.pid = 4242;
     state.halted = true;
+    state.depth_depletion_triggers_bid = 3;
+    state.depth_depletion_triggers_ask = 1;
     const std::string json = runtime_state_json(state);
     assert(json.find("\"regime\":\"standby\"") != std::string::npos);
     assert(json.find("\"order_size\":10000000") != std::string::npos);
@@ -31,6 +33,8 @@ int main()
     assert(json.find("\"schedule_rows\":5") != std::string::npos);
     assert(json.find("\"halted\":true") != std::string::npos);
     assert(json.find("\"pid\":4242") != std::string::npos);
+    assert(json.find("\"depth_depletion_triggers_bid\":3") != std::string::npos);
+    assert(json.find("\"depth_depletion_triggers_ask\":1") != std::string::npos);
     // The escape: a mode string can never break the one-line JSON.
     state.regime = "a\"b";
     assert(runtime_state_json(state).find("\"regime\":\"a\\\"b\"") != std::string::npos);

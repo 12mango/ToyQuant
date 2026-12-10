@@ -309,6 +309,10 @@ void LiveVenueDriver::log_end_recon(Portfolio& portfolio, double final_mid)
                 counters.refused_by_adapter, " write_failures=", counters.transport_failures,
                 " reports=", counters.reports_decoded, " dropped=", counters.frames_dropped,
                 " duplicates=", counters.duplicate_reports,
+                // The daily report's split (owner 2026-12-10): the venue's own order rejections, and the
+                // restart-collision class it excludes from the red line.
+                " venue_rejected=", counters.venue_rejections,
+                " client_id_collisions=", counters.client_id_collisions,
                 " max_orders=", cfg_.venue_max_orders,
                 " max_notional_usd=", cfg_.venue_max_notional_usd,
                 " orders_per_second=", cfg_.venue_orders_per_second,

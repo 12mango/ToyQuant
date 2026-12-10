@@ -1309,4 +1309,14 @@ int main()
         replay.observe_quote(10'000, 3);
         assert(!replay.due(600'000));
     }
+
+    // The live order-id seed (2026-12-10): the engine's order id is the venue's clOrdId, so a live start must not
+    // begin at 1 (a restart's re-issued ids are refused as `51016`). A wall-clock millisecond is the seed, positive
+    // and digit-only; a non-positive clock still yields a usable id.
+    {
+        assert(live_order_id_seed(0) == 1);
+        assert(live_order_id_seed(-5) == 1);
+        assert(live_order_id_seed(1796885575705LL) == 1796885575705ULL);
+        assert(live_order_id_seed(1796885575705LL) != live_order_id_seed(1796885575706LL));
+    }
 }
