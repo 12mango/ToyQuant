@@ -49,6 +49,8 @@ struct ActiveL2MarketMakerConfig
     // cooldown and an upward jump only the ask, so the other side keeps quoting and can catch the post-sweep refill. The
     // freeze is per side and per trigger: a down-sweep does not overwrite an ask freeze and vice versa.
     bool jump_directional{false};
+    // The safe-side re-price on a directional freeze (default off).
+    bool jump_safe_reprice{false};
     uint64_t warmup_trades{0};
     uint64_t warmup_views{0};
 };
@@ -244,6 +246,14 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
             // bid was hit), above is an upward one. Each side has its own freeze clock, so a down-then-up tape arms the
             // bid and then the ask instead of one overwriting the other.
             const bool downward = mid_now < jump_samples_.front().second;
+            // The safe-side re-price: only on the view that arms the side (a freeze that was already standing does not
+            // re-price again), force the base's next quote build to replace both resting sides, so the un-hit side
+            // leaves its pre-jump price for the current fair instead of the queue-hold stale quote.
+            if (config_.jump_safe_reprice &&
+                !side_frozen(downward ? Side::Buy : Side::Sell, ts))
+            {
+                request_full_refresh();
+            }
             if (downward)
                 bid_cooldown_until_ = std::max(bid_cooldown_until_, until);
             else

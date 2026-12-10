@@ -475,6 +475,10 @@ struct AppConfig
     // The directional shield: a downward jump freezes only the bid and an upward one only the ask, so the other side
     // keeps quoting to catch the post-sweep refill. Off by default; it needs the window, a ruler and the cooldown.
     bool jump_directional = false;
+    // The directional safe-side re-price: on a directional freeze the side the sweep did NOT hit is re-quoted to the
+    // current fair at once instead of being held at its pre-jump price by the queue-hold rule (the measured fill loss
+    // of the directional arm). Off by default, so every recorded run stands; it does nothing without --jump-directional.
+    bool jump_safe_reprice = false;
     // The asymmetric refresh: a quote that would move towards the market waits until the fair price has been still
     // for this long, while a quote that retreats goes out at once. 0 leaves the symmetric behaviour every recorded
     // run was measured with.

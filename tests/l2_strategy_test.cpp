@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 
@@ -855,6 +856,65 @@ int main()
     L2MarketView after_both = up_jump;
     after_both.ts += 100000;
     assert(directional.on_l2_market_view(after_both).size() == 2);
+
+    // The safe-side re-price (the 2026-12-10 P1 arm): with the ordinary refresh suppressed (a high refresh ruler and
+    // age bound) a directional freeze places no new quote on its own, and the flag is the only thing that re-prices the
+    // un-hit side -- the whole behaviour is that one forced refresh, so the test pins it as the only difference.
+    for (const bool reprice : {false, true})
+    {
+        ActiveL2MarketMaker reprice_arm(ActiveL2MarketMakerConfig{
+            .base = L2MarketMakerBaseConfig{
+                .risk = {.inventory_limit = 100},
+                .quote = {.order_size = 2, .base_spread = 1.0, .tick_size = 0.5, .refresh_price_ticks = 1000,
+                          .max_quote_age = 1000000},
+                .signal = {.signal_mode = L2SignalMode::Flow, .flow_guard = true, .toxicity_flow_threshold = 0.65},
+            },
+            .volatility_alpha = 0.0,
+            .pause_after_ticks_per_second = 1.0e9,
+            .jump_window_ms = 40,
+            .jump_bps = 12.0,
+            .jump_cooldown_ms = 75,
+            .jump_directional = true,
+            .jump_safe_reprice = reprice});
+        L2MarketView calm = dcalm;
+        calm.ts = 4000000;
+        const auto calm_orders = reprice_arm.on_l2_market_view(calm);
+        assert(calm_orders.size() == 2);
+        uint64_t next_order_id = 100;
+        uint64_t bid_id = 0;
+        uint64_t ask_id = 0;
+        for (const auto& order : calm_orders)
+        {
+            reprice_arm.on_order_submitted(
+                StrategyOrder{order.side, order.symbol, order.price, order.quantity, next_order_id});
+            if (order.side == Side::Sell)
+                ask_id = next_order_id;
+            else
+                bid_id = next_order_id;
+            ++next_order_id;
+        }
+        L2MarketView frozen_view = calm;
+        frozen_view.ts += 20000;
+        frozen_view.top.bid_price -= 8.0;
+        frozen_view.top.ask_price -= 8.0;
+        reprice_arm.on_l2_market_view(frozen_view);
+        assert(reprice_arm.side_frozen(Side::Buy, frozen_view.ts));
+        const auto cancels = reprice_arm.cancel_requests();
+        const bool ask_pulled = std::find(cancels.begin(), cancels.end(), ask_id) != cancels.end();
+        const bool bid_pulled = std::find(cancels.begin(), cancels.end(), bid_id) != cancels.end();
+        if (!reprice)
+        {
+            // The freeze pulls the hit side only; the safe ask keeps its resting order.
+            assert(bid_pulled);
+            assert(!ask_pulled);
+        }
+        else
+        {
+            // The forced refresh replaces both resting sides, so the safe ask is pulled and re-priced next view.
+            assert(ask_pulled);
+            assert(bid_pulled);
+        }
+    }
 
     // The displayed-imbalance hysteresis (the owner's 2026-12-07 UP direction 4): a one-sided touch widens the thin
     // side's new quote by the hysteresis' ticks and leaves the other side alone. The fixture's touch is bid-heavy

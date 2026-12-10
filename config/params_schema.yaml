@@ -255,6 +255,21 @@ params:
     authority: AGENT_TUNABLE
     unit: switch
     evidence_ref: "the 2026-12-06 12-03 cooldown ablation"
+  engine.jump_safe_reprice:
+    name: engine.jump_safe_reprice
+    type: boolean
+    default: false  # app_config.h: jump_safe_reprice = false
+    range: {values: [true, false]}  # the flag's presence: it is a switch, not an argument
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--jump-safe-reprice"
+    cpp_field: jump_safe_reprice
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: switch
+    evidence_ref: "the 2026-12-10 UP directional fill decomposition (the stale safe side, -17% fills)"
   engine.jump_ticks:
     name: engine.jump_ticks
     type: number

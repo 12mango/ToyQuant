@@ -682,6 +682,10 @@ class L2MarketMakerBase : public Strategy
         return static_cast<double>(last_view_ts_ - position_opened_ts_) / static_cast<double>(units);
     }
 
+    // The safe-side re-price one-shot request (the directional shield): the next quote build replaces both resting
+    // sides, so the un-hit side leaves its stale price for the current fair instead of being held by the queue-hold rule.
+    void request_full_refresh() { force_full_refresh_ = true; }
+
    private:
 
     // The mid, displaced by whichever signal this configuration selected. Each signal is a small
@@ -746,6 +750,13 @@ class L2MarketMakerBase : public Strategy
     // option, and one that is refreshed on every tick pays the queue again every tick.
     bool needs_refresh(const TopOfBook& top, double fair_price)
     {
+        if (force_full_refresh_)
+        {
+            force_full_refresh_ = false;
+            cancel_pending_ = true;
+            ++metrics_.price_refresh_count;
+            return true;
+        }
         const double market_mid = (top.bid_price + top.ask_price) / 2.0;
         const bool market_moved = last_market_mid_ <= 0.0 ||
                                   std::abs(market_mid - last_market_mid_) >= config_.quote.tick_size;
@@ -1516,6 +1527,8 @@ class L2MarketMakerBase : public Strategy
     bool ask_single_sided_{false};
     bool bid_single_sided_{false};
     bool cancel_pending_{false};
+    // The safe-side re-price one-shot request (honoured by needs_refresh).
+    bool force_full_refresh_{false};
     // The directional pull's two flags: one per side, so a bid freeze does not pull the ask.
     bool cancel_side_pending_bid_{false};
     bool cancel_side_pending_ask_{false};

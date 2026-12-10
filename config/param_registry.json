@@ -111,6 +111,13 @@
     "quadrant": "efficacy",
     "unit": "switch"
   },
+  "engine.jump_safe_reprice": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "the 2026-12-10 UP directional fill decomposition (the stale safe side, -17% fills)",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "switch"
+  },
   "engine.jump_ticks": {
     "authority": "AGENT_TUNABLE",
     "evidence_ref": "the 2026-12-06 12-03 cooldown ablation",
