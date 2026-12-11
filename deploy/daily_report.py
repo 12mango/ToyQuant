@@ -458,6 +458,19 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
         else:
             residual = residual_units
     reconciled = any("[RECON]" in line and "at=end" in line and "status=ok" in line for line in lines)
+    # The settle controller clears a wind-down residual the maker close-out could not (measured 2026-12-11: the UP
+    # 2026-12-09 window left 52 contracts at the day boundary and the [SETTLE] cleared them at 0.18 bps, the account
+    # flat at the next window's open). A window whose only failed clause is that residual is SETTLED, not FAIL; a
+    # settle that does not match the residual, or none at all, keeps the FAIL.
+    settle_units = None
+    for line in lines:
+        if "[SETTLE]" in line and "settle_position_units=" in line:
+            try:
+                settle_units = abs(float(field_of(line, "settle_position_units")))
+            except (TypeError, ValueError):
+                continue
+    residual_settled = (residual is not None and abs(residual) >= 0.5 and settle_units is not None
+                        and abs(abs(residual) - settle_units) < 1e-6)
     position_recon_ok = any("[RECON]" in line and "at=end" in line and "position_break=" in line
                             and field_of(line, "position_break") in ("0", "0.0") and "status=ok" in line
                             for line in lines)
@@ -518,7 +531,8 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
          f"{'ok' if reconciled else 'missing or not ok'}"
          + (" (the carry is the seat's normal close; the position recon ok)" if carry and position_recon_ok else "")
          + (f" (the continuous seat's cross-day carry; the cap {cap_units:.0f} units holds)" if residual_carry_ok else "")
-         + (" (no day-end close in the window; the continuous shape carries)" if continuous and residual is None and not reconciled else "")),
+         + (" (no day-end close in the window; the continuous shape carries)" if continuous and residual is None and not reconciled else "")
+         + (f" ([SETTLE] cleared {settle_units:.0f} units; settled)" if residual_settled else "")),
         ("equity", eq_adjusted is None or shared_account
          or abs(eq_adjusted) <= (eq_allowance if eq_allowance is not None else 0.0) + 1e-9,
          (f"{'n/a' if eq_adjusted is None else f'{eq_adjusted:+.3f}'} USD (shared account: the account's equity, "
@@ -532,7 +546,12 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
          + (f" (excludes {collisions:.0f} restart collision(s))" if collisions else "")),
     ]
     failed = [name for name, passed, _ in clauses if not passed]
-    head = "verdict PASS" if not failed else f"verdict FAIL (failed: {', '.join(failed)})"
+    if failed == ["residual"] and residual_settled:
+        head = "verdict SETTLED (the [SETTLE] cleared the wind-down's residual)"
+    elif not failed:
+        head = "verdict PASS"
+    else:
+        head = f"verdict FAIL (failed: {', '.join(failed)})"
     return f"{head} -- " + "; ".join(f"{name}: {shown}" for name, _, shown in clauses)
 
 
@@ -842,13 +861,17 @@ def compose(groups, host=None, row=None):
     # own two numbers are the reason the owner asked to see on the lock screen.
     sessions = _usd(row.get("sessions")) or 0.0
     skip = sessions == 0.0
-    dirty = verdict != "PASS" or residual not in ("", "0", "0.0")
+    # A SETTLED window is not an alert: the [SETTLE] cleared the wind-down's residual, so the non-zero residual is
+    # information, not a failure (owner's 2026-12-11 ruling).
+    dirty = verdict == "FAIL" or (verdict == "PASS" and residual not in ("", "0", "0.0"))
     mode = "SKIP" if skip and not dirty else ("ALERT" if dirty else "LIVE")
     subject = (f"[{mode}][{seat_label()}] {day} | " + (
         f"0.00 U (SKIP: L4 {turnover / 1e3:.0f}k < {floor / 1e3:.0f}k)" if mode == "SKIP" and turnover and floor
         else f"{_signed(net)} U" + (f" ({bps:+.1f} bps)" if bps is not None else "")))
     if dirty:
         subject += f" | 残余:{residual or 'n/a'}张 | {verdict}" + (f" (failed: {failed})" if failed and verdict == "FAIL" else "")
+    elif verdict == "SETTLED":
+        subject += f" | SETTLED (residual {residual or 'n/a'} settled by [SETTLE])"
     bar = "=" * 50
     lines = [bar,
              f"[{'ALERT' if dirty else 'LIVE'}] {seat_label()}-USDT-SWAP | "
@@ -875,7 +898,8 @@ def compose(groups, host=None, row=None):
     lines += ["【3. 收口与系统不变量审计 (Audit)】",
               f"  [x] 停机信号:  {row.get('window_end_utc', 'n/a')} (窗口收盘)"]
     if residual not in ("", "0", "0.0"):
-        lines.append(f"  [x] 期末残余:  {residual} 张 (交易所持仓与本地账本)")
+        note = "([SETTLE] 已清零, 无跨窗口净头寸)" if verdict == "SETTLED" else "(交易所持仓与本地账本)"
+        lines.append(f"  [x] 期末残余:  {residual} 张 {note}")
     if recon not in ("ok",):
         lines.append(f"  [x] 尾盘对账:  [RECON] at=end status={recon or 'n/a'}")
     lines.append(f"  [x] 席位/构建: {seat_label()} | {host or socket.gethostname()} | commit {commit or 'n/a'}")
@@ -979,7 +1003,8 @@ def main():
     # The row is built before the first compose: its numbers are the subject and the body's first section, so a mail
     # that says what the row says cannot be composed from anything else.
     row = ledger_row(start_utc, end_utc, (text or "").splitlines(), groups, environment)
-    row["verdict"] = "PASS" if verdict.startswith("verdict PASS") else "FAIL"
+    row["verdict"] = ("SETTLED" if verdict.startswith("verdict SETTLED")
+                      else "PASS" if verdict.startswith("verdict PASS") else "FAIL")
     row["verdict_detail"] = verdict.split(" -- ")[0]
     if not row.get("residual_units") and rec_units is not None:
         # The [WIND-DOWN] line is absent on a `close_out: false` seat (no settle runs): the residual is the position
@@ -1057,6 +1082,11 @@ def self_test():
     assert said.startswith("verdict PASS"), said
     assert "residual: -23 张" in said, said
     assert "equity: +0.000 <= 0.099 USD (carry MTM excluded)" in said or "carry MTM excluded" in said, said
+    settled_row = dict(row, residual_units="520000000", verdict="SETTLED",
+                       verdict_detail="verdict SETTLED (the [SETTLE] cleared the wind-down's residual)")
+    settled_subject, settled_body = compose(groups, row=settled_row)
+    assert settled_subject.startswith("[LIVE][UP]") and "SETTLED" in settled_subject, settled_subject
+    assert "[SETTLE] 已清零" in settled_body, settled_body
     dna_row = dict(row, residual_units="-23", verdict="FAIL", verdict_detail="verdict FAIL (failed: equity)")
     subject, _ = compose(groups, row=dna_row)
     assert "残余:-23张" in subject and "failed: equity" in subject, subject
@@ -1260,6 +1290,21 @@ def self_test():
     without_wind_down[-1:] = ["[RECON] at=end position venue_units=0 ledger_units=0 position_break=0 status=ok"]
     said = verdict_of(without_wind_down)
     assert said.startswith("verdict PASS"), said
+    # The 2026-12-11 UP 12-09 close: the day-boundary wind-down left 52 contracts (520,000,000 units) and the [SETTLE]
+    # cleared exactly them at 0.18 bps -- SETTLED, not FAIL. The same residual with a partial settle (a carry into
+    # the next window) or with no settle keeps the FAIL.
+    def _with_residual(lines):
+        return [line if "[WIND-DOWN]" not in line else
+                "[WIND-DOWN] position=530000000 closed=10000000 residual=520000000 total_bps=5.0"
+                for line in lines]
+    settled_lines = _with_residual(passing) + ["[SETTLE] settle_position_units=520000000 settle_price=0.1253 "
+                                               "settle_cost_bps=0.18"]
+    said = verdict_of(settled_lines)
+    assert said.startswith("verdict SETTLED"), said
+    assert "[SETTLE] cleared 520000000 units" in said, said
+    partial = _with_residual(passing) + ["[SETTLE] settle_position_units=100000000"]
+    assert verdict_of(partial).startswith("verdict FAIL (failed: residual)"), verdict_of(partial)
+    assert verdict_of(_with_residual(passing)).startswith("verdict FAIL (failed: residual)"), verdict_of(_with_residual(passing))
     # 2026-12-10 owner split: the adapter's cap refusals and the venue's own order rejections are two clauses. A cap
     # that refused 12988 attempts is the old session-cap exhaustion (the row that opened this change); the 20000 cap
     # makes it zero.
