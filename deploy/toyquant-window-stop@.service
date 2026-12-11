@@ -4,6 +4,9 @@
 # is refused by systemd before this line runs -- the bootstrap enables this only for a seat it also installed.
 Description=ToyQuant window: close seat %i's session at the window's end (15:32 UTC)
 
+# A stop that fails leaves a session quoting past its registered end; the notifier names it (2026-12-11 unit review).
+OnFailure=toyquant-notify@%n.service
+
 [Service]
 Type=oneshot
 ExecStart=/bin/systemctl stop toyquant-live@%i.service

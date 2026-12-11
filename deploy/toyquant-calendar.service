@@ -9,6 +9,10 @@ Description=ToyQuant calendar: the venue's scheduled maintenance into /etc/toyqu
 After=network-online.target
 Wants=network-online.target
 
+# A failed calendar fetch leaves the maintenance layer stale; the gate warns past ten days, and this names the fetch
+# failure when it happens instead (2026-12-11 unit review).
+OnFailure=toyquant-notify@%n.service
+
 [Service]
 Type=oneshot
 # Root, because it writes under `/etc`; the file is written 0640 root:toyquant so the gate (which runs as `toyquant`)

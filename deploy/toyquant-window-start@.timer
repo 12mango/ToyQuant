@@ -6,6 +6,9 @@ a seat names its own hours in `/etc/toyquant/live-<seat>.env` and the bootstrap 
 Description=ToyQuant window: open seat %i's session at the window's start (12:30 UTC)
 
 [Timer]
+# A window's registered minute is not a minute-wide guess: the 1 min default would open or close it up to 60 s
+# off, and the patrol timer already sets 1 s for the minute it protects (2026-12-11 unit review).
+AccuracySec=1s
 OnCalendar=*-*-* 12:30:00 UTC
 Unit=toyquant-live@%i.service
 Persistent=false

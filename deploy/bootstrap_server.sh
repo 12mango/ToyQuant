@@ -200,8 +200,14 @@ fi
 #
 # The order is the defect this block exists to prevent: `enable` before the files exist is a unit that starts at 13:30 and
 # exits 1 into a restart loop five times, which reads in the journal like a venue fault. So the files are checked first and
-# a missing one is named and fatal; a seat listed twice is refused; and the *timers* are enabled rather than the session,
-# so a bootstrap run in the middle of the day does not open a position outside the window.
+# a missing one is named and fatal; a seat listed twice is refused.
+#
+# The boot path follows the same split as the windows (`window_timers.sh`): a seat with a `schedule:` block is driven by
+# the engine's own state machine across its ACTIVE rows (the UP/NES all-day tables), so its session is enabled at boot;
+# a windowed seat (no `schedule:` -- the DNA's 06:00-12:00 / 15:00-18:00 sessions) is opened by its window-start timer
+# and must NOT be enabled: an enabled session would quote outside its windows after a reboot (read from this block
+# against the timer split on 2026-12-11; the DNA's yaml carries no schedule). The relay is enabled either way -- it
+# holds the feed and places nothing, and the preflight/arm-seat between windows reads its ports.
 SEATS_FILE=/etc/toyquant/seats
 if [ -f "$SEATS_FILE" ]; then
   seats=$(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$SEATS_FILE" | grep -v '^$' || true)
@@ -274,7 +280,13 @@ if [ -f "$SEATS_FILE" ]; then
         *) echo "bootstrap: seat '$seat' could not be fully verified (the window's own check will decide): $ready_out" >&2 ;;
       esac
     fi
-    for unit in "toyquant-relay@$seat.service" "toyquant-live@$seat.service"; do
+    if grep -qE '^schedule:' "/etc/toyquant/live-$seat.yaml"; then
+      run "enable toyquant-live@$seat at boot" systemctl enable "toyquant-live@$seat.service"
+    else
+      # A windowed seat's window-start timer is its only opener; a boot-time start would run it outside the windows.
+      run "keep toyquant-live@$seat off the boot path (windowed seat)" systemctl disable "toyquant-live@$seat.service"
+    fi
+    for unit in "toyquant-relay@$seat.service"; do
       run "enable $unit at boot" systemctl enable "$unit"
       state=$(systemctl show -p LoadState --value "$unit" 2>/dev/null || true)
       case "$state" in

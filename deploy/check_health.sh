@@ -102,7 +102,14 @@ fi
 
 relays=$(pgrep -c -f "$RELAY_PROGRAM" 2>/dev/null || true)
 relays=${relays:-0}
-relays_expected=$SEAT_COUNT
+# The relays are enabled for every seat and the window-stop unit stops only the engine, so a relay outlives its seat's
+# window; the expected count is the seats the host runs, not the engines currently inside one. Measured 2026-12-11:
+# at 13:00Z with the DNA between windows this compared three relays against two active engines and failed a healthy host.
+if [ -f "$ETC_DIR/seats" ]; then
+  relays_expected=$(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$ETC_DIR/seats" | grep -c . || true)
+else
+  relays_expected=1
+fi
 if [ "$relays" -gt "$relays_expected" ]; then
   fail "$relays relay process(es) run $RELAY_PROGRAM; $relays_expected relay unit(s) are active"
 else
@@ -162,10 +169,16 @@ if command -v journalctl > /dev/null 2>&1; then
     # The engine's own first line, which is the only thing that proves a *session* started: a `ws` run prints
     # `[Mode: ...]` before it connects. The snapshot file is not this signal -- it is an l2_replay artifact, and a live
     # config cannot name it (measured 2026-11-27: `--snapshot-out` is refused in `ws`).
-    if journalctl -u "$unit" --since "-${HEALTH_WINDOW_S}s" --no-pager -q 2>/dev/null | grep -q '\[Mode'; then
-      ok "$unit reported its [Mode] line"
+    # The [Mode] line proves the unit started *this session*, not that it started in the last ten minutes: a deploy on
+    # the templated host restarts nothing that trades, so the live sessions are hours old and a 600 s lookback would
+    # fail a healthy host (2026-12-11 audit). Read from the unit's current start when the manager knows it.
+    mode_since="-${HEALTH_WINDOW_S}s"
+    started_at=$(systemctl show -p ActiveEnterTimestamp --value "$unit" 2>/dev/null || true)
+    if [ -n "$started_at" ] && started_at=$(date -d "$started_at" +%s 2>/dev/null); then mode_since="@$started_at"; fi
+    if journalctl -u "$unit" --since "$mode_since" --no-pager -q 2>/dev/null | grep -q '\[Mode'; then
+      ok "$unit reported its [Mode] line (since $mode_since)"
     else
-      fail "no [Mode] line from $unit in the last ${HEALTH_WINDOW_S}s: the engine has not started a session (its journal tail is below)"
+      fail "no [Mode] line from $unit since $mode_since: the engine has not started a session (its journal tail is below)"
     fi
   done
 fi

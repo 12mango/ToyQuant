@@ -58,11 +58,20 @@ if [ "$NO_RESTART" = 1 ]; then
   exit 0
 fi
 
-systemctl restart "$SERVICE_NAME"
+# The latch is written before anything is restarted: a host without the plain fragment (the folded layout) made the
+# restart line fail under `set -e` and the latch was never written, so the refused release could be re-deployed
+# (measured 2026-12-11). The sessions to restart are the active `@` engines; the plain unit is the fallback only.
+write_latch
+active_sessions=$(systemctl list-units --type=service --state=active --no-legend 'toyquant-live@*.service' 2>/dev/null | awk '{ print $1 }')
+if [ -n "$active_sessions" ]; then
+  for unit in $active_sessions; do
+    systemctl restart "$unit" || { echo "rollback: $unit did not restart" >&2; exit 1; }
+  done
+else
+  systemctl restart "$SERVICE_NAME"
+fi
 # The unit gives the session twelve seconds to cancel what it holds; three is enough for the process to be up and is what
 # the deploy itself waits before the health check reads the journal.
 sleep 3
-
-write_latch
 
 exec bash "$HERE/check_health.sh"

@@ -4,6 +4,10 @@ Documentation=https://github.com/12mango/ToyQuant/blob/main/deploy/gate_patrol.p
 After=network-online.target
 Wants=network-online.target
 
+# A patrol that cannot run is the L4/blackout/calendar re-evaluation missing for every seat, and the timer retries it
+# silently; the notifier names the unit and the journal tail (2026-12-11 unit review).
+OnFailure=toyquant-notify@%n.service
+
 [Service]
 Type=oneshot
 # The patrol reads the seats' live yaml through `live_config.py`, reads the gate lines from the live unit template, writes

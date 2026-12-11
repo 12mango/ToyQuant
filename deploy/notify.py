@@ -378,7 +378,10 @@ def main():
         print(f"notify: {ENV_FILE} does not set SMTP_HOST and NOTIFY_TO; no mail sent for {args.unit}",
               file=sys.stderr)
         return 0
-    if args.event == "failure" and not should_send(args.unit):
+    # The cooldown covers the started event too: a crash loop restarts the unit up to StartLimitBurst times, and each
+    # attempt's ExecStartPost mailed a "session started" for a session that never started (the 2026-12-04 five-mail
+    # class, measured again 2026-12-11 in the unit review).
+    if not should_send(args.unit):
         print(f"notify: {args.unit} mailed within the {COOLDOWN_SECONDS:.0f}s cooldown; suppressed this attempt "
               f"(the episode's count stays in the next mail's NRestarts)", file=sys.stderr)
         return 0

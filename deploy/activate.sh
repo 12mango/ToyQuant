@@ -132,7 +132,17 @@ fi
 # version anybody has evidence for; so the second red check rolls back, leaves a `reverted_release` latch naming what was
 # refused, and fails the deploy. One red check is not enough: a stop-sigterm and a journal read can race the first read,
 # and a rollback that flaps a live session is worse than a red deploy.
-if systemctl is-active --quiet "$SESSION"; then
+# The sessions are the `@` instances on the templated host; the plain unit is the retired seat 1 and is inactive there.
+# A health branch gated on it is dead exactly where a release can come back wrong (2026-12-11: the deploy's own
+# health/rollback path never ran on the templated host). The gate asks for the active seat engines the deploy did not
+# restart; the plain unit stays as the fallback for a host that still runs it.
+active_sessions=$(systemctl list-units --type=service --state=active --no-legend 'toyquant-live@*.service' 2>/dev/null | awk '{ print $1 }')
+if [ -n "$active_sessions" ] && ! systemctl is-active --quiet "$SESSION"; then
+  # The templated host: the deploy restarts nothing that trades (the release's proof is the preflight on the new
+  # binary), so a health check here would judge sessions running the *previous* binary -- and a red one would roll
+  # back a release whose artifact never reached them. The post-restart health check belongs to `--ops restart`.
+  echo "activate: seat session(s) $active_sessions are running and were not restarted by this deploy; the health check belongs to --ops restart"
+elif systemctl is-active --quiet "$SESSION"; then
   echo "activate: $SESSION is running and was not touched; the health check follows"
   if bash "$REPO_DIR/deploy/check_health.sh"; then
     echo "activate: the health check is green"
@@ -143,7 +153,7 @@ if systemctl is-active --quiet "$SESSION"; then
       echo "activate: the second health check is green -- the first read the session mid-start, nothing was rolled back"
     else
       RELEASE=$(cat "$REPO_DIR/RELEASE" 2>/dev/null || echo unknown)
-      echo "::error::$SESSION is unhealthy twice; rolling back to the previous release and refusing $RELEASE"
+      echo "::error::${active_sessions:-$SESSION} is unhealthy twice; rolling back to the previous release and refusing $RELEASE"
       if bash "$REPO_DIR/deploy/rollback.sh" --refuse "$RELEASE"; then
         echo "activate: the rollback came up healthy; reverted_release names $RELEASE, so the next deploy of it stops here"
       else
