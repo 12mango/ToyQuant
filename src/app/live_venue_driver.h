@@ -69,6 +69,9 @@ class LiveVenueDriver
     // Whether the at=start position check failed (a carried position or an unverifiable one); the caller refuses to
     // start quoting on it (owner 2026-12-11).
     bool start_position_break() const { return start_position_break_; }
+    // Whether the at=end position check was clean (venue and ledger flat and agreeing): only then may the session
+    // remove its dirty lock (owner 2026-12-11 P1).
+    bool end_position_clean() const { return end_position_clean_; }
     void stop_session();
 
     // The venue's fills do not stop when the feed does: drain until the venue is quiet, bounded.
@@ -91,6 +94,7 @@ class LiveVenueDriver
     Logger& logger_;
     bool live_;
     bool start_position_break_{false};
+    bool end_position_clean_{false};
     std::unique_ptr<TcpVenueTransport> live_transport_;
     std::unique_ptr<LiveVenue> live_venue_;
     std::mutex venue_lines_mutex_;

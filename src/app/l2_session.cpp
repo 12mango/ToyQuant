@@ -369,7 +369,9 @@ void L2Session::refresh_runtime_state()
     state.last_transition_utc = runtime_utc_iso(last_transition_ts_);
     state.last_event_utc_ms = static_cast<int64_t>(last_event_ts_);
     state.pid = static_cast<long>(::getpid());
-    state.halted = pipeline_ != nullptr && pipeline_->kill_switch_triggered();
+    // The session's lock latch, not the pipeline's loss latch: after a restart that found the day's lock the seat
+    // quotes nothing and the runtime must say halted even though this process never tripped the pipeline (2026-12-11 audit).
+    state.halted = halted_;
     if (state.halted)
         state.regime = "halted";
     // P0.1: the #4 retreat's per-side arming counts travel with the same heartbeat as the regime and the position, so
@@ -859,6 +861,19 @@ void L2Session::heartbeat_tick(bool market_event)
     tick.risk_paused = quote.risk_paused;
     refresh_runtime_state();
     tick.blocked = pipeline_->kill_switch_triggered();
+    tick.halted = halted_;
+    tick.regime = (cfg_.mode == AppMode::WebSocket && !schedule_.empty() && regime_applied_)
+                      ? regime_name(regime_.mode)
+                      : (halted_ ? "halted" : "active");
+    const std::uint64_t refused_now = pipeline_->refused_by_adapter();
+    const std::uint64_t refused_delta =
+        refused_now >= last_refused_by_adapter_ ? refused_now - last_refused_by_adapter_ : refused_now;
+    last_refused_by_adapter_ = refused_now;
+    tick.refused_by_adapter = refused_now;
+    // A refusal storm is not a quoting session: ten or more adapter refusals between two beats means the venue is
+    // not taking the orders, and the line has to say so (2026-12-11 audit; the 12-10 seat refused 12,988 over a day
+    // while every heartbeat read `quoting`).
+    if (refused_delta >= 10) tick.blocked = true;
     tick.pending_cancel_orders = quote.pending_cancel_orders;
     tick.risk_pause_count = metrics.risk_pause_count;
     tick.fill_count = metrics.fill_count;

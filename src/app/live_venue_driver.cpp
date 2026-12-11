@@ -343,9 +343,11 @@ void LiveVenueDriver::log_end_recon(Portfolio& portfolio, double final_mid)
         held != nullptr ? std::optional<std::int64_t>(held->quantity) : std::optional<std::int64_t>(0);
     // The same two unit statements as the start line, from the same one place.
     const auto [venue_unit, ledger_unit] = position_units();
-    logger_.log("[RECON] at=end position ",
-                reconcile_position(venue_position, ledger_position, 0, venue_unit, ledger_unit)
-                    .to_log_string());
+    const VenuePositionCheck end_position =
+        reconcile_position(venue_position, ledger_position, 0, venue_unit, ledger_unit);
+    logger_.log("[RECON] at=end position ", end_position.to_log_string());
+    end_position_clean_ = end_position.venue_known && end_position.ledger_known &&
+                          end_position.units_agree() && !end_position.broken();
     live_transport_->disconnect();
 }
 

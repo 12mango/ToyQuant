@@ -332,34 +332,38 @@ jobs:
              # by the bootstrap and then `Unit toyquant-relay.service not found` by the next systemctl call a second
              # later, and `loaded` again a minute after that. So the deploy prints what the manager says on every
              # attempt, re-reloads, and only then touches the units.
+             # The units the bundle actually ships: the two session/relay templates, the window timers, the notifier,
+             # the report/guard/calendar timers. The retired plain pair is *not* in the bundle (the fold removed it from
+             # `deploy/`), so gating on it made a host rebuilt from this bundle undeployable (2026-12-11 audit).
+             # `systemctl cat` is the manager parsing the fragment, which is what "it loaded the file" means; `show -p
+             # LoadState` on a template answers for the template, and a cached `loaded` is exactly what the 2026-11-27
+             # five-deploy failure was made of.
+             unit_list="toyquant-relay@.service toyquant-live@.service toyquant-window-start@.timer toyquant-window-stop@.timer toyquant-notify@.service toyquant-report.timer toyquant-guard.timer toyquant-calendar.timer"
              for attempt in $(seq 1 20); do
-               states=""
-               for unit in toyquant-relay toyquant-live; do
-                 state=$(sudo systemctl show -p LoadState --value "$unit" 2>/dev/null || true)
-                 states="${states}${states:+, }${unit}=${state:-unknown}"
+               missing=""
+               for unit in $unit_list; do
+                 sudo systemctl cat "$unit" >/dev/null 2>&1 || missing="$missing $unit"
                done
-               if [ "$states" = "toyquant-relay=loaded, toyquant-live=loaded" ]; then
-                 break
-               fi
-               echo "deploy: systemd says [${states}]; reloading (attempt $attempt/20)"
+               if [ -z "$missing" ]; then break; fi
+               echo "deploy: the manager cannot read [${missing}]; reloading (attempt $attempt/20)"
                sudo systemctl daemon-reload
                sleep 1
              done
-             if [ "$states" != "toyquant-relay=loaded, toyquant-live=loaded" ]; then
-               echo "deploy: systemd still says [${states}] after 20 reloads; the unit files are installed but the" \
-                 "manager cannot see them" >&2
+             if [ -n "$missing" ]; then
+               echo "deploy: systemd still cannot read [${missing}] after 20 reloads; the unit files are installed but" \
+                 "the manager cannot see them" >&2
                echo "-- evidence, so the next round does not need another one"
                sudo whoami
-               sudo ls -l /etc/systemd/system/toyquant-* 2>&1 | head -10
-               for unit in toyquant-relay toyquant-live; do
-                 sudo systemctl show -p LoadState -p FragmentPath --value "$unit" 2>&1
+               sudo ls -l /etc/systemd/system/toyquant-* 2>&1 | head -14
+               for unit in $unit_list; do
+                 sudo systemctl cat "$unit" 2>&1 | head -2
                done
                sudo systemctl --version 2>&1 | head -1
                systemd-detect-virt 2>&1 || true
                sudo ls -l /etc/systemd/system/multi-user.target.wants/ 2>&1 | head -10
                exit 1
              fi
-             echo "deploy: systemd loaded both units [${states}]"
+             echo "deploy: systemd loaded every unit the bundle ships [${unit_list}]"
              # **The deploy ships files and verifies them; it restarts nothing that trades.** A restart is a SIGTERM to a
              # session that may be holding quotes, and a redeploy inside the window would therefore leave them at the
              # venue with nothing to cancel them (measured 2026-11-27: 13 s, `stop-sigterm` timed out, SIGKILL, and the
@@ -378,13 +382,13 @@ jobs:
              # The file check runs under `sudo`, like every operation it guards: measured 2026-11-27, a non-sudo `-f` on
              # `/etc/systemd/system/<unit>.service` answered "missing" for a file the manager was loading at the same
              # moment, and the deploy's own diagnostics then described the wrong problem for a round trip.
-             for unit in toyquant-relay toyquant-live; do
-               if ! sudo test -f "/etc/systemd/system/$unit.service"; then
-                 echo "::warning::/etc/systemd/system/$unit.service is not there after the bootstrap; the manager's view follows"
+             for unit in $unit_list; do
+               if ! sudo test -f "/etc/systemd/system/$unit"; then
+                 echo "::warning::/etc/systemd/system/$unit is not there after the bootstrap; the manager's view follows"
                  echo "deploy: what the bundle carries, the units on the host, and what the tar carries"
-                 sudo ls -l "/opt/toyquant/deploy/$unit.service" 2>&1 | head -3 || true
-                 sudo ls -l /etc/systemd/system/toyquant-* 2>&1 | head -12 || true
-                 sudo tar -tzf /tmp/toyquant-deploy.tar.gz 2>&1 | grep -E '\.service$' | head -8 || true
+                 sudo ls -l "/opt/toyquant/deploy/$unit" 2>&1 | head -3 || true
+                 sudo ls -l /etc/systemd/system/toyquant-* 2>&1 | head -14 || true
+                 sudo tar -tzf /tmp/toyquant-deploy.tar.gz 2>&1 | grep -E '\.(service|timer)$' | head -10 || true
                  sudo ls -l /opt/toyquant/deploy/ 2>&1 | head -20 || true
                fi
              done

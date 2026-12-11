@@ -683,17 +683,30 @@ int Application::run_l2_session_mode() const
     // The at=start position break is a refusal, not a warning (owner 2026-12-11): the ledger would open flat over a
     // venue position the cap and kill switch cannot see. The dirty lock makes the next window's liquidity gate skip
     // until an operator flattens and unlocks; the non-zero exit makes OnFailure mail the failure.
+    // The dirty lock's lifecycle, inverted (owner 2026-12-11 P1): the engine writes it when it starts quoting and
+    // removes it only after a clean at=end recon with a flat position. A SIGKILL therefore leaves the marker that makes
+    // the next window's liquidity gate skip until an operator flattens and unlocks; the host wrapper's own write stays
+    // as the duplicate it always was.
+    const char* seat_env = std::getenv("TOYQUANT_SEAT");
+    const std::string live_seat = seat_env != nullptr ? seat_env : "";
+    std::string dirty_lock_path;
+    if (live_driver.enabled() && !live_seat.empty() && !cfg_.runtime_json_path.empty())
+    {
+        const std::filesystem::path runtime_dir = std::filesystem::path(cfg_.runtime_json_path).parent_path();
+        dirty_lock_path = (runtime_dir / "locks" / (live_seat + ".dirty")).string();
+        std::string error;
+        if (write_halted_lock(dirty_lock_path, "session started; removed only by a clean end recon with a flat position", error))
+            logger.log("[GATE] dirty lock written ", dirty_lock_path);
+        else
+            logger.log("[GATE] could not write the dirty lock: ", error);
+    }
     if (live_driver.enabled() && live_driver.start_position_break())
     {
-        const char* seat_env = std::getenv("TOYQUANT_SEAT");
-        const std::string seat = seat_env != nullptr ? seat_env : "";
-        if (!seat.empty() && !cfg_.runtime_json_path.empty())
+        if (!dirty_lock_path.empty())
         {
-            const std::filesystem::path runtime_dir = std::filesystem::path(cfg_.runtime_json_path).parent_path();
-            const std::string lock_path = (runtime_dir / "locks" / (seat + ".dirty")).string();
             std::string error;
-            if (write_halted_lock(lock_path, "at=start position break: the venue position is not the ledger's", error))
-                logger.log("[GATE] dirty lock written ", lock_path);
+            if (write_halted_lock(dirty_lock_path, "at=start position break: the venue position is not the ledger's", error))
+                logger.log("[GATE] dirty lock written ", dirty_lock_path);
             else
                 logger.log("[GATE] could not write the dirty lock: ", error);
         }
@@ -764,6 +777,21 @@ int Application::run_l2_session_mode() const
     session.write_session_snapshot();
     session.log_gateway_broker();
     live_driver.log_end_recon(session.portfolio(), session.final_mid());
+    // Only a clean end (the venue and the ledger both flat and agreeing) removes the dirty lock; anything else keeps it
+    // for the operator, and the next window's liquidity gate reads it.
+    if (live && !dirty_lock_path.empty())
+    {
+        if (live_driver.end_position_clean())
+        {
+            std::string lock_error;
+            if (::clear_halted_lock(dirty_lock_path, lock_error)) logger.log("[GATE] dirty lock cleared (clean end recon)");
+            else logger.log("[GATE] could not clear the dirty lock: ", lock_error);
+        }
+        else
+        {
+            logger.log("[GATE] dirty lock kept: the at=end position check is not clean");
+        }
+    }
     recorder.flush_orders_and_log(logger);
     session.log_profiler_report();
     live_driver.stop_market_feed_and_log();

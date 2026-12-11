@@ -256,12 +256,23 @@ jobs:
           SINCE: ${{ inputs.since }}
           UNTIL: ${{ inputs.until }}
           SEAT: ${{ inputs.seat }}
+          PROFILE: ${{ inputs.profile }}
           PROBE_SECONDS: ${{ inputs.seconds }}
         run: |
           set -euo pipefail
+          # The values are operator input from a browser dispatch, and the remote shell parses this string: an
+          # unquoted `KEY`/`VALUE`/`AT` was a shell injection into the deploy account, which gets sudo in every
+          # branch (2026-12-11 audit). `printf %q` quotes each for the remote shell, and the two values with a
+          # known charset are checked here before they travel.
+          case "$SEAT" in *[!a-z0-9,]* ) echo "::error::seat must be lower-case letters, digits and commas"; exit 2 ;; esac
+          if [ -n "$AT" ]; then case "$AT" in *[!0-9T:.Z+-]* ) echo "::error::at must be an ISO-8601 UTC instant"; exit 2 ;; esac; fi
+          if [ -n "$SINCE" ]; then case "$SINCE" in *[!0-9T:.Z+-]* ) echo "::error::since must be an ISO-8601 UTC instant"; exit 2 ;; esac; fi
+          if [ -n "$UNTIL" ]; then case "$UNTIL" in *[!0-9T:.Z+-]* ) echo "::error::until must be an ISO-8601 UTC instant"; exit 2 ;; esac; fi
+          remote_env() { printf '%s=%q ' "$1" "$2"; }
+          remote_command="$(remote_env ACTION "$ACTION")$(remote_env LINES "$LINES")$(remote_env KEY "$KEY")$(remote_env VALUE "$VALUE")$(remote_env ADD "$ADD")$(remote_env AT "$AT")$(remote_env SINCE "$SINCE")$(remote_env UNTIL "$UNTIL")$(remote_env SEAT "$SEAT")$(remote_env PROFILE "$PROFILE")$(remote_env PROBE_SECONDS "$PROBE_SECONDS")bash /tmp/toyquant-ops-remote.sh"
           ssh -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
-            "ACTION=$ACTION LINES=$LINES KEY=$KEY VALUE=$VALUE ADD=$ADD AT=$AT SINCE=$SINCE UNTIL=$UNTIL SEAT=$SEAT PROFILE=${{ inputs.profile }} PROBE_SECONDS=$PROBE_SECONDS bash /tmp/toyquant-ops-remote.sh"
+            "$remote_command"
 
       # The record action's artefact: the remote branch prints the record to the job log, which is not a file a
       # ledger can read. This step copies the host's file to the runner and uploads it, read-only -- it never writes

@@ -55,7 +55,25 @@ rotate() {  # rotate <seat>
       rm -f -- "$kept" && echo "rotate_order_record: pruned $kept (over $KEEP sessions)"
     fi
   done < <(ls -1t "$ARCHIVE"/"${prefix}"_orders.*.csv 2>/dev/null)
-  # The size ceiling: prune the oldest, never the file just rotated.
+  # The stop-time copy the unit's ExecStopPost writes to `records/` has no other keeper (logrotate covers only the
+  # logs): hold it to the same KEEP and MAX_BYTES ceilings, oldest first (2026-12-11 audit).
+  count=0
+  while IFS= read -r kept; do
+    [ -n "$kept" ] || continue
+    count=$((count + 1))
+    if [ "$count" -gt "$KEEP" ]; then
+      rm -f -- "$kept" && echo "rotate_order_record: pruned $kept (records over $KEEP sessions)"
+    fi
+  done < <(ls -1t "$STATE_DIR/records"/"${prefix}"_orders-*.csv 2>/dev/null)
+  total=$(du -cb "$STATE_DIR/records"/"${prefix}"_orders-*.csv 2>/dev/null | tail -1 | cut -f1)
+  while [ -n "${total:-}" ] && [ "$total" -gt "$MAX_BYTES" ]; do
+    kept=""
+    while IFS= read -r candidate; do kept=$candidate; done < <(ls -1t "$STATE_DIR/records"/"${prefix}"_orders-*.csv 2>/dev/null)
+    [ -n "$kept" ] || break
+    rm -f -- "$kept" && echo "rotate_order_record: pruned $kept (records over the size ceiling)"
+    total=$(du -cb "$STATE_DIR/records"/"${prefix}"_orders-*.csv 2>/dev/null | tail -1 | cut -f1)
+  done
+  # The archive's size ceiling: prune the oldest, never the file just rotated.
   total=$(du -cb "$ARCHIVE"/"${prefix}"_orders.*.csv 2>/dev/null | tail -1 | cut -f1)
   while [ -n "${total:-}" ] && [ "$total" -gt "$MAX_BYTES" ]; do
     kept=""
@@ -92,6 +110,16 @@ self_test() {
   done
   found=$(ls -1 "$scratch/record-archive"/live-up_orders.*.csv 2>/dev/null | wc -l)
   [ "$found" -eq 3 ] || { echo "self-test: KEEP=3 kept $found archives" >&2; rm -rf "$scratch"; return 1; }
+  # 3b) the stop-time copies in records/ obey the same KEEP.
+  mkdir -p "$scratch/records"
+  for n in 1 2 3 4 5; do
+    printf 'seq,kind\n%s,order\n' "$n" > "$scratch/records/live-up_orders-2026010${n}T000000Z.csv"
+    touch -d "2026-01-0${n} 00:00:00 UTC" "$scratch/records/live-up_orders-2026010${n}T000000Z.csv"
+  done
+  printf 'seq,kind\n1,order\n' > "$scratch/live-up_orders.csv"
+  STATE_DIR=$scratch ARCHIVE=$scratch/record-archive KEEP=3 bash "$0" up > /dev/null 2>&1
+  found=$(ls -1 "$scratch/records"/live-up_orders-*.csv 2>/dev/null | wc -l)
+  [ "$found" -eq 3 ] || { echo "self-test: KEEP=3 kept $found records copies" >&2; rm -rf "$scratch"; return 1; }
   # 4) an unwritable archive: still exit 0, and the record is left in place. The log goes outside the chmod'd dir
   #    (a shell redirection into it would fail before the script even starts, which is a test artefact, not the case).
   printf 'seq,kind\n9,order\n' > "$scratch/live-up_orders.csv"

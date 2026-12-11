@@ -597,11 +597,15 @@ def append_ledger(path, row):
         # A series is read in window order, and a backfill of an older window belongs where it belongs rather than at the
         # end: the key is an ISO date, so the sort is chronological.
         rows.sort(key=lambda item: item.get("window_start_utc", ""))
-        with target.open("w", encoding="utf-8", newline="") as handle:
+        # Written beside the target and renamed over it: a kill, OOM or full disk mid-write used to leave a truncated
+        # series that the next firing would read and rewrite (2026-12-11 audit). `os.replace` is atomic on one filesystem.
+        staging = target.with_name(target.name + ".tmp")
+        with staging.open("w", encoding="utf-8", newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=list(row))
             writer.writeheader()
             for existing in rows:
                 writer.writerow({name: existing.get(name, "") for name in row})
+        os.replace(staging, target)
         return f"{'replaced the row in' if replaced else 'appended to'} {target}"
     except OSError as error:
         return f"unavailable ({error})"

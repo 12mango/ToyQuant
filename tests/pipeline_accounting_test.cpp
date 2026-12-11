@@ -1273,7 +1273,8 @@ int main()
         tick.position = -11;
         tick.fill_count = 3;
         assert(format_heartbeat(tick, 1234) ==
-               "[HEARTBEAT] state=quoting quote_age_ms=1234 risk_pause=7 position=-11 fills=3");
+               "[HEARTBEAT] state=quoting quote_age_ms=1234 risk_pause=7 position=-11 fills=3 "
+               "regime=active refused_by_adapter=0");
 
         // The three existing facts decide the state, and the first true one wins. A resting quote is not a
         // pause; a quote whose cancel is outstanding is.
@@ -1285,6 +1286,12 @@ int main()
         assert(heartbeat_state_of(state) == HeartbeatState::Blocked);
         state.market_event_seen = false;
         assert(heartbeat_state_of(state) == HeartbeatState::Warmup);
+        // The session's own state outranks the strategy's: a STANDBY or a HALTED latch is not quoting.
+        state.market_event_seen = true;
+        state.regime = "standby";
+        assert(heartbeat_state_of(state) == HeartbeatState::Standby);
+        state.halted = true;
+        assert(heartbeat_state_of(state) == HeartbeatState::Halted);
 
         // Two beats of a fake clock: one line per interval, and the quote age moves with the last submission.
         Heartbeat heartbeat(true, 0, 60'000);
@@ -1293,14 +1300,16 @@ int main()
         assert(!heartbeat.due(59'999));
         assert(heartbeat.due(60'000));
         assert(heartbeat.beat(60'000, live_tick) ==
-               "[HEARTBEAT] state=quoting quote_age_ms=60000 risk_pause=7 position=-11 fills=3");
+               "[HEARTBEAT] state=quoting quote_age_ms=60000 risk_pause=7 position=-11 fills=3 "
+               "regime=active refused_by_adapter=0");
         assert(!heartbeat.due(60'001));
         heartbeat.observe_quote(65'000, 1);
         live_tick.submitted_orders = 1;
         assert(!heartbeat.due(119'999));
         assert(heartbeat.due(120'000));
         assert(heartbeat.beat(120'000, live_tick) ==
-               "[HEARTBEAT] state=quoting quote_age_ms=55000 risk_pause=7 position=-11 fills=3");
+               "[HEARTBEAT] state=quoting quote_age_ms=55000 risk_pause=7 position=-11 fills=3 "
+               "regime=active refused_by_adapter=0");
 
         // A replay constructs it disabled, and neither a tick nor a submission can print.
         Heartbeat replay(false, 0, 60'000);

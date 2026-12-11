@@ -42,6 +42,13 @@ struct HeartbeatTick
     // The pipeline's existing submission count, read here so the quote's age can be tracked without calling
     // `summary()`, which copies the whole run's accounting.
     std::uint64_t submitted_orders{0};
+    // The session's own state, so the line cannot say `quoting` through a scheduled STANDBY or a HALTED latch
+    // (2026-12-11 audit): the regime name the runtime JSON carries and the session's lock latch.
+    std::string regime{"active"};
+    bool halted{false};
+    // The adapter's cumulative refusals; a storm between two beats is not a quoting session, and the number itself is
+    // what an operator needs when the venue is refusing without a fill.
+    std::uint64_t refused_by_adapter{0};
 };
 
 enum class HeartbeatState
@@ -49,7 +56,9 @@ enum class HeartbeatState
     Quoting,
     Paused,
     Warmup,
-    Blocked
+    Blocked,
+    Standby,
+    Halted
 };
 
 inline const char* heartbeat_state_name(HeartbeatState state)
@@ -64,6 +73,10 @@ inline const char* heartbeat_state_name(HeartbeatState state)
             return "warmup";
         case HeartbeatState::Blocked:
             return "blocked";
+        case HeartbeatState::Standby:
+            return "standby";
+        case HeartbeatState::Halted:
+            return "halted";
     }
     return "quoting";
 }
@@ -71,6 +84,10 @@ inline const char* heartbeat_state_name(HeartbeatState state)
 // The first true fact wins: a session that has not seen the market cannot be said to be paused or quoting.
 inline HeartbeatState heartbeat_state_of(const HeartbeatTick& tick)
 {
+    // The session's own state comes first: a seat in a scheduled STANDBY or behind the day's HALTED lock is not
+    // quoting, whatever the strategy's counters say (2026-12-11 audit).
+    if (tick.halted) return HeartbeatState::Halted;
+    if (tick.regime == "standby") return HeartbeatState::Standby;
     if (!tick.market_event_seen) return HeartbeatState::Warmup;
     if (tick.blocked || tick.risk_paused) return HeartbeatState::Blocked;
     if (tick.pending_cancel_orders > 0) return HeartbeatState::Paused;
@@ -82,7 +99,8 @@ inline std::string format_heartbeat(const HeartbeatTick& tick, std::uint64_t quo
     std::ostringstream stream;
     stream << "[HEARTBEAT] state=" << heartbeat_state_name(heartbeat_state_of(tick))
            << " quote_age_ms=" << quote_age_ms << " risk_pause=" << tick.risk_pause_count
-           << " position=" << tick.position << " fills=" << tick.fill_count;
+           << " position=" << tick.position << " fills=" << tick.fill_count
+           << " regime=" << tick.regime << " refused_by_adapter=" << tick.refused_by_adapter;
     return stream.str();
 }
 

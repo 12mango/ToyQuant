@@ -344,9 +344,30 @@ def main(argv):
     if args.check:
         print("relay_restart_guard: the guards pass (--check, nothing restarted)")
         return 0
-    subprocess.run(["systemctl", "restart", "toyquant-relay"], check=True)
-    subprocess.run(["bash", "/opt/toyquant/deploy/wait_for_ports.sh", "127.0.0.1:8765", "127.0.0.1:8766"], check=True)
-    print("relay_restart_guard: the relay restarted and its ports answered")
+    # The relays that are actually running are the seats' own instances (`toyquant-relay@<seat>`); the retired plain
+    # relay's fragment may still exist, and 8765/8766 belong to @up, so restarting the plain unit and waiting on those
+    # ports "succeeded" while every seat relay kept the old code (2026-12-11 audit). Seat 1's plain pair stays the
+    # fallback for a host with no seats file.
+    if seat_names:
+        for name in seat_names:
+            subprocess.run(["systemctl", "restart", f"toyquant-relay@{name}"], check=True)
+            env = {}
+            try:
+                for line in (ETC / f"live-{name}.env").read_text(encoding="utf-8", errors="replace").splitlines():
+                    line = line.strip()
+                    if line and not line.startswith("#") and "=" in line:
+                        key, value = line.split("=", 1)
+                        env[key.strip()] = value.strip().strip('"').strip("'")
+            except OSError:
+                pass
+            market = env.get("RELAY_MARKET_LISTEN", "127.0.0.1:8765")
+            order = env.get("RELAY_ORDER_LISTEN", "127.0.0.1:8766")
+            subprocess.run(["bash", "/opt/toyquant/deploy/wait_for_ports.sh", market, order], check=True)
+        print(f"relay_restart_guard: the seat relays restarted ({', '.join(seat_names)}) and their ports answered")
+    else:
+        subprocess.run(["systemctl", "restart", "toyquant-relay"], check=True)
+        subprocess.run(["bash", "/opt/toyquant/deploy/wait_for_ports.sh", "127.0.0.1:8765", "127.0.0.1:8766"], check=True)
+        print("relay_restart_guard: the relay restarted and its ports answered")
     return 0
 
 

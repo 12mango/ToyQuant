@@ -266,6 +266,10 @@ class Pipeline
         post_only_override_ = enabled;
     }
 
+    // The adapter's cumulative refusals (engine units): the heartbeat reads it to say when a refusal storm, not a
+    // quiet book, is what the session is doing (2026-12-11 audit).
+    std::uint64_t refused_by_adapter() const { return engine_.rejected_orders(); }
+
     bool kill_switch_triggered() const
     {
         return risk_pipeline_.kill_switch_triggered();
