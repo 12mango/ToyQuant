@@ -29,6 +29,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -134,12 +135,36 @@ class Patrol:
                     if args.now else dt.datetime.now(dt.timezone.utc))
         self.actions = []
 
+    def seat_env(self, seat: str) -> dict:
+        """The seat's own environment, from the live.env files the unit loads, merged over the patrol's.
+
+        The patrol re-runs the unit's `ExecCondition=` lines, but a subprocess does not inherit the unit's
+        `EnvironmentFile=`. Without it `liquidity_gate.py` sees `RELAY_ORDER_LIVE` unset and checks the DEMO order
+        venue while the seat trades production: measured 2026-12-11, the demo NES ticker went one-sided at 09:00 and
+        the patrol held the seat in standby for 2 h 20 min (`gate_patrol: nes: degraded to standby (liquidity_gate.py
+        on the row in force 09:00)`), while the unit's own start gate -- which does load the env -- passed.
+        """
+        env = dict(os.environ)
+        for name in ("live.env", f"live-{seat}.env"):
+            try:
+                text = (Path(self.args.etc) / name).read_text()
+            except OSError:
+                continue
+            for line in text.splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                env[key.strip()] = value.strip().strip('"').strip("'")
+        return env
+
     def run_gate(self, command: str, seat: str) -> tuple[str, str]:
         """One gate line, `%i` substituted: (status, note), status in pass|trigger|error. A 255 or a crash is an
         evaluation error -- not a pass and not a trigger, because halting a seat on a gate's bug is a second outage."""
         tokens = shlex.split(command.replace("%i", seat).replace("%I", seat))
         try:
-            result = subprocess.run(tokens, capture_output=True, text=True, timeout=self.args.timeout_s)
+            result = subprocess.run(tokens, capture_output=True, text=True, timeout=self.args.timeout_s,
+                                    env=self.seat_env(seat))
         except (OSError, subprocess.TimeoutExpired) as error:
             return "error", str(error)
         if result.returncode == 0:
@@ -270,7 +295,12 @@ schedule:
 import sys
 sys.exit(0)
 """)
-    (tools / "liquidity_gate.py").write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0 if 'PASS' in sys.argv else 0)\n")
+    # The fake gate only passes with the seat's own RELAY_ORDER_LIVE, so the first case below proves the patrol hands
+    # the unit's EnvironmentFile values to the gate (the 2026-12-11 demo/production mismatch).
+    (tools / "liquidity_gate.py").write_text(
+        "#!/usr/bin/env python3\nimport os, sys\nsys.exit(0 if os.environ.get('RELAY_ORDER_LIVE') == '1' else 3)\n")
+    (etc / "live.env").write_text("# the shared env\n")
+    (etc / "live-nes.env").write_text("RELAY_ORDER_LIVE=1\n")
     (tools / "blackout_gate.py").write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n")
     (tools / "calendar_gate.py").write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n")
     unit.write_text(
@@ -332,10 +362,20 @@ sys.exit(0)
     if hup_log.read_text() != before or "evaluation error" not in result.stdout:
         print("gate_patrol self-test: a broken gate was not reported as an error", result.stdout, file=sys.stderr)
         rc = 1
+    # The seat's environment is the gate's environment: with RELAY_ORDER_LIVE cleared the liquidity gate triggers and
+    # the patrol degrades the active row -- the 2026-12-11 mismatch the seat_env fix removes.
+    (tools / "blackout_gate.py").write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n")
+    (etc / "live-nes.env").write_text("RELAY_ORDER_LIVE=0\n")
+    before = hup_log.read_text().count("toyquant-live@nes.service")
+    result = patrol("--now", "2026-12-08T07:04:00Z")
+    if ("liquidity_gate.py on the row in force" not in result.stdout
+            or hup_log.read_text().count("toyquant-live@nes.service") <= before):
+        print("gate_patrol self-test: the seat env did not reach the gate", result.stdout, file=sys.stderr)
+        rc = 1
     shutil.rmtree(tmp, ignore_errors=True)
     if rc == 0:
-        print("gate_patrol self-test OK (clean pass, mid-row degrade with apply=now, idempotent trigger, restore, "
-              "a broken gate is an error)")
+        print("gate_patrol self-test OK (clean pass with the seat env, mid-row degrade with apply=now, idempotent "
+              "trigger, restore, a broken gate is an error, and the seat env reaches the gate)")
     return rc
 
 
