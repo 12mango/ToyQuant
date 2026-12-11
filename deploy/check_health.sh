@@ -187,7 +187,6 @@ if command -v journalctl > /dev/null 2>&1; then
       *"[Mode"*) ok "$unit reported its [Mode] line (since $mode_since)" ;;
       *) fail "no [Mode] line from $unit since $mode_since: the engine has not started a session (its journal tail is below)" ;;
     esac
-    fi
   done
 fi
 if [ -f "$SNAPSHOT" ]; then
