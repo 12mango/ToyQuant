@@ -24,12 +24,16 @@ engine:
   fat_finger_bps: 200
   order_burst: 4
   max_orders_per_second: 20
-  # A placeholder: install_profile derives floor(equity * EXPOSURE_SHARE) at install time (0.4554x of 486.84 = 221.68).
+  # 1.5x the 0.4554 x 486.84 = 221.68 share at the 2026-12-09 P3 capacity read (the owner's 1.5x account policy).
   max_exposure_usd: 332.52
   kill_switch_loss_usd: 24.9
   settle_residual: true
   settle_slippage_ticks: 0.0
-  close_out: false
+  # 2026-12-11: a `close_out: false` seat's carry is not adopted by the next window's process (the 15:00 start read
+  # venue 91 / ledger 0), and the D1 map already has the 12-15 block negative on the DNA. Close at the venue at each
+  # window end; the settle then has nothing to mark.
+  close_out: true
+  close_out_cross_bps: 20
   ws_seconds: 21600
   record_orders: /var/lib/toyquant/live
   live_orders: true
