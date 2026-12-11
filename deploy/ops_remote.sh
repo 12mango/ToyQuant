@@ -696,6 +696,12 @@ PYSCAN
     echo "removed_old_backups=$bak"
     echo '-- after'; sudo bash /tmp/toyquant-seat-inventory.sh 2>&1 | tail -20 || true
     ;;
+  health)
+    # The deploy's health verdict, as an action: `check_health.sh` enumerates the active seats and the relays from the
+    # seats file, so it answers for the templated layout too (2026-12-11 audit). Read-only; the exit status is the
+    # verdict, which is what a dispatch's `wait` reports.
+    sudo bash /opt/toyquant/deploy/check_health.sh
+    ;;
   diagnose)
     # The question a deploy asks when bootstrap says "install toyquant-relay" and the next `systemctl restart`
     # says "Unit toyquant-relay.service not found" (measured 2026-11-27): is the file on disk, is it in the unit
