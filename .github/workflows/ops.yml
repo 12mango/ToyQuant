@@ -24,6 +24,7 @@ on:
           - stop        # graceful stop (the engine cancels what it holds), then show what is left
           - cancel      # cancel every resting order the venue still lists for the seat's instrument, then show what is left
           - flatten     # close the venue's position at the market, reduceOnly, then show what is left
+          - health      # the deploy's health verdict: the units, the relays, the sockets and the [Mode] line, for every active seat
           - diagnose    # why systemd and this repository disagree: the units it knows, and what is on disk
           - cleanup     # remove a retired seat's orphan yaml (no env beside it) and live*.bak* older than a day
           - preflight   # would tonight's session start? the config, the binary and the sockets, without starting it
