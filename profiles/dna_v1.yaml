@@ -3,10 +3,11 @@
 # risk-adjusted winner) -- the template's aggressive settle and guards. **The live cell is the D3 research winner
 # 19/98** (the owner's 2026-12-07 decision: clip 19 / cap 98, the 136-contract ladder peak = 221.68 USD at the 0.163
 # mark, share 0.4554 x 486.84; the D3 grid read +33.37 / DD -0.73 / DSR 0.990 and the 12/35 cell read +11.02 / DD
-# -2.31). The three structural windows (06-09, 09-12, 15-18 UTC) are the timers' hours; the 12:30-15:30 UP window is
+# -2.31), **scaled x1.5 to the live 28.5/147 by the 2026-12-09 P3 capacity read** (204 contracts = 332.52 USD, share
+# 0.6831 x 486.84). The three structural windows (06-09, 09-12, 15-18 UTC) are the timers' hours; the 12:30-15:30 UP window is
 # negative on the DNA and is not run. The four lifecycle arms (amend/amend-tox/halt 9) were all worse than this control,
 # so none is carried, and no shield is carried (plugin A, the BTC down-pulse bid protection, is still research). The
-# owner deployed the 19/98 cell live on the cal grid and the D6 forward is an engineering sample, not an admission.
+# owner deployed the 1.5x cell live on the cal grid and the D6 forward is an engineering sample, not an admission.
 engine:
   symbol: DNA-USDT-SWAP
   strategy: active_l2
