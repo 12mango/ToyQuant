@@ -463,14 +463,29 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
     # flat at the next window's open). A window whose only failed clause is that residual is SETTLED, not FAIL; a
     # settle that does not match the residual, or none at all, keeps the FAIL.
     settle_units = None
-    for line in lines:
+    settle_index = None
+    for index, line in enumerate(lines):
         if "[SETTLE]" in line and "settle_position_units=" in line:
             try:
                 settle_units = abs(float(field_of(line, "settle_position_units")))
+                settle_index = index
             except (TypeError, ValueError):
                 continue
+    # The [SETTLE] line is a **priced handover estimate, not an execution**: `Pipeline::settle_residual` is const and
+    # places no order (2026-12-11 engine audit). So the residual is "settled" only when the lines *after* the settle show
+    # the position flat -- a position reconciliation at=end, or a subsequent transition/heartbeat with position 0 (the
+    # 12-09 close's flat came from the close-out order's delayed reports, and the 00:00:41 heartbeat position=0 is the
+    # evidence). Without that evidence the window keeps the FAIL.
+    flat_after_settle = False
+    if settle_index is not None:
+        for line in lines[settle_index + 1:]:
+            if (("[RECON]" in line and "at=end" in line and "venue_units=0" in line and "ledger_units=0" in line)
+                    or ("[REGIME_TRANSITION]" in line and "position_units=0" in line)
+                    or ("[HEARTBEAT]" in line and "position=0" in line)):
+                flat_after_settle = True
+                break
     residual_settled = (residual is not None and abs(residual) >= 0.5 and settle_units is not None
-                        and abs(abs(residual) - settle_units) < 1e-6)
+                        and abs(abs(residual) - settle_units) < 1e-6 and flat_after_settle)
     position_recon_ok = any("[RECON]" in line and "at=end" in line and "position_break=" in line
                             and field_of(line, "position_break") in ("0", "0.0") and "status=ok" in line
                             for line in lines)
@@ -532,7 +547,8 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
          + (" (the carry is the seat's normal close; the position recon ok)" if carry and position_recon_ok else "")
          + (f" (the continuous seat's cross-day carry; the cap {cap_units:.0f} units holds)" if residual_carry_ok else "")
          + (" (no day-end close in the window; the continuous shape carries)" if continuous and residual is None and not reconciled else "")
-         + (f" ([SETTLE] cleared {settle_units:.0f} units; settled)" if residual_settled else "")),
+         + (f" ([SETTLE] priced {settle_units:.0f} units at the handover, and the position was flat afterwards)"
+            if residual_settled else "")),
         ("equity", eq_adjusted is None or shared_account
          or abs(eq_adjusted) <= (eq_allowance if eq_allowance is not None else 0.0) + 1e-9,
          (f"{'n/a' if eq_adjusted is None else f'{eq_adjusted:+.3f}'} USD (shared account: the account's equity, "
@@ -898,7 +914,8 @@ def compose(groups, host=None, row=None):
     lines += ["【3. 收口与系统不变量审计 (Audit)】",
               f"  [x] 停机信号:  {row.get('window_end_utc', 'n/a')} (窗口收盘)"]
     if residual not in ("", "0", "0.0"):
-        note = "([SETTLE] 已清零, 无跨窗口净头寸)" if verdict == "SETTLED" else "(交易所持仓与本地账本)"
+        note = ("([SETTLE] 定价后持仓已归零, 无跨窗口净头寸)" if verdict == "SETTLED"
+                else "(交易所持仓与本地账本)")
         lines.append(f"  [x] 期末残余:  {residual} 张 {note}")
     if recon not in ("ok",):
         lines.append(f"  [x] 尾盘对账:  [RECON] at=end status={recon or 'n/a'}")
@@ -945,7 +962,13 @@ def main():
     if not args.ledger:
         args.ledger = os.environ.get("TOYQUANT_LEDGER", "") or seat_ledger
 
-    now = datetime.fromisoformat(args.at).replace(tzinfo=timezone.utc) if args.at else datetime.now(timezone.utc)
+    if args.at:
+        parsed = datetime.fromisoformat(args.at.replace("Z", "+00:00"))
+        # An offset in `--at` is the operator's zone, not UTC: `replace(tzinfo=utc)` silently moved the window by the
+        # offset (a +08:00 form became eight hours later, the wrong day's row) (2026-12-11 audit).
+        now = parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    else:
+        now = datetime.now(timezone.utc)
     start_utc, end_utc = window_at(now, args.window_start, args.window_end)
     # A window that has not closed has no numbers yet, and a row for it is a row of blanks that the next real run has to
     # overwrite: measured 2026-11-28, a `--at` dispatch naming a future instant (15:36) ran at 12:48, wrote a 2026-11-28 row
@@ -1086,7 +1109,7 @@ def self_test():
                        verdict_detail="verdict SETTLED (the [SETTLE] cleared the wind-down's residual)")
     settled_subject, settled_body = compose(groups, row=settled_row)
     assert settled_subject.startswith("[LIVE][UP]") and "SETTLED" in settled_subject, settled_subject
-    assert "[SETTLE] 已清零" in settled_body, settled_body
+    assert "[SETTLE] 定价后持仓已归零" in settled_body, settled_body
     dna_row = dict(row, residual_units="-23", verdict="FAIL", verdict_detail="verdict FAIL (failed: equity)")
     subject, _ = compose(groups, row=dna_row)
     assert "残余:-23张" in subject and "failed: equity" in subject, subject
@@ -1297,11 +1320,15 @@ def self_test():
         return [line if "[WIND-DOWN]" not in line else
                 "[WIND-DOWN] position=530000000 closed=10000000 residual=520000000 total_bps=5.0"
                 for line in lines]
-    settled_lines = _with_residual(passing) + ["[SETTLE] settle_position_units=520000000 settle_price=0.1253 "
-                                               "settle_cost_bps=0.18"]
+    settled_lines = _with_residual(passing) + [
+        "[SETTLE] settle_position_units=520000000 settle_price=0.1253 settle_cost_bps=0.18",
+        "[HEARTBEAT] state=quoting quote_age_ms=37998 position=0 fills=157"]
     said = verdict_of(settled_lines)
     assert said.startswith("verdict SETTLED"), said
-    assert "[SETTLE] cleared 520000000 units" in said, said
+    assert "priced 520000000 units" in said and "flat afterwards" in said, said
+    # The [SETTLE] line alone is a price, not a flat: without the position evidence after it the FAIL stands.
+    priced_only = _with_residual(passing) + ["[SETTLE] settle_position_units=520000000 settle_price=0.1253"]
+    assert verdict_of(priced_only).startswith("verdict FAIL (failed: residual)"), verdict_of(priced_only)
     partial = _with_residual(passing) + ["[SETTLE] settle_position_units=100000000"]
     assert verdict_of(partial).startswith("verdict FAIL (failed: residual)"), verdict_of(partial)
     assert verdict_of(_with_residual(passing)).startswith("verdict FAIL (failed: residual)"), verdict_of(_with_residual(passing))
