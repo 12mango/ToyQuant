@@ -64,6 +64,11 @@ class LiveVenueDriver
     // The websocket feed, opened beside the file readers it stands in for.
     void start_market_feed();
     std::unique_ptr<IMarketEventReader> take_events();
+    // Whether the market feed ended without the session asking it to (see WebSocketFeedSummary::ended_unexpectedly).
+    bool feed_ended_unexpectedly() const;
+    // Whether the at=start position check failed (a carried position or an unverifiable one); the caller refuses to
+    // start quoting on it (owner 2026-12-11).
+    bool start_position_break() const { return start_position_break_; }
     void stop_session();
 
     // The venue's fills do not stop when the feed does: drain until the venue is quiet, bounded.
@@ -85,6 +90,7 @@ class LiveVenueDriver
     const InstrumentSpec& instrument_;
     Logger& logger_;
     bool live_;
+    bool start_position_break_{false};
     std::unique_ptr<TcpVenueTransport> live_transport_;
     std::unique_ptr<LiveVenue> live_venue_;
     std::mutex venue_lines_mutex_;

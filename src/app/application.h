@@ -57,7 +57,7 @@ class Application
     // takes them from the depth and trade files, and the live session takes them from a websocket.
     // Everything after the readers exist -- the book, the strategy, the engine, the recorder, the
     // broker and the summary -- is the same code, which is what makes one strategy drive both.
-    void run_l2_session_mode() const;
+    int run_l2_session_mode() const;
     // A replay of two instruments into one account. Everything the single-book path builds is built twice --
     // book, decision layer, venue, pipeline -- and the account, the output files and the delivery path are
     // shared, which is what makes the exposure read meaningful rather than arithmetic over one position.

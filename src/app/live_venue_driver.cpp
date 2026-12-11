@@ -217,9 +217,15 @@ void LiveVenueDriver::log_start_recon(Portfolio& portfolio, double starting_cash
                                 : std::optional<std::int64_t>(0);
     // What each number is counted in, stated from both sides by the one place that names it.
     const auto [venue_unit, ledger_unit] = position_units();
-    logger_.log("[RECON] at=start position ",
-                reconcile_position(venue_position, opening_position, 0, venue_unit, ledger_unit)
-                    .to_log_string());
+    const VenuePositionCheck start_position =
+        reconcile_position(venue_position, opening_position, 0, venue_unit, ledger_unit);
+    logger_.log("[RECON] at=start position ", start_position.to_log_string());
+    // The hard gate (owner 2026-12-11): a *measured* break -- the venue carries a position the ledger does not, or the
+    // two settlements disagree -- may not start quoting, because the ledger would assume flat and the inventory cap and
+    // kill switch would not see the position. An `unknown` reading (the venue did not answer) is the pre-existing
+    // warning, not a refusal: the venue can be unreachable for a moment at start, and the [RECON] line already says so.
+    start_position_break_ = start_position.venue_known && start_position.ledger_known &&
+                            start_position.units_agree() && start_position.broken();
 }
 
 void LiveVenueDriver::attach_pipeline(Pipeline& pipeline)
@@ -258,6 +264,11 @@ void LiveVenueDriver::start_market_feed()
 std::unique_ptr<IMarketEventReader> LiveVenueDriver::take_events()
 {
     return std::move(live_events_);
+}
+
+bool LiveVenueDriver::feed_ended_unexpectedly() const
+{
+    return live_feed_ != nullptr && live_feed_->summary().ended_unexpectedly;
 }
 
 void LiveVenueDriver::stop_session()

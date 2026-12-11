@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -28,6 +29,7 @@
 #include "app/heartbeat.h"
 #include "app/session_state.h"
 #include "app/strategy_factory.h"
+#include "app/halt_lock.h"
 #include "strategy/maker/ml_toxicity_model.h"
 #include "strategy/maker/ml_toxicity_flat_model.h"
 #include "app/close_out_controller.h"
@@ -436,8 +438,7 @@ int Application::run() const
                 run_multi_book_mode();
                 return 0;
             }
-            run_l2_session_mode();
-            return 0;
+            return run_l2_session_mode();
         case AppMode::Carry:
             run_carry_mode();
             return 0;
@@ -597,7 +598,7 @@ void Application::run_replay_mode() const
     logger.log(pipeline.summary().to_log_string());
 }
 
-void Application::run_l2_session_mode() const
+int Application::run_l2_session_mode() const
 {
     // A live session and a file replay differ only in where their readers come from, so one shared core owns
     // both: `L2Session` is the pipeline and the consumer, and the four objects around it own the source, the
@@ -679,7 +680,32 @@ void Application::run_l2_session_mode() const
     session.resume_from_snapshot();
     // The venue's account against the ledger's opening balance, before anything is quoted.
     if (live_driver.enabled()) live_driver.log_start_recon(session.portfolio(), starting_cash_usd);
+    // The at=start position break is a refusal, not a warning (owner 2026-12-11): the ledger would open flat over a
+    // venue position the cap and kill switch cannot see. The dirty lock makes the next window's liquidity gate skip
+    // until an operator flattens and unlocks; the non-zero exit makes OnFailure mail the failure.
+    if (live_driver.enabled() && live_driver.start_position_break())
+    {
+        const char* seat_env = std::getenv("TOYQUANT_SEAT");
+        const std::string seat = seat_env != nullptr ? seat_env : "";
+        if (!seat.empty() && !cfg_.runtime_json_path.empty())
+        {
+            const std::filesystem::path runtime_dir = std::filesystem::path(cfg_.runtime_json_path).parent_path();
+            const std::string lock_path = (runtime_dir / "locks" / (seat + ".dirty")).string();
+            std::string error;
+            if (write_halted_lock(lock_path, "at=start position break: the venue position is not the ledger's", error))
+                logger.log("[GATE] dirty lock written ", lock_path);
+            else
+                logger.log("[GATE] could not write the dirty lock: ", error);
+        }
+        logger.log("[GATE] refusing to quote: the at=start position check failed (see the [RECON] position line)");
+        throw std::runtime_error("at=start position break: a live seat may not quote with a position its ledger does not hold");
+    }
     session.build_pipeline();
+    // The live pump runs for the whole session, not only around the close-out: the kill switch's own exit goes through
+    // `send_close_order`, and without the pump that call takes the replay branch (a plain limit IOC, no drain and no
+    // wait), so a tripped seat stays Standby with its position still on the account (2026-12-11 audit).
+    if (live_driver.enabled())
+        session.pipeline().set_venue_pump([&live_driver] { live_driver.drain(); });
     // The live order-id seed (2026-12-10): the venue's clOrdId is this engine's order id and a live process starts its
     // sequence at 1, so a restart re-issues ids the venue may still hold -- refused as `51016 client order id already
     // exists` (4 in the first 20 minutes after the 2026-12-10 restart). The wall-clock seed is unique per start; a
@@ -741,6 +767,15 @@ void Application::run_l2_session_mode() const
     recorder.flush_orders_and_log(logger);
     session.log_profiler_report();
     live_driver.stop_market_feed_and_log();
+    // A live session whose market feed ended without a stop request, a deadline or a close frame is a dead session:
+    // exit non-zero so `Restart=on-failure` re-arms the seat (StartLimitBurst=5 bounds the retries). A clean stop, the
+    // --live-seconds deadline and every replay exit 0 as before.
+    if (live && live_driver.feed_ended_unexpectedly())
+    {
+        logger.log("[GATE] the market feed ended unexpectedly; exiting non-zero so systemd re-arms the seat");
+        return 1;
+    }
+    return 0;
 }
 
 void Application::run_multi_book_mode() const

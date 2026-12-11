@@ -123,6 +123,9 @@ class L2Session
     std::string schedule_hash_;
     int last_utc_day_{-1};
     int halted_day_{-1};
+    // The lock file this session read or wrote: the clear must remove *that* file, not the current day's path, or a
+    // clear that crosses UTC midnight leaves the trip's lock on disk (2026-12-11 audit).
+    std::string halted_lock_path_;
     bool last_view_valid_{false};
     // Phase 5b: the last event's timestamp, of **any** kind. The runtime state's clock fields must track the feed, and
     // on a live WS session the normal depth event is an incremental batch, which does not set `last_view_` -- the state

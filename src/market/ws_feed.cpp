@@ -279,6 +279,7 @@ std::string WebSocketFeedSummary::to_log_string() const
     return "connected=" + std::to_string(connected ? 1 : 0) +
            " clean_close=" + std::to_string(clean_close ? 1 : 0) +
            " stopped_by_deadline=" + std::to_string(stopped_by_deadline ? 1 : 0) +
+           " ended_unexpectedly=" + std::to_string(ended_unexpectedly ? 1 : 0) +
            " frames=" + std::to_string(frames) + " messages=" + std::to_string(messages) +
            " trades=" + std::to_string(trades) + " depth_updates=" + std::to_string(depth_updates) +
            " control_frames=" + std::to_string(control_frames) +
@@ -618,6 +619,11 @@ void WebSocketFeed::receive_loop()
         // A transport error ends the session the same way a close does: the readers drain what
         // arrived and then report end of stream. The counters above still describe what was seen.
     }
+    // An end the session did not ask for: no stop() (running_ false), no --live-seconds deadline and no close frame.
+    // A live feed ending this way used to look exactly like a normal end -- the session closed out and the process
+    // exited 0, so a relay restart or a network blip left a scheduled seat dark until a reboot (2026-12-11 audit).
+    if (running_.load(std::memory_order_relaxed) && !summary_.stopped_by_deadline && !summary_.clean_close)
+        summary_.ended_unexpectedly = true;
     // The last depth batch and the trades held with it are delivered before the end of stream, so a
     // close does not lose the tail of a run whose batch had not yet seen a different timestamp.
     flush_pending();

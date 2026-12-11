@@ -444,6 +444,7 @@ void L2Session::check_halted_lock()
         halted_ = true;
         kill_latch_seen_ = true;
         halted_day_ = static_cast<int>(now / 86'400'000LL);
+        halted_lock_path_ = path;
         logger_.log("[HALTED] seat=", seat_, " lock=", path, " reason=the day's kill-switch lock stands; quoting nothing");
     }
 }
@@ -472,6 +473,7 @@ void L2Session::trip_halted()
     }
     halted_ = true;
     halted_day_ = static_cast<int>(now / 86'400'000LL);
+    halted_lock_path_ = path;
     strategy_.set_regime(RegimeMode::Standby, 0, 0, 0.0, 0.0);
     logger_.log("[HALTED] seat=", seat_, " lock=", path, " reason=", reason);
 }
@@ -480,7 +482,9 @@ void L2Session::clear_halted_state()
 {
     if (seat_.empty())
         return;
-    const std::string path = halted_lock_path(state_dir_, seat_, wall_clock_ms());
+    const std::string path = halted_lock_path_.empty()
+                                 ? halted_lock_path(state_dir_, seat_, wall_clock_ms())
+                                 : halted_lock_path_;
     std::string error;
     if (!::clear_halted_lock(path, error))
     {
@@ -489,6 +493,7 @@ void L2Session::clear_halted_state()
     }
     halted_ = false;
     halted_day_ = -1;
+    halted_lock_path_.clear();
     strategy_.set_kill_mode(KillMode::None);
     if (schedule_.empty())
     {
@@ -831,14 +836,12 @@ void L2Session::heartbeat_tick(bool market_event)
     if (market_event) market_event_seen_ = true;
     const uint64_t now = steady_ms();
     heartbeat_->observe_quote(now, pipeline_->submitted_orders());
-    if (!heartbeat_->due(now)) return;
-    const Strategy::QuoteState quote = strategy_.quote_state();
-    const StrategyMetrics metrics = strategy_.metrics();
-    HeartbeatTick tick;
-    tick.market_event_seen = market_event_seen_;
-    tick.risk_paused = quote.risk_paused;
+    // The trip and the expiry run every tick, not only on the 60 s beat: a kill must write its lock at once (a crash
+    // inside the beat lost it, 2026-12-11 audit), and the expiry compares *wall-clock* days -- the old `now` was
+    // `steady_ms`, uptime days, against a wall-clock day, so it could never expire.
     maybe_reload_schedule();
-    if (halted_ && halted_day_ >= 0 && static_cast<int>(now / 86'400'000LL) > halted_day_)
+    const int64_t wall_now = wall_clock_ms();
+    if (halted_ && halted_day_ >= 0 && static_cast<int>(wall_now / 86'400'000LL) > halted_day_)
     {
         // The lock's own expiry, for a seat with no schedule: the UTC midnight after the lock's day clears it.
         clear_halted_state();
@@ -848,6 +851,12 @@ void L2Session::heartbeat_tick(bool market_event)
         kill_latch_seen_ = true;
         trip_halted();
     }
+    if (!heartbeat_->due(now)) return;
+    const Strategy::QuoteState quote = strategy_.quote_state();
+    const StrategyMetrics metrics = strategy_.metrics();
+    HeartbeatTick tick;
+    tick.market_event_seen = market_event_seen_;
+    tick.risk_paused = quote.risk_paused;
     refresh_runtime_state();
     tick.blocked = pipeline_->kill_switch_triggered();
     tick.pending_cancel_orders = quote.pending_cancel_orders;

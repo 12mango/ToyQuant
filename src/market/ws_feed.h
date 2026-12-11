@@ -68,6 +68,10 @@ struct WebSocketFeedSummary
     // True when the session ended on its own --live-seconds rather than because the peer closed; the
     // two are different events and a run wants to know which one it got.
     bool stopped_by_deadline{false};
+    // True when the receive loop ended without a stop request, the --live-seconds deadline or a close frame: a relay
+    // restart or a network blip. The session must exit non-zero on this so `Restart=on-failure` re-arms the seat
+    // instead of treating a dead feed as a finished session (2026-12-11 audit).
+    bool ended_unexpectedly{false};
 
     std::string to_log_string() const;
 };
