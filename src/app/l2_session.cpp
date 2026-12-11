@@ -507,7 +507,7 @@ void L2Session::flush_regime_boundary(uint64_t event_ts_ms)
     // The boundaries between the last processed view and this event, in order: a replay has no idle timer, so a
     // transition (and its cancels) otherwise waits for the next event and the active window's resting orders stay in
     // the book across the gap. The synthetic view is the last real book at the boundary's own timestamp.
-    const uint64_t last_day = (last_view_.ts / 86'400'000ULL) * 86'400'000ULL;
+    uint64_t last_day = (last_view_.ts / 86'400'000ULL) * 86'400'000ULL;
     const uint64_t event_day = (event_ts_ms / 86'400'000ULL) * 86'400'000ULL;
     double mid = 0.0;
     if (last_view_.top.bid_price > 0.0 && last_view_.top.ask_price > 0.0)
@@ -521,6 +521,9 @@ void L2Session::flush_regime_boundary(uint64_t event_ts_ms)
         synthetic.ts = event_day;
         pipeline_->process_l2_market_view(synthetic);
         last_minute = 0;
+        // The walk below is today's boundaries: without this, the first event after midnight re-applies *yesterday's*
+        // rows in order and the last one wins (2026-12-11 engine audit).
+        last_day = event_day;
     }
     while (true)
     {
@@ -676,9 +679,12 @@ void L2Session::run(ReplayDriver& replay, ReplayPacing pacing)
                     // The last *valid* midpoint, not the last one: a book whose side emptied is not a mark,
                     // and letting it overwrite a good price is what left a carried position unmarked at the
                     // end of a session.
-                    if (const double mid = (view.top.bid_price + view.top.ask_price) / 2.0; mid > 0.0)
+                    // Both sides, like `Pipeline::process_l2_market_view`: one side emptied is not a mark, and the
+                    // half-price it produces would stamp the end-of-run mark (2026-12-11 engine audit).
+                    const bool two_sided = view.top.bid_price > 0.0 && view.top.ask_price > 0.0;
+                    if (const double mid = (view.top.bid_price + view.top.ask_price) / 2.0; two_sided && mid > 0.0)
                         final_mid_ = mid;
-                    last_view_mid_ = (view.top.bid_price + view.top.ask_price) / 2.0;
+                    last_view_mid_ = two_sided ? (view.top.bid_price + view.top.ask_price) / 2.0 : 0.0;
                     flush_regime_boundary(view.ts);
                     last_view_ = view;
                     last_view_valid_ = true;
@@ -693,7 +699,9 @@ void L2Session::run(ReplayDriver& replay, ReplayPacing pacing)
                     if (profiler_ != nullptr) profiler_->begin(Stage::MarketView);
                     const auto view = book_.market_view(cfg_.depth_levels, cfg_.wall_gate_ms, cfg_.wall_gate_binary);
                     if (profiler_ != nullptr) profiler_->end(Stage::MarketView);
-                    if (const double mid = (view.top.bid_price + view.top.ask_price) / 2.0; mid > 0.0)
+                    // Both sides, like the snapshot branch: an emptied side is not a mark (2026-12-11 engine audit).
+                    const bool two_sided = view.top.bid_price > 0.0 && view.top.ask_price > 0.0;
+                    if (const double mid = (view.top.bid_price + view.top.ask_price) / 2.0; two_sided && mid > 0.0)
                     {
                         final_mid_ = mid;
                         // The last valid midpoint, from the normal depth event too. This branch used to leave
@@ -703,6 +711,21 @@ void L2Session::run(ReplayDriver& replay, ReplayPacing pacing)
                         // NES 21:00 boundary logged mid=0 and basis_usd=-1.21e7). The booked P&L was unaffected --
                         // its mark is `final_mid_`, which this branch already set.
                         last_view_mid_ = mid;
+                    }
+                    else
+                    {
+                        last_view_mid_ = 0.0;
+                    }
+                    // The live WS feed's normal depth event is this incremental batch, not a snapshot: without the
+                    // schedule apply here the live FSM waits for a trade, so a quiet tape leaves a boundary's
+                    // transition/close-out and a patrol `apply=now` degradation until the next trade (measured
+                    // 2026-12-11). The replay keeps its own timeline: this branch runs only in the live mode.
+                    if (cfg_.mode == AppMode::WebSocket)
+                    {
+                        flush_regime_boundary(value.ts);
+                        last_view_ = view;
+                        last_view_valid_ = true;
+                        apply_regime(value.ts, last_view_mid_);
                     }
                     pipeline_->process_l2_market_view(view);
                 }
