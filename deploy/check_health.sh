@@ -171,10 +171,14 @@ if command -v journalctl > /dev/null 2>&1; then
     # config cannot name it (measured 2026-11-27: `--snapshot-out` is refused in `ws`).
     # The [Mode] line proves the unit started *this session*, not that it started in the last ten minutes: a deploy on
     # the templated host restarts nothing that trades, so the live sessions are hours old and a 600 s lookback would
-    # fail a healthy host (2026-12-11 audit). Read from the unit's current start when the manager knows it.
+    # fail a healthy host (2026-12-11 audit). The bound is the main process's start with a minute of margin -- the
+    # startup's [Mode] line is printed *before* the unit's ActiveEnterTimestamp (measured 2026-12-11: the first fix used
+    # the latter and excluded the very line it looked for).
     mode_since="-${HEALTH_WINDOW_S}s"
-    started_at=$(systemctl show -p ActiveEnterTimestamp --value "$unit" 2>/dev/null || true)
-    if [ -n "$started_at" ] && started_at=$(date -d "$started_at" +%s 2>/dev/null); then mode_since="@$started_at"; fi
+    started_at=$(systemctl show -p ExecMainStartTimestamp --value "$unit" 2>/dev/null || true)
+    if [ -n "$started_at" ] && started_at=$(date -d "$started_at" +%s 2>/dev/null); then
+      mode_since="@$((started_at - 60))"
+    fi
     if journalctl -u "$unit" --since "$mode_since" --no-pager -q 2>/dev/null | grep -q '\[Mode'; then
       ok "$unit reported its [Mode] line (since $mode_since)"
     else
