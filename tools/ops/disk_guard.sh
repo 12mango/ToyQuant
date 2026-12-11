@@ -36,7 +36,7 @@ if [ "${1:-}" = "--self-test" ]; then self_test; exit $?; fi
 prune() {
   local apply=${1:-0} OUT=${PRUNE_ROOT:-$HOME/tq-roots/out}
   local KEEP=${KEEP_SYMBOLS:-UP-USDT-SWAP,DNA-USDT-SWAP,NES-USDT-SWAP,HMSTR-USDT-SWAP,TRB-USDT-SWAP,AEON-USDT-SWAP,XIAOMI-USDT-SWAP,JELLYJELLY-USDT-SWAP,SOFTBANK-USDT-SWAP}
-  local freed=0 kept=0 removed=0 d sym
+  local freed_kb=0 kept=0 removed=0 d sym
   for d in "$OUT"/cuts/rebuilt/*/; do
     [ -d "$d" ] || continue
     sym=$(basename "$d")
@@ -45,17 +45,20 @@ prune() {
       continue
     fi
     removed=$((removed + 1))
-    freed=$((freed + $(du -sk "$d" 2>/dev/null | awk '{print $1}')))
+    freed_kb=$((freed_kb + $(du -sk "$d" 2>/dev/null | awk '{print $1}')))
     [ "$apply" = 1 ] && rm -rf "$d"
   done
   for d in "$OUT"/cuts/continuous "$OUT"/cuts/rebuilt/*.jsonl; do
     [ -e "$d" ] || continue
     removed=$((removed + 1))
-    freed=$((freed + $(du -sk "$d" 2>/dev/null | awk '{print $1}')))
+    freed_kb=$((freed_kb + $(du -sk "$d" 2>/dev/null | awk '{print $1}')))
     [ "$apply" = 1 ] && rm -rf "$d"
   done
+  # `du -sk` is KB; the total is printed in MB and GB from that same KB sum (the 2026-12-11 defect: the KB total was
+  # labelled MB, so an ~8 GB prune printed as "8983952 MB (8773 GB)").
   printf 'disk_guard prune: %s %d tree(s), kept %d symbol(s), %d MB (%d GB)\n' \
-    "$([ "$apply" = 1 ] && echo removed || echo 'would remove')" "$removed" "$kept" "$freed" "$((freed / 1024))"
+    "$([ "$apply" = 1 ] && echo removed || echo 'would remove')" "$removed" "$kept" \
+    "$((freed_kb / 1024))" "$((freed_kb / 1024 / 1024))"
   [ "$apply" = 1 ] || echo "disk_guard prune: dry run -- pass --apply to delete"
 }
 
