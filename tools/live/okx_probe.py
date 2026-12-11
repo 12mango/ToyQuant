@@ -828,8 +828,12 @@ def main():
         answers = flatten()
         emit({"cmd": "flatten", "instId": INST, "orders": len(answers),
               "codes": [answer.get("code") for answer in answers],
+              "sCodes": [((answer.get("data") or [{}])[0].get("sCode")) for answer in answers],
               "messages": [((answer.get("data") or [{}])[0].get("sMsg") or answer.get("msg", "")) for answer in answers]})
-        return 0 if all(answer.get("code") == "0" for answer in answers) else 1
+        # The top-level code is the request's; the venue's own per-order verdict is sCode, and a reduceOnly order it
+        # refuses leaves the position open behind a green action (2026-12-11 audit). Mirrors `place` and `cancel`.
+        return 0 if all(answer.get("code") == "0" and ((answer.get("data") or [{}])[0].get("sCode") in (None, "0"))
+                        for answer in answers) else 1
     if command == "cancel":
         # The action after a stop that left a resting order: cancel what the venue lists, then read `pending` again.
         # `answers=0` means the account rested nothing, which is the same success `flatten`'s `orders=0` is.

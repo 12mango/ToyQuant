@@ -26,7 +26,13 @@ TOOL=/tmp/toyquant-okx-probe.py
 # The facts read is one seat's: a comma list (`--ops seat up,nes`) names several, and the inventory's `--facts` takes
 # one name -- a list used to print `live-up,nes.env is missing` on every multi-seat dispatch (2026-12-09). The first
 # name is the account's anchor instrument; the branch's own probes name each seat separately.
-FIRST_SEAT=${SEAT:-1}
+# The host's seats are the only place the session names are written down; the fold retired the plain seat 1, so a
+# no-seat default of 1 read an absent `/etc/toyquant/live-1.env`, fell back to BTC and let a no-seat stop/flatten act on
+# the retired plain units while reporting success (2026-12-11 audit). Reads default to the first listed seat; the
+# destructive branches refuse without one and name the list.
+SEAT_LIST=$(sudo sed -e 's/#.*//' -e 's/[[:space:]]//g' /etc/toyquant/seats 2>/dev/null | grep -v '^$' || true)
+FIRST_SEAT=${SEAT:-$(printf '%s\n' "$SEAT_LIST" | head -1)}
+FIRST_SEAT=${FIRST_SEAT:-1}
 FIRST_SEAT=${FIRST_SEAT%%,*}
 FACTS=$(sudo bash /tmp/toyquant-seat-inventory.sh --facts "$FIRST_SEAT" 2>&1) || true
 INST=$(printf '%s\n' "$FACTS" | sed -n 's/^instrument=//p')
@@ -35,9 +41,17 @@ INST=$(printf '%s\n' "$FACTS" | sed -n 's/^instrument=//p')
 # rather than silently defaulted.
 printf '%s\n' "$FACTS" | sed 's/^/  /'
 if [ -z "$INST" ]; then
-  echo "no RELAY_INSTRUMENT for ${SEAT:-seat 1}: the tool's default instrument is used"
+  echo "ops: no RELAY_INSTRUMENT for seat '${FIRST_SEAT}'; the venue probes below will refuse rather than guess" >&2
 fi
-probe() { sudo env INST_ID="${INST:-BTC-USDT-SWAP}" python3 "$TOOL" "$1" 2>&1 | tail -10 || true; }
+probe() {
+  # The tool's own default is BTC-USDT-SWAP, and a position read that names another instrument is a report about
+  # nothing (and a no-seat flatten that closes BTC's zero position is a green no-op on a live account).
+  if [ -z "$INST" ]; then
+    echo "probe: no instrument for seat '${FIRST_SEAT:-?}'; refusing to fall back to the tool's default" >&2
+    return 1
+  fi
+  sudo env INST_ID="$INST" python3 "$TOOL" "$1" 2>&1 | tail -10 || true
+}
 # The seat instances too: the list the bootstrap reads is the only place their names are written down, and a
 # seat whose unit failed has to be nameable from here -- otherwise the only way to see it is to already know
 # what to look for. Built before the case so both `status` and `tail-logs` read the same list. The existence
@@ -52,7 +66,8 @@ if sudo test -f /etc/toyquant/seats; then
 fi
 case "$ACTION" in
   status)
-    for unit in toyquant-relay toyquant-live toyquant-guard.timer $SEAT_UNITS; do
+    for unit in toyquant-relay toyquant-live toyquant-guard.timer toyquant-gate-patrol.timer toyquant-report.timer \
+                 toyquant-calendar.timer $SEAT_UNITS; do
       printf '%s: %s\n' "$unit" "$(systemctl is-active "$unit" 2>&1 || true)"
       for prop in SubState Result NRestarts ExecMainStatus; do
         printf '  %s=%s\n' "$prop" "$(systemctl show -p "$prop" --value "$unit" 2>/dev/null || true)"
@@ -297,9 +312,11 @@ PYSCAN
       # The preflight starts the binary, gets the config's arguments, runs the engine to its [Mode] line as the
       # service user (against 127.0.0.1:1, so the relay's single-client order channel is untouched) and compares
       # the endpoints, so a broken artifact is a red action rather than a crash loop.
-      sudo bash /opt/toyquant/deploy/preflight.sh
+      # A red preflight is fatal: the engine is not restarted on an artifact the preflight could not run (the
+      # 2026-11-27 "FAIL nothing listens" deploys reported success; the same guard as activate.sh).
+      if ! sudo bash /opt/toyquant/deploy/preflight.sh; then echo "restart: preflight is red; not restarting the session" >&2; exit 1; fi
       sudo systemctl restart toyquant-live@up
-      sudo bash /opt/toyquant/deploy/check_health.sh
+      sudo bash /opt/toyquant/deploy/check_health.sh || exit 1
     fi
     ;;
   reload)
@@ -336,6 +353,9 @@ PYSCAN
     sudo bash /tmp/toyquant-retire-seat.sh --seat "$SEAT"
     ;;
   stop)
+    # A no-seat stop used to act on the retired plain pair / the tool's BTC default and report success while the
+    # seats kept trading (2026-12-11 audit); the seat is required and the list names what can be stopped.
+    if [ -z "${SEAT:-}" ]; then echo "stop needs a seat (--seat); the seats are: ${SEAT_LIST:-seat 1}" >&2; exit 2; fi
     # A graceful stop, not a kill: the engine answers SIGTERM by cancelling what it holds and confirming zero
     # (10 s), and the unit waits 12. Whatever is left afterwards is printed, because the decision to flatten is
     # the operator's -- an action that closed a position a human was holding on purpose is worse than one that
@@ -351,6 +371,9 @@ PYSCAN
     echo "-- after the stop of $UNITS"; probe pending; probe position
     ;;
   flatten)
+    # A no-seat flatten used to act on the retired plain pair / the tool's BTC default and report success while the
+    # seats kept trading (2026-12-11 audit); the seat is required and the list names what can be flattened.
+    if [ -z "${SEAT:-}" ]; then echo "flatten needs a seat (--seat); the seats are: ${SEAT_LIST:-seat 1}" >&2; exit 2; fi
     # The tool is the workflow's own copy (the `Send the account tool` step), so this action is versioned with
     # the repository rather than with whatever the last deploy left in `/opt/toyquant/tools`. `flatten` signs one
     # `reduceOnly` market order per open side and prints one answer per order; the two reads after it are the
@@ -372,6 +395,9 @@ PYSCAN
     exit "$FLATTEN_STATUS"
     ;;
   cancel)
+    # A no-seat cancel used to act on the retired plain pair / the tool's BTC default and report success while the
+    # seats kept trading (2026-12-11 audit); the seat is required and the list names what can be cancelled.
+    if [ -z "${SEAT:-}" ]; then echo "cancel needs a seat (--seat); the seats are: ${SEAT_LIST:-seat 1}" >&2; exit 2; fi
     # The venue's resting orders for this seat's instrument, cancelled: the ending after a `stop` that left a quote the
     # engine could not cancel before its shutdown deadline. `stop`'s own sweep and `flatten` are both bounded -- the
     # first by the 10 s deadline, the second is a position close and touches no resting order -- so a leftover order
@@ -507,7 +533,8 @@ PYSCAN
     done
     # The seat's own file, by the same mapping the units and install_profile use: seat 1 is the plain live.yaml, every
     # other seat is live-<seat>.yaml. Measured 2026-12-06: the hard-coded live.yaml wrote seat 1's file for every seat.
-    set_seat=${SEAT:-1}
+    set_seat=${SEAT:-}
+    if [ -z "$set_seat" ]; then echo "set-key needs a seat (--seat): a no-seat write went to the retired seat 1's live.yaml, which no unit reads (2026-12-11)" >&2; exit 2; fi
     case "$set_seat" in
       1) set_cfg=/etc/toyquant/live.yaml ;;
       *) set_cfg="/etc/toyquant/live-$set_seat.yaml" ;;
@@ -698,12 +725,15 @@ PYSCAN
     echo '-- the seats named in /etc/toyquant/seats'
     sudo cat /etc/toyquant/seats 2>&1 || echo '(no /etc/toyquant/seats: seat 1 only)'
     echo '-- every seat unit systemd knows, and its file state'
-    for unit in $(systemctl list-unit-files --no-legend 'toyquant-*@*' 2>/dev/null | awk '{ print $1 }'); do
-      # A template file (`name@.service`) is not an instance: `show` refuses it. Only enabled instances are listed.
-      case "$unit" in *@.service|*@.timer) continue ;; esac
-      printf '%-40s %-12s %s\n' "$unit" \
-        "$(systemctl show -p UnitFileState --value "$unit" 2>&1)" \
-        "$(systemctl show -p LoadState --value "$unit" 2>&1)"
+    # An instance of a template is not a unit *file*: `list-unit-files 'toyquant-*@*'` returns only the templates (and
+    # this loop used to skip them), so the section was always empty. The seats are read from the list the bootstrap
+    # reads, and each instance's UnitFileState is what answers "would a reboot start it" (2026-12-11).
+    for seat in $(sudo cat /etc/toyquant/seats 2>/dev/null | sed -e 's/#.*//' -e 's/[[:space:]]//g' | grep -v '^$'); do
+      for unit in "toyquant-relay@$seat.service" "toyquant-live@$seat.service"; do
+        printf '%-40s %-12s %s\n' "$unit" \
+          "$(systemctl show -p UnitFileState --value "$unit" 2>&1)" \
+          "$(systemctl show -p LoadState --value "$unit" 2>&1)"
+      done
     done
     echo '-- the seat timers and when they next fire'
     sudo systemctl list-timers --all 'toyquant-window-*@*' --no-pager 2>&1 | head -6

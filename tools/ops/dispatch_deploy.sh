@@ -219,7 +219,9 @@ cmd_run() {
   # still run (they catch a broken workflow or script before the round trip); only the dirty-tree refusal is dropped,
   # and `--no-predeploy` still skips both.
   local read_only=0
-  case " ${READER_ACTIONS} " in *" ${action:-status} "*) read_only=1 ;; esac
+  # The default must be the *empty* action, not `status`: a deploy dispatch carries no action, matched the status
+  # reader and skipped the clean-tree refusal the header promises (2026-12-11 audit). Only a named reader is a read.
+  case " ${READER_ACTIONS} " in *" ${action:-} "*) [ -n "${action:-}" ] && read_only=1 ;; esac
   if [ "${ALLOW_DIRTY:-0}" != 1 ] && [ "$read_only" = 0 ]; then require_clean_tree || return 1; fi
   # Fail-fast, locally, in about three seconds: a fault found on the host costs a runner start, a build, an upload and a
   # journal round trip (measured 2026-11-27, several of four to five minutes each).
