@@ -179,10 +179,14 @@ if command -v journalctl > /dev/null 2>&1; then
     if [ -n "$started_at" ] && started_at=$(date -d "$started_at" +%s 2>/dev/null); then
       mode_since="@$((started_at - 60))"
     fi
-    if journalctl -u "$unit" --since "$mode_since" --no-pager -q 2>/dev/null | grep -q '\[Mode'; then
-      ok "$unit reported its [Mode] line (since $mode_since)"
-    else
-      fail "no [Mode] line from $unit since $mode_since: the engine has not started a session (its journal tail is below)"
+    # Read the output first: `journalctl ... | grep -q` under `set -o pipefail` fails even on a match, because grep
+    # exits early and journalctl takes SIGPIPE (141) -- the check could never pass (measured 2026-12-11: the [Mode]
+    # line was in the journal at 11:20:20 and the health still read "no [Mode] line").
+    mode_output=$(journalctl -u "$unit" --since "$mode_since" --no-pager -q 2>/dev/null || true)
+    case "$mode_output" in
+      *"[Mode"*) ok "$unit reported its [Mode] line (since $mode_since)" ;;
+      *) fail "no [Mode] line from $unit since $mode_since: the engine has not started a session (its journal tail is below)" ;;
+    esac
     fi
   done
 fi
