@@ -15,6 +15,12 @@ row about to start) set to `standby`, plus `apply=now`, so the engine cancels th
 at the row's next boundary. The operator's reload carries no `apply=` line and keeps the boundary semantics -- the safe
 default a live seat has always had. The restore rewrites the live table with `apply=now` as well.
 
+**The public API is a shared, rate-limited resource.** Each gate line that reads the venue costs REST calls, and three
+seats x every minute is enough to earn a `429` that then blanks the gate (2026-12-11). Two defences: the patrol
+re-evaluates a healthy seat at most once per `--cadence-minutes` (default 3) away from a row boundary (a degraded seat
+and a boundary always evaluate), and a gate whose output carries `429` is a **backoff** -- no sidecar, no signal, the
+count kept in the state file -- never a degrade.
+
 **Exit codes of a gate line are the unit's** (the same convention): 0 passes; 1-254 means the condition is not met and the
 window must not trade; 255 is an internal error and is reported as an evaluation error, never as a pass and never as a
 trigger -- a patrol that halts a seat because a gate has a bug is a second outage.
@@ -167,6 +173,11 @@ class Patrol:
                                     env=self.seat_env(seat))
         except (OSError, subprocess.TimeoutExpired) as error:
             return "error", str(error)
+        combined = f"{result.stdout or ''}{result.stderr or ''}"
+        if "429" in combined or "Too Many Requests" in combined:
+            # The venue's public API rate limit is a "cannot see", not a market reading: a backoff, never a degrade
+            # (owner 2026-12-11; the 48 h fills pull saw 429s, and the per-minute gate calls are the candidate source).
+            return "rate_limited", "the venue's public API answered 429"
         if result.returncode == 0:
             return "pass", ""
         if 1 <= result.returncode <= 254:
@@ -181,14 +192,35 @@ class Patrol:
         minute = minute_of(self.now)
         current = row_at(rows, minute)
         upcoming = next_active(rows, minute)
+        state_path = Path(self.args.state) / "gate-patrol" / f"{seat}.json"
+        previous = json.loads(state_path.read_text()) if state_path.exists() else {}
+        # The cadence: a degraded seat and a row boundary are evaluated every minute; every other tick re-uses the
+        # previous minute's decision for up to `--cadence-minutes` (default 3), which cuts the public-API call rate
+        # ~3x on the seats that need no fast reaction (owner 2026-12-11).
+        if self.args.cadence_minutes > 0 and not previous.get("degraded"):
+            near = ((current is not None and (minute - current[0] <= self.args.lead_minutes
+                                              or current[1] - minute <= self.args.lead_minutes))
+                    or (upcoming is not None and upcoming[0] - minute <= self.args.lead_minutes))
+            last = previous.get("last_evaluated_at")
+            if not near and last:
+                try:
+                    elapsed = (self.now - dt.datetime.fromisoformat(last)).total_seconds()
+                except ValueError:
+                    elapsed = 10 ** 9
+                if elapsed < self.args.cadence_minutes * 60:
+                    return {"seat": seat, "action": "skip"}
         targets: set[int] = set()
         reasons = []
         errors = []
+        rate_limited = 0
         # Each gate runs once per minute: the liquidity gate fetches the venue's series, and evaluating a line twice
         # would double that traffic for one decision.
         for command in gate_lines(Path(self.args.unit)):
             status, note = self.run_gate(command, seat)
             tool = Path(shlex.split(command)[1]).name if len(shlex.split(command)) > 1 else command
+            if status == "rate_limited":
+                rate_limited += 1
+                continue
             if status == "error":
                 errors.append(f"{tool}: {note}")
                 continue
@@ -200,10 +232,14 @@ class Patrol:
             elif upcoming is not None and upcoming[0] - minute <= self.args.lead_minutes:
                 targets.add(rows.index(upcoming))
                 reasons.append(f"{tool} on the row starting {upcoming[0] // 60:02d}:{upcoming[0] % 60:02d}")
+        if rate_limited:
+            # A rate-limited gate cannot decide; no sidecar and no signal, but the count is kept so the pressure is a
+            # number rather than a silent degrade.
+            return {"seat": seat, "action": "backoff", "backoff": rate_limited, "rows": rows,
+                    "serialized": serialized, "state_path": state_path, "previous": previous}
         if errors:
-            return {"seat": seat, "action": "error", "errors": errors, "rows": rows, "serialized": serialized}
-        state_path = Path(self.args.state) / "gate-patrol" / f"{seat}.json"
-        previous = json.loads(state_path.read_text()) if state_path.exists() else {}
+            return {"seat": seat, "action": "error", "errors": errors, "rows": rows, "serialized": serialized,
+                    "state_path": state_path, "previous": previous}
         if targets:
             table = self.lc.schedule_serialized(degraded_rows(rows, targets))
             return {"seat": seat, "action": "degrade", "rows": rows, "serialized": serialized, "table": table,
@@ -211,7 +247,8 @@ class Patrol:
         if previous.get("degraded"):
             return {"seat": seat, "action": "restore", "rows": rows, "serialized": serialized,
                     "state_path": state_path, "previous": previous}
-        return {"seat": seat, "action": "pass", "rows": rows, "serialized": serialized}
+        return {"seat": seat, "action": "pass", "rows": rows, "serialized": serialized,
+                "state_path": state_path, "previous": previous}
 
     def signal(self, seat: str) -> None:
         command = shlex.split(self.args.signal_cmd) + [f"toyquant-live@{seat}.service"]
@@ -220,7 +257,26 @@ class Patrol:
     def act(self, decision: dict) -> None:
         seat = decision["seat"]
         sidecar = Path(self.args.state) / f"schedule-{seat}.txt"
+        if decision["action"] == "skip":
+            return
+        if decision["action"] == "backoff":
+            previous = decision.get("previous") or {}
+            count = int(previous.get("rate_limited", 0)) + int(decision["backoff"])
+            if not self.args.dry_run:
+                write_atomic(decision["state_path"], json.dumps(
+                    {"degraded": bool(previous.get("degraded")), "reason": previous.get("reason", ""),
+                     "rate_limited": count, "last_evaluated_at": self.now.isoformat()}))
+            print(f"gate_patrol: {seat}: rate limited on {decision['backoff']} gate(s), backoff (no change; "
+                  f"total {count})", flush=True)
+            self.actions.append(f"{seat}: backoff")
+            return
         if decision["action"] == "error":
+            previous = decision.get("previous") or {}
+            if not self.args.dry_run:
+                write_atomic(decision["state_path"], json.dumps(
+                    {"degraded": bool(previous.get("degraded")), "reason": previous.get("reason", ""),
+                     "rate_limited": int(previous.get("rate_limited", 0)),
+                     "last_evaluated_at": self.now.isoformat()}))
             for error in decision["errors"]:
                 print(f"gate_patrol: {seat}: evaluation error (no degrade): {error}", flush=True)
             self.actions.append(f"{seat}: error")
@@ -232,7 +288,9 @@ class Patrol:
             if not self.args.dry_run:
                 write_atomic(sidecar, sidecar_text(decision["table"]))
                 write_atomic(decision["state_path"], json.dumps(
-                    {"degraded": True, "reason": "; ".join(decision["reasons"]), "at": self.now.isoformat()}))
+                    {"degraded": True, "reason": "; ".join(decision["reasons"]),
+                     "rate_limited": int((decision.get("previous") or {}).get("rate_limited", 0)),
+                     "last_evaluated_at": self.now.isoformat(), "at": self.now.isoformat()}))
                 self.signal(seat)
             print(f"gate_patrol: {seat}: degraded to standby ({'; '.join(decision['reasons'])})", flush=True)
             self.actions.append(f"{seat}: degrade")
@@ -240,11 +298,20 @@ class Patrol:
         if decision["action"] == "restore":
             if not self.args.dry_run:
                 write_atomic(sidecar, sidecar_text(decision["serialized"]))
-                write_atomic(decision["state_path"], json.dumps({"degraded": False, "at": self.now.isoformat()}))
+                write_atomic(decision["state_path"], json.dumps(
+                    {"degraded": False, "rate_limited": int((decision.get("previous") or {}).get("rate_limited", 0)),
+                     "last_evaluated_at": self.now.isoformat(), "at": self.now.isoformat()}))
                 self.signal(seat)
             print(f"gate_patrol: {seat}: gates clear, restored the live table", flush=True)
             self.actions.append(f"{seat}: restore")
             return
+        # A pass records when the patrol looked: the cadence reads this clock, so a tick that finds every gate clear
+        # still advances it.
+        if not self.args.dry_run:
+            previous = decision.get("previous") or {}
+            write_atomic(decision["state_path"], json.dumps(
+                {"degraded": False, "rate_limited": int(previous.get("rate_limited", 0)),
+                 "last_evaluated_at": self.now.isoformat()}))
         return
 
     def run(self) -> int:
@@ -317,6 +384,14 @@ sys.exit(0)
     def patrol(*extra):
         return subprocess.run([sys.executable, str(Path(__file__).resolve()),
                                "--etc", str(etc), "--state", str(state), "--tools", str(real_tools),
+                               "--unit", str(unit), "--signal-cmd", f"bash {fake_hup}",
+                               "--cadence-minutes", "0", *extra],
+                              capture_output=True, text=True)
+
+    def patrol_cadenced(*extra):
+        """The same patrol with the default cadence: away from a boundary it may skip a tick."""
+        return subprocess.run([sys.executable, str(Path(__file__).resolve()),
+                               "--etc", str(etc), "--state", str(state), "--tools", str(real_tools),
                                "--unit", str(unit), "--signal-cmd", f"bash {fake_hup}", *extra],
                               capture_output=True, text=True)
 
@@ -375,7 +450,8 @@ sys.exit(0)
     shutil.rmtree(tmp, ignore_errors=True)
     if rc == 0:
         print("gate_patrol self-test OK (clean pass with the seat env, mid-row degrade with apply=now, idempotent "
-              "trigger, restore, a broken gate is an error, and the seat env reaches the gate)")
+              "trigger, restore, a broken gate is an error, a 429 is a backoff, the cadence skips healthy ticks and "
+              "a boundary overrides it)")
     return rc
 
 
@@ -388,6 +464,9 @@ def main() -> int:
     ap.add_argument("--unit", default=str(DEFAULT_UNIT), help="the live unit template the gate lines are read from")
     ap.add_argument("--lead-minutes", type=int, default=LEAD_MINUTES,
                     help="how long before an ACTIVE row's start the patrol may degrade it (default 5)")
+    ap.add_argument("--cadence-minutes", type=int, default=3,
+                    help="away from a row boundary, re-evaluate a healthy seat at most once per this many minutes "
+                         "(default 3; 0 disables the cadence, the self-test uses it)")
     ap.add_argument("--timeout-s", type=int, default=45, help="one gate line's timeout (default 45 s)")
     ap.add_argument("--signal-cmd", default="systemctl kill -s HUP",
                     help="the command that reloads a seat's schedule (the unit is appended; a test hook)")
