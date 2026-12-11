@@ -62,6 +62,13 @@ INST = os.environ.get("INST_ID", "BTC-USDT-SWAP")
 # refusal of the request and is a refusal of its name.
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/120.0.0.0 Safari/537.36")
+# A forensic fills pull is ~48 sequential GETs, and the venue's public API is a shared rate limit: a burst earns HTTP
+# 429 and truncates an attribution. The pull spaces its slices and retries the 429 with exponential backoff; every
+# other answer (a 401/50111 refusal) is a configuration error and is not retried (owner 2026-12-11).
+RETRY_ATTEMPTS = 5
+RETRY_BASE_S = 1.0
+SLICE_GAP_S = 0.25
+
 # The account is the demo one unless the switch the relay reads says otherwise. It is read **after** the operator's file is
 # loaded (which happens in `main`), because `sudo` strips the environment: a module-level constant computed at import time
 # was always the demo answer on a host where the file is the only place the switch lives.
@@ -170,6 +177,26 @@ def request(method, path, body=""):
         raise
 
 
+def request_with_backoff(method, path, body="", *, fetcher=None, sleep=time.sleep):
+    """`request`, retried on the venue's 429 with exponential backoff (1, 2, 4, 8 s; five attempts).
+
+    Only 429 is retried: a refused key, a bad signature or a bad passphrase would be masked by a retry, and the
+    error's own body already names it. `fetcher` and `sleep` are injectable so the self-test pins the schedule
+    without the network.
+    """
+    fetch = fetcher or request
+    for attempt in range(RETRY_ATTEMPTS):
+        try:
+            return fetch(method, path, body)
+        except urllib.error.HTTPError as error:
+            if error.code != 429 or attempt == RETRY_ATTEMPTS - 1:
+                raise
+            delay = RETRY_BASE_S * (2 ** attempt)
+            print(f"okx_probe: {method.upper()} {path} answered 429; retrying in {delay:.0f} s "
+                  f"({attempt + 1}/{RETRY_ATTEMPTS - 1})", file=sys.stderr, flush=True)
+            sleep(delay)
+
+
 def emit(payload):
     print(json.dumps(payload, sort_keys=True), flush=True)
 
@@ -266,7 +293,7 @@ def fills_history(inst, begin_ms, end_ms, step_ms=3_600_000):
         stop = min(cursor + step_ms, end_ms)
         query = urllib.parse.urlencode({"instType": "SWAP", "instId": inst, "begin": str(cursor),
                                         "end": str(stop), "limit": "100"})
-        payload = request("GET", "/api/v5/trade/fills-history?" + query)
+        payload = request_with_backoff("GET", "/api/v5/trade/fills-history?" + query)
         data = payload.get("data") or []
         if len(data) >= 100:
             print(f"okx_probe: fills {inst} {cursor}-{stop} returned a full page (100); the slice may be truncated",
@@ -280,6 +307,8 @@ def fills_history(inst, begin_ms, end_ms, step_ms=3_600_000):
                          ("ts", "ordId", "tradeId", "side", "posSide", "fillSz", "fillPx", "fee", "feeCcy",
                           "execType")})
         cursor = stop
+        if cursor < end_ms:
+            time.sleep(SLICE_GAP_S)  # the venue's shared rate limit: one slice every 250 ms
     rows.sort(key=lambda row: int(row.get("ts") or 0))
     return rows
 
@@ -735,7 +764,48 @@ def rtt(inst, rounds, gap_s, touch=False):
     return 0 if place_ms else 1
 
 
+def self_test():
+    """The backoff schedule and its two refusals, without the network: 429 retried 1/2/4/8 s, everything else raised."""
+    calls, delays = [], []
+    answers = [urllib.error.HTTPError(BASE + "/x", 429, "Too Many Requests", None, None),
+               urllib.error.HTTPError(BASE + "/x", 429, "Too Many Requests", None, None), {"code": "0", "data": []}]
+
+    def fake_fetch(method, path, body=""):
+        calls.append((method, path))
+        answer = answers[len(calls) - 1] if len(calls) <= len(answers) else answers[-1]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    assert request_with_backoff("GET", "/x", fetcher=fake_fetch, sleep=delays.append) == {"code": "0", "data": []}
+    assert delays == [1.0, 2.0], delays
+    assert len(calls) == 3, calls
+    # A non-429 is a configuration error: one call and the error out.
+    refused = []
+    try:
+        request_with_backoff("GET", "/x", fetcher=lambda m, p, b="": (refused.append(1), (_ for _ in ()).throw(
+            urllib.error.HTTPError(BASE + "/x", 401, "Unauthorized", None, None)))[1], sleep=lambda s: None)
+    except urllib.error.HTTPError as error:
+        assert error.code == 401 and len(refused) == 1, error
+    else:
+        raise AssertionError("a 401 was swallowed")
+    # The last attempt re-raises rather than returning nothing.
+    attempts = []
+    try:
+        request_with_backoff("GET", "/x", fetcher=lambda m, p, b="": (attempts.append(1), (_ for _ in ()).throw(
+            urllib.error.HTTPError(BASE + "/x", 429, "Too Many Requests", None, None)))[1], sleep=lambda s: None)
+    except urllib.error.HTTPError as error:
+        assert error.code == 429 and len(attempts) == RETRY_ATTEMPTS, (error, len(attempts))
+    else:
+        raise AssertionError("the final 429 was swallowed")
+    print(f"okx_probe self-test OK (429 backoff 1/2/4/8 s over {RETRY_ATTEMPTS} attempts, a 401 raises at once, the "
+          f"last 429 raises; fills slices are {SLICE_GAP_S:.2f} s apart)")
+    return 0
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "self-test":
+        return self_test()
     load_credentials()
     command = sys.argv[1] if len(sys.argv) > 1 else "all"
     if command in ("equity", "all"):
