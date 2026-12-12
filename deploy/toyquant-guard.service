@@ -1,5 +1,9 @@
 [Unit]
 Description=ToyQuant rejection guard (one pass per timer tick over every active seat's order record)
+# The alarm's only caller: a guard pass that fails (a rejection storm or a stalled/dark seat) mails the journal tail.
+# It must sit in [Unit] -- in [Service] systemd ignores it ("Unknown key name 'OnFailure'") and the alarm is silent,
+# which is how the guard's mail never worked until 2026-12-12.
+OnFailure=toyquant-notify@%n.service
 # The guard reads files only; no network, no state. It must not be able to keep a failing host busy: one pass, a short
 # timeout, no retry. A flagged seat fails this unit and the notifier mails the journal tail -- the seat's name and the
 # guard's reasons -- so the alarm arrives as the same phone-shaped mail as a session failure.
@@ -15,4 +19,3 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 NoNewPrivileges=true
-OnFailure=toyquant-notify@%n.service

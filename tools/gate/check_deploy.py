@@ -359,6 +359,19 @@ def rule_notify_refs(texts):
                 problems.append(f"{unit}: OnFailure names the notifier and deploy.yml does not ship it")
     if "notify.py" not in texts["workflow"]:
         problems.append("deploy/notify.py is not in the deploy's package step")
+    # The section matters as much as the name: systemd reads `OnFailure=` only in [Unit], and in [Service] it is an
+    # "Unknown key name" warning the mail never sees (measured 2026-12-12 on the guard unit, whose alarm had never
+    # fired). The check is the placement, because a rule that greps the name alone passed that unit for a year.
+    for unit in ("live_unit_at", "relay_unit_at", "guard_unit"):
+        text = texts[unit]
+        # The section header only at a line start: the comment explaining the rule names "[Service]" in prose, and a
+        # substring search read that as the section (measured 2026-12-12, the rule's first run).
+        service = re.search(r"^\[Service\]", text, re.MULTILINE)
+        if service is None:
+            continue
+        for match in re.finditer(r"^OnFailure=", text, re.MULTILINE):
+            if match.start() > service.start():
+                problems.append(f"{unit}: OnFailure= sits in [Service]; systemd ignores it there -- move it to [Unit]")
     return problems
 
 
@@ -950,8 +963,8 @@ CLEAN = {
     "seat_env_example": "RELAY_INSTRUMENT=NES-USDT-SWAP\nRELAY_CONTRACT_SIZE=10\nRELAY_TICK_SIZE=0.0001\n"
                         "RELAY_MARKET_LISTEN=127.0.0.1:8767\nRELAY_ORDER_LISTEN=127.0.0.1:8768\n",
     "notify_unit": "[Service]\nExecStart=/usr/bin/python3 /opt/toyquant/deploy/notify.py --unit %i\n",
-    "guard_unit": "[Service]\nExecStart=/bin/bash /opt/toyquant/deploy/reject_guard_seats.sh\n"
-                  "OnFailure=toyquant-notify@%n.service\n",
+    "guard_unit": "[Unit]\nOnFailure=toyquant-notify@%n.service\n[Service]\n"
+                  "ExecStart=/bin/bash /opt/toyquant/deploy/reject_guard_seats.sh\n",
     "guard_timer": "[Timer]\nOnCalendar=*-*-* *:0/10:00 UTC\nUnit=toyquant-guard.service\n",
     "workflow": "install -m 0755 toy_quant; install tools/live/live_config.py tools/live/venue_relay.py;"
                 " install tools/live/liquidity_gate.py;"
@@ -1078,6 +1091,11 @@ def self_test():
     check("coupling", lambda t: t.update(env=t["env"].replace("RELAY_ORDER_LIVE=0", "RELAY_ORDER_LIVE=1")), "demo host")
     check("notify_refs", lambda t: t.update(live_unit_at=t["live_unit_at"].replace(
         "toyquant-notify@%n.service", "somebody-else@%n.service")), "not the notifier template")
+    # The section too: systemd reads `OnFailure=` only in [Unit], and the guard unit carried it in [Service] for a year
+    # with the alarm silently ignored (measured 2026-12-12).
+    check("notify_refs", lambda t: t.update(guard_unit=t["guard_unit"].replace(
+        "OnFailure=toyquant-notify@%n.service\n", "").replace(
+        "[Service]\n", "[Service]\nOnFailure=toyquant-notify@%n.service\n")), "sits in [Service]")
     # The record's path: a template that writes one under `/var/lib` needs the unit to declare that directory, and a path
     # under the program's own tree is refused outright because the next deploy replaces it.
     check("state_dir", lambda t: t.update(live_unit_at=t["live_unit_at"].replace("StateDirectory=toyquant\n", "")),

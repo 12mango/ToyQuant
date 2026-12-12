@@ -1,7 +1,7 @@
 [Unit]
 # The window's open, per seat. `Unit=` names the *instance*, so enabling `toyquant-window-start@nes.timer` starts and stops
 # seat `nes` on the same clock as the plain timer starts seat 1 -- one schedule, one place it is written (12:30 UTC), unless
-a seat names its own hours in `/etc/toyquant/live-<seat>.env` and the bootstrap writes a drop-in, and no
+# a seat names its own hours in `/etc/toyquant/live-<seat>.env` and the bootstrap writes a drop-in, and no
 # target file the bootstrap has to rewrite when a seat is added.
 Description=ToyQuant window: open seat %i's session at the window's start (12:30 UTC)
 
