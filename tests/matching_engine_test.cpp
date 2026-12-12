@@ -1081,4 +1081,98 @@ int main()
             assert(std::abs(static_cast<double>(spec.min_order_quantity) - one_contract) <= 1.0);
         }
     }
+
+    // The conservative taker path: an aggressive order walks the displayed ladder and pays the taker fee per fill. Before
+    // this model the matcher filled at the displayed touch for any size and the run's `--post-only` cancelled a flatten
+    // before it could trade, so `--flatten-band` could not take any of the excess back in an `l2_replay` run (measured
+    // 2026-12-12: 11,757 flatten orders in one day, zero taker fills).
+    {
+        FeeSchedule taker_fees;
+        taker_fees.taker_rate = 0.0005;  // a swap's taker rate, the one the mode line now prints
+        MatchingEngine taker_engine(0.0001, taker_fees);
+        std::vector<ExecutionReport> taker_reports;
+        taker_engine.set_report_callback(
+            [&taker_reports](const ExecutionReport& report) { taker_reports.push_back(report); });
+        const BboQuote quote{.ts = 7,
+                             .symbol = "UP-USDT-SWAP",
+                             .bid_price = 0.1200,
+                             .bid_quantity = 500,
+                             .ask_price = 0.1201,
+                             .ask_quantity = 300,
+                             .exchange = {}};
+        const ExternalLevel bids[] = {{0.1200, 500}, {0.1199, 900}};
+        const ExternalLevel asks[] = {{0.1201, 300}, {0.1202, 300}, {0.1203, 700}};
+        taker_engine.process_l2_depth(quote, bids, 2, asks, 3);
+
+        // A limit buy at 0.1202: 300 at the touch and 200 one level up, not 500 at the touch; the 0.1203 level is past
+        // the limit and is not touched.
+        exchange::Order buy{1, "UP-USDT-SWAP", exchange::Side::Buy, exchange::OrderType::Limit, 0.1202, 500, 500, 1,
+                            "MarketMaker"};
+        buy.time_in_force = TimeInForce::Ioc;
+        taker_engine.send_order(buy);
+        uint64_t filled = 0;
+        uint64_t touch_fill = 0;
+        uint64_t second_fill = 0;
+        double taker_fee = 0.0;
+        for (const auto& report : taker_reports)
+        {
+            if (report.order_id != 1 || report.exec_type != ExecType::Trade) continue;
+            assert(report.liquidity_role == LiquidityRole::Taker);
+            filled += report.quantity;
+            taker_fee += report.fee;
+            if (std::abs(report.price - 0.1201) < 1e-12) touch_fill += report.quantity;
+            if (std::abs(report.price - 0.1202) < 1e-12) second_fill += report.quantity;
+        }
+        assert(filled == 500);
+        assert(touch_fill == 300);
+        assert(second_fill == 200);
+        // fee_on_fill at the taker rate on the USD value of each print: 0.1201*300*5e-4 + 0.1202*200*5e-4.
+        assert(std::abs(taker_fee - (0.1201 * 300.0 * 0.0005 + 0.1202 * 200.0 * 0.0005)) < 1e-9);
+        assert(taker_engine.external_taker_quantity() == 500);
+        assert(taker_engine.external_taker_fills() == 2);
+
+        // A market order has no price of its own: it takes what the ladder shows, including the level past the limit
+        // the previous order stopped at. The first order took 300 at 0.1201 and 200 of 300 at 0.1202, so the ladder
+        // holds 100 at 0.1202 and 700 at 0.1203 = 800; the remaining 100 of the order has nothing left to take.
+        taker_reports.clear();
+        exchange::Order market{2, "UP-USDT-SWAP", exchange::Side::Buy, exchange::OrderType::Market, 0.0, 900, 900, 2,
+                               "MarketMaker"};
+        market.time_in_force = TimeInForce::Ioc;
+        taker_engine.send_order(market);
+        uint64_t market_filled = 0;
+        for (const auto& report : taker_reports)
+            if (report.order_id == 2 && report.exec_type == ExecType::Trade) market_filled += report.quantity;
+        assert(market_filled == 800);
+        assert(taker_engine.external_taker_quantity() == 1300);
+    }
+
+    // The participation cap is a conservative limit per displayed level, not per order: a level may give at most its
+    // configured share, and an IOC order cancels the rest rather than inventing liquidity the feed did not show.
+    {
+        MatchingEngineConfig capped_config;
+        capped_config.participation_limit = 0.5;
+        MatchingEngine capped_engine(0.0001, FeeSchedule{}, capped_config);
+        std::vector<ExecutionReport> capped_reports;
+        capped_engine.set_report_callback(
+            [&capped_reports](const ExecutionReport& report) { capped_reports.push_back(report); });
+        const BboQuote capped_quote{.ts = 9,
+                                    .symbol = "UP-USDT-SWAP",
+                                    .bid_price = 0.1200,
+                                    .bid_quantity = 400,
+                                    .ask_price = 0.1201,
+                                    .ask_quantity = 300,
+                                    .exchange = {}};
+        const ExternalLevel capped_asks[] = {{0.1201, 300}};
+        capped_engine.process_l2_depth(capped_quote, nullptr, 0, capped_asks, 1);
+        exchange::Order order{3, "UP-USDT-SWAP", exchange::Side::Buy, exchange::OrderType::Limit, 0.1201, 300, 300, 3,
+                              "MarketMaker"};
+        order.time_in_force = TimeInForce::Ioc;
+        capped_engine.send_order(order);
+        assert(capped_engine.external_taker_quantity() == 150);
+        bool remainder_cancelled = false;
+        for (const auto& report : capped_reports)
+            remainder_cancelled |= report.order_id == 3 && report.exec_type == ExecType::Cancelled &&
+                                   report.cancel_reason == CancelReason::Ioc;
+        assert(remainder_cancelled);
+    }
 }

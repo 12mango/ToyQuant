@@ -1206,16 +1206,20 @@ class L2MarketMakerBase : public Strategy
         }
 
         // Inventory discipline, before anything else: a position above the band is reduced rather than carried.
-        // The order is priced at the touch on the reducing side, which the engine fills as a taker at that price,
-        // so the run pays the spread and the taker fee for the risk it is removing instead of keeping both. It is
-        // sent even while quotes rest, because the position it is fixing is the one that already exists.
+        // The order is a taker, not a quote: it is IOC (the unfilled remainder never rests) and reduce-only (the venue
+        // caps it at the position instead of flipping it), so the run pays the spread and the taker fee for the risk it
+        // is removing instead of keeping both. The in-process matcher fills it down the displayed ladder at the
+        // instrument's taker fee (the conservative model); a venue fills it as a reduce-only market order. It is sent
+        // even while quotes rest, because the position it is fixing is the one that already exists.
         if (config_.risk.flatten_band_units > 0 && std::abs(position_) > config_.risk.flatten_band_units)
         {
             const int64_t excess = std::abs(position_) - config_.risk.flatten_band_units;
             const bool buy_to_reduce = position_ < 0;
-            orders.emplace_back(buy_to_reduce ? Side::Buy : Side::Sell, symbol,
-                                buy_to_reduce ? top.ask_price : top.bid_price,
-                                static_cast<uint64_t>(excess), 0);
+            StrategyOrder flatten_order(buy_to_reduce ? Side::Buy : Side::Sell, symbol,
+                                        buy_to_reduce ? top.ask_price : top.bid_price,
+                                        static_cast<uint64_t>(excess), 0, TimeInForce::Ioc);
+            flatten_order.reduce_only = true;
+            orders.push_back(flatten_order);
             ++config_.counters.flatten_orders;
             config_.counters.flatten_quantity += static_cast<uint64_t>(excess);
             last_fair_price_ = (top.bid_price + top.ask_price) / 2.0;

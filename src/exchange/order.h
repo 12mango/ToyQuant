@@ -28,7 +28,9 @@ struct Order {
     // keeps the behaviour it had.
     bool post_only{false};
     // A reduce-only order: the venue closes at most the position it holds, so an exit sized up to the contract grid
-    // cannot flip the book. Only the live end-of-session close sets it; the in-process matcher ignores it.
+    // cannot flip the book. The live end-of-session close and the flatten band set it; `OrderLedger::to_exchange_order`
+    // turns it into a market order for the in-process matcher, whose fill then has no price of its own to be stopped by
+    // (the conservative taker walk), and the pipeline does not let a run-level `--post-only` cancel it.
     bool reduce_only{false};
     // Which quote layer (1 primary, 2..N extra layers), carried through the fill so the attribution can read the
     // paying rung apart from the added ones. Kept last with a default so every aggregate initializer written before

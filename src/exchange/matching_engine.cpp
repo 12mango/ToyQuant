@@ -401,6 +401,30 @@ void MatchingEngine::process_l2_top(const BboQuote& quote)
     }
 }
 
+void MatchingEngine::process_l2_depth(const BboQuote& quote, const ExternalLevel* bids, std::size_t bid_count,
+                                      const ExternalLevel* asks, std::size_t ask_count)
+{
+    // The ladder is copied, not referenced: the book that built the view lives for one event, while the engine may be
+    // asked to fill an order a latency later than the view that armed the quote. Size-zero padding slots are dropped so
+    // the walk only ever pays for levels the feed actually showed.
+    // A view that carries no ladder (a synthetic view, an L1 caller) leaves no entry: the engine then keeps the
+    // touch-only fill, which is what every caller before the model gets and what the unit tests' hand-built views
+    // exercise.
+    const SymbolId id = symbol_id(quote.symbol);
+    ExternalLadder ladder;
+    if (bids != nullptr)
+        for (std::size_t i = 0; i < bid_count; ++i)
+            if (bids[i].quantity > 0) ladder.bids.push_back(bids[i]);
+    if (asks != nullptr)
+        for (std::size_t i = 0; i < ask_count; ++i)
+            if (asks[i].quantity > 0) ladder.asks.push_back(asks[i]);
+    if (ladder.bids.empty() && ladder.asks.empty()) external_ladder_.erase(id);
+    else external_ladder_[id] = std::move(ladder);
+    // The touch keeps its own bookkeeping (the queue model, the touch BBO), unchanged: the ladder is what the aggressive
+    // path adds, not a second definition of the quote.
+    process_l2_top(quote);
+}
+
 uint64_t MatchingEngine::scale_arrival(uint64_t displayed) const
 {
     // 1.0 returns the value untouched, which is what keeps every recorded run byte-identical when the
@@ -431,6 +455,22 @@ uint64_t MatchingEngine::displayed_quantity_ahead(const Order& order) const
 
 void MatchingEngine::match_external_bbo(SymbolId id, Order& order)
 {
+    // The ladder is the conservative path: an aggressive order has to pay the depth it consumes, not the touch price for
+    // every unit. An engine that was never told a ladder has no entry here and keeps the touch-only fill below, which is
+    // what every run before the model had.
+    const auto ladder_it = external_ladder_.find(id);
+    if (ladder_it != external_ladder_.end())
+    {
+        const std::vector<ExternalLevel>& levels =
+            order.side == exchange::Side::Buy ? ladder_it->second.asks : ladder_it->second.bids;
+        // A ladder with nothing on the order's opposite side is no better than no ladder at all: fall through to the
+        // touch path rather than refusing the fill.
+        if (!levels.empty())
+        {
+            match_external_ladder(id, order, ladder_it->second);
+            return;
+        }
+    }
     double execution_price = 0.0;
     uint64_t displayed = 0;
     if (!external_touch(order, id, execution_price, displayed)) return;
@@ -452,6 +492,58 @@ void MatchingEngine::match_external_bbo(SymbolId id, Order& order)
         .quantity = order.remaining,
         .ts = order.ts,
         .owner = order.owner});
+}
+
+void MatchingEngine::match_external_ladder(SymbolId id, Order& order, ExternalLadder& ladder)
+{
+    std::vector<ExternalLevel>& levels = order.side == exchange::Side::Buy ? ladder.asks : ladder.bids;
+    const bool market = order.type == exchange::OrderType::Market;
+    const PriceTick limit = to_price_tick(order.price, tick_size_);
+    for (ExternalLevel& level : levels)
+    {
+        if (order.remaining == 0) break;
+        if (level.quantity == 0) continue;
+        const PriceTick level_tick = to_price_tick(level.price, tick_size_);
+        // A limit order stops at its own price; a market order has no price of its own and takes whatever the displayed
+        // ladder shows, which is what the venue's market order gets. Both are the taker side and pay the taker fee.
+        if (!market && (order.side == exchange::Side::Buy ? level_tick > limit : level_tick < limit)) break;
+        // Conservative: one displayed level may give at most the configured share of the size the feed showed there,
+        // and the model never invents replenishment it did not see. The walk therefore pays a worse price for every
+        // level past the first instead of assuming the touch repeats.
+        const uint64_t available = capped_external_quantity(level.quantity);
+        const uint64_t traded = std::min(order.remaining, available);
+        if (traded == 0) break;
+        report_trade(order, level.price, traded, LiquidityRole::Taker, order.ts);
+        order.remaining -= traded;
+        level.quantity -= traded;
+        external_taker_quantity_ += traded;
+        ++external_taker_fills_;
+        consume_displayed(id, order.side, level.price, traded);
+    }
+}
+
+void MatchingEngine::consume_displayed(SymbolId id, exchange::Side taker_side, double price, uint64_t quantity)
+{
+    const auto book_it = books_.find(id);
+    if (book_it == books_.end()) return;
+    const PriceTick tick = to_price_tick(price, tick_size_);
+    // The two sides have different comparators, so they are not a ternary type: the same lookup is written per side.
+    if (taker_side == exchange::Side::Buy)
+    {
+        const auto level = book_it->second.asks.find(tick);
+        if (level == book_it->second.asks.end()) return;
+        level->second.external_queue_ahead =
+            level->second.external_queue_ahead > quantity ? level->second.external_queue_ahead - quantity : 0;
+        return;
+    }
+    const auto level = book_it->second.bids.find(tick);
+    if (level == book_it->second.bids.end()) return;
+    level->second.external_queue_ahead =
+        level->second.external_queue_ahead > quantity ? level->second.external_queue_ahead - quantity : 0;
+    // The queue model's wait at this level is part of the same displayed size, so a passive fill later in the event
+    // must not trade over liquidity the taker already consumed.
+    level->second.external_queue_ahead =
+        level->second.external_queue_ahead > quantity ? level->second.external_queue_ahead - quantity : 0;
 }
 
 void MatchingEngine::process_market_trade(const MarketTrade& trade)

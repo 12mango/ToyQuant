@@ -60,6 +60,15 @@ class RecordingEngine : public IMatchingEngine
         recorder_.note_book(quote.bid_price, quote.ask_price);
         venue_.process_l2_top(quote);
     }
+    // The ladder travels with the quote for the same reason `process_l2_top` is forwarded rather than left to the
+    // interface default: the decorator sits around the in-process matcher, and an aggressive fill it hid the ladder
+    // from would pay the touch price for every unit instead of walking the depth.
+    void process_l2_depth(const BboQuote& quote, const ExternalLevel* bids, std::size_t bid_count,
+                          const ExternalLevel* asks, std::size_t ask_count) override
+    {
+        recorder_.note_book(quote.bid_price, quote.ask_price);
+        venue_.process_l2_depth(quote, bids, bid_count, asks, ask_count);
+    }
     void process_market_trade(const MarketTrade& trade) override { venue_.process_market_trade(trade); }
 
     void set_report_callback(ReportCallback cb) override;

@@ -95,6 +95,8 @@ class OrderGateway : public IMatchingEngine
     void send_order(const exchange::Order& order) override;
     void process_bbo(const BboQuote& quote) override;
     void process_l2_top(const BboQuote& quote) override;
+    void process_l2_depth(const BboQuote& quote, const ExternalLevel* bids, std::size_t bid_count,
+                          const ExternalLevel* asks, std::size_t ask_count) override;
     void process_market_trade(const MarketTrade& trade) override;
     void cancel_order(uint64_t order_id) override;
     void set_report_callback(ReportCallback callback) override;

@@ -1,6 +1,7 @@
 #include "pipeline.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <thread>
@@ -8,6 +9,7 @@
 #include "backtest/performance.h"
 #include "common/clock_units.h"
 #include "exchange/execution_report.h"
+#include "orderbook/l2_market_view.h"
 
 namespace
 {
@@ -218,7 +220,23 @@ void Pipeline::process_l2_market_view(const L2MarketView& view)
         profiler_end(Stage::TopBookKeeping);
 
         profiler_begin(Stage::Engine);
-        engine_.process_l2_top(quote);
+        // The aggressive path needs the displayed ladder, not only the touch: an order that trades past the best size
+        // must pay the levels it consumes. The arrays are the view's own snapshots (top ten levels, best first); the
+        // pads past a side's count carry size 0 and the engine drops them.
+        std::array<ExternalLevel, L2MarketView::kSnapshotLevels> bids{};
+        std::array<ExternalLevel, L2MarketView::kSnapshotLevels> asks{};
+        std::size_t bid_count = 0;
+        std::size_t ask_count = 0;
+        for (std::size_t i = 0; i < L2MarketView::kSnapshotLevels; ++i)
+        {
+            if (view.bid_levels[i].price > 0.0 && view.bid_levels[i].size > 0.0)
+                bids[bid_count++] = ExternalLevel{view.bid_levels[i].price,
+                                                  static_cast<uint64_t>(view.bid_levels[i].size)};
+            if (view.ask_levels[i].price > 0.0 && view.ask_levels[i].size > 0.0)
+                asks[ask_count++] = ExternalLevel{view.ask_levels[i].price,
+                                                  static_cast<uint64_t>(view.ask_levels[i].size)};
+        }
+        engine_.process_l2_depth(quote, bids.data(), bid_count, asks.data(), ask_count);
         profiler_end(Stage::Engine);
 
         // The report callback runs inside process_l2_top and reads last_mid_, so this
@@ -560,8 +578,12 @@ void Pipeline::submit_order(StrategyOrder& order, uint64_t ts, const BboQuote* q
     }
     auto exchange_order = OrderLedger::to_exchange_order(order, ts, "MarketMaker");
     // The run's own add-liquidity-only setting, applied the way `--time-in-force` is: the flag overrides the
-    // strategy's own choice for every order, and leaving it unset leaves the strategy's choice alone.
-    if (post_only_override_) exchange_order.post_only = true;
+    // strategy's own choice for every quote, and leaving it unset leaves the strategy's choice alone. A reduce-only
+    // order is the exception, because it is a deliberate trade rather than a quote: a flatten's taker order carries its
+    // own add-liquidity setting (off) and forcing post-only on it cancels it before it can pay the spread that removing
+    // the risk is worth -- measured 2026-12-12, `--flatten-band` under `--post-only` sent 11,757 flatten orders in one
+    // day, every one of them cancelled as post-only, and no taker fill at all.
+    if (post_only_override_ && !order.reduce_only) exchange_order.post_only = true;
     ++submitted_orders_;
     submitted_quantity_ += order.quantity;
     if (quote != nullptr) record_quote_observation(order, *quote);

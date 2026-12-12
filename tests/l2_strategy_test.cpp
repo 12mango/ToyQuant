@@ -1875,12 +1875,18 @@ int main()
                                                    .price = resting[0].price,
                                                    .quantity = 5,
                                                    .owner = "MarketMaker"});
-        // Five units against a band of four: one unit goes out at the touch, so it crosses instead of waiting.
+        // Five units against a band of four: one unit goes out at the touch, so it crosses instead of waiting. The
+        // order is a taker (IOC, reduce-only) rather than a quote: in a replay the aggressive path fills it down the
+        // displayed ladder and charges the taker fee, and on a venue the reduce-only flag caps it at the position. A
+        // run-level `--post-only` does not override it (2026-12-12: it used to, and every flatten order was cancelled
+        // as post-only before it could trade).
         const auto flatten_order = flattening.on_l2_market_view(view);
         assert(flatten_order.size() == 1);
         assert(flatten_order[0].side == Side::Sell);
         assert(flatten_order[0].quantity == 1);
         assert(flatten_order[0].price <= view.top.bid_price);
+        assert(flatten_order[0].time_in_force == TimeInForce::Ioc);
+        assert(flatten_order[0].reduce_only);
         assert(flattening.flatten_orders() == 1);
         assert(flattening.flatten_quantity() == 1);
 

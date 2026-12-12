@@ -32,6 +32,12 @@ void PaperBroker::process_l2_top(const BboQuote& quote)
     venue_.process_l2_top(quote);
 }
 
+void PaperBroker::process_l2_depth(const BboQuote& quote, const ExternalLevel* bids, std::size_t bid_count,
+                                   const ExternalLevel* asks, std::size_t ask_count)
+{
+    venue_.process_l2_depth(quote, bids, bid_count, asks, ask_count);
+}
+
 void PaperBroker::process_market_trade(const MarketTrade& trade)
 {
     venue_.process_market_trade(trade);

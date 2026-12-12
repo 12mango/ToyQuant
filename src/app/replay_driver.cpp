@@ -32,6 +32,7 @@ void ReplayDriver::log_mode_line() const
                 " symbol=", cfg_.symbol, " strategy=", cfg_.strategy_name,
                 " queue_model=", queue_model_name(cfg_.queue_model),
                 " maker_fee_rate=", instrument_.maker_fee_rate,
+                " taker_fee_rate=", instrument_.taker_fee_rate,
                 " min_commission_per_order=", instrument_.min_commission_per_order,
                 " regulatory_fee_rate=", instrument_.regulatory_fee_rate,
                 " clearing_fee_per_share=", instrument_.clearing_fee_per_share,

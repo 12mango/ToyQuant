@@ -1,11 +1,13 @@
 #pragma once
 #include <cctype>
+#include <cstddef>
 #include <functional>
 #include <list>
 #include <map>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include "common/types.h"
 #include "common/instrument_spec.h"
@@ -117,6 +119,24 @@ enum class OrderQuery : uint8_t
     Unanswered
 };
 
+// One displayed level of the external book, best first: the price and the size the feed shows there. An aggressive
+// order walks these levels in order, so the fill pays the depth it consumes rather than the touch price for any size --
+// the conservative taker model. A padding slot the feed carries with size 0 is not liquidity and is dropped by the
+// reader, not walked here.
+struct ExternalLevel
+{
+    double price{0.0};
+    uint64_t quantity{0};
+};
+
+// One side's displayed ladder, best first: what `process_l2_depth` stores and the aggressive path walks. Refreshed on
+// every market view, so it describes the book the order is being submitted into rather than a stale copy.
+struct ExternalLadder
+{
+    std::vector<ExternalLevel> bids;
+    std::vector<ExternalLevel> asks;
+};
+
 class IMatchingEngine
 {
    public:
@@ -128,6 +148,18 @@ class IMatchingEngine
     virtual void process_l2_top(const BboQuote& quote)
     {
         process_bbo(quote);
+    }
+    // The displayed ladder behind the touching quote, best first. The default hands the quote to `process_l2_top`, so an
+    // engine that only knows the touch behaves exactly as it did before the ladder existed; the in-process matcher
+    // overrides it and fills an aggressive order down the levels (the conservative taker model, see the .cpp).
+    virtual void process_l2_depth(const BboQuote& quote, const ExternalLevel* bids, std::size_t bid_count,
+                                  const ExternalLevel* asks, std::size_t ask_count)
+    {
+        (void)bids;
+        (void)bid_count;
+        (void)asks;
+        (void)ask_count;
+        process_l2_top(quote);
     }
     virtual void process_market_trade(const MarketTrade& trade) = 0;
     virtual void cancel_order(uint64_t order_id) = 0;
@@ -242,6 +274,8 @@ class MatchingEngine : public IMatchingEngine
     void send_order(const exchange::Order& order) override;
     void process_bbo(const BboQuote& quote) override;
     void process_l2_top(const BboQuote& quote) override;
+    void process_l2_depth(const BboQuote& quote, const ExternalLevel* bids, std::size_t bid_count,
+                          const ExternalLevel* asks, std::size_t ask_count) override;
     void process_market_trade(const MarketTrade& trade) override;
     void cancel_order(uint64_t order_id) override;
     // This engine can amend, and this is where the amend's price is paid as well as saved: the order keeps its id and
@@ -280,6 +314,17 @@ class MatchingEngine : public IMatchingEngine
     uint64_t rejected_orders() const override
     {
         return rejected_orders_;
+    }
+
+    // The aggressive path's own counters: how much it filled and in how many prints. A run reads them to say which
+    // path a fill came from -- the passive queue or the taker walk -- without deriving it from the reports.
+    uint64_t external_taker_quantity() const
+    {
+        return external_taker_quantity_;
+    }
+    uint64_t external_taker_fills() const
+    {
+        return external_taker_fills_;
     }
 
     OrderQuery query_order(uint64_t order_id) const override
@@ -342,6 +387,13 @@ class MatchingEngine : public IMatchingEngine
                         uint64_t& displayed_quantity) const;
     uint64_t capped_external_quantity(uint64_t displayed_quantity) const;
     void match_external_bbo(SymbolId id, exchange::Order& order);
+    // The taker walk: fill down `ladder`'s levels on the order's opposite side, at most `participation_limit_` of each
+    // displayed level, and charge the taker fee through `report_trade`. A limit order stops at its own price; a market
+    // order has none and takes what the ladder shows.
+    void match_external_ladder(SymbolId id, exchange::Order& order, ExternalLadder& ladder);
+    // The same displayed size also waits in the queue model's `external_queue_ahead` at that price; consuming it here
+    // keeps a later passive fill from trading the same liquidity twice.
+    void consume_displayed(SymbolId id, exchange::Side taker_side, double price, uint64_t quantity);
     // What an order could trade immediately, used to decide FOK before any fill is applied. The external
     // term is capped by participation_limit_; the internal term is the resting book inside the limit price
     // and stops at a self-trade, because the matcher would refuse to cross it.
@@ -364,6 +416,10 @@ class MatchingEngine : public IMatchingEngine
     {
         if (report_cb_) report_cb_(rpt);
     }
+
+    std::unordered_map<SymbolId, ExternalLadder> external_ladder_;
+    uint64_t external_taker_quantity_{0};
+    uint64_t external_taker_fills_{0};
 
     std::unordered_map<SymbolId, MEOrderBook> books_;
     std::unordered_map<SymbolId, BboQuote> external_bbo_;

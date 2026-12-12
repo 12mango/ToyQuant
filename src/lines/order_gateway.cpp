@@ -44,6 +44,12 @@ void OrderGateway::process_l2_top(const BboQuote& quote)
     sweep_timeouts(quote.ts);
 }
 
+void OrderGateway::process_l2_depth(const BboQuote& quote, const ExternalLevel* bids, std::size_t bid_count,
+                                    const ExternalLevel* asks, std::size_t ask_count)
+{
+    venue_.process_l2_depth(quote, bids, bid_count, asks, ask_count);
+}
+
 void OrderGateway::process_market_trade(const MarketTrade& trade)
 {
     venue_.process_market_trade(trade);
