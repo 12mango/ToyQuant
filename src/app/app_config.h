@@ -545,6 +545,16 @@ struct AppConfig
     // until an arm passes, so a live file cannot carry them.
     double close_floor_ticks = 0.0;
     double close_floor_frac = 0.0;
+    // The deep-band exit-size instrument (--exit-size-frac/--exit-state-ticks/--exit-state-frac): while |q|/limit is at
+    // or beyond the band and the episode's adverse displacement is still under the drift boundary -- and neither #4
+    // retreat is on -- the reducing side quotes `frac` of its size. 0 leaves every recorded run's sizes unchanged.
+    double exit_size_frac = 0.0;
+    double exit_state_ticks = 16.0;
+    double exit_state_frac = 0.8;
+    // The deep-band entry widening (--entry-widen-ticks/--entry-widen-frac): while |q|/limit is at or beyond the band the
+    // adding side's target moves this many ticks further from the fair. 0 leaves every recorded run's geometry unchanged.
+    double entry_widen_ticks = 0.0;
+    double entry_widen_frac = 0.8;
     // Extra passive layers behind the primary quote, one tick further out each. 0 leaves one layer a side.
     uint64_t extra_layers = 0;
     // 0 disables per-stage profiling. Otherwise this is the sampling interval in events,

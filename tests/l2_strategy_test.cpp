@@ -1968,6 +1968,155 @@ int main()
         assert(ask_of(gated_on) >= mid + 4.0 * 0.5 - 0.5 - 1e-9);
     }
 
+    // The deep-band instruments (--exit-size-frac/--exit-state-ticks/--exit-state-frac and --entry-widen-ticks/
+    // --entry-widen-frac): the exit-size rule's slow state is the episode's adverse displacement, the #4 pair is its
+    // fast state, the entry widening moves only the adding side, and the two are orthogonal.
+    {
+        struct RetreatMaker : L2MarketMakerBase
+        {
+            using L2MarketMakerBase::L2MarketMakerBase;
+            bool retreat{false};
+            bool protective_retreat_active() const override { return retreat; }
+        };
+        const auto book_view = [&view](double mid, uint64_t ts) {
+            L2MarketView v{};
+            v.symbol = view.symbol;
+            v.ts = ts;
+            v.top.bid_price = mid - 0.25;
+            v.top.ask_price = mid + 0.25;
+            v.top.bid_size = 1000;
+            v.top.ask_size = 1000;
+            v.micro_price = mid;
+            return v;
+        };
+        const auto quote_qty = [](const std::vector<StrategyOrder>& orders, Side side) -> uint64_t {
+            for (const auto& order : orders)
+                if (order.side == side) return order.quantity;
+            return 0;
+        };
+        const auto quote_price = [](const std::vector<StrategyOrder>& orders, Side side) -> double {
+            for (const auto& order : orders)
+                if (order.side == side) return order.price;
+            return 0.0;
+        };
+        L2MarketMakerBaseConfig base_cfg{};
+        base_cfg.risk.inventory_limit = 10;
+        base_cfg.quote.order_size = 100;
+        base_cfg.quote.base_spread = 3.0;
+        base_cfg.quote.tick_size = 0.5;
+        base_cfg.signal.signal_mode = L2SignalMode::Baseline;
+
+        // A long of 9 of a 10 cap (the 0.9 band), opened at 6421.25: the sell side is the reducing one.
+        const auto open_long = [&](RetreatMaker& maker) {
+            maker.on_l2_market_view(book_view(6421.25, 1000));
+            maker.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.25, 9, 301});
+            maker.on_order_update(ExecutionReport{.order_id = 301,
+                                                  .side = exchange::Side::Buy,
+                                                  .exec_type = ExecType::Trade,
+                                                  .symbol = view.symbol.str(),
+                                                  .price = 6421.25,
+                                                  .quantity = 9,
+                                                  .owner = "MarketMaker"});
+            maker.on_l2_market_view(book_view(6421.25, 1100));
+        };
+        // The 16-tick boundary: 15.9 ticks of adverse displacement keeps the exit size at half; 16.0 turns it off.
+        {
+            L2MarketMakerBaseConfig cfg = base_cfg;
+            cfg.risk.exit_size_frac = 0.5;
+            RetreatMaker maker(cfg);
+            open_long(maker);
+            const auto quiet = maker.on_l2_market_view(book_view(6413.30, 2000));
+            assert(quote_qty(quiet, Side::Sell) == 50u);
+            const auto drift = maker.on_l2_market_view(book_view(6413.25, 3000));
+            assert(quote_qty(drift, Side::Sell) == 100u);
+            // The #4 fast state: a retreat on either side keeps the exit size full even in the quiet slow state.
+            maker.retreat = true;
+            const auto guarded = maker.on_l2_market_view(book_view(6413.30, 4000));
+            assert(quote_qty(guarded, Side::Sell) == 100u);
+            maker.retreat = false;
+            // Off at zero, the recorded-run equivalence.
+            L2MarketMakerBaseConfig off = base_cfg;
+            RetreatMaker plain(off);
+            open_long(plain);
+            const auto plain_quotes = plain.on_l2_market_view(book_view(6413.30, 2000));
+            assert(quote_qty(plain_quotes, Side::Sell) == 100u);
+        }
+        // The entry widening: the adding side (the bid for a long) moves exactly two ticks further out; the reducing
+        // side keeps its price. The bid side is the adding one while the position is long and the hard cap is not hit.
+        {
+            L2MarketMakerBaseConfig cfg = base_cfg;
+            cfg.risk.inventory_limit = 20;
+            cfg.risk.exit_size_frac = 0.0;
+            RetreatMaker wide(cfg);
+            cfg.risk.entry_widen_ticks = 2.0;
+            cfg.risk.entry_widen_frac = 0.8;
+            RetreatMaker widened(cfg);
+            for (RetreatMaker* maker : {&wide, &widened})
+            {
+                maker->on_l2_market_view(book_view(6421.25, 1000));
+                maker->on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.25, 18, 301});
+                maker->on_order_update(ExecutionReport{.order_id = 301,
+                                                       .side = exchange::Side::Buy,
+                                                       .exec_type = ExecType::Trade,
+                                                       .symbol = view.symbol.str(),
+                                                       .price = 6421.25,
+                                                       .quantity = 18,
+                                                       .owner = "MarketMaker"});
+            }
+            const auto plain_quotes = wide.on_l2_market_view(book_view(6421.25, 2000));
+            const auto wide_quotes = widened.on_l2_market_view(book_view(6421.25, 2000));
+            assert(quote_price(plain_quotes, Side::Buy) - quote_price(wide_quotes, Side::Buy) == 2.0 * 0.5);
+            assert(quote_price(plain_quotes, Side::Sell) == quote_price(wide_quotes, Side::Sell));
+        }
+        // The cross-zero reset: a crossing fill starts a new episode at its own mid, so the displacement is measured
+        // from there, not from the old position's open.
+        {
+            L2MarketMakerBaseConfig cfg = base_cfg;
+            cfg.risk.exit_size_frac = 0.5;
+            RetreatMaker maker(cfg);
+            open_long(maker);
+            // The old long is +16 ticks in the money (favorable) at 6429.25; the crossing sell takes the position to
+            // -10 there, so a new short episode starts at 6429.25.
+            maker.on_l2_market_view(book_view(6429.25, 2000));
+            maker.on_order_submitted(StrategyOrder{Side::Sell, view.symbol.str(), 6429.25, 19, 302});
+            maker.on_order_update(ExecutionReport{.order_id = 302,
+                                                  .side = exchange::Side::Sell,
+                                                  .exec_type = ExecType::Trade,
+                                                  .symbol = view.symbol.str(),
+                                                  .price = 6429.25,
+                                                  .quantity = 19,
+                                                  .owner = "MarketMaker"});
+            // 5 ticks against the new short (fresh start) is the quiet state: the buy (reducing) size is half. A stale
+            // start at 6421.25 would read +21 ticks and leave it at the full size.
+            const auto quotes = maker.on_l2_market_view(book_view(6431.75, 3000));
+            assert(quote_qty(quotes, Side::Buy) == 50u);
+        }
+        // The orthogonality: with both on, the adding side keeps the widening while the exit side keeps the size rule;
+        // the drift view turns the size rule off and leaves the widening on.
+        {
+            L2MarketMakerBaseConfig cfg = base_cfg;
+            cfg.risk.inventory_limit = 20;
+            cfg.risk.exit_size_frac = 0.5;
+            cfg.risk.exit_state_ticks = 16.0;
+            cfg.risk.exit_state_frac = 0.8;
+            cfg.risk.entry_widen_ticks = 2.0;
+            cfg.risk.entry_widen_frac = 0.8;
+            RetreatMaker maker(cfg);
+            maker.on_l2_market_view(book_view(6421.25, 1000));
+            maker.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.25, 18, 301});
+            maker.on_order_update(ExecutionReport{.order_id = 301,
+                                                  .side = exchange::Side::Buy,
+                                                  .exec_type = ExecType::Trade,
+                                                  .symbol = view.symbol.str(),
+                                                  .price = 6421.25,
+                                                  .quantity = 18,
+                                                  .owner = "MarketMaker"});
+            const auto drift = maker.on_l2_market_view(book_view(6413.25, 3000));
+            assert(quote_qty(drift, Side::Sell) == 100u);   // the size rule off at the drift boundary
+            assert(quote_qty(drift, Side::Buy) > 0u);       // the entry side still quotes
+        }
+    }
+
         // With the band off the same position is quoted around instead, which is what every run before the band
         // did, and nothing is attributed to flattening.
         L2MarketMakerBase carried(L2MarketMakerBaseConfig{

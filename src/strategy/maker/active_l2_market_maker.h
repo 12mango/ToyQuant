@@ -122,6 +122,9 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
 
     std::vector<StrategyOrder> on_l2_market_view(const L2MarketView& view) override
     {
+        // The #4 clocks the base's exit-size rule reads through `protective_retreat_active()` are updated below, before
+        // the base builds its quotes; the hook needs this view's clock.
+        gate_view_ts_ = view.ts;
         // The STANDBY gate runs before the warmup and the halt: a disarmed seat still cancels what it holds, and a
         // warmup-reset boundary would otherwise skip the base's cancel path and leave the previous window's quotes in
         // the book (measured 2026-11-02: two 09:00:38 fills from orders that never saw a cancel).
@@ -584,6 +587,15 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         return config_.jump_ticks > 0.0 && jump_range_ticks_ >= config_.jump_ticks;
     }
 
+    // The base's exit-size rule asks the #4 pair through this hook (public override of the base's protected one): a
+    // jump freeze or a depth-depletion retreat on either side is a fast one-sided tape, so the exit size stays full.
+    bool protective_retreat_active() const override
+    {
+        const uint64_t ts = gate_view_ts_;
+        return ts < bid_retreat_until_ || ts < ask_retreat_until_ ||
+               ts < bid_cooldown_until_ || ts < ask_cooldown_until_;
+    }
+
     // The directional shield's state per side: a freeze armed by a downward jump covers only the bid, and the ask keeps
     // quoting (and vice versa). Both can be armed at once in a violent two-way tape, which is why there are two clocks.
     bool side_frozen(Side side, uint64_t ts) const
@@ -750,6 +762,7 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     uint64_t ask_retreat_until_{0};
     bool bid_depletion_recovered_{true};
     bool ask_depletion_recovered_{true};
+    uint64_t gate_view_ts_{0};
     uint64_t bid_cooldown_until_{0};
     uint64_t ask_cooldown_until_{0};
     uint64_t jump_cooldown_until_{0};

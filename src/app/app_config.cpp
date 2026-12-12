@@ -125,6 +125,12 @@ constexpr std::string_view kCloseSidePrefix = "--close-side-ticks=";
 // The exit-side quote floor: the reducing side may not quote closer than this to the fair (the P1 mechanism).
 constexpr std::string_view kCloseFloorTicksPrefix = "--close-floor-ticks=";
 constexpr std::string_view kCloseFloorFracPrefix = "--close-floor-frac=";
+// The deep-band instruments: the exit-size reduction and the entry-side widening.
+constexpr std::string_view kExitSizeFracPrefix = "--exit-size-frac=";
+constexpr std::string_view kExitStateTicksPrefix = "--exit-state-ticks=";
+constexpr std::string_view kExitStateFracPrefix = "--exit-state-frac=";
+constexpr std::string_view kEntryWidenTicksPrefix = "--entry-widen-ticks=";
+constexpr std::string_view kEntryWidenFracPrefix = "--entry-widen-frac=";
 constexpr std::string_view kQueueChunksPrefix = "--queue-chunks=";
 constexpr std::string_view kQueueSeedPrefix = "--queue-seed=";
 constexpr std::string_view kArrivalSharePrefix = "--arrival-share=";
@@ -273,7 +279,11 @@ void print_usage(const char* executable)
                      "--close-side-ticks=N brings the side that reduces the position in to N ticks while the "
                      "position is not flat, leaving the adding side at its own distance; --close-floor-ticks=N holds "
                      "the reducing side at least N ticks from the fair while not flat (--close-floor-frac=F keeps the "
-                     "floor only once |position|/inventory_limit reaches F), and --extra-layers=L quotes "
+                     "floor only once |position|/inventory_limit reaches F); --exit-size-frac=F quotes the reducing "
+                     "side at F of its size while |position|/inventory_limit >= --exit-state-frac and the episode's "
+                     "adverse displacement is under --exit-state-ticks and neither #4 retreat is on; --entry-widen-ticks=N "
+                     "moves the adding side N ticks further from the fair while |position|/inventory_limit >= "
+                     "--entry-widen-frac; and --extra-layers=L quotes "
                      "L further passive layers one tick behind the first; --quote-distance-bps=D sets the half width "
                      "in basis points of the reference price -- max(2, round(D / tick_bps)) ticks, the same "
                      "economic distance on every instrument -- and --onesided-inventory-frac=F stops the adding "
@@ -1799,6 +1809,61 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.close_floor_frac = frac;
             }
+            else if (flag.compare(0, kExitSizeFracPrefix.size(), kExitSizeFracPrefix) == 0)
+            {
+                double frac = 0.0;
+                std::istringstream stream(flag.substr(kExitSizeFracPrefix.size()));
+                if (!(stream >> frac) || !(frac >= 0.0) || !(frac <= 1.0))
+                {
+                    error = "--exit-size-frac is a fraction of the closing side's size, zero to one";
+                    return false;
+                }
+                cfg.exit_size_frac = frac;
+            }
+            else if (flag.compare(0, kExitStateTicksPrefix.size(), kExitStateTicksPrefix) == 0)
+            {
+                double ticks = 0.0;
+                std::istringstream stream(flag.substr(kExitStateTicksPrefix.size()));
+                if (!(stream >> ticks) || !(ticks >= 0.0) || !std::isfinite(ticks))
+                {
+                    error = "--exit-state-ticks must be a finite number of ticks, zero or more";
+                    return false;
+                }
+                cfg.exit_state_ticks = ticks;
+            }
+            else if (flag.compare(0, kExitStateFracPrefix.size(), kExitStateFracPrefix) == 0)
+            {
+                double frac = 0.0;
+                std::istringstream stream(flag.substr(kExitStateFracPrefix.size()));
+                if (!(stream >> frac) || !(frac >= 0.0) || !(frac <= 1.0))
+                {
+                    error = "--exit-state-frac is a fraction of the inventory limit, zero to one";
+                    return false;
+                }
+                cfg.exit_state_frac = frac;
+            }
+            else if (flag.compare(0, kEntryWidenTicksPrefix.size(), kEntryWidenTicksPrefix) == 0)
+            {
+                double ticks = 0.0;
+                std::istringstream stream(flag.substr(kEntryWidenTicksPrefix.size()));
+                if (!(stream >> ticks) || !(ticks >= 0.0) || !std::isfinite(ticks))
+                {
+                    error = "--entry-widen-ticks must be a finite number of ticks, zero or more";
+                    return false;
+                }
+                cfg.entry_widen_ticks = ticks;
+            }
+            else if (flag.compare(0, kEntryWidenFracPrefix.size(), kEntryWidenFracPrefix) == 0)
+            {
+                double frac = 0.0;
+                std::istringstream stream(flag.substr(kEntryWidenFracPrefix.size()));
+                if (!(stream >> frac) || !(frac >= 0.0) || !(frac <= 1.0))
+                {
+                    error = "--entry-widen-frac is a fraction of the inventory limit, zero to one";
+                    return false;
+                }
+                cfg.entry_widen_frac = frac;
+            }
             else if (flag.compare(0, kQueueChunksPrefix.size(), kQueueChunksPrefix) == 0)
             {
                 uint64_t chunks = 0;
@@ -2212,6 +2277,26 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         if (cfg.close_floor_frac > 0.0 && cfg.close_floor_ticks <= 0.0)
         {
             error = "--close-floor-frac needs --close-floor-ticks (a fraction with no floor is no floor)";
+            return false;
+        }
+        if ((cfg.exit_size_frac > 0.0 || cfg.exit_size_frac < 0.0) && !is_l2_family)
+        {
+            error = "--exit-size-frac is the l2 maker's deep-band size rule; it needs l2_replay or ws";
+            return false;
+        }
+        if (cfg.entry_widen_ticks > 0.0 && !is_l2_family)
+        {
+            error = "--entry-widen-ticks is the l2 maker's deep-band entry geometry; it needs l2_replay or ws";
+            return false;
+        }
+        if (cfg.exit_size_frac > 0.0 && (cfg.exit_state_frac <= 0.0 || cfg.exit_state_frac > 1.0))
+        {
+            error = "--exit-size-frac needs --exit-state-frac in (0, 1]";
+            return false;
+        }
+        if (cfg.entry_widen_ticks > 0.0 && (cfg.entry_widen_frac <= 0.0 || cfg.entry_widen_frac > 1.0))
+        {
+            error = "--entry-widen-ticks needs --entry-widen-frac in (0, 1]";
             return false;
         }
         if (!cfg.paper_broker &&

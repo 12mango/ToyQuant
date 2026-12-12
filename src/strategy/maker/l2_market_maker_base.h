@@ -100,6 +100,15 @@ struct L2MarketMakerBaseConfig
         // leave every recorded run's geometry unchanged.
         double close_floor_ticks{0.0};
         double close_floor_frac{0.0};
+        // The deep-band exit-size instrument: the reducing side quotes `exit_size_frac` of its size while |q|/limit is
+        // at or beyond `exit_state_frac` and the episode's adverse displacement is under `exit_state_ticks`. Zero off.
+        double exit_size_frac{0.0};
+        double exit_state_ticks{16.0};
+        double exit_state_frac{0.8};
+        // The deep-band entry widening: the adding side's target moves `entry_widen_ticks` further from the fair while
+        // |q|/limit is at or beyond `entry_widen_frac`. Zero off.
+        double entry_widen_ticks{0.0};
+        double entry_widen_frac{0.8};
         // The reduce-only kill's closing side: the inward lean in ticks and the timeout after which a closing order
         // crosses the spread as a taker. Both zero leave the passive quote exactly where it was.
         double reduce_only_offset_ticks{0.0};
@@ -661,6 +670,9 @@ class L2MarketMakerBase : public Strategy
         {
             average_entry_ = report.price;
             position_opened_ts_ = last_view_ts_;
+            // The exit-size rule's slow state starts here: a crossing fill is a new risk and resets the episode mid,
+            // which is the same boundary the replay's episode table uses.
+            episode_start_mid_ = last_view_mid_ > 0.0 ? last_view_mid_ : report.price;
         }
         else if ((previous > 0 && signed_quantity > 0) || (previous < 0 && signed_quantity < 0))
         {
@@ -672,6 +684,7 @@ class L2MarketMakerBase : public Strategy
         {
             average_entry_ = 0.0;
             position_opened_ts_ = 0;
+            episode_start_mid_ = 0.0;
         }
         metrics_.filled_quantity += report.executed_quantity();
         ++metrics_.fill_count;
@@ -704,6 +717,11 @@ class L2MarketMakerBase : public Strategy
         return config_.quote.toxicity_imbalance <= 1.0 &&
                std::abs(trade_imbalance()) >= config_.quote.toxicity_imbalance;
     }
+
+    // The #4 retreat hook: the active maker's jump freeze and depth-depletion retreat are its own clocks, and the
+    // exit-size rule asks them here so its slow-state half cannot hold the exit back on a fast one-sided tape. False in
+    // the base and in every route that does not use the active class.
+    virtual bool protective_retreat_active() const { return false; }
 
     // How far into the wind-down the view is: 0 before it starts, 1 at `wind_down_end_minute`, linear between the two.
     // The clock is the view's own -- milliseconds on an OKX cut, microseconds on the Deribit fixtures -- and the
@@ -758,6 +776,17 @@ class L2MarketMakerBase : public Strategy
         if (position_ == 0 || average_entry_ <= 0.0 || mid <= 0.0) return 0.0;
         const double move = position_ > 0 ? mid - average_entry_ : average_entry_ - mid;
         return move / mid * 1e4;
+    }
+
+    // The carried episode's adverse displacement in ticks: how far the mid has moved against the position since the
+    // fill that opened or crossed into it. Positive is against us; zero when flat. This is the exit-size rule's slow
+    // state -- a 24-minute drift barely moves the 300 ms #4 latch, but it is exactly what this reads.
+    double episode_adverse_ticks() const
+    {
+        if (position_ == 0 || episode_start_mid_ <= 0.0 || last_view_mid_ <= 0.0 || config_.quote.tick_size <= 0.0)
+            return 0.0;
+        const double move = position_ > 0 ? episode_start_mid_ - last_view_mid_ : last_view_mid_ - episode_start_mid_;
+        return move / config_.quote.tick_size;
     }
 
     // How long the carried position has been open, in seconds, on the view's own clock; 0 when flat or the timer is off.
@@ -948,6 +977,20 @@ class L2MarketMakerBase : public Strategy
                                     config_.quote.tick_size) * config_.quote.tick_size;
         double raw_ask = std::ceil((fair_price + half_width - total_shift + weak_flow_spread_shift) /
                                    config_.quote.tick_size) * config_.quote.tick_size;
+        // The deep-band entry widening: while the position is at or beyond the band, the adding side's target moves
+        // that many ticks further from the fair -- the next knife is caught at a better price without touching the
+        // reducing side. Off at zero, so every recorded run keeps its geometry.
+        if (config_.risk.entry_widen_ticks > 0.0 && config_.quote.tick_size > 0.0 && position_ != 0 &&
+            config_.risk.inventory_limit > 0 &&
+            static_cast<double>(std::abs(position_)) >=
+                config_.risk.entry_widen_frac * static_cast<double>(config_.risk.inventory_limit))
+        {
+            const double widen = config_.risk.entry_widen_ticks * config_.quote.tick_size;
+            if (position_ > 0)
+                raw_bid -= widen;
+            else
+                raw_ask += widen;
+        }
         // The large-tick no-dead-zone rule (owner 2026-12-10): with the A-S skew on, the closing side rounds towards
         // the trade when its target sits at least 0.3 of a tick into the move -- on UP's 5.56 bps tick a sub-tick skew
         // otherwise rounds away and the first adverse contracts are never worked. The touch clamps below keep both
@@ -1435,6 +1478,21 @@ class L2MarketMakerBase : public Strategy
                 else if (buy_share < 1.0 - config_.signal.hawkes_ratio) buy_quantity = 0;
             }
         }
+        // The deep-band exit-size rule: while the carried position is at or beyond the band and the episode's adverse
+        // displacement is still under the drift boundary -- and neither #4 retreat is on -- the reducing side quotes a
+        // fraction of its size, so the bounce inventory is kept instead of being sold into a not-yet-trending mark. It
+        // is the last size rule; the minimum-size clamp below still applies. Zero leaves every recorded run unchanged.
+        if (config_.risk.exit_size_frac > 0.0 && config_.risk.exit_size_frac < 1.0 && position_ != 0 &&
+            config_.risk.inventory_limit > 0)
+        {
+            if (static_cast<double>(std::abs(position_)) >=
+                    config_.risk.exit_state_frac * static_cast<double>(config_.risk.inventory_limit) &&
+                episode_adverse_ticks() < config_.risk.exit_state_ticks && !protective_retreat_active())
+            {
+                auto& quantity = position_ > 0 ? sell_quantity : buy_quantity;
+                quantity = static_cast<uint64_t>(static_cast<double>(quantity) * config_.risk.exit_size_frac);
+            }
+        }
         // A scaled-down quote still has to be a size the venue accepts. Zero stays zero: that side is
         // deliberately paused, not shrunk.
         const auto at_least_minimum = [this](uint64_t quantity)
@@ -1701,6 +1759,8 @@ class L2MarketMakerBase : public Strategy
     // The carried position's volume-weighted entry and the mid of the last view: together they answer "is this tail marked
     // against us", which is the condition the conditional wind-down reads (`open_pnl_bps`).
     double average_entry_{0.0};
+    // The mid at the fill that opened (or crossed into) the carried episode; the exit-size rule's displacement base.
+    double episode_start_mid_{0.0};
     // The view timestamp at which the position last crossed zero: the hold-timer's age clock.
     uint64_t position_opened_ts_{0};
     // The flatten band's in-flight guard: one reduce-only order at a time (see the flatten branch).

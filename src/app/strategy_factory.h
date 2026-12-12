@@ -180,6 +180,12 @@ struct StrategyFactoryConfig
     // The exit-side quote floor, from --close-floor-ticks / --close-floor-frac; 0/0 leave the geometry unchanged.
     double close_floor_ticks_override = 0.0;
     double close_floor_frac_override = 0.0;
+    // The deep-band instruments: the exit-size reduction and the entry-side widening (0/16/0.8 defaults = off).
+    double exit_size_frac_override = 0.0;
+    double exit_state_ticks_override = 16.0;
+    double exit_state_frac_override = 0.8;
+    double entry_widen_ticks_override = 0.0;
+    double entry_widen_frac_override = 0.8;
     // Extra passive layers behind the primary quote; 0 leaves one layer a side.
     uint64_t extra_layers = 0;
     // The non-market-making signal, from --trend-params. `set` false leaves the strategy's own defaults.

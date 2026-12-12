@@ -134,6 +134,11 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.close_side_ticks = config.close_side_ticks_override;
         base_config.risk.close_floor_ticks = config.close_floor_ticks_override;
         base_config.risk.close_floor_frac = config.close_floor_frac_override;
+        base_config.risk.exit_size_frac = config.exit_size_frac_override;
+        base_config.risk.exit_state_ticks = config.exit_state_ticks_override;
+        base_config.risk.exit_state_frac = config.exit_state_frac_override;
+        base_config.risk.entry_widen_ticks = config.entry_widen_ticks_override;
+        base_config.risk.entry_widen_frac = config.entry_widen_frac_override;
         base_config.quote.extra_layers = config.extra_layers;
         base_config.quote.base_spread_bps = config.base_spread_bps;
         base_config.risk.onesided_inventory_frac = config.onesided_inventory_frac;
@@ -227,6 +232,11 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.close_side_ticks = config.close_side_ticks_override;
         base_config.risk.close_floor_ticks = config.close_floor_ticks_override;
         base_config.risk.close_floor_frac = config.close_floor_frac_override;
+        base_config.risk.exit_size_frac = config.exit_size_frac_override;
+        base_config.risk.exit_state_ticks = config.exit_state_ticks_override;
+        base_config.risk.exit_state_frac = config.exit_state_frac_override;
+        base_config.risk.entry_widen_ticks = config.entry_widen_ticks_override;
+        base_config.risk.entry_widen_frac = config.entry_widen_frac_override;
         base_config.quote.extra_layers = config.extra_layers;
         base_config.quote.base_spread_bps = config.base_spread_bps;
         base_config.risk.onesided_inventory_frac = config.onesided_inventory_frac;
