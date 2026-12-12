@@ -310,6 +310,8 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .exit_state_frac_override = cfg_.exit_state_frac,
         .entry_widen_ticks_override = cfg_.entry_widen_ticks,
         .entry_widen_frac_override = cfg_.entry_widen_frac,
+        .state_routed_exit = cfg_.state_routed_exit,
+        .state_routed_no_taker = cfg_.state_routed_no_taker,
         .extra_layers = cfg_.extra_layers,
         .trend = cfg_.trend,
         .trend_entry = cfg_.trend_entry,

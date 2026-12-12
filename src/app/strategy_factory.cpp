@@ -139,6 +139,8 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.exit_state_frac = config.exit_state_frac_override;
         base_config.risk.entry_widen_ticks = config.entry_widen_ticks_override;
         base_config.risk.entry_widen_frac = config.entry_widen_frac_override;
+        base_config.risk.state_routed_exit = config.state_routed_exit;
+        base_config.risk.state_routed_no_taker = config.state_routed_no_taker;
         base_config.quote.extra_layers = config.extra_layers;
         base_config.quote.base_spread_bps = config.base_spread_bps;
         base_config.risk.onesided_inventory_frac = config.onesided_inventory_frac;
@@ -237,6 +239,8 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.exit_state_frac = config.exit_state_frac_override;
         base_config.risk.entry_widen_ticks = config.entry_widen_ticks_override;
         base_config.risk.entry_widen_frac = config.entry_widen_frac_override;
+        base_config.risk.state_routed_exit = config.state_routed_exit;
+        base_config.risk.state_routed_no_taker = config.state_routed_no_taker;
         base_config.quote.extra_layers = config.extra_layers;
         base_config.quote.base_spread_bps = config.base_spread_bps;
         base_config.risk.onesided_inventory_frac = config.onesided_inventory_frac;

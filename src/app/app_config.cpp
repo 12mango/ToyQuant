@@ -284,6 +284,8 @@ void print_usage(const char* executable)
                      "adverse displacement is under --exit-state-ticks and neither #4 retreat is on; --entry-widen-ticks=N "
                      "moves the adding side N ticks further from the fair while |position|/inventory_limit >= "
                      "--entry-widen-frac; and --extra-layers=L quotes "
+                     "--state-routed-exit routes the quiet-state hold and the drift-state stop-adding/deep bleed "
+                     "from the engine's jump gate (--state-routed-no-taker drops the bleed leg); "
                      "L further passive layers one tick behind the first; --quote-distance-bps=D sets the half width "
                      "in basis points of the reference price -- max(2, round(D / tick_bps)) ticks, the same "
                      "economic distance on every instrument -- and --onesided-inventory-frac=F stops the adding "
@@ -1580,6 +1582,14 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.ml_toxicity_model = model;
             }
+            else if (flag == "--state-routed-exit")
+            {
+                cfg.state_routed_exit = true;
+            }
+            else if (flag == "--state-routed-no-taker")
+            {
+                cfg.state_routed_no_taker = true;
+            }
             else if (flag == "--ml-toxicity-per-view")
             {
                 cfg.ml_toxicity_per_view = true;
@@ -2297,6 +2307,16 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         if (cfg.entry_widen_ticks > 0.0 && (cfg.entry_widen_frac <= 0.0 || cfg.entry_widen_frac > 1.0))
         {
             error = "--entry-widen-ticks needs --entry-widen-frac in (0, 1]";
+            return false;
+        }
+        if ((cfg.state_routed_exit || cfg.state_routed_no_taker) && !is_l2_family)
+        {
+            error = "--state-routed-exit is the l2 maker's state machine; it needs l2_replay or ws";
+            return false;
+        }
+        if (cfg.state_routed_no_taker && !cfg.state_routed_exit)
+        {
+            error = "--state-routed-no-taker is the state machine's ablation; it needs --state-routed-exit";
             return false;
         }
         if (!cfg.paper_broker &&

@@ -109,6 +109,9 @@ struct L2MarketMakerBaseConfig
         // |q|/limit is at or beyond `entry_widen_frac`. Zero off.
         double entry_widen_ticks{0.0};
         double entry_widen_frac{0.8};
+        // The state-routed exit (Phase 2): the drift state comes from the engine's jump gate through the hook below.
+        bool state_routed_exit{false};
+        bool state_routed_no_taker{false};
         // The reduce-only kill's closing side: the inward lean in ticks and the timeout after which a closing order
         // crosses the spread as a taker. Both zero leave the passive quote exactly where it was.
         double reduce_only_offset_ticks{0.0};
@@ -722,6 +725,9 @@ class L2MarketMakerBase : public Strategy
     // exit-size rule asks them here so its slow-state half cannot hold the exit back on a fast one-sided tape. False in
     // the base and in every route that does not use the active class.
     virtual bool protective_retreat_active() const { return false; }
+    // The drift-state hook: the active maker's jump gate is its own state; true = a jump trigger fired on either side
+    // inside the frozen 30 s window. False in the base, so the state-routed machine is inert outside the active class.
+    virtual bool drift_state_active() const { return false; }
 
     // How far into the wind-down the view is: 0 before it starts, 1 at `wind_down_end_minute`, linear between the two.
     // The clock is the view's own -- milliseconds on an OKX cut, microseconds on the Deribit fixtures -- and the
@@ -1082,7 +1088,10 @@ class L2MarketMakerBase : public Strategy
         // `hold_skew_ticks` towards the touch. The same whole-tick walk as the wind-down, but keyed to the position's
         // age instead of the clock, so a stale tail is closed before its carry keeps compounding.
         const double hold_age = hold_age_seconds();
-        if (hold_age >= config_.risk.max_hold_seconds && config_.risk.max_hold_seconds > 0.0 &&
+        // The state machine's quiet state: a jump inside the 30 s window turns the hold walk-in off -- the drift state
+        // must not slow the exit. The hold itself is the recorded 1800 s / 1 tick cell, unchanged.
+        const bool hold_enabled = !(config_.risk.state_routed_exit && drift_state_active());
+        if (hold_enabled && hold_age >= config_.risk.max_hold_seconds && config_.risk.max_hold_seconds > 0.0 &&
             config_.risk.hold_skew_ticks > 0.0 && config_.quote.tick_size > 0.0 && position_ != 0)
         {
             const double step = config_.risk.hold_skew_ticks * config_.quote.tick_size;
@@ -1306,10 +1315,25 @@ class L2MarketMakerBase : public Strategy
         // position overshot from -270 to +8,011 contracts on 2026-11-14 and the line's cell lost 378 USD in a day. A
         // live venue's reduceOnly cap would have stopped that, but the in-process matcher has no position to cap at, so
         // the strategy is what keeps one reduction order outstanding. While it is, the normal quote maintenance runs.
-        if (config_.risk.flatten_band_units > 0 && std::abs(position_) > config_.risk.flatten_band_units &&
-            !flatten_pending_)
+        // The deep-band bleed band: either the recorded flatten band, or the state machine's deep band (the frozen
+        // 0.8 of the inventory limit) while the drift state is on and the taker leg is not ablated. The order shape and
+        // the one-in-flight rule are the flatten path's own.
+        int64_t bleed_band_units = 0;
+        if (config_.risk.flatten_band_units > 0 && std::abs(position_) > config_.risk.flatten_band_units)
         {
-            const int64_t excess = std::abs(position_) - config_.risk.flatten_band_units;
+            bleed_band_units = config_.risk.flatten_band_units;
+        }
+        else if (config_.risk.state_routed_exit && !config_.risk.state_routed_no_taker &&
+                 config_.risk.inventory_limit > 0 && drift_state_active())
+        {
+            const int64_t band = static_cast<int64_t>(
+                std::floor(config_.risk.exit_state_frac * static_cast<double>(config_.risk.inventory_limit)));
+            if (band > 0 && std::abs(position_) > band)
+                bleed_band_units = band;
+        }
+        if (bleed_band_units > 0 && !flatten_pending_)
+        {
+            const int64_t excess = std::abs(position_) - bleed_band_units;
             const bool buy_to_reduce = position_ < 0;
             StrategyOrder flatten_order(buy_to_reduce ? Side::Buy : Side::Sell, symbol,
                                         buy_to_reduce ? top.ask_price : top.bid_price,
@@ -1492,6 +1516,16 @@ class L2MarketMakerBase : public Strategy
                 auto& quantity = position_ > 0 ? sell_quantity : buy_quantity;
                 quantity = static_cast<uint64_t>(static_cast<double>(quantity) * config_.risk.exit_size_frac);
             }
+        }
+        // The state machine's drift state: the adding side stops opening for the frozen 30 s window -- the recorded
+        // one-sided stop's conditional form (the unconditional arm failed on the quiet-day captures; this one only
+        // fires after a jump). The reducing side keeps its full size.
+        if (config_.risk.state_routed_exit && drift_state_active() && position_ != 0)
+        {
+            if (position_ > 0)
+                buy_quantity = 0;
+            else
+                sell_quantity = 0;
         }
         // A scaled-down quote still has to be a size the venue accepts. Zero stays zero: that side is
         // deliberately paused, not shrunk.

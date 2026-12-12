@@ -186,6 +186,9 @@ struct StrategyFactoryConfig
     double exit_state_frac_override = 0.8;
     double entry_widen_ticks_override = 0.0;
     double entry_widen_frac_override = 0.8;
+    // The state-routed exit (Phase 2); false leaves every recorded run unchanged.
+    bool state_routed_exit = false;
+    bool state_routed_no_taker = false;
     // Extra passive layers behind the primary quote; 0 leaves one layer a side.
     uint64_t extra_layers = 0;
     // The non-market-making signal, from --trend-params. `set` false leaves the strategy's own defaults.

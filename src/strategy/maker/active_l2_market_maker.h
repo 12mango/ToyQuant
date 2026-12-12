@@ -589,6 +589,15 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
 
     // The base's exit-size rule asks the #4 pair through this hook (public override of the base's protected one): a
     // jump freeze or a depth-depletion retreat on either side is a fast one-sided tape, so the exit size stays full.
+    // The base's drift-state hook (public override): a jump trigger on either side within the frozen 30 s window.
+    bool drift_state_active() const override
+    {
+        if (last_jump_ts_ == 0 || gate_view_ts_ < last_jump_ts_) return false;
+        const uint64_t units = clock_units_per_second(gate_view_ts_);
+        if (units == 0) return false;
+        return gate_view_ts_ - last_jump_ts_ < 30ULL * units;
+    }
+
     bool protective_retreat_active() const override
     {
         const uint64_t ts = gate_view_ts_;
@@ -663,6 +672,9 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         const bool triggered = config_.jump_bps > 0.0 ? jump_range_bps_ >= config_.jump_bps
                                                       : jump_range_ticks_ >= config_.jump_ticks;
         if (!triggered) return;
+        // The state machine's drift clock: a trigger on either side opens the frozen 30 s window the base's
+        // state-routed exit reads; it is recorded before the cooldown branches so a zero-cooldown detector still arms it.
+        last_jump_ts_ = ts;
         // Without a cooldown the detector is a state rather than a pull: the toxicity switch reads the range and keeps
         // the quotes up, and the pause is what a cooldown asks for.
         if (config_.jump_cooldown_ms == 0) return;
@@ -763,6 +775,7 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     bool bid_depletion_recovered_{true};
     bool ask_depletion_recovered_{true};
     uint64_t gate_view_ts_{0};
+    uint64_t last_jump_ts_{0};
     uint64_t bid_cooldown_until_{0};
     uint64_t ask_cooldown_until_{0};
     uint64_t jump_cooldown_until_{0};

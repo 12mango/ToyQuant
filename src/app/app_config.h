@@ -555,6 +555,11 @@ struct AppConfig
     // adding side's target moves this many ticks further from the fair. 0 leaves every recorded run's geometry unchanged.
     double entry_widen_ticks = 0.0;
     double entry_widen_frac = 0.8;
+    // The state-routed exit (the owner's four-phase plan, Phase 2): the engine's own jump gate routes the quiet state
+    // (the hold timer runs) from the drift state (no hold, the adding side suppressed, one deep-band reduce-only bleed).
+    // Both default false; replay-only, the live-key schema does not carry them.
+    bool state_routed_exit = false;
+    bool state_routed_no_taker = false;
     // Extra passive layers behind the primary quote, one tick further out each. 0 leaves one layer a side.
     uint64_t extra_layers = 0;
     // 0 disables per-stage profiling. Otherwise this is the sampling interval in events,

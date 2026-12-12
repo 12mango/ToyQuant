@@ -1968,6 +1968,123 @@ int main()
         assert(ask_of(gated_on) >= mid + 4.0 * 0.5 - 0.5 - 1e-9);
     }
 
+    // The state-routed exit (--state-routed-exit / --state-routed-no-taker): the quiet state keeps the recorded hold,
+    // the drift state turns the hold off, suppresses the adding side and (deep band) sends one reduce-only IOC bleed.
+    {
+        struct DriftMaker : L2MarketMakerBase
+        {
+            using L2MarketMakerBase::L2MarketMakerBase;
+            bool drift{false};
+            bool drift_state_active() const override { return drift; }
+        };
+        const auto book_view = [&view](double mid, uint64_t ts) {
+            L2MarketView v{};
+            v.symbol = view.symbol;
+            v.ts = ts;
+            v.top.bid_price = mid - 0.25;
+            v.top.ask_price = mid + 0.25;
+            v.top.bid_size = 1000;
+            v.top.ask_size = 1000;
+            v.micro_price = mid;
+            return v;
+        };
+        const auto quote_qty = [](const std::vector<StrategyOrder>& orders, Side side) -> uint64_t {
+            for (const auto& order : orders)
+                if (order.side == side) return order.quantity;
+            return 0;
+        };
+        const auto quote_price = [](const std::vector<StrategyOrder>& orders, Side side) -> double {
+            for (const auto& order : orders)
+                if (order.side == side) return order.price;
+            return 0.0;
+        };
+        const auto open_long = [&](L2MarketMakerBase& maker, uint64_t qty) {
+            maker.on_l2_market_view(book_view(6421.25, 1000));
+            maker.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.25, qty, 301});
+            maker.on_order_update(ExecutionReport{.order_id = 301,
+                                                  .side = exchange::Side::Buy,
+                                                  .exec_type = ExecType::Trade,
+                                                  .symbol = view.symbol.str(),
+                                                  .price = 6421.25,
+                                                  .quantity = qty,
+                                                  .owner = "MarketMaker"});
+        };
+        L2MarketMakerBaseConfig base_cfg{};
+        base_cfg.risk.inventory_limit = 10;
+        base_cfg.quote.order_size = 100;
+        base_cfg.quote.base_spread = 3.0;
+        base_cfg.quote.tick_size = 0.5;
+        base_cfg.risk.max_hold_seconds = 1.0;
+        base_cfg.risk.hold_skew_ticks = 1.0;
+        base_cfg.signal.signal_mode = L2SignalMode::Baseline;
+        // Off at zero: the state-routed machine is inert, i.e. the same quotes as the plain maker.
+        {
+            L2MarketMakerBase plain(base_cfg);
+            open_long(plain, 5);
+            const auto a = plain.on_l2_market_view(book_view(6421.25, 5000));
+            L2MarketMakerBaseConfig cfg = base_cfg;
+            cfg.risk.state_routed_exit = true;
+            DriftMaker routed(cfg);
+            open_long(routed, 5);
+            const auto b = routed.on_l2_market_view(book_view(6421.25, 5000));
+            assert(quote_price(a, Side::Buy) == quote_price(b, Side::Buy));
+            assert(quote_price(a, Side::Sell) == quote_price(b, Side::Sell));
+            assert(quote_qty(a, Side::Buy) == quote_qty(b, Side::Buy));
+        }
+        // Quiet state: the hold walk-in applies (the ask steps one tick towards the touch at age > max_hold_seconds).
+        {
+            L2MarketMakerBaseConfig cfg = base_cfg;
+            DriftMaker quiet(cfg);
+            open_long(quiet, 5);
+            const auto held = quiet.on_l2_market_view(book_view(6421.25, 5000));
+            L2MarketMakerBaseConfig cfg2 = base_cfg;
+            cfg2.risk.max_hold_seconds = 0.0;
+            DriftMaker no_hold(cfg2);
+            open_long(no_hold, 5);
+            const auto free = no_hold.on_l2_market_view(book_view(6421.25, 5000));
+            assert(quote_price(held, Side::Sell) <= quote_price(free, Side::Sell));
+        }
+        // Drift state: the hold walk-in is off and the adding side is suppressed; the deep band sends one reduce-only
+        // IOC bleed of the excess (9 of a 10 cap -> 1 contract/quantity unit above the 0.8 band).
+        {
+            L2MarketMakerBaseConfig cfg = base_cfg;
+            cfg.risk.state_routed_exit = true;
+            DriftMaker drift(cfg);
+            drift.drift = true;
+            open_long(drift, 9);
+            const auto orders = drift.on_l2_market_view(book_view(6421.25, 5000));
+            assert(orders.size() == 1u);
+            assert(orders[0].side == Side::Sell);
+            assert(orders[0].reduce_only);
+            assert(orders[0].time_in_force == TimeInForce::Ioc);
+            assert(orders[0].quantity == 1u);
+        }
+        // The ablation: with the taker leg off the drift state still stops adding and drops the hold, but sends no bleed.
+        {
+            L2MarketMakerBaseConfig cfg = base_cfg;
+            cfg.risk.state_routed_exit = true;
+            cfg.risk.state_routed_no_taker = true;
+            DriftMaker drift(cfg);
+            drift.drift = true;
+            open_long(drift, 9);
+            const auto orders = drift.on_l2_market_view(book_view(6421.25, 5000));
+            // The reducing side keeps its full quote; only the adding side is suppressed and no bleed is sent.
+            assert(quote_qty(orders, Side::Buy) == 0u);
+            assert(quote_qty(orders, Side::Sell) == 100u);
+        }
+        // Below the deep band the drift state has no bleed: 7 of a 10 cap is under the 0.8 band.
+        {
+            L2MarketMakerBaseConfig cfg = base_cfg;
+            cfg.risk.state_routed_exit = true;
+            DriftMaker drift(cfg);
+            drift.drift = true;
+            open_long(drift, 7);
+            const auto orders = drift.on_l2_market_view(book_view(6421.25, 5000));
+            assert(quote_qty(orders, Side::Buy) == 0u);   // the drift state still stops adding
+            assert(quote_qty(orders, Side::Sell) > 0u);   // the reducing side keeps quoting
+        }
+    }
+
     // The deep-band instruments (--exit-size-frac/--exit-state-ticks/--exit-state-frac and --entry-widen-ticks/
     // --entry-widen-frac): the exit-size rule's slow state is the episode's adverse displacement, the #4 pair is its
     // fast state, the entry widening moves only the adding side, and the two are orthogonal.
