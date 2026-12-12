@@ -106,45 +106,58 @@ void MatchingEngine::reject_order(const exchange::Order& order, const char* reas
 
 void MatchingEngine::send_order_now(const exchange::Order& order)
 {
+    // A reduce-only order may be sized below the venue's minimum: the caller sends the exact excess it is reducing (a
+    // fractional position is what partial fills leave), and a venue rounds the size up to its contract grid and caps the
+    // order at the position it holds. The in-process matcher had no such rounding, so a flatten order below one contract
+    // was rejected, printed to stderr and re-sent on the next view -- measured 2026-12-12, a deep UP day spent more
+    // than 180 s on 380k such rejections. Round it up here for the venue's effect. It cannot flip the position: the only
+    // reduce-only callers are the flatten (which only fires while the position is above the band) and the live close.
+    exchange::Order adjusted = order;
+    if (adjusted.reduce_only && adjusted.qty > 0 && adjusted.qty < min_order_quantity_)
+    {
+        adjusted.qty = min_order_quantity_;
+        adjusted.remaining = min_order_quantity_;
+    }
+    const exchange::Order& effective = adjusted;
     // Every refusal is counted and printed. A rejection used to be a silent return, so a strategy that
     // believed it had a quote resting had none, the pipeline's reserved quantity was never released, and
     // the instrument's own ordering constraints were not enforced at all because the engine had never been
     // told them.
-    if (order.id == 0 || order.qty == 0 || order.remaining == 0 || order.remaining > order.qty ||
-        order_index_.contains(order.id))
+    if (effective.id == 0 || effective.qty == 0 || effective.remaining == 0 || effective.remaining > effective.qty ||
+        order_index_.contains(effective.id))
     {
-        reject_order(order, order.id == 0 ? "missing id"
-                            : order_index_.contains(order.id) ? "duplicate id"
+        reject_order(effective, effective.id == 0 ? "missing id"
+                            : order_index_.contains(effective.id) ? "duplicate id"
                                                               : "malformed quantities");
         return;
     }
-    if (order.qty % lot_size_ != 0 || order.qty < min_order_quantity_)
+    if (effective.qty % lot_size_ != 0 || effective.qty < min_order_quantity_)
     {
-        reject_order(order, "below the instrument's lot size or minimum quantity");
+        reject_order(effective, "below the instrument's lot size or minimum quantity");
         return;
     }
 
-    const SymbolId id = symbol_id(order.symbol);
+    const SymbolId id = symbol_id(effective.symbol);
     auto& book = books_[id];
-    const bool immediate = order.time_in_force != TimeInForce::Gtc;
+    const bool immediate = effective.time_in_force != TimeInForce::Gtc;
 
     // A post-only order may not trade on arrival. The check is the FOK check: the same external capacity and the
     // same book the matcher is about to use, so a venue that refuses to cross cannot disagree with the venue that
     // fills. It is a cancel rather than a rejection because the order was legal -- it simply arrived at a price the
     // market had already gone through, which is exactly the fill a maker pays the taker fee for.
-    if (order.post_only)
+    if (effective.post_only)
     {
         const uint64_t would_trade = external_available(order, id) + internal_available(book, order);
         if (would_trade > 0)
         {
-            report(ExecutionReport{.order_id = order.id,
-                                   .side = order.side,
+            report(ExecutionReport{.order_id = effective.id,
+                                   .side = effective.side,
                                    .exec_type = ExecType::Cancelled,
-                                   .symbol = order.symbol,
-                                   .price = order.price,
-                                   .quantity = order.remaining,
-                                   .ts = order.ts,
-                                   .owner = order.owner,
+                                   .symbol = effective.symbol,
+                                   .price = effective.price,
+                                   .quantity = effective.remaining,
+                                   .ts = effective.ts,
+                                   .owner = effective.owner,
                                    .cancel_reason = CancelReason::PostOnly});
             return;
         }
@@ -154,25 +167,25 @@ void MatchingEngine::send_order_now(const exchange::Order& order)
     // followed by a cancel is exactly what fill-or-kill forbids. The check uses the same external capacity
     // and the same book the matcher is about to use; a self-trade stops the count because the matcher will
     // refuse to cross that order.
-    if (order.time_in_force == TimeInForce::Fok)
+    if (effective.time_in_force == TimeInForce::Fok)
     {
         const uint64_t available = external_available(order, id) + internal_available(book, order);
-        if (available < order.remaining)
+        if (available < effective.remaining)
         {
-            report(ExecutionReport{.order_id = order.id,
-                                   .side = order.side,
+            report(ExecutionReport{.order_id = effective.id,
+                                   .side = effective.side,
                                    .exec_type = ExecType::Cancelled,
-                                   .symbol = order.symbol,
-                                   .price = order.price,
-                                   .quantity = order.remaining,
-                                   .ts = order.ts,
-                                   .owner = order.owner,
+                                   .symbol = effective.symbol,
+                                   .price = effective.price,
+                                   .quantity = effective.remaining,
+                                   .ts = effective.ts,
+                                   .owner = effective.owner,
                                    .cancel_reason = CancelReason::Fok});
             return;
         }
     }
 
-    Order remaining_order = order;
+    Order remaining_order = effective;
     match_external_bbo(id, remaining_order);
     if (remaining_order.remaining == 0) return;
 
@@ -182,15 +195,15 @@ void MatchingEngine::send_order_now(const exchange::Order& order)
         // The remainder of an immediate order never rests, so there is nothing to remove from the book:
         // the terminal report is the only record that it ended. An IOC cancel is expected flow, while a
         // FOK cancel is the all-or-nothing condition failing.
-        report(ExecutionReport{.order_id = order.id,
-                               .side = order.side,
+        report(ExecutionReport{.order_id = effective.id,
+                               .side = effective.side,
                                .exec_type = ExecType::Cancelled,
-                               .symbol = order.symbol,
-                               .price = order.price,
+                               .symbol = effective.symbol,
+                               .price = effective.price,
                                .quantity = unfilled,
-                               .ts = order.ts,
-                               .owner = order.owner,
-                               .cancel_reason = order.time_in_force == TimeInForce::Ioc
+                               .ts = effective.ts,
+                               .owner = effective.owner,
+                               .cancel_reason = effective.time_in_force == TimeInForce::Ioc
                                                     ? CancelReason::Ioc
                                                     : CancelReason::Fok});
     }
@@ -412,12 +425,42 @@ void MatchingEngine::process_l2_depth(const BboQuote& quote, const ExternalLevel
     // exercise.
     const SymbolId id = symbol_id(quote.symbol);
     ExternalLadder ladder;
-    if (bids != nullptr)
-        for (std::size_t i = 0; i < bid_count; ++i)
-            if (bids[i].quantity > 0) ladder.bids.push_back(bids[i]);
-    if (asks != nullptr)
-        for (std::size_t i = 0; i < ask_count; ++i)
-            if (asks[i].quantity > 0) ladder.asks.push_back(asks[i]);
+    const auto previous_it = external_ladder_.find(id);
+    const ExternalLadder* previous = previous_it != external_ladder_.end() ? &previous_it->second : nullptr;
+    // The feed's display does not include the fills this simulator book, so a level is replenished only when the feed
+    // shows it *larger* than before: an unchanged size keeps the consumed amount (the same liquidity must not be
+    // traded twice), and a decrease never creates availability.
+    const auto merge_levels = [previous](bool ask_side, const ExternalLevel* levels, std::size_t count,
+                                         std::vector<ExternalLadder::Level>& out)
+    {
+        if (levels == nullptr) return;
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            if (levels[i].quantity == 0) continue;
+            ExternalLadder::Level level{.price = levels[i].price, .displayed = levels[i].quantity, .consumed = 0};
+            if (previous != nullptr)
+            {
+                const auto& stored = ask_side ? previous->asks : previous->bids;
+                for (const auto& old : stored)
+                {
+                    if (std::abs(old.price - level.price) < 1e-12)
+                    {
+                        // The consumption is cumulative and the availability is the feed's display minus it
+                        // (`displayed - consumed`). The feed does not know about this run's taker fills, so an unchanged
+                        // display must not replenish what was already taken, and a rise in the display is the only new
+                        // liquidity -- it shows up as `displayed - consumed` growing. The reset-on-any-increase form
+                        // let a busy level that ticked up by one contract release a ten-contract consumption again
+                        // (measured 2026-12-12: a deep UP day re-traded the same display on every event).
+                        level.consumed = std::min(old.consumed, level.displayed);
+                        break;
+                    }
+                }
+            }
+            out.push_back(level);
+        }
+    };
+    merge_levels(false, bids, bid_count, ladder.bids);
+    merge_levels(true, asks, ask_count, ladder.asks);
     if (ladder.bids.empty() && ladder.asks.empty()) external_ladder_.erase(id);
     else external_ladder_[id] = std::move(ladder);
     // The touch keeps its own bookkeeping (the queue model, the touch BBO), unchanged: the ladder is what the aggressive
@@ -461,7 +504,7 @@ void MatchingEngine::match_external_bbo(SymbolId id, Order& order)
     const auto ladder_it = external_ladder_.find(id);
     if (ladder_it != external_ladder_.end())
     {
-        const std::vector<ExternalLevel>& levels =
+        const std::vector<ExternalLadder::Level>& levels =
             order.side == exchange::Side::Buy ? ladder_it->second.asks : ladder_it->second.bids;
         // A ladder with nothing on the order's opposite side is no better than no ladder at all: fall through to the
         // touch path rather than refusing the fill.
@@ -496,26 +539,26 @@ void MatchingEngine::match_external_bbo(SymbolId id, Order& order)
 
 void MatchingEngine::match_external_ladder(SymbolId id, Order& order, ExternalLadder& ladder)
 {
-    std::vector<ExternalLevel>& levels = order.side == exchange::Side::Buy ? ladder.asks : ladder.bids;
+    std::vector<ExternalLadder::Level>& levels = order.side == exchange::Side::Buy ? ladder.asks : ladder.bids;
     const bool market = order.type == exchange::OrderType::Market;
     const PriceTick limit = to_price_tick(order.price, tick_size_);
-    for (ExternalLevel& level : levels)
+    for (ExternalLadder::Level& level : levels)
     {
         if (order.remaining == 0) break;
-        if (level.quantity == 0) continue;
+        if (level.available() == 0) continue;
         const PriceTick level_tick = to_price_tick(level.price, tick_size_);
         // A limit order stops at its own price; a market order has no price of its own and takes whatever the displayed
         // ladder shows, which is what the venue's market order gets. Both are the taker side and pay the taker fee.
         if (!market && (order.side == exchange::Side::Buy ? level_tick > limit : level_tick < limit)) break;
-        // Conservative: one displayed level may give at most the configured share of the size the feed showed there,
-        // and the model never invents replenishment it did not see. The walk therefore pays a worse price for every
-        // level past the first instead of assuming the touch repeats.
-        const uint64_t available = capped_external_quantity(level.quantity);
+        // Conservative: one displayed level may give at most the configured share of the size still shown there after
+        // this run's own earlier fills, and the model never invents replenishment it did not see. The walk therefore
+        // pays a worse price for every level past the first instead of assuming the touch repeats.
+        const uint64_t available = capped_external_quantity(level.available());
         const uint64_t traded = std::min(order.remaining, available);
         if (traded == 0) break;
         report_trade(order, level.price, traded, LiquidityRole::Taker, order.ts);
         order.remaining -= traded;
-        level.quantity -= traded;
+        level.consumed += traded;
         external_taker_quantity_ += traded;
         ++external_taker_fills_;
         consume_displayed(id, order.side, level.price, traded);

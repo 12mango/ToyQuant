@@ -130,11 +130,26 @@ struct ExternalLevel
 };
 
 // One side's displayed ladder, best first: what `process_l2_depth` stores and the aggressive path walks. Refreshed on
-// every market view, so it describes the book the order is being submitted into rather than a stale copy.
+// every market view, so it describes the book the order is being submitted into rather than a stale copy. `consumed` is
+// what the aggressive path has already taken from the level since the feed last *grew* it: the feed does not know about
+// our simulated fills, so a level whose size is unchanged is not replenished, and the available size is
+// `displayed - consumed`. Without that, every view would read the same displayed size and the taker would trade the same
+// liquidity again and again -- measured 2026-12-12 on the deep UP days, where the repeated consumption turned a
+// 0.5-second replay into a many-minute one.
 struct ExternalLadder
 {
-    std::vector<ExternalLevel> bids;
-    std::vector<ExternalLevel> asks;
+    struct Level
+    {
+        double price{0.0};
+        uint64_t displayed{0};
+        uint64_t consumed{0};
+        uint64_t available() const
+        {
+            return displayed > consumed ? displayed - consumed : 0;
+        }
+    };
+    std::vector<Level> bids;
+    std::vector<Level> asks;
 };
 
 class IMatchingEngine

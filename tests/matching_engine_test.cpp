@@ -1144,6 +1144,63 @@ int main()
             if (report.order_id == 2 && report.exec_type == ExecType::Trade) market_filled += report.quantity;
         assert(market_filled == 800);
         assert(taker_engine.external_taker_quantity() == 1300);
+
+        // The same displayed ladder again: the feed does not know about this run's taker fills, so an unchanged size is
+        // not replenished -- a second market order has nothing left to take. A level that grew by 500 is new liquidity
+        // and only that growth is available.
+        taker_engine.process_l2_depth(quote, bids, 2, asks, 3);
+        taker_reports.clear();
+        exchange::Order exhausted{4, "UP-USDT-SWAP", exchange::Side::Buy, exchange::OrderType::Market, 0.0, 900, 900, 4,
+                                  "MarketMaker"};
+        exhausted.time_in_force = TimeInForce::Ioc;
+        taker_engine.send_order(exhausted);
+        uint64_t exhausted_filled = 0;
+        for (const auto& report : taker_reports)
+            if (report.order_id == 4 && report.exec_type == ExecType::Trade) exhausted_filled += report.quantity;
+        assert(exhausted_filled == 0);
+        const ExternalLevel grown_asks[] = {{0.1201, 300}, {0.1202, 300}, {0.1203, 1200}};
+        taker_engine.process_l2_depth(quote, bids, 2, grown_asks, 3);
+        taker_reports.clear();
+        exchange::Order grown{5, "UP-USDT-SWAP", exchange::Side::Buy, exchange::OrderType::Market, 0.0, 900, 900, 5,
+                              "MarketMaker"};
+        grown.time_in_force = TimeInForce::Ioc;
+        taker_engine.send_order(grown);
+        uint64_t grown_filled = 0;
+        for (const auto& report : taker_reports)
+            if (report.order_id == 5 && report.exec_type == ExecType::Trade) grown_filled += report.quantity;
+        assert(grown_filled == 500);
+    }
+
+    // A reduce-only order sized below the venue's minimum is rounded up to one minimum lot, the venue's own rounding,
+    // instead of being rejected. A flatten sends the exact excess, which partial fills can leave below one contract;
+    // before the rounding the order was rejected on every view and printed to stderr (measured 2026-12-12: a deep UP day
+    // spent more than 180 s on 380k rejections).
+    {
+        MatchingEngineConfig minimum_config;
+        minimum_config.min_order_quantity = 10;
+        MatchingEngine rounding_engine(0.0001, FeeSchedule{}, minimum_config);
+        std::vector<ExecutionReport> rounding_reports;
+        rounding_engine.set_report_callback(
+            [&rounding_reports](const ExecutionReport& report) { rounding_reports.push_back(report); });
+        const BboQuote rounding_quote{.ts = 11,
+                                      .symbol = "UP-USDT-SWAP",
+                                      .bid_price = 0.1200,
+                                      .bid_quantity = 500,
+                                      .ask_price = 0.1201,
+                                      .ask_quantity = 500,
+                                      .exchange = {}};
+        const ExternalLevel rounding_asks[] = {{0.1201, 500}};
+        rounding_engine.process_l2_depth(rounding_quote, nullptr, 0, rounding_asks, 1);
+        exchange::Order small{6, "UP-USDT-SWAP", exchange::Side::Buy, exchange::OrderType::Market, 0.0, 3, 3, 6,
+                              "MarketMaker"};
+        small.time_in_force = TimeInForce::Ioc;
+        small.reduce_only = true;
+        rounding_engine.send_order(small);
+        uint64_t small_filled = 0;
+        for (const auto& report : rounding_reports)
+            if (report.order_id == 6 && report.exec_type == ExecType::Trade) small_filled += report.quantity;
+        assert(small_filled == 10);
+        assert(rounding_engine.rejected_orders() == 0);
     }
 
     // The participation cap is a conservative limit per displayed level, not per order: a level may give at most its
