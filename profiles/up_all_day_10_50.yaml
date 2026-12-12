@@ -1,0 +1,76 @@
+# The UP seat's all-day 10/50 profile: the owner's 2026-12-12 fallback tier after the sizing-vs-inventory-path gate.
+#
+# The route's Step 3 (private/docs/research/prereg-sizing-vs-inventory-2026-12-12.md) tested four arms on the 31-day
+# live-config history (2026-10-30..11-15 + 11-24..12-07, the engine's settled net per day):
+#   base 20/100  daily +3.735 sigma 9.929 Sharpe 0.376 worst -14.39
+#   c10  10/50   daily +2.254 sigma 5.331 Sharpe 0.423 worst  -6.14   <- this profile
+#   c15  15/75   daily +2.510 sigma 7.680 Sharpe 0.327 worst -16.51
+#   inv  the 20/100 + `--volume-skew=50:0.5,75:0.25` stepped clip: Sharpe 0.364, worst -17.75; it failed all three
+#        pre-registered gates (Sharpe strict, the equal-sigma worst day, DSR(M=4) 0.823 < 0.95).
+# The gate therefore rejected the inventory-path mechanism; the fallback adopts the lower-risk tier, and the measured
+# tier is 10/50: the daily sigma is 46% below the live 20/100's and the worst day halves, with a marginal Sharpe gain
+# (the c10's own DSR(M=4) is 0.921 -- the Sharpe edge is NOT statistically strong and the tier is adopted as a
+# risk-budget decision, not as a Sharpe claim). 15/75 was rejected: its Sharpe (0.327) is below the live base's and its
+# worst day (-16.51) is worse.
+#
+# Everything else is the 20/100 profile's live flag set, unchanged (the jump cooldown, the #4 pre-warning, the
+# depth_noguard signal mode, the settle handover, the schedule's first-minute STANDBY).
+
+engine:
+  symbol: UP-USDT-SWAP
+  strategy: active_l2
+  signal_mode: depth_noguard
+  base_spread_ticks: 3
+  refresh_price_ticks: 1
+  order_size: 100000000
+  inventory_limit: 500000000
+  extra_layers: 1
+  post_only: true
+  advance_debounce_ms: 40000
+  # The bilateral cooldown-shield canary was RETIRED 2026-12-07 (the 17-day cal read on the 09-12 cell: bilateral
+  # -16.62, directional -17.24, 5000 ms form -19.07 -- all significantly worse). The **stiffer jump cooldown** was
+  # re-tested on the all-day seat by the 2026-12-09 P1 audit: on the blind 13-day OOS it turns UP from +0.007 to
+  # +0.765 USD/day with 95.2% ordinary-day capture retention and Sharpe 0.01 -> 0.82 (IS also improves: +4.109 ->
+  # +5.084, worst-3 inventory -39%, max DD -36.8 -> -13.1). The owner authorised arming it on 2026-12-09; the values are
+  # the recorded live-style trigger (12 bps inside 1000 ms, 5000 ms cooldown). The retest and the retirement are both
+  # kept here because they measure different cells (all-day seat vs the 09-12 canary cell).
+  jump_window_ms: 1000
+  jump_bps: 12
+  jump_cooldown_ms: 5000
+  # The v2 #4 depth-depletion pre-warning (the locked 30/2t/300 cell): the top-five depth falling 30% inside 500 ms
+  # retreats the affected side 2 ticks for 300 ms; the other side stays. The NES/DNA profiles keep it absent (0/off).
+  depth_depletion_pct: 30
+  depth_depletion_ticks: 2
+  depth_depletion_ttl_ms: 300
+  pause_ticks_per_second: 6
+  fat_finger_bps: 200
+  order_burst: 4
+  max_orders_per_second: 20
+  max_exposure_usd: 132.8
+  kill_switch_loss_usd: 32
+  settle_residual: true
+  settle_slippage_ticks: 0.0
+  close_out: true
+  close_out_cross_bps: 20
+  # no ws_seconds: the schedule is the clock (the 24/7 session ends only on SIGTERM).
+  record_orders: /var/lib/toyquant/live
+# environment: constant on this host, not a strategy decision
+  live_orders: true
+  starting_cash: venue
+link:
+  market_endpoint: 127.0.0.1:8765
+  venue_endpoint: 127.0.0.1:8766
+  order_latency_us: 100000
+  cancel_latency_us: 100000
+  # The session order cap, raised 3000 -> 20000 on the owner's 2026-12-10 decision: the pre-restart session sent
+  # 3001 orders and had 12988 of its 15989 submissions refused by this cap for the rest of its 14 h, so the seat's
+  # useful life was bounded by it. The rate bound (20/s) and the loss kill (32 USD) stay the real backstops.
+  venue_max_orders: 20000
+  venue_orders_per_second: 20
+
+# The all-day table: a tiling of the UTC day, the engine's own units for the size pair (clip 20 = 200000000,
+# cap 100 = 1000000000), the base 3-tick spread and the base 0 bps skew. The first-minute STANDBY is the day boundary
+# the HALTED lock clears on; everything else is one ACTIVE row.
+schedule:
+  boundary: "00:00-00:01 standby 0 0 3 0"
+  day: "00:01-24:00 active 100000000 500000000 3 0"
