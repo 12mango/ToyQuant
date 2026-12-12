@@ -14,6 +14,9 @@ here=$(dirname "$0")
 python3=${PYTHON:-/usr/bin/python3}
 seats_file=${TOYQUANT_SEATS_FILE:-/etc/toyquant/seats}
 record_dir=${TOYQUANT_RECORD_DIR:-/var/lib/toyquant}
+etc_dir=${TOYQUANT_ETC_DIR:-/etc/toyquant}
+health_schedule=${HEALTH_SCHEDULE:-/opt/toyquant/tools/live/health_schedule.py}
+stall_max_age_s=${STALL_MAX_AGE_S:-600}
 
 # The unit check is a function so the self-test can stub it: the guard is one file read and one `is-active` per seat.
 seat_live() { systemctl is-active --quiet "$1"; }
@@ -37,6 +40,77 @@ run_pass() {
     for seat in $(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$seats_file" | grep -v '^$' || true); do
       seat_live "toyquant-live@$seat" || continue
       guard_one "$seat" "$record_dir/live-${seat}_orders.csv" || status=1
+    done
+  fi
+  return "$status"
+}
+
+stall_one() {  # stall_one <seat> <unit>: 0 quiet, 1 alarm -- the seat is scheduled to trade but is not quoting
+  local seat=$1 unit=$2 yaml="$etc_dir/live-$1.yaml" envf="$etc_dir/live-$1.env" runtime out rc now_hhmm status=0
+  runtime="$record_dir/runtime-${seat}.json"
+  now_hhmm=$(date -u +%H:%M)
+  if grep -qE '^schedule:' "$yaml" 2>/dev/null; then
+    # A scheduled seat is driven by the engine's FSM across its ACTIVE rows: it must be up, its state must be fresh and
+    # the regime the schedule asks for must be the regime the runtime reports. The NES was alive in STANDBY for 21.5
+    # hours while its schedule said ACTIVE, and nothing mailed (2026-12-11 review).
+    if ! seat_live "$unit"; then
+      echo "stall: $seat is scheduled to trade but $unit is not active -- the seat is dark" >&2
+      return 1
+    fi
+    if [ ! -f "$runtime" ]; then
+      echo "stall: $seat is active but has no runtime state at $runtime" >&2
+      status=1
+    else
+      local age
+      age=$(( $(date +%s) - $(stat -c %Y "$runtime") ))
+      if [ "$age" -gt "$stall_max_age_s" ]; then
+        echo "stall: $seat is active but its runtime state is ${age}s old (no heartbeat for over ${stall_max_age_s}s)" >&2
+        status=1
+      fi
+      if [ -x "$health_schedule" ]; then
+        out=$("$health_schedule" --config "$yaml" --state "$runtime" --seat "$seat" --now "$now_hhmm" 2>&1); rc=$?
+      elif [ -f "$health_schedule" ]; then
+        out=$("$python3" "$health_schedule" --config "$yaml" --state "$runtime" --seat "$seat" --now "$now_hhmm" 2>&1); rc=$?
+      else
+        rc=0; out=""
+      fi
+      case "$rc" in
+        0) : ;;
+        2) echo "stall: $seat has a schedule the health check cannot read (config $yaml / runtime $runtime):" >&2
+           printf '%s\n' "$out" >&2; status=1 ;;
+        *) echo "stall: $seat's runtime disagrees with the schedule row in force:" >&2
+           printf '%s\n' "$out" >&2; status=1 ;;
+      esac
+    fi
+  else
+    # A windowed seat is opened by its timer: inside a window the unit must be up. Between windows it is correctly down.
+    local start stop now_min in_window=0 starts stops i sm em
+    start=$(sed -n 's/^WINDOW_START=//p' "$envf" 2>/dev/null | tail -1)
+    stop=$(sed -n 's/^WINDOW_STOP=//p' "$envf" 2>/dev/null | tail -1)
+    [ -n "$start" ] || return 0
+    now_min=$((10#$(date -u +%H) * 60 + 10#$(date -u +%M)))
+    IFS=',' read -r -a starts <<< "$start"
+    IFS=',' read -r -a stops <<< "$stop"
+    for i in "${!starts[@]}"; do
+      sm=${starts[$i]}; em=${stops[$i]:-}
+      case "$sm$em" in *[!0-9:]*) continue ;; esac
+      sm=$((10#${sm%%:*} * 60 + 10#${sm##*:}))
+      if [ "$em" = "24:00" ]; then em=1440; else em=$((10#${em%%:*} * 60 + 10#${em##*:})); fi
+      if [ "$now_min" -ge "$sm" ] && [ "$now_min" -lt "$em" ]; then in_window=1; fi
+    done
+    if [ "$in_window" = 1 ] && ! seat_live "$unit"; then
+      echo "stall: $seat's window is open but $unit is not active -- the seat is dark" >&2
+      status=1
+    fi
+  fi
+  return "$status"
+}
+
+stall_pass() {  # stall_pass: every seat the host runs, one alarm each
+  local status=0 seat
+  if [ -f "$seats_file" ]; then
+    for seat in $(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$seats_file" | grep -v '^$' || true); do
+      stall_one "$seat" "toyquant-live@$seat" || status=1
     done
   fi
   return "$status"
@@ -77,8 +151,31 @@ self_test() {
   if ! printf '%s' "$out" | grep -q 'guard: z has no record'; then
     echo "reject_guard_seats self-test: the missing record was not named: $out" >&2; rm -rf "$tmp"; return 1
   fi
+  # The stall pass: a scheduled seat whose runtime disagrees with the row in force (the NES class) alarms; the same
+  # seat with a matching runtime is quiet; a scheduled seat with no unit active alarms.
+  etc_dir=$tmp/etc; mkdir -p "$etc_dir"
+  printf 'schedule:\n  r1: "00:01-24:00 active 1 1 3 0"\n' > "$etc_dir/live-x.yaml"
+  touch "$tmp/runtime-x.json"
+  printf '#!/bin/sh\nexit 1\n' > "$tmp/fake_health.sh"; chmod +x "$tmp/fake_health.sh"
+  health_schedule=$tmp/fake_health.sh
+  seat_live() { case "$1" in toyquant-live@x) return 0 ;; *) return 1 ;; esac; }
+  printf 'x\n' > "$tmp/seats"
+  out=$(stall_pass 2>&1); rc=$?
+  if [ "$rc" != 1 ] || ! printf '%s' "$out" | grep -q 'runtime disagrees'; then
+    echo "reject_guard_seats self-test: the stalled seat did not alarm (rc=$rc): $out" >&2; rm -rf "$tmp"; return 1
+  fi
+  printf '#!/bin/sh\nexit 0\n' > "$tmp/fake_health.sh"
+  out=$(stall_pass 2>&1); rc=$?
+  if [ "$rc" != 0 ]; then
+    echo "reject_guard_seats self-test: a matching runtime alarmed (rc=$rc): $out" >&2; rm -rf "$tmp"; return 1
+  fi
+  seat_live() { return 1; }
+  out=$(stall_pass 2>&1); rc=$?
+  if [ "$rc" != 1 ] || ! printf '%s' "$out" | grep -q 'the seat is dark'; then
+    echo "reject_guard_seats self-test: a dark scheduled seat did not alarm (rc=$rc): $out" >&2; rm -rf "$tmp"; return 1
+  fi
   rm -rf "$tmp"
-  echo "reject_guard_seats self-test OK (an alarm names its seat and exits 1; a quiet pass exits 0; a missing record is named, not alarmed)"
+  echo "reject_guard_seats self-test OK (an alarm names its seat and exits 1; a quiet pass exits 0; a missing record is named, not alarmed; a stalled/dark seat alarms and a matching one stays quiet)"
   return 0
 }
 
@@ -86,5 +183,9 @@ if [ "${1:-}" = "--self-test" ]; then
   self_test
   exit $?
 fi
-run_pass
-exit $?
+guard_status=0
+run_pass || guard_status=1
+stall_status=0
+stall_pass || stall_status=1
+if [ "$guard_status" != 0 ] || [ "$stall_status" != 0 ]; then exit 1; fi
+exit 0

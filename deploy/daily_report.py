@@ -288,6 +288,22 @@ def ledger_row(start_utc, end_utc, lines, groups, environment=None):
     last_strategy = strategies[-1] if strategies else ""
     last_risk = risks[-1] if risks else ""
     account = groups.get("account", {})
+    # The window's **close** equity, not the report's read: a backfill (`--ops report --at`) runs minutes or hours after
+    # the close, so the account probe then reads the backfill-time balance (2026-12-11: the 12-09 row carried the
+    # 12-11T01:36 read). The at=end recon the engine printed at the close is the window's own number; the live probe is
+    # the fallback for a window whose journal carries none (a 24/7 seat's day boundary has no session end).
+    close_equity = ""
+    for end_line in reversed([line for line in lines
+                              if "[RECON]" in line and "at=end" in line and "venue_equity_usd=" in line]):
+        value = field_of(end_line, "venue_equity_usd")
+        try:
+            if value not in (None, "", "n/a") and float(value) > 0:
+                close_equity = value
+                break
+        except (TypeError, ValueError):
+            continue
+    account_equity = (account.get("equity", "").replace(" USDT", "").replace(",", "")
+                      if account.get("equity", "").endswith(" USDT") else "")
     return {
         "window_start_utc": f"{start_utc:%Y-%m-%dT%H:%MZ}",
         "window_end_utc": f"{end_utc:%H:%MZ}",
@@ -314,8 +330,7 @@ def ledger_row(start_utc, end_utc, lines, groups, environment=None):
         "turnover_24h_usd": (environment or {}).get("turnover_24h_usd", ""),
         "oi_change_24h_pct": (environment or {}).get("oi_change_24h_pct", ""),
         "funding_rate": (environment or {}).get("funding_rate", ""),
-        "equity_usd": (account.get("equity", "").replace(" USDT", "").replace(",", "")
-                       if account.get("equity", "").endswith(" USDT") else ""),
+        "equity_usd": close_equity or account_equity,
         "read_at": account.get("read_at", ""),
         "source": "journalctl",
     }
@@ -609,6 +624,38 @@ def append_ledger(path, row):
         return f"{'replaced the row in' if replaced else 'appended to'} {target}"
     except OSError as error:
         return f"unavailable ({error})"
+
+
+def append_equity_sample(path, read_at, equity_usd, source):
+    """One sample of the account equity, keyed by its read minute -- the daily series the window ledger cannot be.
+
+    The report reads the account on every run, and the samples are what a day's (or a session's) P&L is interpolated
+    from; the 16:00Z timer adds the HKT-midnight sample the HKT day boundary needs. A rewrite keyed by the minute
+    collapses the per-seat runs of one fire into one row, and a staging file plus `os.replace` keeps a mid-write kill
+    from truncating the series (the ledger's own rule).
+    """
+    try:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        rows = []
+        if target.exists():
+            with target.open(encoding="utf-8", newline="") as handle:
+                for existing in csv.DictReader(handle):
+                    if existing.get("read_at") == read_at:
+                        continue
+                    rows.append(existing)
+        rows.append({"read_at": read_at, "equity_usd": equity_usd, "source": source})
+        rows.sort(key=lambda item: item.get("read_at", ""))
+        staging = target.with_name(target.name + ".tmp")
+        with staging.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=["read_at", "equity_usd", "source"])
+            writer.writeheader()
+            for existing in rows:
+                writer.writerow({name: existing.get(name, "") for name in ("read_at", "equity_usd", "source")})
+        os.replace(staging, target)
+        return f"{len(rows)} sample(s) in {target}"
+    except OSError as error:
+        return f"equity series unavailable ({error})"
 
 
 RECORD_DIR = Path("/var/lib/toyquant")
@@ -934,6 +981,8 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="print the report instead of mailing it")
     parser.add_argument("--no-mail", action="store_true",
                         help="write the ledger row and print the mail, but send nothing (a backfill or a check)")
+    parser.add_argument("--equity-sample", action="store_true",
+                        help="append one account-equity sample to equity_series.csv and exit (the 16:00Z HKT-boundary sample)")
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--window-start", default=WINDOW_START, metavar="HH:MM", help="window open, UTC")
     parser.add_argument("--window-end", default=WINDOW_END, metavar="HH:MM", help="window close, UTC")
@@ -966,6 +1015,14 @@ def main():
     if not args.ledger:
         args.ledger = os.environ.get("TOYQUANT_LEDGER", "") or seat_ledger
 
+    if args.equity_sample:
+        account = account_facts()
+        equity = (account.get("equity", "").replace(" USDT", "").replace(",", "")
+                  if account.get("equity", "").endswith(" USDT") else "")
+        read_at = account.get("read_at", "")
+        series = str(Path(args.ledger).with_name("equity_series.csv"))
+        print(f"daily_report: equity sample {append_equity_sample(series, read_at, equity, seat_label())}")
+        return 0 if equity else 1
     if args.at:
         parsed = datetime.fromisoformat(args.at.replace("Z", "+00:00"))
         # An offset in `--at` is the operator's zone, not UTC: `replace(tzinfo=utc)` silently moved the window by the
@@ -1051,6 +1108,10 @@ def main():
     # ledger exists for started empty and nobody could tell from the mail. A row is a record even when the mail cannot be
     # sent, which is why this comes before the SMTP check.
     ledger_status = append_ledger(args.ledger, row)
+    # The day's equity series, beside the window ledger: one sample per read minute (the per-seat runs of one fire
+    # collapse into one row). A failed sample never fails the mail.
+    equity_series = append_equity_sample(str(Path(args.ledger).with_name("equity_series.csv")),
+                                         row.get("read_at", ""), row.get("equity_usd", ""), seat_label())
     groups["ledger"] = {"file": args.ledger, "result": ledger_status,
                         "row": " ".join(f"{name}={value}" for name, value in row.items() if value)}
     # A window the gate never opened is a SKIP: the row lands in the series, but no mail goes out for a seat that did not
@@ -1063,8 +1124,10 @@ def main():
     body = f"{verdict}\n\n{body}\n"
     if args.no_mail:
         print(f"Subject: {subject}\n\n{body}")
-        print(f"daily_report: ledger {ledger_status}; no mail sent (--no-mail)")
-        return 0
+        print(f"daily_report: ledger {ledger_status}; equity series {equity_series}; no mail sent (--no-mail)")
+        # The backfill path exists to write the row; an unavailable ledger is a red action, not a green one that reports
+        # nothing (2026-12-11 audit; corrected 2026-12-12 after the P1 message claimed an edit that had not applied).
+        return 0 if not str(ledger_status).startswith("unavailable") else 1
     if not settings["SMTP_HOST"] or not settings["NOTIFY_TO"]:
         print(f"daily_report: no SMTP_HOST/ALERT_EMAIL_TO in {notify.ENV_FILE} or the environment; no mail sent",
               file=sys.stderr)
@@ -1425,6 +1488,28 @@ def self_test():
     assert window_at(inside, "13:30", "15:30")[1] <= inside
     after_close = datetime(2026, 11, 28, 15, 36, tzinfo=timezone.utc)
     assert window_at(after_close, "13:30", "15:30")[1] <= after_close
+    # The window's close equity comes from the at=end recon, not the report's read: a backfill must not carry the
+    # backfill-time balance (2026-12-12).
+    close_lines = passing + ["[RECON] at=end venue_equity_usd=978.42 ledger_equity_usd=978.42 status=ok"]
+    close_row = ledger_row(datetime(2026, 12, 11, 15, 0, tzinfo=timezone.utc),
+                           datetime(2026, 12, 11, 18, 0, tzinfo=timezone.utc), close_lines,
+                           {"account": {"equity": "999.99 USDT", "read_at": "2026-12-12T00:05Z"}})
+    assert close_row["equity_usd"] == "978.42", close_row["equity_usd"]
+    # With no at=end equity in the window (a 24/7 seat's day boundary has no session end), the live probe is the fallback.
+    fallback_lines = [line for line in passing if "venue_equity_usd=" not in line]
+    live_row = ledger_row(datetime(2026, 12, 11, 15, 0, tzinfo=timezone.utc),
+                          datetime(2026, 12, 11, 18, 0, tzinfo=timezone.utc), fallback_lines,
+                          {"account": {"equity": "999.99 USDT", "read_at": "2026-12-12T00:05Z"}})
+    assert live_row["equity_usd"] == "999.99", live_row["equity_usd"]
+    # The equity series collapses the per-seat runs of one fire into one row per read minute, atomically.
+    with tempfile.TemporaryDirectory() as series_tmp:
+        series = Path(series_tmp) / "equity_series.csv"
+        append_equity_sample(str(series), "2026-12-11T16:00Z", "980.1", "UP")
+        append_equity_sample(str(series), "2026-12-11T16:00Z", "980.2", "NES")
+        append_equity_sample(str(series), "2026-12-11T16:05Z", "980.3", "UP")
+        series_rows = list(csv.DictReader(series.open(encoding="utf-8")))
+        assert len(series_rows) == 2, series_rows
+        assert series_rows[0]["read_at"] == "2026-12-11T16:00Z" and series_rows[0]["equity_usd"] == "980.2", series_rows
     print("daily_report self-test OK")
     return 0
 

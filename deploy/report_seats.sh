@@ -138,4 +138,12 @@ PY
 else
   echo "report: no $ETC_DIR/seats; seat 1 only"
 fi
+# The day's equity series: one sample per timer fire, which is what the 16:00Z (HKT midnight) entry exists for. The
+# report's own seat runs sample too (keyed by the read minute, so the per-seat runs of one fire collapse into one row);
+# this call covers a fire with no window due. A failed sample never fails the mail -- it is named and the rest still runs.
+if ! "$python3" "$here/daily_report.py" --equity-sample >/dev/null 2>&1; then
+  echo "report: the equity sample was not written" >&2
+  status=1
+fi
+
 exit "$status"
