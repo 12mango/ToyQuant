@@ -1,6 +1,6 @@
 {
   "equity_usd": 989.8,
-  "note": "The owner's 2026-12-08 state: the account was topped up by 500 USDT, measured equity **989.80 USD** (--ops account 2026-12-07T17:56Z; avail 985.53, frozen 4.26). The UP seat's 2026-12-08 all-day decision is in `window`: one 00:00-24:00 session at the 20/100 cell (140-contract ladder peak 265.58 USD) -- the corrected full-day read is positive in all 24 hours and both odd/even halves, and the 15:30-18:30 carve is rejected. The shares are re-derived as ceiling/equity at the doubled account: UP 0.26834, DNA 0.22397, OL 0.01043, NES 0.04345 (sum 0.54619). The account's 1.0x is still the **max concurrent peak over the seats' UTC windows** (owner rule 2026-12-07): with UP all day the binding slice is 06:00-09:00 UP+DNA+NES = 529.43 USD = 0.535x of the measured equity, so the 1.0x no longer binds and no top-up is needed (the 20/100 all-day arm was ~1.10x before the top-up). A shortfall would still be a margin to top up, not a smaller clip. `config/account_policy.yaml`'s 750 USD / 1.5x stays the host-side backstop. **OL retired 2026-12-08** (owner decision: the 17-day capture is 88% fees, capture minus fees and settle +0.011 USD over 17 days -- the premise does not hold; the seat was flattened 07:39Z, its pair stopped, its timers disabled and the line dropped from /etc/toyquant/seats at 07:42Z). The remaining three seats' shares and peak are unchanged; the 18:00-21:00 slice is now NES+UP.",
+  "note": "The owner's 2026-12-08 state: the account was topped up by 500 USDT, measured equity **989.80 USD** (--ops account 2026-12-07T17:56Z; avail 985.53, frozen 4.26). The UP seat's 2026-12-08 all-day decision is in `window`: one 00:00-24:00 session at the 20/100 cell (140-contract ladder peak 265.58 USD) -- the corrected full-day read is positive in all 24 hours and both odd/even halves, and the 15:30-18:30 carve is rejected. The shares are re-derived as ceiling/equity at the doubled account: UP 0.13416, DNA 0.22397, NES 0.05436 (sum 0.41249). The account's 1.0x is still the **max concurrent peak over the seats' UTC windows** (owner rule 2026-12-07): with UP all day the binding slice is 06:00-09:00 UP+DNA+NES = 529.43 USD = 0.535x of the measured equity, so the 1.0x no longer binds and no top-up is needed (the 20/100 all-day arm was ~1.10x before the top-up). A shortfall would still be a margin to top up, not a smaller clip. `config/account_policy.yaml`'s 750 USD / 1.5x stays the host-side backstop. **OL retired 2026-12-08** (owner decision: the 17-day capture is 88% fees, capture minus fees and settle +0.011 USD over 17 days -- the premise does not hold; the seat was flattened 07:39Z, its pair stopped, its timers disabled and the line dropped from /etc/toyquant/seats at 07:42Z). The remaining three seats' shares and peak are unchanged; the 18:00-21:00 slice is now NES+UP.",
   "seats": {
     "dna": {
       "ct_val": 10.0,
@@ -19,13 +19,13 @@
     "up": {
       "ct_val": 10.0,
       "mark": 0.1897,
-      "peak_contracts": 140,
-      "share": 0.26834,
+      "peak_contracts": 70,
+      "share": 0.13416,
       "window": {
         "start": "00:00",
         "stop": "24:00"
       },
-      "note": "The owner's 2026-12-08 all-day decision, replacing the two-session 15/75 + 12:30 20/100 split: one UTC-day session at 20/100 (140-contract ladder peak 265.58 USD at the 0.1897 mark = 0.26834 x the 989.80 equity). The schedule is 00:00-00:01 STANDBY + 00:01-24:00 ACTIVE (the first-minute STANDBY is the HALTED lock's day-clear window; a 23:59-24:00 STANDBY would never see a day change on a standby row). The 15:30-18:30 carve is rejected; the evidence is the corrected full-day read."
+      "note": "The owner's 2026-12-12 fallback tier after the sizing-vs-inventory gate (pre-registration private/docs/research/prereg-sizing-vs-inventory-2026-12-12.md): clip 10 / cap 50 + ladder 20 = 70 contracts = 132.79 USD at the 0.1897 mark = 0.13416 x the 989.80 equity. The gate rejected the inventory-path mechanism (all three pre-registered gates failed: Sharpe 0.364 vs 0.423, DSR(M=4) 0.823) and the fallback adopted the measured lower-risk tier: the 31-day live-config read gave the 10/50 the daily sigma 5.331 (46% below 20/100's 9.929) and the worst day -6.14 (against -14.39), with a marginal Sharpe 0.423 against 0.376 (the c10's DSR(M=4) is 0.921 -- a risk-budget decision, not a Sharpe claim). 15/75 was rejected (Sharpe 0.327, worst -16.51). The schedule is 00:00-00:01 STANDBY + 00:01-24:00 ACTIVE; the all-day window is unchanged."
     }
   },
   "total_share": 0.54667
