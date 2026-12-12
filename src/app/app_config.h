@@ -539,6 +539,12 @@ struct AppConfig
     uint64_t advance_debounce_ms = 0;
     // The closing side's distance while the position is not flat, in ticks. 0 leaves the symmetric distance.
     double close_side_ticks = 0.0;
+    // The exit-side floor, from --close-floor-ticks / --close-floor-frac: while the position is carried (and, with a
+    // positive frac, once |position|/inventory_limit reaches it) the reducing side may not be quoted closer than this
+    // many ticks to the fair price. Both 0 leave every recorded run's geometry unchanged, and the flags are replay-only
+    // until an arm passes, so a live file cannot carry them.
+    double close_floor_ticks = 0.0;
+    double close_floor_frac = 0.0;
     // Extra passive layers behind the primary quote, one tick further out each. 0 leaves one layer a side.
     uint64_t extra_layers = 0;
     // 0 disables per-stage profiling. Otherwise this is the sampling interval in events,

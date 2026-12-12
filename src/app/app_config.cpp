@@ -122,6 +122,9 @@ constexpr std::string_view kTrendBurstPrefix = "--trend-burst=";
 // The reduction slice's boundary, as a fraction of the inventory cap.
 constexpr std::string_view kInvAboveFracPrefix = "--inv-above-frac=";
 constexpr std::string_view kCloseSidePrefix = "--close-side-ticks=";
+// The exit-side quote floor: the reducing side may not quote closer than this to the fair (the P1 mechanism).
+constexpr std::string_view kCloseFloorTicksPrefix = "--close-floor-ticks=";
+constexpr std::string_view kCloseFloorFracPrefix = "--close-floor-frac=";
 constexpr std::string_view kQueueChunksPrefix = "--queue-chunks=";
 constexpr std::string_view kQueueSeedPrefix = "--queue-seed=";
 constexpr std::string_view kArrivalSharePrefix = "--arrival-share=";
@@ -268,7 +271,9 @@ void print_usage(const char* executable)
                      "and --advance-debounce-ms=D holds back only the side that would "
                      "move towards the market, for D milliseconds after the fair price last moved. "
                      "--close-side-ticks=N brings the side that reduces the position in to N ticks while the "
-                     "position is not flat, leaving the adding side at its own distance, and --extra-layers=L quotes "
+                     "position is not flat, leaving the adding side at its own distance; --close-floor-ticks=N holds "
+                     "the reducing side at least N ticks from the fair while not flat (--close-floor-frac=F keeps the "
+                     "floor only once |position|/inventory_limit reaches F), and --extra-layers=L quotes "
                      "L further passive layers one tick behind the first; --quote-distance-bps=D sets the half width "
                      "in basis points of the reference price -- max(2, round(D / tick_bps)) ticks, the same "
                      "economic distance on every instrument -- and --onesided-inventory-frac=F stops the adding "
@@ -1772,6 +1777,28 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.close_side_ticks = ticks;
             }
+            else if (flag.compare(0, kCloseFloorTicksPrefix.size(), kCloseFloorTicksPrefix) == 0)
+            {
+                double ticks = 0.0;
+                std::istringstream stream(flag.substr(kCloseFloorTicksPrefix.size()));
+                if (!(stream >> ticks) || !(ticks >= 0.0) || !std::isfinite(ticks))
+                {
+                    error = "--close-floor-ticks must be a finite number of ticks, zero or more";
+                    return false;
+                }
+                cfg.close_floor_ticks = ticks;
+            }
+            else if (flag.compare(0, kCloseFloorFracPrefix.size(), kCloseFloorFracPrefix) == 0)
+            {
+                double frac = 0.0;
+                std::istringstream stream(flag.substr(kCloseFloorFracPrefix.size()));
+                if (!(stream >> frac) || !(frac >= 0.0) || !(frac <= 1.0))
+                {
+                    error = "--close-floor-frac is a fraction of the inventory limit, zero to one";
+                    return false;
+                }
+                cfg.close_floor_frac = frac;
+            }
             else if (flag.compare(0, kQueueChunksPrefix.size(), kQueueChunksPrefix) == 0)
             {
                 uint64_t chunks = 0;
@@ -2175,6 +2202,16 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         {
             error = "--flatten-band is only supported by l2_replay or ws, whose decision layer carries "
                     "the band";
+            return false;
+        }
+        if (cfg.close_floor_ticks > 0.0 && !is_l2_family)
+        {
+            error = "--close-floor-ticks is the l2 maker's exit geometry; it needs l2_replay or ws";
+            return false;
+        }
+        if (cfg.close_floor_frac > 0.0 && cfg.close_floor_ticks <= 0.0)
+        {
+            error = "--close-floor-frac needs --close-floor-ticks (a fraction with no floor is no floor)";
             return false;
         }
         if (!cfg.paper_broker &&

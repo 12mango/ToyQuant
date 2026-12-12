@@ -95,6 +95,11 @@ struct L2MarketMakerBaseConfig
         // one that gets filled first. The adding side keeps `base_spread`, and both stay outside the touch. Zero, the
         // default, leaves the symmetric distance alone.
         double close_side_ticks{0.0};
+        // The exit-side floor: the reducing side may not be quoted closer than this many ticks to the fair while the
+        // position is carried, and with a positive frac only once |position|/inventory_limit has reached it. Both zero
+        // leave every recorded run's geometry unchanged.
+        double close_floor_ticks{0.0};
+        double close_floor_frac{0.0};
         // The reduce-only kill's closing side: the inward lean in ticks and the timeout after which a closing order
         // crosses the spread as a taker. Both zero leave the passive quote exactly where it was.
         double reduce_only_offset_ticks{0.0};
@@ -1042,6 +1047,34 @@ class L2MarketMakerBase : public Strategy
                 targets.ask = std::max(passive_ask, targets.ask - step);
             else
                 targets.bid = std::min(passive_bid, targets.bid + step);
+        }
+        // The exit-side floor: the reducing side may not be quoted closer to the fair than `close_floor_ticks` ticks
+        // while the position is carried (and, with a positive frac, only once |q|/inventory_limit has reached it). It is
+        // the last clamp, so it binds against the skew, the close-side walk-in, the wind-down and the hold timer alike:
+        // the over-compression the P1 audit found is blocked, not re-tuned. It only widens the reducing side, so the
+        // book stays outside the touch and bid < ask (the valid check below).
+        if (config_.risk.close_floor_ticks > 0.0 && config_.quote.tick_size > 0.0 && position_ != 0)
+        {
+            const double limit = static_cast<double>(config_.risk.inventory_limit);
+            const bool gate = config_.risk.close_floor_frac <= 0.0 ||
+                              (limit > 0.0 && static_cast<double>(std::abs(position_)) / limit >=
+                                                 config_.risk.close_floor_frac);
+            if (gate)
+            {
+                const double distance = config_.risk.close_floor_ticks * config_.quote.tick_size;
+                if (position_ > 0)
+                {
+                    const double floor_ask =
+                        std::ceil((fair_price + distance) / config_.quote.tick_size) * config_.quote.tick_size;
+                    targets.ask = std::max(targets.ask, floor_ask);
+                }
+                else
+                {
+                    const double floor_bid =
+                        std::floor((fair_price - distance) / config_.quote.tick_size) * config_.quote.tick_size;
+                    targets.bid = std::min(targets.bid, floor_bid);
+                }
+            }
         }
         targets.valid = std::isfinite(targets.bid) && std::isfinite(targets.ask) && targets.bid < targets.ask;
         return targets;

@@ -434,3 +434,24 @@ their preconditions and the launch order now live in `private/docs/research/ops-
 session), the allowlist carries every seat-scoped action, and `deploy/ops_remote.sh`'s arm-seat case names the
 precondition with the measured tell.
 
+
+## 2026-12-12: a flag wired at one construction site is inert in the route it was built for
+
+**Sequence.** The exit-side quote floor (`--close-floor-ticks`/`--close-floor-frac`) was added to `AppConfig`, the
+strategy's `RiskConfig` clamp, the factory mapping and a unit test. The unit test passed, the code gate passed, and the
+pre-registered arm table came back **bit-identical to its reference on all four arms** -- a "null result" that was
+actually a dead flag.
+
+**Tell.** `L2MarketMakerBaseConfig` is constructed at two places in `src/app/strategy_factory.cpp`; the wiring was
+added to the first only, and the replay's `active_l2` route builds through the second. The unit test constructs the
+strategy directly, so it cannot see the missing route.
+
+**Rule.** A new flag is wired at **every** construction site of its config struct, and the smoke that proves it is a
+one-day replay whose summary differs from the reference on the flag's own lever (`--close-floor-ticks=200`: trade
+reports 240 -> 6). An arm table where every row is bit-identical to the reference is a wiring bug, not a result:
+before the gate, count the construction sites.
+
+**The same day's control-plane case** (the running session's own dirty lock degraded the seat through the gate
+patrol; the guard's schedule-health check fired on the row boundary before the engine's transition). Its form lives in
+`private/docs/research/ops-playbook.md`: a gate evaluated while a seat runs must not read the running session's own
+lock, and a schedule boundary is not a stall until its grace has passed.

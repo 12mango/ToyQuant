@@ -303,6 +303,8 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .volume_skew = cfg_.volume_skew,
         .advance_debounce_ms = cfg_.advance_debounce_ms,
         .close_side_ticks_override = cfg_.close_side_ticks,
+        .close_floor_ticks_override = cfg_.close_floor_ticks,
+        .close_floor_frac_override = cfg_.close_floor_frac,
         .extra_layers = cfg_.extra_layers,
         .trend = cfg_.trend,
         .trend_entry = cfg_.trend_entry,

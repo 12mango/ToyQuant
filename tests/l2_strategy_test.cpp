@@ -1911,6 +1911,63 @@ int main()
         for (const auto& next_order : after_terminal) flatten_again |= next_order.reduce_only;
         assert(flatten_again);
 
+    // The exit-side quote floor (--close-floor-ticks/--close-floor-frac): the reducing side may not be quoted closer
+    // than N ticks to the fair while the position is carried, and the frac gate keeps the floor for the deep band. The
+    // P1 audit's mechanism is the deep-band front-of-queue small-capture exit fill this clamp exists to block.
+    {
+        const auto quotes_after_fill = [&view](double ticks, double frac, int64_t fill_units) {
+            L2MarketMakerBase maker(L2MarketMakerBaseConfig{
+                .risk = {.inventory_limit = 100, .close_floor_ticks = ticks, .close_floor_frac = frac},
+                .quote = {.order_size = 5, .base_spread = 1.0, .tick_size = 0.5},
+                .signal = {.signal_mode = L2SignalMode::Baseline},
+            });
+            if (fill_units != 0)
+            {
+                const Side order_side = fill_units > 0 ? Side::Buy : Side::Sell;
+                const exchange::Side report_side =
+                    fill_units > 0 ? exchange::Side::Buy : exchange::Side::Sell;
+                maker.on_order_submitted(StrategyOrder{order_side, view.symbol.str(), view.top.bid_price,
+                                                       static_cast<uint64_t>(std::abs(fill_units)), 77});
+                maker.on_order_update(ExecutionReport{.order_id = 77,
+                                                      .side = report_side,
+                                                      .exec_type = ExecType::Trade,
+                                                      .symbol = view.symbol.str(),
+                                                      .price = view.top.bid_price,
+                                                      .quantity = static_cast<uint64_t>(std::abs(fill_units)),
+                                                      .owner = "MarketMaker"});
+            }
+            return maker.on_l2_market_view(view);
+        };
+        const auto ask_of = [](const std::vector<StrategyOrder>& orders) {
+            for (const auto& order : orders)
+                if (order.side == Side::Sell) return order.price;
+            return 0.0;
+        };
+        const auto bid_of = [](const std::vector<StrategyOrder>& orders) {
+            for (const auto& order : orders)
+                if (order.side == Side::Buy) return order.price;
+            return 0.0;
+        };
+        const double mid = (view.top.bid_price + view.top.ask_price) / 2.0;
+        // Off by default and with a zero frac: the unfloored geometry, so every recorded run keeps its numbers.
+        const auto base = quotes_after_fill(0.0, 0.0, 5);
+        // A long: the ask (the reducing side) is held at least 4 ticks from the fair; the bid keeps the unfloored one.
+        const auto floored = quotes_after_fill(4.0, 0.0, 5);
+        assert(ask_of(floored) >= mid + 4.0 * 0.5 - 0.5 - 1e-9);
+        assert(std::abs(bid_of(floored) - bid_of(base)) < 1e-9);
+        // A short: the bid is held out; the ask keeps the unfloored one.
+        const auto floored_short = quotes_after_fill(4.0, 0.0, -5);
+        assert(bid_of(floored_short) <= mid - 4.0 * 0.5 + 0.5 + 1e-9);
+        assert(std::abs(ask_of(floored_short) - ask_of(base)) < 1e-9);
+        // The frac gate: 4 units of a 100-unit cap is 4%, below the 0.5 gate, so the floor is off; 50 units is exactly
+        // at it, so the floor binds.
+        const auto gated_off = quotes_after_fill(4.0, 0.5, 4);
+        const auto unfloored_4 = quotes_after_fill(0.0, 0.0, 4);
+        assert(std::abs(ask_of(gated_off) - ask_of(unfloored_4)) < 1e-9);
+        const auto gated_on = quotes_after_fill(4.0, 0.5, 50);
+        assert(ask_of(gated_on) >= mid + 4.0 * 0.5 - 0.5 - 1e-9);
+    }
+
         // With the band off the same position is quoted around instead, which is what every run before the band
         // did, and nothing is attributed to flattening.
         L2MarketMakerBase carried(L2MarketMakerBaseConfig{

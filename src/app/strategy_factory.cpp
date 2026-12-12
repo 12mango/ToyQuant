@@ -132,6 +132,8 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.quote.markout_cover = config.markout_cover;
         base_config.quote.advance_debounce_ms = config.advance_debounce_ms;
         base_config.risk.close_side_ticks = config.close_side_ticks_override;
+        base_config.risk.close_floor_ticks = config.close_floor_ticks_override;
+        base_config.risk.close_floor_frac = config.close_floor_frac_override;
         base_config.quote.extra_layers = config.extra_layers;
         base_config.quote.base_spread_bps = config.base_spread_bps;
         base_config.risk.onesided_inventory_frac = config.onesided_inventory_frac;
@@ -223,6 +225,8 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.quote.markout_cover = config.markout_cover;
         base_config.quote.advance_debounce_ms = config.advance_debounce_ms;
         base_config.risk.close_side_ticks = config.close_side_ticks_override;
+        base_config.risk.close_floor_ticks = config.close_floor_ticks_override;
+        base_config.risk.close_floor_frac = config.close_floor_frac_override;
         base_config.quote.extra_layers = config.extra_layers;
         base_config.quote.base_spread_bps = config.base_spread_bps;
         base_config.risk.onesided_inventory_frac = config.onesided_inventory_frac;
