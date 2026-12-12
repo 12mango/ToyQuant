@@ -507,6 +507,13 @@ class L2MarketMakerBase : public Strategy
         // refusal is a terminal report, so the strategy would forget an order that is still resting.
         order_totals_[order.order_id] = order.quantity;
         submitted_orders_.note(order.order_id);
+        // The flatten's reduce-only order is the only one whose completion gates another submission: while it is
+        // outstanding the band's next excess must not be sent (see the flatten branch).
+        if (order.reduce_only)
+        {
+            flatten_pending_ = true;
+            flatten_order_id_ = order.order_id;
+        }
         metrics_.submitted_quantity += order.quantity;
         ++metrics_.quote_count;
         if (order.side == Side::Buy)
@@ -615,6 +622,13 @@ class L2MarketMakerBase : public Strategy
     {
         if (is_terminal(report.exec_type))
         {
+            // The gate is keyed by the flatten's own id, not by the working set: a fill that arrives after the order has
+            // left the set still ends the reduction the gate is waiting on.
+            if (report.order_id == flatten_order_id_)
+            {
+                flatten_pending_ = false;
+                flatten_order_id_ = 0;
+            }
             open_orders_.erase(report.order_id);
             order_totals_.erase(report.order_id);
             // The ending releases the one-request-per-order record with the order itself; an id is never reused.
@@ -1211,7 +1225,13 @@ class L2MarketMakerBase : public Strategy
         // is removing instead of keeping both. The in-process matcher fills it down the displayed ladder at the
         // instrument's taker fee (the conservative model); a venue fills it as a reduce-only market order. It is sent
         // even while quotes rest, because the position it is fixing is the one that already exists.
-        if (config_.risk.flatten_band_units > 0 && std::abs(position_) > config_.risk.flatten_band_units)
+        // One flatten in flight at a time. Re-sending it on every view queued one order per view, and with the
+        // configured order latency they all landed in one burst and each filled its own size against the ladder -- the
+        // position overshot from -270 to +8,011 contracts on 2026-11-14 and the line's cell lost 378 USD in a day. A
+        // live venue's reduceOnly cap would have stopped that, but the in-process matcher has no position to cap at, so
+        // the strategy is what keeps one reduction order outstanding. While it is, the normal quote maintenance runs.
+        if (config_.risk.flatten_band_units > 0 && std::abs(position_) > config_.risk.flatten_band_units &&
+            !flatten_pending_)
         {
             const int64_t excess = std::abs(position_) - config_.risk.flatten_band_units;
             const bool buy_to_reduce = position_ < 0;
@@ -1650,6 +1670,9 @@ class L2MarketMakerBase : public Strategy
     double average_entry_{0.0};
     // The view timestamp at which the position last crossed zero: the hold-timer's age clock.
     uint64_t position_opened_ts_{0};
+    // The flatten band's in-flight guard: one reduce-only order at a time (see the flatten branch).
+    bool flatten_pending_{false};
+    uint64_t flatten_order_id_{0};
     double last_view_mid_{0.0};
     // The single-sided pause state per side: once the flow pauses the against-flow side, it stays paused until the
     // flow relaxes below the exit threshold, so a flow hovering at the band edge does not churn the side.

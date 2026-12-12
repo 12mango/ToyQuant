@@ -1890,6 +1890,27 @@ int main()
         assert(flattening.flatten_orders() == 1);
         assert(flattening.flatten_quantity() == 1);
 
+        // One flatten in flight at a time: the pipeline assigns the id, and while that order works the strategy keeps
+        // quoting instead of queuing another reduction. A burst of flatten orders with the configured latency used to
+        // land together and each fill its own size -- measured 2026-12-14, the position overshot from -270 to +8,011
+        // contracts in one burst on 2026-11-14. The terminal report is what releases the gate.
+        StrategyOrder submitted_flatten = flatten_order[0];
+        submitted_flatten.order_id = 91;
+        flattening.on_order_submitted(submitted_flatten);
+        const auto while_pending = flattening.on_l2_market_view(view);
+        for (const auto& pending_order : while_pending) assert(!pending_order.reduce_only);
+        flattening.on_order_update(ExecutionReport{.order_id = 91,
+                                                   .side = exchange::Side::Sell,
+                                                   .exec_type = ExecType::Filled,
+                                                   .symbol = view.symbol.str(),
+                                                   .price = view.top.bid_price,
+                                                   .quantity = 1,
+                                                   .owner = "MarketMaker"});
+        const auto after_terminal = flattening.on_l2_market_view(view);
+        bool flatten_again = false;
+        for (const auto& next_order : after_terminal) flatten_again |= next_order.reduce_only;
+        assert(flatten_again);
+
         // With the band off the same position is quoted around instead, which is what every run before the band
         // did, and nothing is attributed to flattening.
         L2MarketMakerBase carried(L2MarketMakerBaseConfig{

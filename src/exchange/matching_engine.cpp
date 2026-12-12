@@ -541,6 +541,7 @@ void MatchingEngine::match_external_ladder(SymbolId id, Order& order, ExternalLa
 {
     std::vector<ExternalLadder::Level>& levels = order.side == exchange::Side::Buy ? ladder.asks : ladder.bids;
     const bool market = order.type == exchange::OrderType::Market;
+    bool traded_any = false;
     const PriceTick limit = to_price_tick(order.price, tick_size_);
     for (ExternalLadder::Level& level : levels)
     {
@@ -561,8 +562,22 @@ void MatchingEngine::match_external_ladder(SymbolId id, Order& order, ExternalLa
         level.consumed += traded;
         external_taker_quantity_ += traded;
         ++external_taker_fills_;
+        traded_any = true;
         consume_displayed(id, order.side, level.price, traded);
     }
+    // The order's own status is a second report, as the touch-only path above also sends: a fill report books the trade,
+    // and the status report is what lets the submitter learn the order is done. Without it an order that filled entirely
+    // against the ladder stayed "working" in every reader's table -- the strategy's flatten gate, which waits for this
+    // report, never released (measured 2026-12-12: one flatten order per day and a position that ran to the exposure cap).
+    if (traded_any)
+        report(ExecutionReport{.order_id = order.id,
+                               .side = order.side,
+                               .exec_type = order.remaining == 0 ? ExecType::Filled : ExecType::PartialFill,
+                               .symbol = order.symbol,
+                               .price = order.price,
+                               .quantity = order.remaining,
+                               .ts = order.ts,
+                               .owner = order.owner});
 }
 
 void MatchingEngine::consume_displayed(SymbolId id, exchange::Side taker_side, double price, uint64_t quantity)
