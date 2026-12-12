@@ -286,7 +286,13 @@ def main(argv):
     if args.self_test:
         return self_test()
     seat = seat_of(args.config)
-    dirty = locked(args.lock_dir, seat)
+    # The dirty lock's lifecycle was inverted on 2026-12-12: the engine writes the lock when a session starts and removes
+    # it only after a clean end recon with a flat position, so a *running* seat always has one. The unit's own
+    # `ExecCondition` (the start) must keep reading it -- a lock left by a bad close blocks the next start -- but the
+    # patrol re-evaluates the gates while the seat runs, and under the new lifecycle the session's own lock would hold the
+    # seat in standby forever (measured 2026-12-12 08:58Z: the UP was degraded one minute after a clean restart and stayed
+    # dark for 1 h 50 min). The patrol sets this variable for its re-evaluation only.
+    dirty = None if os.environ.get("TOYQUANT_GATE_RUNNING") == "1" else locked(args.lock_dir, seat)
     if dirty:
         # The close-out's dirty lock: a window whose previous session did not reconcile (or left a position) does not
         # start itself. The operator flattens, verifies and deletes the lock; the reason is in the journal line.

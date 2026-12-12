@@ -100,6 +100,19 @@ def seat_of(unit):
     return instance.rsplit(".", 1)[0] if instance.endswith(".service") else instance
 
 
+def unit_label(unit):
+    """The mail's subject name for a failed unit: its seat for `toyquant-live@<seat>`, else the unit's own name.
+
+    `seat_of` answers `1` for every unit without an instance (`toyquant-guard.service` and the rest), and a mail that
+    says `1 异常退出` for a control-plane unit reads like a seat crash: measured 2026-12-12, the guard's schedule race
+    mailed `1 异常退出 | 持仓: 未知 | code=1` and the owner asked which seat had died. A non-seat unit gets its own name
+    and no position, because it has none.
+    """
+    if "@" in unit:
+        return seat_of(unit).upper()
+    return unit.split(".service", 1)[0].replace("toyquant-", "").replace("-", "_").upper()
+
+
 def strip_prefix(line):
     """`Dec 06 15:55:27 host bash[1]: msg` -> `15:55:27 msg`; a line with no prefix is returned unchanged."""
     match = PREFIX.match(line)
@@ -260,14 +273,18 @@ def compose_failure(unit, state, tail, lines=30):
     """The failure mail: the position first, then how it ended, then ten lines with the prefixes stripped."""
     seat = seat_of(unit)
     facts = journal_facts(tail)
-    cell = seat_facts(seat)
-    symbol = cell["symbol"] or facts["symbol"] or "?"
-    position, naked = position_text(facts["position"], cell["units_per_contract"])
+    is_seat = "@" in unit
+    cell = seat_facts(seat) if is_seat else {"symbol": "", "units_per_contract": 1e7}
+    symbol = (cell["symbol"] or facts["symbol"] or "?") if is_seat else "n/a (not a seat)"
+    if is_seat:
+        position, naked = position_text(facts["position"], cell["units_per_contract"])
+    else:
+        position, naked = "n/a", False
     code = state.get("ExecMainStatus", "") or "?"
     result = state.get("Result", "") or "?"
     restarts = state.get("NRestarts", "") or "?"
     flag = " 🚨" if naked else ""
-    subject = f"[ToyQuant 🚨] {seat.upper()} 异常退出 | 持仓: {position.split(' ')[0]}{flag} | code={code}"
+    subject = f"[ToyQuant 🚨] {unit_label(unit)} 异常退出 | 持仓: {position.split(' ')[0]}{flag} | code={code}"
     body = [
         "=== 异常摘要 ===",
         "状态:     ALARM 服务异常",
@@ -437,6 +454,12 @@ def self_test():
     subject, body = compose_failure("toyquant-live@dna.service", state, naked_tail, lines=30)
     assert "持仓: +12" in subject and "🚨" in subject, subject
     assert "当前持仓: +12 手" in body, body
+
+    # A failure of a control-plane unit is not a seat crash: it gets its own name and no position. Measured 2026-12-12,
+    # the guard's schedule race mailed `1 异常退出 | 持仓: 未知 | code=1` and the owner asked which seat had died.
+    subject, body = compose_failure("toyquant-guard.service", state, TAIL_FAILURE, lines=30)
+    assert subject.startswith("[ToyQuant 🚨] GUARD 异常退出 | 持仓: n/a | code=1"), subject
+    assert "n/a (not a seat)" in body and "当前持仓: n/a" in body, body
 
     # Rule 4: no meaningless systemd state words; a condition skip says what it is in one sentence.
     state_skip = {"ActiveState": "activating", "SubState": "condition", "Result": "success", "NRestarts": "0",

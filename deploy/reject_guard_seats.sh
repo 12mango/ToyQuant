@@ -74,6 +74,19 @@ stall_one() {  # stall_one <seat> <unit>: 0 quiet, 1 alarm -- the seat is schedu
       else
         rc=0; out=""
       fi
+      if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then
+        # A schedule row turns at a minute boundary and the engine applies it at its next market view. Measured
+        # 2026-12-12 09:00:18Z: the guard read the NES runtime 19 s before the engine's 09:00:37 [REGIME_TRANSITION] and
+        # mailed an alarm for a seat that was never stalled. The check gets one grace, on a re-read clock, before the
+        # row is called a stall.
+        sleep "${STALL_GRACE_S:-45}"
+        now_hhmm=$(date -u +%H:%M)
+        if [ -x "$health_schedule" ]; then
+          out=$("$health_schedule" --config "$yaml" --state "$runtime" --seat "$seat" --now "$now_hhmm" 2>&1); rc=$?
+        else
+          out=$("$python3" "$health_schedule" --config "$yaml" --state "$runtime" --seat "$seat" --now "$now_hhmm" 2>&1); rc=$?
+        fi
+      fi
       case "$rc" in
         0) : ;;
         2) echo "stall: $seat has a schedule the health check cannot read (config $yaml / runtime $runtime):" >&2

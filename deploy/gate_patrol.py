@@ -168,9 +168,13 @@ class Patrol:
         """One gate line, `%i` substituted: (status, note), status in pass|trigger|error. A 255 or a crash is an
         evaluation error -- not a pass and not a trigger, because halting a seat on a gate's bug is a second outage."""
         tokens = shlex.split(command.replace("%i", seat).replace("%I", seat))
+        env = self.seat_env(seat)
+        # The seat is running: its own dirty lock is the inverted lifecycle's "a session is open", not a previous bad
+        # close, so the gate's lock read is skipped for this re-evaluation (see liquidity_gate.py). The unit's own start
+        # gate keeps the read -- a lock left by a bad close must still block the next start.
+        env["TOYQUANT_GATE_RUNNING"] = "1"
         try:
-            result = subprocess.run(tokens, capture_output=True, text=True, timeout=self.args.timeout_s,
-                                    env=self.seat_env(seat))
+            result = subprocess.run(tokens, capture_output=True, text=True, timeout=self.args.timeout_s, env=env)
         except (OSError, subprocess.TimeoutExpired) as error:
             return "error", str(error)
         combined = f"{result.stdout or ''}{result.stderr or ''}"
