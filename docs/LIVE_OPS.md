@@ -28,7 +28,7 @@ part of a standard action.
 | the window's row | `bash tools/ops/dispatch_deploy.sh window` | submissions, cancels, post-only declines, rate-limited, refresh and pause counts |
 | the venue's fills | `bash tools/ops/dispatch_deploy.sh run --ops fills --seat <seat> --since <ISO> --until <ISO>` | one CSV row a fill and a `net_contracts` summary, read from the venue because the order record is truncated at the next session start |
 | the day's record | `bash tools/ops/dispatch_deploy.sh record --since <ISO> --until <ISO>` | fills, fees, the post-only split, the round trip's p50/p90/p99 |
-| the report | `bash tools/ops/dispatch_deploy.sh run --ops report --at <ISO>` | the ledger row's `window_start_utc` names the window the record spans |
+| the report | `bash tools/ops/dispatch_deploy.sh run --ops report --at <ISO>` | the ledger row's `window_start_utc` names the window the record spans; a window that held more than one session (a mid-window restart) sums the sessions' `[PNL]`/`[PORTFOLIO]`/`[EXECUTION]` summaries, and the `sessions` column says how many |
 
 A window whose record is empty is a finding, not a quiet day: `--ops orders
 --seat <seat>` prints the record's counts by kind and by reason. The engine

@@ -252,12 +252,38 @@ def field_of(line, name):
     return rest if end < 0 else rest[:end]
 
 
+def sum_field(lines, name, integer=False):
+    """The window's total of one summary field across the session summaries it holds.
+
+    A window can hold more than one session: a restart in the middle of a window (the 2026-12-12 UP switch from 20/100
+    to 10/50 is one) prints a `[PNL]`/`[PORTFOLIO]`/`[EXECUTION]` summary for each. The row describes the **window**, so
+    its money and its counters are the sum over the summaries printed inside it; a summary is booked in the window where
+    it printed and in no other, so a session that began before the window is not counted twice across rows. The ratio
+    cells (`markout_per_unit_ticks`, `captured_edge_per_unit_ticks`) are not summable and keep the last session's value.
+    An empty cell, never a zero, when no summary carries the field.
+    """
+    total = 0.0
+    seen = False
+    for line in lines:
+        try:
+            total += float(field_of(line, name))
+            seen = True
+        except (TypeError, ValueError):
+            continue
+    if not seen:
+        return ""
+    if integer:
+        return str(int(round(total)))
+    return f"{total:.6f}".rstrip("0").rstrip(".")
+
+
 def ledger_row(start_utc, end_utc, lines, groups, environment=None):
     """One row per window, for the long series the mail cannot show.
 
     The columns are the numbers the window's own journal carries, so the ledger cannot say anything the journal did not:
-    the window, how many runs it held, the last run's trades and money, the residual its close left, and the account at
-    report time. A column the journal did not carry is empty.
+    the window, how many runs it held, the runs' trades and money **summed over the summaries printed in the window** (a
+    mid-window restart is one window with two sessions, and the row describes the window), the residual its close left,
+    and the account at report time. A column the journal did not carry is empty.
 
     **The order-path counters ride the row for a reason that cost a session.** The first live windows were read by pasting
     `[EXECUTION]` and `[STRATEGY_METRICS]` out of the host's journal into a conversation, because the row carried neither
@@ -308,23 +334,23 @@ def ledger_row(start_utc, end_utc, lines, groups, environment=None):
         "window_start_utc": f"{start_utc:%Y-%m-%dT%H:%MZ}",
         "window_end_utc": f"{end_utc:%H:%MZ}",
         "sessions": str(len(pnls)),
-        "maker_trades": field_of(last_portfolio, "maker_trade_count"),
-        "taker_trades": field_of(last_portfolio, "taker_trade_count"),
-        "fees_paid": field_of(last_portfolio, "fees_paid"),
-        "net_pnl_usd": field_of(last_pnl, "net_pnl_usd"),
-        "gross_pnl_usd": field_of(last_pnl, "gross_pnl_usd"),
+        "maker_trades": sum_field(portfolios, "maker_trade_count", integer=True),
+        "taker_trades": sum_field(portfolios, "taker_trade_count", integer=True),
+        "fees_paid": sum_field(portfolios, "fees_paid"),
+        "net_pnl_usd": sum_field(pnls, "net_pnl_usd"),
+        "gross_pnl_usd": sum_field(pnls, "gross_pnl_usd"),
         "residual_units": field_of(last_wind_down, "residual"),
         "markout_ticks": field_of(last_execution, "markout_per_unit_ticks"),
         # The order path, on the row: what the budget was asked for and what it paid, and the strategy's own decisions
         # behind them. `cancel_count` is the strategy's intent, not the wire's count -- the ledger dedupes a cancel that
         # races an acknowledgement -- so `cancel_requests` is the number that says what the venue was told.
-        "submitted_orders": field_of(last_execution, "submitted_orders"),
-        "cancel_requests": field_of(last_execution, "cancel_requests"),
-        "post_only_cancels": field_of(last_execution, "post_only_cancels"),
-        "rate_limited_orders": field_of(last_risk, "rate_limited_orders"),
-        "quote_count": field_of(last_strategy, "quote_count"),
-        "price_refresh_count": field_of(last_strategy, "price_refresh_count"),
-        "risk_pause_count": field_of(last_strategy, "risk_pause_count"),
+        "submitted_orders": sum_field(executions, "submitted_orders", integer=True),
+        "cancel_requests": sum_field(executions, "cancel_requests", integer=True),
+        "post_only_cancels": sum_field(executions, "post_only_cancels", integer=True),
+        "rate_limited_orders": sum_field(risks, "rate_limited_orders", integer=True),
+        "quote_count": sum_field(strategies, "quote_count", integer=True),
+        "price_refresh_count": sum_field(strategies, "price_refresh_count", integer=True),
+        "risk_pause_count": sum_field(strategies, "risk_pause_count", integer=True),
         "capture_ticks": field_of(last_execution, "captured_edge_per_unit_ticks"),
         # The instrument's own context, before the window: three public columns, empty when the venue did not answer.
         "turnover_24h_usd": (environment or {}).get("turnover_24h_usd", ""),
@@ -1298,6 +1324,26 @@ def self_test():
     assert row["rate_limited_orders"] == "11086", row
     assert row["quote_count"] == "343" and row["price_refresh_count"] == "301", row
     assert row["risk_pause_count"] == "85", row
+    # A window that held two sessions (a mid-window restart) sums both sessions' money and counters: the row describes
+    # the window, and a summary is booked where it printed, so nothing is counted twice across rows. The ratio cells are
+    # not summable and keep the last session's value.
+    second_session = [
+        "Nov 27 18:00:01 host toy_quant[1]: [PORTFOLIO] fees_paid=0.03 maker_trade_count=10 taker_trade_count=0",
+        "Nov 27 18:00:01 host toy_quant[1]: [PNL] gross_pnl_usd=0.25 net_pnl_usd=-0.05 shares=1000",
+        "Nov 27 18:00:01 host toy_quant[1]: [EXECUTION] submitted_orders=100 cancel_requests=90 trade_reports=10 "
+        "markout_per_unit_ticks=-0.25 post_only_cancels=80 captured_edge_per_unit_ticks=3.5",
+        "Nov 27 18:00:01 host toy_quant[1]: [RISK] max_orders_per_second=20 rate_limited_orders=10",
+        "Nov 27 18:00:01 host toy_quant[1]: [STRATEGY_METRICS] quote_count=100 price_refresh_count=95 "
+        "risk_pause_count=5",
+        "Nov 27 18:00:02 host toy_quant[1]: [WIND-DOWN] position=0 closed=0 residual=0 total_bps=3.2",
+    ]
+    two = ledger_row(start, end, lines + second_session, {"account": {}})
+    assert two["sessions"] == "2", two
+    assert two["net_pnl_usd"] == "-0.3" and two["gross_pnl_usd"] == "0.75" and two["fees_paid"] == "0.05", two
+    assert two["maker_trades"] == "54" and two["taker_trades"] == "1", two
+    assert two["submitted_orders"] == "443" and two["cancel_requests"] == "400", two
+    assert two["rate_limited_orders"] == "11096" and two["quote_count"] == "443", two
+    assert two["markout_ticks"] == "-0.25" and two["capture_ticks"] == "3.5", two
     no_risk = ledger_row(start, end, [line for line in lines if "[RISK]" not in line], {"account": {}})
     assert no_risk["rate_limited_orders"] == "" and no_risk["submitted_orders"] == "343", no_risk
     empty = ledger_row(start, end, [], {"account": {}})
