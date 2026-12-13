@@ -591,6 +591,57 @@ inline InstrumentSpec bybit_trump_perpetual_spec(uint64_t quantity_scale = 10000
                           .taker_fee_rate = 0.00055};
 }
 
+// The Stage-2 universe scan's nine finalists (2026-12-13), promoted from the scan's Stage-0 table (tickSz and ctVal
+// are the venue's own instrument table). The same-window verdict they carry is recorded in the scan's
+// stage2_settled_gate.md; before this registration the batch needed an ignored research copy of this header, so the
+// numbers could not be re-derived from the tree. The specs are pure metadata: no parser default, no live key, no
+// behavior changes for the recorded seats.
+
+inline InstrumentSpec okx_fogo_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("FOGO-USDT-SWAP", 0.000001, 10.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_ar_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("AR-USDT-SWAP", 0.001, 0.1, quantity_scale);
+}
+
+inline InstrumentSpec okx_sushi_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("SUSHI-USDT-SWAP", 0.0001, 1.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_gala_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("GALA-USDT-SWAP", 0.000001, 10.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_pippin_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("PIPPIN-USDT-SWAP", 0.00001, 10.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_snx_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("SNX-USDT-SWAP", 0.0001, 1.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_wif_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("WIF-USDT-SWAP", 0.0001, 1.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_f_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("F-USDT-SWAP", 0.000001, 100.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_dood_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("DOOD-USDT-SWAP", 0.000001, 1000.0, quantity_scale);
+}
+
 // The specification this repository carries for a symbol, looked up by the name the feeds, the instruments
 // and the funding files all use. False means nothing is registered for it, and a caller says what it was
 // looking for rather than getting a default that would price the wrong instrument.
@@ -839,5 +890,51 @@ inline bool instrument_spec_of(const std::string& symbol, InstrumentSpec& out)
         out = bybit_trump_perpetual_spec();
         return true;
     }
+    if (symbol == "FOGO-USDT-SWAP")
+    {
+        out = okx_fogo_swap_spec();
+        return true;
+    }
+    if (symbol == "AR-USDT-SWAP")
+    {
+        out = okx_ar_swap_spec();
+        return true;
+    }
+    if (symbol == "SUSHI-USDT-SWAP")
+    {
+        out = okx_sushi_swap_spec();
+        return true;
+    }
+    if (symbol == "GALA-USDT-SWAP")
+    {
+        out = okx_gala_swap_spec();
+        return true;
+    }
+    if (symbol == "PIPPIN-USDT-SWAP")
+    {
+        out = okx_pippin_swap_spec();
+        return true;
+    }
+    if (symbol == "SNX-USDT-SWAP")
+    {
+        out = okx_snx_swap_spec();
+        return true;
+    }
+    if (symbol == "WIF-USDT-SWAP")
+    {
+        out = okx_wif_swap_spec();
+        return true;
+    }
+    if (symbol == "F-USDT-SWAP")
+    {
+        out = okx_f_swap_spec();
+        return true;
+    }
+    if (symbol == "DOOD-USDT-SWAP")
+    {
+        out = okx_dood_swap_spec();
+        return true;
+    }
+
     return false;
 }
