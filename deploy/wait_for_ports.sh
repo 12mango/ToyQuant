@@ -13,7 +13,11 @@
 # a substring match would answer yes for 127.0.0.1:8766 when asked about 127.0.0.1:876.
 set -u
 
-limit=${WAIT_PORT_SECONDS:-30}
+# The bound is 60 s, raised from 30 after the 2026-12-13 06:25Z DNA restart race: the relay pair was restarting, the
+# live unit's ExecStartPre began at 06:24:55, the new relay opened its ports at 06:25:35 -- five seconds after the old
+# 30 s bound had already failed the unit (the next systemd restart then succeeded). The unit's own start timeout is
+# systemd's 90 s default, so 60 s leaves the other ExecStartPre steps their headroom.
+limit=${WAIT_PORT_SECONDS:-60}
 status=0
 for endpoint in "$@"; do
   waited=0
