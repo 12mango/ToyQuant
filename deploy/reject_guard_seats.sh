@@ -54,8 +54,13 @@ stall_one() {  # stall_one <seat> <unit>: 0 quiet, 1 alarm -- the seat is schedu
     # the regime the schedule asks for must be the regime the runtime reports. The NES was alive in STANDBY for 21.5
     # hours while its schedule said ACTIVE, and nothing mailed (2026-12-11 review).
     if ! seat_live "$unit"; then
-      echo "stall: $seat is scheduled to trade but $unit is not active -- the seat is dark" >&2
-      return 1
+      # A restart's startup seconds are not a dark seat: retry once after the grace before alarming (see the windowed
+      # branch's note; measured 2026-12-13 15:00:04Z on the DNA pair).
+      sleep "${STALL_START_GRACE_S:-45}"
+      if ! seat_live "$unit"; then
+        echo "stall: $seat is scheduled to trade but $unit is not active -- the seat is dark" >&2
+        return 1
+      fi
     fi
     if [ ! -f "$runtime" ]; then
       echo "stall: $seat is active but has no runtime state at $runtime" >&2
@@ -112,8 +117,15 @@ stall_one() {  # stall_one <seat> <unit>: 0 quiet, 1 alarm -- the seat is schedu
       if [ "$now_min" -ge "$sm" ] && [ "$now_min" -lt "$em" ]; then in_window=1; fi
     done
     if [ "$in_window" = 1 ] && ! seat_live "$unit"; then
-      echo "stall: $seat's window is open but $unit is not active -- the seat is dark" >&2
-      status=1
+      # The window timer starts the pair at the window's minute, and a guard tick can land inside the startup seconds:
+      # measured 2026-12-13 15:00:04Z, the DNA pair was still starting, the guard mailed a dark-seat alarm, and the
+      # pair was active by 15:00:12. A boundary is not a stall until the grace has passed -- the same rule the
+      # schedule-health retry below already uses.
+      sleep "${STALL_START_GRACE_S:-45}"
+      if ! seat_live "$unit"; then
+        echo "stall: $seat's window is open but $unit is not active -- the seat is dark" >&2
+        status=1
+      fi
     fi
   fi
   return "$status"
@@ -144,6 +156,7 @@ write_record() {  # write_record <path> <orders> <rejects>
 
 self_test() {
   local tmp out rc
+  STALL_START_GRACE_S=0   # the grace is logic, not a wait: the cases below complete instantly
   tmp=$(mktemp -d) || { echo "reject_guard_seats self-test: no temp dir" >&2; return 1; }
   seats_file=$tmp/seats
   record_dir=$tmp
@@ -187,8 +200,23 @@ self_test() {
   if [ "$rc" != 1 ] || ! printf '%s' "$out" | grep -q 'the seat is dark'; then
     echo "reject_guard_seats self-test: a dark scheduled seat did not alarm (rc=$rc): $out" >&2; rm -rf "$tmp"; return 1
   fi
+  # The window-start race (the 2026-12-13 15:00:04Z DNA class): a windowed seat whose pair is still starting must not
+  # alarm, and a permanently dark one must.
+  rm -f "$etc_dir/live-x.yaml"
+  printf 'WINDOW_START=00:00\nWINDOW_STOP=24:00\n' > "$etc_dir/live-x.env"
+  calls=0
+  seat_live() { calls=$((calls + 1)); [ "$calls" -ge 2 ]; }
+  out=$(stall_pass 2>&1); rc=$?
+  if [ "$rc" != 0 ] || printf '%s' "$out" | grep -q 'the seat is dark'; then
+    echo "reject_guard_seats self-test: a starting windowed pair alarmed (rc=$rc): $out" >&2; rm -rf "$tmp"; return 1
+  fi
+  seat_live() { return 1; }
+  out=$(stall_pass 2>&1); rc=$?
+  if [ "$rc" != 1 ] || ! printf '%s' "$out" | grep -q "window is open"; then
+    echo "reject_guard_seats self-test: a dark windowed seat did not alarm (rc=$rc): $out" >&2; rm -rf "$tmp"; return 1
+  fi
   rm -rf "$tmp"
-  echo "reject_guard_seats self-test OK (an alarm names its seat and exits 1; a quiet pass exits 0; a missing record is named, not alarmed; a stalled/dark seat alarms and a matching one stays quiet)"
+  echo "reject_guard_seats self-test OK (an alarm names its seat and exits 1; a quiet pass exits 0; a missing record is named, not alarmed; a stalled/dark seat alarms and a matching one stays quiet; a window-start race waits for the grace)"
   return 0
 }
 
