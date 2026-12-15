@@ -461,8 +461,9 @@ lock, and a schedule boundary is not a stall until its grace has passed.
 **Sequence.** At 06:25:37Z and 06:25:39Z the operator's phone received two `[ToyQuant OK] ... 启动` mails, from
 `toyquant-live@up` and `toyquant-live@nes`. No alarm had been sent: the notify state files and the notify unit journal
 were clean for the day. The units' own journals showed both engines cleanly stopped at 06:25:25Z (`[SHUTDOWN]
-step=done`, `[WIND-DOWN]` residual 0, dirty lock cleared) and restarted 5 s later; the relays exited when their engine
-closed the order channel. DNA, which had started at 06:00Z, was not touched.
+step=done`, `[WIND-DOWN]` residual 0, dirty lock cleared) and restarted 5 s later; the relays logged the engine's order
+channel closing and were restarted in the same `systemctl restart` command. DNA, which had started at 06:00Z, was not
+touched.
 
 **Tell.** The unit journal's `Stopping` line names no requester, and no sudo/sshd/logind row exists in the window. The
 system journal in the same seconds has `apt-daily-upgrade.service` (started 06:24:25Z, finished 06:26:02Z), a
@@ -487,6 +488,9 @@ race with the relay's restart and the unit failed once.
 `toyquant-*` units is a second scheduler beside the operator's `--ops restart` and the window timer. The exemption is a
 tracked drop-in, `deploy/needrestart/toyquant.conf`, installed by the bootstrap into `/etc/needrestart/conf.d/`; it adds
 one `override_rc` key (`qr(^toyquant-) => 0`) and keeps the distribution's own entries. `check_deploy` holds the drop-in,
-the install and the package step together. For the next unexplained clean stop, `--ops journal --since/--until` reads
-the notify state, the notify instances, the control plane and seat units, the sudo/ssh/logind rows, the apt units and
-the needrestart policy in one dispatch -- the ops menu had no time-bounded journal read before this day.
+the install and the package step together. The host test is `needrestart -r l`, which applies the override and restarts
+nothing (the exempt units land under "Service restarts being deferred"); **`-b` is not the test** -- batch mode prints
+`NEEDRESTART-SVC` before `override_rc` is consulted, so it listed all six toyquant units even after the drop-in worked.
+For the next unexplained clean stop, `--ops journal --since/--until` reads the notify state, the notify instances, the
+control plane and seat units, the sudo/ssh/logind rows, the apt units, the needrestart policy and that `-r l` verdict in
+one dispatch -- the ops menu had no time-bounded journal read before this day.
