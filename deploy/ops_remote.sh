@@ -353,11 +353,20 @@ PYSCAN
     # Ubuntu 24.04's needrestart restarts affected services automatically after an apt upgrade; the override that
     # exempts the trading units lives in /etc/needrestart/conf.d, so its presence is printed with the agent state.
     sudo dpkg-query -W -f='${Package} ${Version} ${Status}\n' needrestart unattended-upgrades 2>&1 || true
-    sudo grep -nE 'restart|override_rc|blacklist_rc' /etc/needrestart/needrestart.conf 2>/dev/null | head -20 ||
-      echo '  (no /etc/needrestart/needrestart.conf)'
+    echo '  needrestart.conf policy lines (uncommented):'
+    sudo grep -nE '^[^#].*(restart|override_rc|blacklist_rc)' /etc/needrestart/needrestart.conf 2>/dev/null |
+      head -30 | sed 's/^/    /' || true
     echo '  /etc/needrestart/conf.d:'
     sudo ls -l /etc/needrestart/conf.d 2>/dev/null | sed 's/^/    /' || echo '    (no /etc/needrestart/conf.d)'
+    sudo cat /etc/needrestart/conf.d/toyquant.conf 2>/dev/null | sed 's/^/    /' ||
+      echo '    (no /etc/needrestart/conf.d/toyquant.conf: the trading units are NOT exempt)'
     sudo cat /etc/apt/apt.conf.d/99needrestart 2>/dev/null | sed 's/^/    /' || echo '  (no /etc/apt/apt.conf.d/99needrestart)'
+    if command -v needrestart > /dev/null 2>&1; then
+      echo '  needrestart list-only verdict (batch, -r l; nothing is restarted):'
+      # `-b` is batch and `-r l` is list-only: this reads what would be restarted and changes nothing, so the effect of
+      # the exemption is visible after a deploy without waiting for the next unattended upgrade.
+      sudo needrestart -b -r l 2>&1 | grep -E 'NEEDRESTART-SVC|toyquant|rror|eval' | head -20 | sed 's/^/    /' || true
+    fi
     echo '  unattended-upgrades log (tail 40):'
     sudo tail -n 40 /var/log/unattended-upgrades/unattended-upgrades.log 2>/dev/null | sed 's/^/    /' ||
       echo '    (no unattended-upgrades log)'
