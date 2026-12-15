@@ -11,7 +11,11 @@
 #
 # The script is written for Ubuntu 24.04 (the host the deploy names) and checks for `apt-get` and `systemctl` rather than
 # assuming them, because a bootstrap that half-runs on the wrong distribution is worse than one that refuses.
-set -euo pipefail
+set -Eeuo pipefail
+# A failure that exits through `set -e` is otherwise silent when the command wrote nothing (measured 2026-12-15: a
+# deploy's bootstrap exited 141 after enabling seat up, with no line naming the command). The trap names the failing
+# line and command once; `-E` makes it fire inside functions too.
+trap 'rc=$?; echo "bootstrap: FAILED at line $LINENO (exit $rc): $BASH_COMMAND" >&2' ERR
 
 REPO_DIR=/opt/toyquant
 ETC_DIR=/etc/toyquant
@@ -275,8 +279,10 @@ if [ -f "$SEATS_FILE" ]; then
       exit 1
     }
     # The engine's symbol must be the instrument the relay was told to serve, or the seat quotes one book and orders
-    # another -- the mixed-venue defect the live page names, in its seat form.
-    symbol=$(printf '%s\n' "$cfg" | awk '{for (i = 1; i <= NF; i++) if ($i ~ /-USDT-SWAP$|-USD-SWAP$/) { print $i; exit }}')
+    # another -- the mixed-venue defect the live page names, in its seat form. The awk does not `exit` on the first
+    # match: `--flags` prints one flag per line and exiting early can SIGPIPE the upstream `printf` under `pipefail`
+    # (a 141 the deploy log cannot distinguish from a killed shell).
+    symbol=$(printf '%s\n' "$cfg" | awk '!found { for (i = 1; i <= NF; i++) if ($i ~ /-USDT-SWAP$|-USD-SWAP$/) { print $i; found = 1 } }')
     relay_instrument=$(sed -n 's/^RELAY_INSTRUMENT=//p' "/etc/toyquant/live-$seat.env" | tail -1)
     if [ -n "$symbol" ] && [ -n "$relay_instrument" ] && [ "$symbol" != "$relay_instrument" ]; then
       echo "bootstrap: seat '$seat' asks the engine for '$symbol' while its relay serves '$relay_instrument'" >&2
@@ -287,8 +293,13 @@ if [ -f "$SEATS_FILE" ]; then
     # inconsistency is fatal -- a green deploy that enables a seat which then trades the wrong instrument is the
     # 2026-12-06 DNA failure, and it cost a window.
     if [ -x "$REPO_DIR/deploy/seat_ready.py" ]; then
-      ready_out=$(python3 "$REPO_DIR/deploy/seat_ready.py" --seat "$seat" --etc-dir "$ETC_DIR" --repo-dir "$REPO_DIR" 2>&1)
-      ready_rc=$?
+      # The rc is captured in an `if`, not after the assignment: under `set -e` a bare `ready_out=$(...)` exits on the
+      # first non-zero status before `ready_rc=$?` can run, so the 255/skip messages below were unreachable.
+      if ready_out=$(python3 "$REPO_DIR/deploy/seat_ready.py" --seat "$seat" --etc-dir "$ETC_DIR" --repo-dir "$REPO_DIR" 2>&1); then
+        ready_rc=0
+      else
+        ready_rc=$?
+      fi
       case "$ready_rc" in
         0) echo "bootstrap: seat '$seat' is ready (floors row, instrument, order instrument code)" ;;
         255) echo "bootstrap: seat '$seat' is inconsistent; fixing it is the operator's, and enabling it now would" >&2
