@@ -19,8 +19,9 @@ import argparse
 import re
 import sys
 
-# The six paths the card names, in the three shapes they come in: a directory, a unit pair, and an env template.
-LIGHT_PREFIXES = ("config/", "deploy/journald/", "deploy/logrotate/")
+# The six paths the card names, in the three shapes they come in: a directory, a unit pair, and an env template; the
+# needrestart drop-in is a host-side configuration file like journald's and logrotate's, installed by the same bootstrap.
+LIGHT_PREFIXES = ("config/", "deploy/journald/", "deploy/logrotate/", "deploy/needrestart/")
 LIGHT_UNIT = re.compile(r"^deploy/[A-Za-z0-9_.@-]+\.(service|timer)$")
 LIGHT_ENV = re.compile(r"^deploy/[A-Za-z0-9_.@-]+\.env\.example$")
 # A path that is light by suffix but names a program is the defect this classifier exists to refuse.
@@ -55,6 +56,7 @@ def self_test():
         "deploy/notify.env.example": "light",
         "deploy/journald/toyquant.conf": "light",
         "deploy/logrotate/toyquant": "light",
+        "deploy/needrestart/toyquant.conf": "light",
         "src/app/app_config.cpp": "full",
         "tools/live/live_config.py": "full",
         "deploy/activate.sh": "full",

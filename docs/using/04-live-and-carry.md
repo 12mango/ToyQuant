@@ -1074,6 +1074,16 @@ flags come from the same parent.
 `MaxRetentionSec=30day` -- because `logrotate` bounds the engine's files under `/opt/toyquant/logs` and nothing bounded
 systemd's journal, which is the log a 20 GB disk loses first. `journalctl --disk-usage` prints what is in force.
 
+**A package upgrade does not restart a trading session.** Ubuntu 24.04's `needrestart` restarts affected services
+automatically after an `unattended-upgrades` run, and the host's `apt-daily-upgrade.timer` fires inside the UTC day.
+`deploy/needrestart/toyquant.conf` is installed by the bootstrap as `/etc/needrestart/conf.d/toyquant.conf` and adds one
+`override_rc` key so no `toyquant-*` unit is in that automatic set: a session is restarted by the operator (`--ops
+restart`) or its window timer, never by a package upgrade. Measured 2026-12-15 06:25:25Z, the `sudo` upgrade's hook
+restarted `toyquant-live@up` and `toyquant-live@nes` (their relays exited with the engines), which mailed two start
+notices and flattened/reopened both seats; measured 2026-12-13 06:24:48Z, the `libstdc++6` upgrade's hook restarted DNA
+and the restart's port wait lost the race with the relay and failed the unit into an alarm. `--ops journal --since ...
+--until ...` reads the notify state, the apt units, the needrestart policy and the unit journals in one dispatch.
+
 **One mail a day, and no SSH to get it.** `toyquant-report.timer` runs `deploy/daily_report.py` at **15:35 UTC** -- five
 minutes after the window closes, so 23:35 HKT where the operator sits and 00:35 JST on the host (`systemctl
 list-timers` shows the next fire in the host's own clock, `journalctl -u toyquant-report` the last one). It mails the

@@ -227,7 +227,7 @@ jobs:
           set -euo pipefail
           staging=out/deploy
           rm -rf "$staging"
-          mkdir -p "$staging/tools/live" "$staging/deploy/logrotate" "$staging/deploy/journald" "$staging/config"
+          mkdir -p "$staging/tools/live" "$staging/deploy/logrotate" "$staging/deploy/journald" "$staging/deploy/needrestart" "$staging/config"
           install -m 0755 "${{ env.BUILD_DIR }}/toy_quant" "$staging/toy_quant"
           install -m 0644 tools/live/venue_relay.py tools/live/live_config.py tools/live/okx_probe.py tools/live/liquidity_gate.py tools/live/blackout_gate.py "$staging/tools/live/"
           # The calendar reader and the context reader. `calendar_gate.py` is the live units' `ExecStartPre`, so a
@@ -265,6 +265,7 @@ jobs:
           install -m 0644 deploy/toyquant-calendar.service deploy/toyquant-calendar.timer "$staging/deploy/"
           install -m 0644 deploy/journald/toyquant.conf "$staging/deploy/journald/"
           install -m 0644 deploy/logrotate/toyquant "$staging/deploy/logrotate/"
+          install -m 0644 deploy/needrestart/toyquant.conf "$staging/deploy/needrestart/"
           install -m 0644 config/live.example.yaml config/liquidity_floors.json config/params_schema.yaml config/account_policy.yaml "$staging/config/"
           install -m 0644 .env.example "$staging/"
           tar -C "$staging" -czf out/toyquant-deploy.tar.gz .
@@ -432,7 +433,7 @@ jobs:
         run: |
           set -euo pipefail
           rsync -az --relative -e "ssh -i $HOME/.ssh/deploy_key -o BatchMode=yes" \
-            config deploy/journald deploy/logrotate \
+            config deploy/journald deploy/logrotate deploy/needrestart \
             deploy/*.service deploy/*.timer deploy/*.env.example \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/opt/toyquant/"
           # The units landed in `/opt/toyquant/deploy`; the bootstrap is what installs them where the manager reads them, and

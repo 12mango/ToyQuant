@@ -92,6 +92,24 @@ else
   echo "bootstrap: $REPO_DIR/deploy/journald/toyquant.conf is missing from the bundle" >&2
 fi
 
+# Ubuntu 24.04's needrestart restarts services whose libraries an unattended upgrade replaced, and the host's
+# apt-daily-upgrade timer runs inside the trading day. A trading session is restarted by the operator (`--ops restart`)
+# or its window timer, never by a package upgrade: the drop-in keeps every `toyquant-*` unit out of needrestart's
+# automatic set. Measured 2026-12-15 06:25:25Z (toyquant-live@up and @nes restarted by the `sudo` upgrade's hook) and
+# 2026-12-13 06:24:48Z (DNA restarted by the libstdc++6 upgrade's hook). A host without needrestart has nothing to
+# exempt, and says so rather than failing a deploy for a package it does not carry.
+if command -v needrestart > /dev/null 2>&1; then
+  if [ -f "$REPO_DIR/deploy/needrestart/toyquant.conf" ]; then
+    run "create the needrestart drop-in directory" install -d -m 0755 /etc/needrestart/conf.d
+    run "install the needrestart exemption" install -m 0644 "$REPO_DIR/deploy/needrestart/toyquant.conf" \
+      /etc/needrestart/conf.d/toyquant.conf
+  else
+    echo "bootstrap: $REPO_DIR/deploy/needrestart/toyquant.conf is missing from the bundle" >&2
+  fi
+else
+  echo "bootstrap: no needrestart on this host; the automatic restart exemption is not needed"
+fi
+
 # The units are installed here rather than by the workflow so that a host brought up by hand and a host brought up by CI
 # end up identical. Two of them: the relay talks to the venue and holds the only key, the engine reads its sockets.
 SERVICE_NAME=${SERVICE_NAME:-toyquant-live}

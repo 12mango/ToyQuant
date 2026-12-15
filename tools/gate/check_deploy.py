@@ -173,6 +173,7 @@ def rule_bundled(texts):
     for script in ("preflight.sh", "check_health.sh", "bootstrap_server.sh", "rollback.sh", "notify.py",
                    "wait_for_ports.sh", "daily_report.py", "toyquant-report.service", "toyquant-report.timer",
                    "toyquant-notify@.service", "journald/toyquant.conf", "logrotate/toyquant",
+                   "needrestart/toyquant.conf",
                    "toyquant-guard.service", "toyquant-guard.timer", "reject_guard_seats.sh", "window_timers.sh",
                    "toyquant-relay@.service", "toyquant-live@.service", "toyquant-window-start@.timer",
                    "toyquant-window-stop@.service", "toyquant-window-stop@.timer", "wait_for_seat_ports.sh",
@@ -784,16 +785,18 @@ def rule_rollback_latch(texts):
 
 
 def rule_light_path(texts):
-    """The config-only path ships the six registered kinds of file, and never a program.
+    """The config-only path ships the registered kinds of file, and never a program.
 
-    Cut 2. The allowlist has one home -- `deploy/release_path.py` -- and this rule holds it to the card's six: three
-    directories, `*.service`, `*.timer` and `*.env.example`. A wider list is how a change that *needs* a binary would travel
-    without the audit; and a `deploy-light` job that copies the program is the same defect with the audit skipped, which is
-    why the second half reads the job's own lines rather than its name.
+    Cut 2. The allowlist has one home -- `deploy/release_path.py` -- and this rule holds it to the registered host-config
+    directories (`config/`, `journald/`, `logrotate/`, `needrestart/`), `*.service`, `*.timer` and `*.env.example`. A
+    wider list is how a change that *needs* a binary would travel without the audit; and a `deploy-light` job that copies
+    the program is the same defect with the audit skipped, which is why the second half reads the job's own lines rather
+    than its name.
     """
     problems = []
     classifier = texts["release_path"]
-    for needed in ('"config/"', '"deploy/journald/"', '"deploy/logrotate/"', "\\.(service|timer)$", "\\.env\\.example$"):
+    for needed in ('"config/"', '"deploy/journald/"', '"deploy/logrotate/"', '"deploy/needrestart/"',
+                   "\\.(service|timer)$", "\\.env\\.example$"):
         if needed not in classifier:
             problems.append(f"deploy/release_path.py does not carry `{needed}`: the allowlist must be the card's six paths, "
                             "written in one place")
@@ -864,6 +867,33 @@ def rule_record_path(texts):
     return problems
 
 
+def rule_needrestart(texts):
+    """An unattended upgrade must not restart a trading session; Ubuntu 24.04's needrestart would.
+
+    Measured 2026-12-15 06:25:25Z: the unattended `sudo` upgrade ran the APT hook, needrestart restarted
+    `toyquant-live@up` and `@nes` (the engines exited their relays), and two `[ToyQuant OK]` start mails arrived; on
+    2026-12-13 06:24:48Z the `libstdc++6` upgrade's hook restarted DNA, whose port wait lost the race with the relay's
+    restart and failed the unit into an alarm. The exemption is one tracked drop-in, installed by the bootstrap and
+    packaged by the deploy; the rule holds the three together and refuses a whole-hash assignment, which would drop the
+    distribution's own override_rc entries.
+    """
+    problems = []
+    conf = texts["needrestart_conf"]
+    if "override_rc" not in conf or "qr(^toyquant-)" not in conf:
+        problems.append("deploy/needrestart/toyquant.conf does not set an override_rc for qr(^toyquant-): needrestart "
+                        "would still restart a trading unit after an unattended upgrade")
+    if "$nrconf{override_rc} = {" in conf:
+        problems.append("deploy/needrestart/toyquant.conf assigns the whole override_rc hash: that drops the "
+                        "distribution's own exemptions; add one key with `$nrconf{override_rc}->{...} = 0`")
+    if "/etc/needrestart/conf.d/toyquant.conf" not in texts["bootstrap"]:
+        problems.append("deploy/bootstrap_server.sh never installs deploy/needrestart/toyquant.conf into "
+                        "/etc/needrestart/conf.d: the exemption would live only in the tree")
+    if "deploy/needrestart/toyquant.conf" not in texts["workflow"]:
+        problems.append("deploy.yml never packages deploy/needrestart/toyquant.conf: the bootstrap would find no file "
+                        "to install")
+    return problems
+
+
 RULES = (("env_names", rule_env_names), ("template_keys", rule_template_keys), ("endpoints", rule_endpoints),
          ("ordering", rule_ordering), ("stop_window", rule_stop_window), ("bundled", rule_bundled),
          ("coupling", rule_coupling), ("notify_refs", rule_notify_refs), ("deploy_order", rule_deploy_order),
@@ -878,6 +908,7 @@ RULES = (("env_names", rule_env_names), ("template_keys", rule_template_keys), (
          ("ops_actions", rule_ops_actions),
          ("ops_step_ceiling", rule_ops_step_ceiling),
          ("record_path", rule_record_path),
+         ("needrestart", rule_needrestart),
          ("rollback_latch", rule_rollback_latch), ("light_path", rule_light_path),
          ("state_dir", rule_state_dir), ("schedule_sidecar", rule_schedule_sidecar),
          ("gate_patrol", rule_gate_patrol))
@@ -899,6 +930,7 @@ FILES = {"env": ".env.example",
          "patrol_timer": "deploy/toyquant-gate-patrol.timer",
          "patrol_script": "deploy/gate_patrol.py",
          "bootstrap": "deploy/bootstrap_server.sh",
+         "needrestart_conf": "deploy/needrestart/toyquant.conf",
          "preflight": "deploy/preflight.sh",
          "report_timer": "deploy/toyquant-report.timer",
          "calendar_timer": "deploy/toyquant-calendar.timer",
@@ -983,7 +1015,7 @@ CLEAN = {
                 "install deploy/seat_files.py; install deploy/report_seats.sh; "
                 "install deploy/notify.py deploy/daily_report.py deploy/preflight.sh deploy/check_health.sh "
                 "deploy/wait_for_ports.sh deploy/bootstrap_server.sh deploy/rollback.sh deploy/journald/toyquant.conf "
-                "deploy/logrotate/toyquant; install deploy/reject_guard_seats.sh deploy/toyquant-guard.service deploy/toyquant-guard.timer\n"
+                "deploy/logrotate/toyquant deploy/needrestart/toyquant.conf; install deploy/reject_guard_seats.sh deploy/toyquant-guard.service deploy/toyquant-guard.timer\n"
                 "states=$(systemctl show -p LoadState --value toyquant-relay toyquant-live)\n"
                 "sudo systemctl reset-failed toyquant-relay\n"
                 "sudo systemctl start toyquant-relay\n"
@@ -1031,6 +1063,7 @@ CLEAN = {
                  "install -m 0644 deploy/toyquant-gate-patrol.service /etc/systemd/system/\n"
                  "install -m 0644 deploy/toyquant-gate-patrol.timer /etc/systemd/system/\n"
                  "systemctl enable --now toyquant-gate-patrol.timer\n"
+                 "install -m 0644 \"$REPO_DIR/deploy/needrestart/toyquant.conf\" /etc/needrestart/conf.d/toyquant.conf\n"
                  "state=$(systemctl show -p LoadState --value toyquant-relay)\n"
                  "case \"$unit\" in *@) continue ;; esac\n"
                  "echo \"bootstrap: systemd did not load toyquant-relay\"\n",
@@ -1047,7 +1080,7 @@ CLEAN = {
                 "fi\n",
     "rollback": "install -m 0755 \"$PROGRAM.prev\" \"$PROGRAM\"\n"
                 "printf '%s\\n' \"$REFUSE\" > /opt/toyquant/data/runtime/reverted_release\n",
-    "release_path": "LIGHT_PREFIXES = (\"config/\", \"deploy/journald/\", \"deploy/logrotate/\")\n"
+    "release_path": "LIGHT_PREFIXES = (\"config/\", \"deploy/journald/\", \"deploy/logrotate/\", \"deploy/needrestart/\")\n"
                     "LIGHT_UNIT = re.compile(r\"^deploy/[A-Za-z0-9_.@-]+\\.(service|timer)$\")\n"
                     "LIGHT_ENV = re.compile(r\"^deploy/[A-Za-z0-9_.@-]+\\.env\\.example$\")\n"
                     "PROGRAM = re.compile(r\"toy_quant\")\n",
@@ -1057,6 +1090,8 @@ CLEAN = {
     "calendar": "tokens:\n  - instrument: BTC-USDT-SWAP\n    date: 2026-12-24\n"
                 "macro:\n  - name: CPI\n    date: 2026-12-10\n    time: \"08:30\"\n    verified: true\n",
     "shutdown_h": "std::uint64_t deadline_ms{10'000};\n",
+    "needrestart_conf": "# keep the trading units out of needrestart's automatic set\n"
+                        "$nrconf{override_rc}->{qr(^toyquant-)} = 0;\n",
 }
 
 
@@ -1096,6 +1131,16 @@ def self_test():
     check("notify_refs", lambda t: t.update(guard_unit=t["guard_unit"].replace(
         "OnFailure=toyquant-notify@%n.service\n", "").replace(
         "[Service]\n", "[Service]\nOnFailure=toyquant-notify@%n.service\n")), "sits in [Service]")
+    # The needrestart exemption: Ubuntu 24.04 restarts affected services after an unattended upgrade, so the drop-in must
+    # exclude every toyquant-* unit, add only that key and be installed and shipped.
+    check("needrestart", lambda t: t.update(needrestart_conf=t["needrestart_conf"].replace(
+        "qr(^toyquant-)", "qr(^other-)")), "does not set an override_rc")
+    check("needrestart", lambda t: t.update(needrestart_conf=t["needrestart_conf"].replace(
+        "$nrconf{override_rc}->{", "$nrconf{override_rc} = {")), "whole override_rc")
+    check("needrestart", lambda t: t.update(bootstrap=t["bootstrap"].replace(
+        "/etc/needrestart/conf.d/toyquant.conf", "/tmp/toyquant.conf")), "never installs")
+    check("needrestart", lambda t: t.update(workflow=t["workflow"].replace(
+        "deploy/needrestart/toyquant.conf", "deploy/needrestart/gone.conf")), "never packages")
     # The record's path: a template that writes one under `/var/lib` needs the unit to declare that directory, and a path
     # under the program's own tree is refused outright because the next deploy replaces it.
     check("state_dir", lambda t: t.update(live_unit_at=t["live_unit_at"].replace("StateDirectory=toyquant\n", "")),

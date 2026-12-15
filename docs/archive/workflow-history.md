@@ -455,3 +455,28 @@ before the gate, count the construction sites.
 patrol; the guard's schedule-health check fired on the row boundary before the engine's transition). Its form lives in
 `private/docs/research/ops-playbook.md`: a gate evaluated while a seat runs must not read the running session's own
 lock, and a schedule boundary is not a stall until its grace has passed.
+
+## 2026-12-15 -- an unattended package upgrade restarted the live sessions, and the alert was the restart
+
+**Sequence.** At 06:25:37Z and 06:25:39Z the operator's phone received two `[ToyQuant OK] ... 启动` mails, from
+`toyquant-live@up` and `toyquant-live@nes`. No alarm had been sent: the notify state files and the notify unit journal
+were clean for the day. The units' own journals showed both engines cleanly stopped at 06:25:25Z (`[SHUTDOWN]
+step=done`, `[WIND-DOWN]` residual 0, dirty lock cleared) and restarted 5 s later; the relays exited when their engine
+closed the order channel. DNA, which had started at 06:00Z, was not touched.
+
+**Tell.** The unit journal's `Stopping` line names no requester, and no sudo/sshd/logind row exists in the window. The
+system journal in the same seconds has `apt-daily-upgrade.service` (started 06:24:25Z, finished 06:26:02Z), a
+`PackageKit` activation from `/usr/bin/gdbus call --system --dest org.freedesktop.PackageKit` at 06:25:18Z, and
+`/var/log/unattended-upgrades/unattended-upgrades.log` naming a `sudo` upgrade at 06:24:50Z. The host has
+`needrestart 3.6-7ubuntu4.6` and `/etc/apt/apt.conf.d/99needrestart` runs `apt-pinvoke -m u`: Ubuntu 24.04's
+needrestart restarts affected services automatically after an unattended upgrade. The same hook explains the 12-13
+06:25Z DNA alarm: the `libstdc++6`/`gcc-14-base`/`libgcc-s1` upgrade at 06:24:20Z restarted DNA, and its port wait lost
+the race with the relay's restart and failed the unit once.
+
+**Rule.** A package upgrade must not restart a trading session. A host-side service that is allowed to restart
+`toyquant-*` units is a second scheduler beside the operator's `--ops restart` and the window timer. The exemption is a
+tracked drop-in, `deploy/needrestart/toyquant.conf`, installed by the bootstrap into `/etc/needrestart/conf.d/`; it adds
+one `override_rc` key (`qr(^toyquant-) => 0`) and keeps the distribution's own entries. `check_deploy` holds the drop-in,
+the install and the package step together. For the next unexplained clean stop, `--ops journal --since/--until` reads
+the notify state, the notify instances, the control plane and seat units, the sudo/ssh/logind rows, the apt units and
+the needrestart policy in one dispatch -- the ops menu had no time-bounded journal read before this day.
