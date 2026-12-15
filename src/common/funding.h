@@ -23,8 +23,10 @@ struct FundingRatePoint
 //
 // It is an input but not a MarketEvent, because nothing about it arrives in the event stream: a settlement is a
 // property of the clock, and the replay reaches it between two market events. The pipeline therefore holds the series
-// and drains it as the event clock passes each settlement, instead of merging a point per eight hours into the feed
-// and paying an allocation for it.
+// and drains it as the event clock passes each settlement, instead of merging a point per settlement into the feed
+// and paying an allocation for it.  The cadence is venue-defined and can change without a schema change: OKX's
+// NES-USDT-SWAP moved from every two hours to hourly on 2026-12-16 00:00 UTC+8 (2026-12-15 16:00Z), so the reader
+// takes each row's own `funding_time` and derives `funding_span_hours` from the series rather than assuming a period.
 class FundingRateSeries
 {
    public:

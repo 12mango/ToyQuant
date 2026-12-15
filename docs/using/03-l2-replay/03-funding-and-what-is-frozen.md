@@ -11,6 +11,12 @@ they answer different questions:
 | what it prints | `[FUNDING]` beside the run's own lines | the carry against its round trip |
 | what it answers | what a held position paid inside a replay | whether a differential pays the fees |
 
+The settlement cadence is the venue's, not the reader's: OKX's NES-USDT-SWAP moved from a two-hour to an hourly
+settlement clock at 2026-12-16 00:00 UTC+8 (2026-12-15 16:00Z), and `[FUNDING]` takes each row's own `funding_time`
+and derives its span from the series.  A live seat that does not pass `--funding-rates` (the NES profile passes none)
+reports its trading PnL ex-funding; the venue's funding cash is outside the engine's ledger, which matters more when
+settlements are hourly.
+
 `--funding-rates=FILE` applies each settlement at the first event at or after it, on the positions as they stand and at
 the last price the run has seen -- the settlement instant is not in the event stream, so that is the nearest causal mark.
 The line it adds separates the file from the window: the first four fields describe what a long holding one unit of
