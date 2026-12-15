@@ -12,6 +12,14 @@ struct MarketDataValidationConfig
     uint64_t max_bbo_age_ms{1000};
     double max_trade_deviation_bps{5.0};
     bool validate_incremental_update_fields{true};
+    // Binary outcome instruments (polymarket/kalshi): a print is dislocated when its distance from the midpoint is
+    // BOTH greater than the absolute probability gap and greater than N ticks.  A bps ruler is unusable on a binary
+    // book: at 0.50 one cent is 200 bps, and near the tails it is unbounded.  The defaults are the registered Phase A
+    // binary limits (0.02 probability points and 3 ticks); the perp/legacy path keeps max_trade_deviation_bps.
+    bool use_abs_trade_deviation{false};
+    double max_trade_deviation_abs{0.02};
+    uint64_t max_trade_deviation_ticks{3};
+    double trade_price_tick{0.0};
 };
 
 struct MarketDataValidationSummary
@@ -27,6 +35,7 @@ struct MarketDataValidationSummary
     uint64_t dislocated_trades{};
     uint64_t max_bbo_age_ms{};
     double max_trade_deviation_bps{};
+    double max_trade_deviation_abs{};
 
     bool has_soft_issues() const
     {

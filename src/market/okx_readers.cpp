@@ -184,12 +184,14 @@ class OkxBookJsonReader final : public IMarketEventReader
 
     MarketEvent make_snapshot()
     {
-        // The book carries a counter it increments per batch, and this feed has no sequence numbers at all, so
-        // the snapshot's ordering token is its timestamp: that is always larger than the counter and it moves
-        // forward across the archive's periodic re-snapshots, which is exactly what the book checks.
+        // This feed has no sequence numbers, so the reader's own event counter is the ordering token: one step per
+        // emitted snapshot or batch.  Timestamp could not serve: a dense re-anchor schedule (Tardis local_timestamp
+        // anchors, 2026-12-15: snapshots 1 ms apart with an update batch between) makes the next snapshot's ts equal
+        // to ts + batch count and the book refuses it as "sequence is not increasing".
+        ++sequence_;
         MarketDepthSnapshot snapshot{.ts = current_.ts,
                                      .symbol = std::string(current_.instrument),
-                                     .sequence = current_.ts,
+                                     .sequence = sequence_,
                                      .bids = {},
                                      .asks = {},
                                      .exchange = "okx"};
@@ -233,6 +235,7 @@ class OkxBookJsonReader final : public IMarketEventReader
                                    .snapshot_metadata_valid = true,
                                    .contains_snapshot = false};
         append_updates(batch, current_);
+        ++sequence_;
         // Several level changes share a timestamp in this feed, so a batch ends where the next line's
         // timestamp differs, which is how the incremental reader batches its rows too.
         while (true)

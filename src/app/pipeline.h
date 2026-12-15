@@ -191,13 +191,20 @@ class Pipeline
     }
 
     // Where the prints are checked against the book, and how hard: a print whose midpoint is older than
-    // `max_age_ms` counts as stale, and one further than `max_deviation_bps` from a fresh midpoint counts as
-    // dislocated. The defaults are the validator's own, so a pipeline built without this call counts the same
-    // way the feed would, and the coordinator passes its config so a run has one pair of limits rather than two.
+    // `max_age_ms` counts as stale.  On the perp/legacy path one further than `max_deviation_bps` from a fresh
+    // midpoint is dislocated; on binary outcome instruments (polymarket/kalshi) the run sets
+    // `use_abs_trade_deviation` and the ruler is probability space: the distance must exceed BOTH
+    // `max_trade_deviation_abs` and `max_trade_deviation_ticks` ticks.  The defaults are the validator's own, so a
+    // pipeline built without this call counts the same way the feed would, and the coordinator passes its config so a
+    // run has one pair of limits rather than two.
     void set_trade_reference_limits(const MarketDataValidationConfig& config)
     {
         max_reference_age_us_ = config.max_bbo_age_ms * 1000;
         max_trade_deviation_bps_ = config.max_trade_deviation_bps;
+        use_abs_trade_deviation_ = config.use_abs_trade_deviation;
+        max_trade_deviation_abs_ = config.max_trade_deviation_abs;
+        max_trade_deviation_ticks_ = config.max_trade_deviation_ticks;
+        trade_reference_tick_ = config.trade_price_tick > 0.0 ? config.trade_price_tick : tick_size_;
     }
 
     // The prints the L2 path was given and how they agreed with the book: `stale` for a midpoint that was
@@ -523,6 +530,10 @@ class Pipeline
     TradeReferenceSummary trade_reference_;
     uint64_t max_reference_age_us_{1000 * 1000};
     double max_trade_deviation_bps_{5.0};
+    bool use_abs_trade_deviation_{false};
+    double max_trade_deviation_abs_{0.02};
+    uint64_t max_trade_deviation_ticks_{3};
+    double trade_reference_tick_{0.01};
     uint64_t inventory_samples_{0};
     // How much of the account's hard exposure cap the other books have already used, refreshed once per decision
     // cycle. Read by `make_risk_context`; zero unless `set_account_marks` gave the pipeline a way to see them.

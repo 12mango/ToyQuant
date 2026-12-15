@@ -249,6 +249,10 @@ void L2Session::configure(const std::function<void(Pipeline&)>& apply_limits)
     // with another. The config is built here rather than beside the feed because the pipeline is created first and
     // both sides take their limits from it.
     validation_config_.validate_incremental_update_fields = !cfg_.fast_validation;
+    // Binary outcome instruments are scored in probability space (absolute probability gap AND tick multiple);
+    // the perp/legacy bps ruler cannot describe a one-cent move at 0.50, and near the tails it is unbounded.
+    validation_config_.use_abs_trade_deviation = binary_outcome_exchange(instrument_.exchange);
+    validation_config_.trade_price_tick = instrument_.tick_size;
     pipeline_->set_trade_reference_limits(validation_config_);
     if (resumed_)
     {

@@ -88,6 +88,23 @@ int main()
     }
     assert(rejected_crossed_quote);
 
+    // The validator's own print-deviation ruler follows the same binary branch as the pipeline: probability-space
+    // absolute gap AND tick multiple, with the perp/legacy 5 bps default left alone.
+    {
+        MarketDataValidator binary_validator(MarketDataValidationConfig{
+            .use_abs_trade_deviation = true,
+            .max_trade_deviation_abs = 0.02,
+            .max_trade_deviation_ticks = 3,
+            .trade_price_tick = 0.01,
+        });
+        binary_validator.validate(BboQuote{1, "BIN", 0.49, 10, 0.51, 10, 1, "polymarket"});
+        binary_validator.validate(MarketTrade{2, "BIN", 0.525, 1, Side::Sell, 2, "polymarket"});
+        assert(binary_validator.summary().dislocated_trades == 0);
+        binary_validator.validate(MarketTrade{3, "BIN", 0.535, 1, Side::Sell, 3, "polymarket"});
+        assert(binary_validator.summary().dislocated_trades == 1);
+        assert(binary_validator.summary().max_trade_deviation_abs > 0.034);
+    }
+
     MarketDataValidator sequence_validator;
     sequence_validator.validate(MarketTrade{1, "TEST", 100.0, 1, Side::Buy, 10, "test"});
     bool rejected_sequence_regression = false;
@@ -272,6 +289,35 @@ int main()
         assert(second.ts == 1767744000027ULL);
         assert(second.updates.size() == 1);
         assert(second.updates[0].amount == 119000);
+        assert(!reader->next(event));
+    }
+
+    // A snapshot's sequence token is the reader's event counter, not its timestamp: with a dense re-anchor schedule
+    // (snapshot at ts, an update batch at the same ts, snapshot at ts+1) the timestamp rule collides with the book's
+    // sequence counter (snapshot 1000, batch -> 1001, next snapshot 1001 <= 1001), while the event counter stays
+    // strictly increasing.  Tardis local_timestamp anchors hit exactly that shape on 2026-12-15.
+    {
+        test_support::TempFile dense_book_file("okx_dense_snapshots.jsonl");
+        const auto& dense_book = dense_book_file.path();
+        {
+            std::ofstream file(dense_book);
+            file << R"({"instId":"BTC-USDT-SWAP","action":"snapshot","ts":"1000",)"
+                 << R"("asks":[["100.2","1","1"]],"bids":[["100.0","1","1"]]})" << '\n';
+            file << R"({"instId":"BTC-USDT-SWAP","action":"update","ts":"1000",)"
+                 << R"("asks":[],"bids":[["99.9","2","1"]]})" << '\n';
+            file << R"({"instId":"BTC-USDT-SWAP","action":"snapshot","ts":"1001",)"
+                 << R"("asks":[["100.2","1","1"]],"bids":[["100.0","1","1"]]})" << '\n';
+        }
+        auto reader = make_okx_book_reader(dense_book.string(), "BTC-USDT-SWAP", 0.01, 1000000);
+        MarketEvent event;
+        assert(reader->next(event));
+        const auto& first = std::get<MarketDepthSnapshot>(event);
+        assert(first.ts == 1000 && first.sequence == 1);
+        assert(reader->next(event));
+        assert(std::holds_alternative<IncrementalBookBatch>(event));
+        assert(reader->next(event));
+        const auto& second = std::get<MarketDepthSnapshot>(event);
+        assert(second.ts == 1001 && second.sequence == 3);
         assert(!reader->next(event));
     }
 

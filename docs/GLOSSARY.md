@@ -23,7 +23,7 @@ aggressor.
 | half-spread | `(best_ask - best_bid) / 2`, in ticks | derived |
 | crossed book | `best_bid >= best_ask`; the view reports nothing and every consumer skips it, so a run counts these instead | `crossed_book_batches` on `[L2 DATA]` |
 | stale print | a market trade with no midpoint to compare against, because the book was one-sided or older than a second | `stale_trades` on `[L2 DATA]` |
-| dislocated print | a market trade more than five basis points from a *current* midpoint, which is a sweep rather than a bad row | `dislocated_trades` on `[L2 DATA]` |
+| dislocated print | a market trade far from a *current* midpoint, which is a sweep rather than a bad row: more than five basis points on the perp/legacy path, or on a binary outcome instrument (polymarket/kalshi) more than both 0.02 probability points and three ticks from the midpoint | `dislocated_trades` on `[L2 DATA]` |
 
 ## What a fill earns and what it costs
 

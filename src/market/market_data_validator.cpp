@@ -112,9 +112,20 @@ void MarketDataValidator::validate_trade(const MarketTrade& trade)
     if (age > config_.max_bbo_age_ms) ++summary_.stale_trades;
 
     const double mid = (quote.bid_price + quote.ask_price) / 2.0;
-    const double deviation_bps = std::abs(trade.price - mid) / mid * 10000.0;
+    const double absolute_deviation = std::abs(trade.price - mid);
+    const double deviation_bps = absolute_deviation / mid * 10000.0;
     summary_.max_trade_deviation_bps = std::max(summary_.max_trade_deviation_bps, deviation_bps);
-    if (deviation_bps > config_.max_trade_deviation_bps) ++summary_.dislocated_trades;
+    if (config_.use_abs_trade_deviation && config_.trade_price_tick > 0.0)
+    {
+        summary_.max_trade_deviation_abs = std::max(summary_.max_trade_deviation_abs, absolute_deviation);
+        if (absolute_deviation > config_.max_trade_deviation_abs &&
+            absolute_deviation > config_.max_trade_deviation_ticks * config_.trade_price_tick)
+            ++summary_.dislocated_trades;
+    }
+    else if (deviation_bps > config_.max_trade_deviation_bps)
+    {
+        ++summary_.dislocated_trades;
+    }
 }
 
 void MarketDataValidator::validate_quote(const BboQuote& quote)

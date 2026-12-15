@@ -979,6 +979,8 @@ void Application::run_multi_book_mode() const
                               .speed = cfg_.live_pacing ? cfg_.live_pacing_speed : 1.0};
     MarketDataValidationConfig validation_config;
     validation_config.validate_incremental_update_fields = !cfg_.fast_validation;
+    validation_config.use_abs_trade_deviation = binary_outcome_exchange(first_instrument.exchange);
+    validation_config.trade_price_tick = first_instrument.tick_size;
     // The books' readers as one ordered stream: the merge the feed already performs for one instrument's
     // trades and depth, one level up. The feed below takes it already merged, so nothing in the delivery path
     // needed a second merge loop, and the merge itself is testable with no feed at all.

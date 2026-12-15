@@ -1128,6 +1128,56 @@ int main()
         assert(ref_pipeline.trade_reference().dislocated == 1);
     }
 
+    // Binary outcome prints are scored in probability space: the distance from the midpoint must exceed BOTH the
+    // absolute probability gap (0.02) and N ticks (3), so a one-cent move at 0.50 is not a dislocation by itself and
+    // the ruler does not run away as the price approaches zero.  The perp/legacy bps path above is unchanged.
+    {
+        test_support::TempFile bin_orders_file("pipeline_binary_reference_orders.csv");
+        test_support::TempFile bin_trades_file("pipeline_binary_reference_trades.csv");
+        std::ofstream bin_orders = bin_orders_file.open();
+        std::ofstream bin_trades = bin_trades_file.open();
+        L2MarketMakerBase bin_strategy(L2MarketMakerBaseConfig{
+            .risk = {.inventory_limit = 100},
+            .quote = {.order_size = 10, .base_spread = 0.5, .tick_size = 0.01},
+            .signal = {.signal_mode = L2SignalMode::Baseline},
+        });
+        MatchingEngine bin_engine(0.01);
+        Portfolio bin_portfolio;
+        Pipeline bin_pipeline(bin_orders, bin_trades, bin_strategy, bin_engine, bin_portfolio, 0.01);
+        bin_pipeline.set_trade_reference_limits(MarketDataValidationConfig{
+            .use_abs_trade_deviation = true,
+            .max_trade_deviation_abs = 0.02,
+            .max_trade_deviation_ticks = 3,
+            .trade_price_tick = 0.01,
+        });
+        bin_pipeline.process_l2_market_view(L2MarketView{.symbol = "BIN",
+                                                         .ts = 1,
+                                                         .top = TopOfBook{0.49, 10, 0.51, 10},
+                                                         .micro_price = 0.5});
+        // 0.025 is 2.5 ticks: below 3 ticks, so not dislocated even though it is above the 0.02 absolute floor.
+        bin_pipeline.process_l2_market_trade(MarketTrade{2, "BIN", 0.525, 1, Side::Sell, 1, "polymarket"});
+        assert(bin_pipeline.trade_reference().dislocated == 0);
+        // 0.035 is 3.5 ticks and 3.5 probability points: both conditions hold.
+        bin_pipeline.process_l2_market_trade(MarketTrade{3, "BIN", 0.535, 1, Side::Sell, 2, "polymarket"});
+        assert(bin_pipeline.trade_reference().dislocated == 1);
+        // On the 0.001 tapered tail grid the tick condition is 0.003 and the 0.02 floor binds: 0.025 is dislocated.
+        bin_pipeline.set_trade_reference_limits(MarketDataValidationConfig{
+            .use_abs_trade_deviation = true,
+            .max_trade_deviation_abs = 0.02,
+            .max_trade_deviation_ticks = 3,
+            .trade_price_tick = 0.001,
+        });
+        bin_pipeline.process_l2_market_view(L2MarketView{.symbol = "BIN",
+                                                         .ts = 10,
+                                                         .top = TopOfBook{0.49, 10, 0.51, 10},
+                                                         .micro_price = 0.5});
+        bin_pipeline.process_l2_market_trade(MarketTrade{11, "BIN", 0.525, 1, Side::Sell, 3, "polymarket"});
+        assert(bin_pipeline.trade_reference().dislocated == 2);
+        // 0.015 is below the absolute floor, so no tick multiple makes it dislocated.
+        bin_pipeline.process_l2_market_trade(MarketTrade{12, "BIN", 0.515, 1, Side::Sell, 4, "polymarket"});
+        assert(bin_pipeline.trade_reference().dislocated == 2);
+    }
+
     // A late fill belongs to the strategy that submitted the order, and the close that follows is priced against
     // it. The venue answers a sell quote's cancel with `sCode 51400` -- a refusal here -- and then sends the fill
     // that made the order unfillable, which is the demo's sequence: the order leaves the strategy's working set at

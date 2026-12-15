@@ -702,6 +702,14 @@ inline InstrumentSpec kalshi_bin_001_spec()
     return binary_share_spec("kalshi", "KALSHI-BIN-001", 0.001, 1000000);
 }
 
+// The two exchanges whose contracts are binary outcome shares.  A run on one of them scores prints in probability
+// space: a one-cent move at 0.50 is 200 bps and near 0.01 it is unbounded, so the perp-oriented bps threshold is not
+// a meaningful dislocation ruler there.  The engine uses this predicate, not the symbol name, to pick the rule.
+inline bool binary_outcome_exchange(const std::string& exchange)
+{
+    return exchange == "polymarket" || exchange == "kalshi";
+}
+
 // The specification this repository carries for a symbol, looked up by the name the feeds, the instruments
 // and the funding files all use. False means nothing is registered for it, and a caller says what it was
 // looking for rather than getting a default that would price the wrong instrument.

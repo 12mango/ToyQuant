@@ -216,7 +216,12 @@ int main()
         assert(kalshi.min_order_quantity == 1000000);
         assert(kalshi_fine.min_order_quantity == 1000000);
 
-        // A binary-looking symbol nobody registered stays unknown rather than taking a default.
+        // Binary outcome instruments are recognised by exchange, which is what selects the probability-space
+        // print-deviation ruler; an unregistered symbol still stays unknown.
+        assert(binary_outcome_exchange("polymarket"));
+        assert(binary_outcome_exchange("kalshi"));
+        assert(!binary_outcome_exchange("okx"));
+        assert(!binary_outcome_exchange("deribit"));
         InstrumentSpec unknown_binary;
         assert(!instrument_spec_of("POLY-BIN-UNKNOWN", unknown_binary));
     }

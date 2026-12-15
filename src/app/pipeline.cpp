@@ -277,9 +277,15 @@ void Pipeline::process_l2_market_trade(const MarketTrade& trade)
     {
         ++trade_reference_.stale;
     }
-    else if (std::abs(trade.price - last_mid_) / last_mid_ * 10000.0 > max_trade_deviation_bps_)
+    else
     {
-        ++trade_reference_.dislocated;
+        const double absolute_deviation = std::abs(trade.price - last_mid_);
+        const bool dislocated =
+            use_abs_trade_deviation_
+                ? (absolute_deviation > max_trade_deviation_abs_ &&
+                   absolute_deviation > max_trade_deviation_ticks_ * trade_reference_tick_)
+                : (absolute_deviation / last_mid_ * 10000.0 > max_trade_deviation_bps_);
+        if (dislocated) ++trade_reference_.dislocated;
     }
     if (accounting_.market_markouts_enabled() && trade.aggressor_side != Side::Unknown &&
         last_mid_ > 0.0)
