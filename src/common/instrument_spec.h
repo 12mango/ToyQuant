@@ -642,6 +642,66 @@ inline InstrumentSpec okx_dood_swap_spec(uint64_t quantity_scale = 1000000)
     return okx_swap_spec("DOOD-USDT-SWAP", 0.000001, 1000.0, quantity_scale);
 }
 
+// Binary outcome shares on Polymarket and Kalshi (the 2026-12-15 Phase A cut): one quantity unit is one share
+// of a YES contract on a binary market, which pays $1 at resolution and $0 otherwise. So `unit_notional_usd`
+// is zero and one share is worth its traded price in dollars -- the traded probability -- exactly as the spot
+// case; there is no contract multiplier, no funding and no liquidation. `contract_size` is 1.0 because a share
+// is a share, and `quantity_scale` is a million so the engine's integer size carries six decimals of a share.
+// The venue minimum is the `min_order_quantity` a caller is refused below, expressed in those engine units:
+// Polymarket's five shares and Kalshi's one contract. The tick is the market's price grid: a thousandth of a
+// dollar on the finer Polymarket series and on Kalshi's tapered deci-cent tail, one cent on the coarser
+// Polymarket series and Kalshi's standard grid. Registered because the replay refuses an unregistered symbol
+// before a fill, and reusing an OKX symbol would misprice tick, contract size and fee.
+//
+// Phase A deliberately leaves `maker_fee_rate` and `taker_fee_rate` at zero rather than guessing a linear
+// rate: a binary venue's taker fee is probability dependent -- Polymarket's category schedule and Kalshi's
+// `fee_multiplier * 0.07 * P * (1-P)`, rounded up per order -- so a rate proportional to notional would
+// misprice every fill away from P = 0.5. The research ledger and its settled audit (`binary_settled.py`)
+// post-process the probability-dependent fee from the fill's own price; the engine's linear schedule is not
+// used to fake it. "0 bps maker fee" is not assumed for the taker or for the window-flatten control.
+inline InstrumentSpec binary_share_spec(const std::string& exchange, const std::string& symbol,
+                                        double tick_size, uint64_t min_order_quantity)
+{
+    return InstrumentSpec{.exchange = exchange,
+                          .symbol = symbol,
+                          .tick_size = tick_size,
+                          .quantity_scale = 1000000,
+                          .unit_notional_usd = 0.0,
+                          .multiplier = 1.0,
+                          .lot_size = 1,
+                          .min_order_quantity = min_order_quantity,
+                          .contract_size = 1.0,
+                          .maker_fee_rate = 0.0,
+                          .taker_fee_rate = 0.0};
+}
+
+// The finer Polymarket binary series, quoted on a thousandth-of-a-dollar grid; the venue's five-share minimum
+// is 5,000,000 engine units.
+inline InstrumentSpec poly_bin_001_spec()
+{
+    return binary_share_spec("polymarket", "POLY-BIN-001", 0.001, 5000000);
+}
+
+// The coarser Polymarket binary series, quoted in cents; same five-share minimum.
+inline InstrumentSpec poly_bin_01_spec()
+{
+    return binary_share_spec("polymarket", "POLY-BIN-01", 0.01, 5000000);
+}
+
+// Kalshi's binary contract, quoted in cents with a one-contract minimum (1,000,000 engine units).  The tapered
+// deci-cent series also quotes 0.001 in the tails; a 0.001-priced level cannot be represented on a cent grid, so
+// the fine grid gets its own symbol rather than rounding the tail away (measured 2026-10-25 KXBTC15M: 28.1% of
+// trades are sub-cent, all in the tails).
+inline InstrumentSpec kalshi_bin_01_spec()
+{
+    return binary_share_spec("kalshi", "KALSHI-BIN-01", 0.01, 1000000);
+}
+
+inline InstrumentSpec kalshi_bin_001_spec()
+{
+    return binary_share_spec("kalshi", "KALSHI-BIN-001", 0.001, 1000000);
+}
+
 // The specification this repository carries for a symbol, looked up by the name the feeds, the instruments
 // and the funding files all use. False means nothing is registered for it, and a caller says what it was
 // looking for rather than getting a default that would price the wrong instrument.
@@ -933,6 +993,28 @@ inline bool instrument_spec_of(const std::string& symbol, InstrumentSpec& out)
     if (symbol == "DOOD-USDT-SWAP")
     {
         out = okx_dood_swap_spec();
+        return true;
+    }
+    // The binary outcome shares of the Phase A Polymarket/Kalshi cut: one market per run, the YES book as the
+    // canonical replay book. See the spec block above for why the engine's linear maker/taker rates are zero.
+    if (symbol == "POLY-BIN-001")
+    {
+        out = poly_bin_001_spec();
+        return true;
+    }
+    if (symbol == "POLY-BIN-01")
+    {
+        out = poly_bin_01_spec();
+        return true;
+    }
+    if (symbol == "KALSHI-BIN-01")
+    {
+        out = kalshi_bin_01_spec();
+        return true;
+    }
+    if (symbol == "KALSHI-BIN-001")
+    {
+        out = kalshi_bin_001_spec();
         return true;
     }
 

@@ -161,6 +161,66 @@ int main()
         assert(!instrument_spec_of("ETH-NOT-REGISTERED", unknown));
     }
 
+    // The binary outcome shares of the Phase A Polymarket/Kalshi cut (2026-12-15): one share of a YES contract
+    // pays $1 at resolution, so a unit is worth its traded probability -- no multiplier, no funding and no
+    // liquidation. The two Polymarket series differ only in tick; Kalshi's tapered deci-cent series quotes a
+    // thousandth in the tails and its standard grid a cent, both with a one-contract minimum. The zero linear
+    // maker/taker rates are deliberate: the probability-dependent taker fee is
+    // post-processed in research (`binary_settled.py`) and is not faked as a rate proportional to notional.
+    {
+        InstrumentSpec poly_fine;
+        InstrumentSpec poly_coarse;
+        InstrumentSpec kalshi;
+        InstrumentSpec kalshi_fine;
+        assert(instrument_spec_of("POLY-BIN-001", poly_fine));
+        assert(instrument_spec_of("POLY-BIN-01", poly_coarse));
+        assert(instrument_spec_of("KALSHI-BIN-01", kalshi));
+        assert(instrument_spec_of("KALSHI-BIN-001", kalshi_fine));
+
+        // Symbol retrieval returns the name looked up, and the exchange is the venue the cut comes from.
+        assert(poly_fine.symbol == "POLY-BIN-001");
+        assert(poly_coarse.symbol == "POLY-BIN-01");
+        assert(kalshi.symbol == "KALSHI-BIN-01");
+        assert(kalshi_fine.symbol == "KALSHI-BIN-001");
+        assert(poly_fine.exchange == "polymarket");
+        assert(poly_coarse.exchange == "polymarket");
+        assert(kalshi.exchange == "kalshi");
+        assert(kalshi_fine.exchange == "kalshi");
+
+        // The ticks: the finer Polymarket series and Kalshi's tapered fine series are a thousandth of a dollar;
+        // the coarser Polymarket series and Kalshi's standard grid are a cent.
+        assert(std::abs(poly_fine.tick_size - 0.001) < 1e-12);
+        assert(std::abs(poly_coarse.tick_size - 0.01) < 1e-12);
+        assert(std::abs(kalshi.tick_size - 0.01) < 1e-12);
+        assert(std::abs(kalshi_fine.tick_size - 0.001) < 1e-12);
+
+        // One share pays $1 at resolution and is worth its probability now: a millionth-share engine unit, a
+        // contract size of one share, a unit multiplier of one, and no fixed USD face value.
+        const InstrumentSpec* binary_specs[] = {&poly_fine, &poly_coarse, &kalshi, &kalshi_fine};
+        for (const InstrumentSpec* spec : binary_specs)
+        {
+            assert(spec->quantity_scale == 1000000);
+            assert(std::abs(spec->contract_size - 1.0) < 1e-12);
+            assert(std::abs(spec->multiplier - 1.0) < 1e-12);
+            assert(std::abs(spec->unit_notional_usd - 0.0) < 1e-12);
+            assert(spec->lot_size == 1);
+            assert(std::abs(spec->maker_fee_rate - 0.0) < 1e-12);
+            assert(std::abs(spec->taker_fee_rate - 0.0) < 1e-12);
+            assert(std::abs(spec->fee_per_share - 0.0) < 1e-12);
+        }
+
+        // The venue minima in engine units: five shares on Polymarket and one contract on Kalshi. The same rule
+        // as the OKX specs -- the minimum is the venue's own order floor times the scale, not a copied figure.
+        assert(poly_fine.min_order_quantity == 5000000);
+        assert(poly_coarse.min_order_quantity == 5000000);
+        assert(kalshi.min_order_quantity == 1000000);
+        assert(kalshi_fine.min_order_quantity == 1000000);
+
+        // A binary-looking symbol nobody registered stays unknown rather than taking a default.
+        InstrumentSpec unknown_binary;
+        assert(!instrument_spec_of("POLY-BIN-UNKNOWN", unknown_binary));
+    }
+
     // The tick curve is drawn on one venue whose symbols differ by a factor of ten thousand in tick, so the two
     // symbols added for it are pinned here: the price-quoted unit, the venue's fee schedule, and a scale that is
     // the reciprocal of that symbol's lot step rather than a shared million.
