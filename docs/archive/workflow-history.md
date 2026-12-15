@@ -528,3 +528,32 @@ static check refusing any `printf ... | grep -q` in a `pipefail` script, so the 
 `dispatch_deploy.sh triage`; `--ops journal --since/--until` is the raw slice behind it; and a future conversation reads
 the saved report rather than reconstructing what mailed from `.last` and five logs. The archive starts at this deploy;
 earlier mail times remain the `.last` fallback.
+
+## 2026-12-15 -- a deliberate stop is a hold, not a dark seat
+
+**The tell.** `[ToyQuant 🚨] GUARD 异常退出 | 持仓: n/a | code=1` every ten minutes, from 16:40Z through 17:40Z: seven
+failures of the guard unit in one hour, four mails under the 900 s cooldown. The triage answer was one line of journal:
+`stall: <seat> is scheduled to trade but toyquant-live@<seat> is not active -- the seat is dark`. The seat had been
+stopped on purpose about seven minutes earlier (a risk-off on a venue funding change) and stayed flat; its profile was
+unchanged, so its schedule still said ACTIVE all day.
+
+**Why the guard was right and the state was missing.** The guard's stall check reads the seat's schedule and its unit
+state; an inactive unit against an ACTIVE schedule is exactly the dark-seat fault it exists for (the earlier case: a
+seat alive in STANDBY for 21.5 hours with nothing mailed). A stop was a `systemctl stop` and a sentence in the session,
+so the only persisted state the guard could see was "scheduled, not running". The alarm repeated because `--ops stop`
+had no record of the operator's intent.
+
+**What changed.** `--ops stop --seat <s>` now writes an operator hold beside the seat's configuration
+(`/etc/toyquant/stopped-<s>`, UTC timestamp and action) after stopping the pair. `deploy/reject_guard_seats.sh` reads it
+only when the unit is down: a held inactive seat is named and skipped (scheduled or in-window), while a held seat that
+is somehow active is still checked against its schedule and runtime, and the hold is spent once the unit starts again
+(a window-start timer starts a seat with no ops action, so a stale hold must not outlive that start and mask a later
+crash). `deploy/start_seat.sh` (the `--ops seat-start` action) and `--ops arm-seat` remove the hold only after the unit
+is active, so a failed restart leaves the seat held and the start action reports the failure; `--ops retire-seat` drops
+the hold with the seat. The guard's self-test, the
+start script's self-test and the retire script's self-test pin the held-inactive, held-active, hold-cleared,
+failed-start and retirement cases.
+
+**Rule.** A deliberate stop is a persisted hold, not an absence: the operator's intent is written where the guard that
+reads the seat's liveness can see it, and a successful start is what clears it. The hold excuses inactivity, never an
+active seat's schedule or runtime disagreement.

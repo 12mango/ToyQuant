@@ -14,6 +14,7 @@ set -u
 SEAT=""
 CHECK=0
 SEATS_FILE=${SEATS_FILE:-/etc/toyquant/seats}
+ETC_DIR=${ETC_DIR:-$(dirname "$SEATS_FILE")}
 
 self_test() {
   local tmp out
@@ -25,9 +26,20 @@ self_test() {
   # The prefix match must not eat `nes2` or a comment.
   grep -q '^nes2 # a comment$' "$out" || { echo "retire_seat self-test: a similar name was removed" >&2; rm -f "$tmp" "$out"; return 1; }
   grep -q '^up$' "$out" || { echo "retire_seat self-test: another seat was removed" >&2; rm -f "$tmp" "$out"; return 1; }
-  rm -f "$tmp" "$out"
-  echo "retire_seat self-test OK (the named seat drops, a prefix-similar seat and a comment survive)"
+  # A retired seat's operator-stop hold goes with it, and a different seat's hold stays.
+  local hold_dir
+  hold_dir=$(mktemp -d)
+  ETC_DIR=$hold_dir; touch "$hold_dir/stopped-nes" "$hold_dir/stopped-up"
+  drop_hold nes
+  [ ! -f "$hold_dir/stopped-nes" ] || { echo "retire_seat self-test: the retired seat's hold survived" >&2; rm -rf "$hold_dir"; rm -f "$tmp" "$out"; return 1; }
+  [ -f "$hold_dir/stopped-up" ] || { echo "retire_seat self-test: another seat's hold was removed" >&2; rm -rf "$hold_dir"; rm -f "$tmp" "$out"; return 1; }
+  rm -rf "$hold_dir"; rm -f "$tmp" "$out"
+  echo "retire_seat self-test OK (the named seat drops, a prefix-similar seat and a comment survive, its stop hold goes and another's stays)"
   return 0
+}
+
+drop_hold() {  # drop_hold <seat>: a retired seat carries no operator-stop hold into a later re-creation
+  rm -f "$ETC_DIR/stopped-$1" 2>/dev/null || true
 }
 
 drop_seat() {  # file, seat: the first field is the seat name; comments and other seats stay
@@ -56,6 +68,7 @@ systemctl stop "toyquant-live@$SEAT" "toyquant-relay@$SEAT" || true
 systemctl disable --now "toyquant-window-start@$SEAT.timer" "toyquant-window-stop@$SEAT.timer" || true
 systemctl reset-failed "toyquant-live@$SEAT" "toyquant-relay@$SEAT" 2>/dev/null || true
 
+drop_hold "$SEAT"
 if [ -f "$SEATS_FILE" ] && grep -qE "^[[:space:]]*${SEAT}([[:space:]]|$)" "$SEATS_FILE"; then
   backup="$SEATS_FILE.bak-$(date -u +%Y%m%dT%H%M%SZ)"
   cp -a "$SEATS_FILE" "$backup"

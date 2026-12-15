@@ -118,6 +118,11 @@ start() {  # start <seat> <0|1 start>
   active=$("$SYSTEMCTL" is-active "$UNIT_PREFIX@$seat" 2>/dev/null || true)
   echo "start_seat: $UNIT_PREFIX@$seat is ${active:-unknown}"
   "$JOURNALCTL" -u "$UNIT_PREFIX@$seat" -n 10 --no-pager -q 2>/dev/null || true
+  # A start that came up is the operator ending the deliberate stop: clear the hold `--ops stop` wrote so the guard
+  # resumes checking this seat. A failed start leaves the hold in place -- the seat is still stopped on purpose.
+  if [ "$active" = "active" ] && [ -f "$ETC_DIR/stopped-$seat" ]; then
+    rm -f "$ETC_DIR/stopped-$seat" && echo "start_seat: cleared the stop hold $ETC_DIR/stopped-$seat"
+  fi
   [ "$active" = "active" ]
 }
 
@@ -152,8 +157,26 @@ self_test() {
     bash "$0" nosuchseat --no-start > "$scratch/out3.txt" 2>&1
   [ $? -ne 0 ] || { echo "self-test: a missing seat exited 0" >&2; rm -rf "$scratch"; return 1; }
   grep -q 'nosuchseat.yaml is missing' "$scratch/out3.txt" || { echo "self-test: the missing file was not named" >&2; rm -rf "$scratch"; return 1; }
+  # A successful start clears the operator-stop hold; a failed start leaves it (the seat is still stopped on purpose).
+  printf '#!/bin/sh\ncase "$1" in is-active) echo active ;; *) exit 0 ;; esac\n' > "$scratch/fake-systemctl.sh"
+  chmod +x "$scratch/fake-systemctl.sh"
+  printf 'RELAY_ORDER_VENUE=wss://ws.okx.com:8443/ws/v5/private\nRELAY_ORDER_LIVE=1\nRELAY_MARKET_LISTEN=127.0.0.1:8897\nRELAY_ORDER_LISTEN=127.0.0.1:8898\n' > "$scratch/live-testseat.env"
+  printf '2026-12-15T16:33:00Z operator stop\n' > "$scratch/stopped-testseat"
+  ETC_DIR=$scratch OWNER_GROUP= RUNUSER= SETTLE_S=0 SYSTEMCTL=$scratch/fake-systemctl.sh JOURNALCTL=/bin/echo \
+    bash "$0" testseat > "$scratch/out4.txt" 2>&1
+  status=$?
+  [ "$status" -eq 0 ] || { echo "self-test: a held seat did not start (rc=$status)" >&2; cat "$scratch/out4.txt" >&2; rm -rf "$scratch"; return 1; }
+  [ ! -f "$scratch/stopped-testseat" ] || { echo "self-test: a successful start left the stop hold" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'cleared the stop hold' "$scratch/out4.txt" || { echo "self-test: the hold clear was not named" >&2; rm -rf "$scratch"; return 1; }
+  printf '2026-12-15T16:33:00Z operator stop\n' > "$scratch/stopped-testseat"
+  printf 'RELAY_ORDER_VENUE=wss://wspap.okx.com:443/ws/v5/private?brokerId=9999\nRELAY_ORDER_LIVE=0\nRELAY_MARKET_LISTEN=127.0.0.1:8897\nRELAY_ORDER_LISTEN=127.0.0.1:8898\n' > "$scratch/live-testseat.env"
+  ETC_DIR=$scratch OWNER_GROUP= RUNUSER= SETTLE_S=0 SYSTEMCTL=$scratch/fake-systemctl.sh JOURNALCTL=/bin/echo \
+    bash "$0" testseat > "$scratch/out5.txt" 2>&1
+  status=$?
+  [ "$status" -ne 0 ] || { echo "self-test: a simulated seat started" >&2; rm -rf "$scratch"; return 1; }
+  [ -f "$scratch/stopped-testseat" ] || { echo "self-test: a failed start cleared the stop hold" >&2; rm -rf "$scratch"; return 1; }
   rm -rf "$scratch"
-  echo "start_seat self-test OK (0640 on both files, the seat's own venue kept, the shared file untouched, a simulated seat refused by name, a missing seat named)"
+  echo "start_seat self-test OK (0640 on both files, the seat's own venue kept, the shared file untouched, a simulated seat refused by name, a missing seat named, a start clears a stop hold and a failed start keeps it)"
   return 0
 }
 

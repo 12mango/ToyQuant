@@ -82,3 +82,10 @@ when the fills are older than the archive.
 > A halt is an action by a person. Do not restart the seat by hand to "see if it
 > works"; a restart inside a window starts a second session with its own
 > `[RECON]` and splits one day's record into two.
+
+A stop writes an operator **hold** (`/etc/toyquant/stopped-<seat>`, the stop's UTC epoch and action): the rejection
+guard treats a held, inactive scheduled seat as a stop somebody chose rather than a dark seat, so the 10-minute guard
+tick does not mail a dark-seat alarm while the seat is down on purpose. The hold excuses inactivity only -- a held seat
+that is running is checked as usual, and the hold is spent as soon as the unit starts again (a window-start timer can
+bring a seat up without an ops action, so a hold must not outlive that start). `--ops seat-start --seat <seat>` and
+`--ops arm-seat` clear the hold on a successful start; `--ops retire-seat` drops it with the seat.

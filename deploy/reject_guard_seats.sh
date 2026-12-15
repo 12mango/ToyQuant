@@ -20,6 +20,11 @@ stall_max_age_s=${STALL_MAX_AGE_S:-600}
 
 # The unit check is a function so the self-test can stub it: the guard is one file read and one `is-active` per seat.
 seat_live() { systemctl is-active --quiet "$1"; }
+unit_last_start() {  # unit_last_start <unit>: the unit's last activation as unix seconds, or 0 (never active)
+  local v
+  v=$(systemctl show --timestamp=unix -p ActiveEnterTimestamp --value "$1" 2>/dev/null | tr -d '@[:space:]' || true)
+  case "$v" in ''|*[!0-9]*) echo 0 ;; *) echo "$v" ;; esac
+}
 
 guard_one() {  # guard_one <seat> <record>: 0 quiet or skipped, 1 alarm
   local seat=$1 record=$2 out rc
@@ -49,11 +54,34 @@ stall_one() {  # stall_one <seat> <unit>: 0 quiet, 1 alarm -- the seat is schedu
   local seat=$1 unit=$2 yaml="$etc_dir/live-$1.yaml" envf="$etc_dir/live-$1.env" runtime out rc now_hhmm status=0
   runtime="$record_dir/runtime-${seat}.json"
   now_hhmm=$(date -u +%H:%M)
+  # **A deliberate stop is a persisted hold, not an absence.** `--ops stop --seat <s>` writes `$etc_dir/stopped-<s>`
+  # as `<epoch> <UTC> <action>`; a held seat whose unit is down is a stop a person chose, not a dark seat. Measured
+  # 2026-12-15: a scheduled seat stopped on a risk-off mailed the GUARD alarm every 10-minute tick while its schedule
+  # still said ACTIVE. The hold excuses *inactivity* only: a held seat that is somehow active is still checked against
+  # its schedule and runtime, and the hold is spent once the unit starts again (a window-start timer can bring a seat
+  # up without an ops action, so a hold must not outlive that start and mask a later crash).
+  local held=0 hold_note="" hold_epoch=0 last_start=0
+  if [ -f "$etc_dir/stopped-$seat" ]; then
+    hold_note=$(head -n 1 "$etc_dir/stopped-$seat" 2>/dev/null || true)
+    hold_epoch=${hold_note%% *}
+    case "$hold_epoch" in ''|*[!0-9]*) hold_epoch=0 ;; esac
+    last_start=$(unit_last_start "$unit")
+    if [ "$hold_epoch" -gt 0 ] && [ "$last_start" -gt "$hold_epoch" ]; then
+      echo "stall: $seat's stop hold is spent -- the unit started at $last_start after the stop at $hold_epoch"
+      held=0
+    else
+      held=1
+    fi
+  fi
   if grep -qE '^schedule:' "$yaml" 2>/dev/null; then
     # A scheduled seat is driven by the engine's FSM across its ACTIVE rows: it must be up, its state must be fresh and
     # the regime the schedule asks for must be the regime the runtime reports. The NES was alive in STANDBY for 21.5
     # hours while its schedule said ACTIVE, and nothing mailed (2026-12-11 review).
     if ! seat_live "$unit"; then
+      if [ "$held" = 1 ]; then
+        echo "stall: $seat is held stopped by the operator (${hold_note:-no note}) -- not alarmed"
+        return 0
+      fi
       # A restart's startup seconds are not a dark seat: retry once after the grace before alarming (see the windowed
       # branch's note; measured 2026-12-13 15:00:04Z on the DNA pair).
       sleep "${STALL_START_GRACE_S:-45}"
@@ -117,6 +145,10 @@ stall_one() {  # stall_one <seat> <unit>: 0 quiet, 1 alarm -- the seat is schedu
       if [ "$now_min" -ge "$sm" ] && [ "$now_min" -lt "$em" ]; then in_window=1; fi
     done
     if [ "$in_window" = 1 ] && ! seat_live "$unit"; then
+      if [ "$held" = 1 ]; then
+        echo "stall: $seat is held stopped by the operator (${hold_note:-no note}) -- not alarmed"
+        return 0
+      fi
       # The window timer starts the pair at the window's minute, and a guard tick can land inside the startup seconds:
       # measured 2026-12-13 15:00:04Z, the DNA pair was still starting, the guard mailed a dark-seat alarm, and the
       # pair was active by 15:00:12. A boundary is not a stall until the grace has passed -- the same rule the
@@ -157,6 +189,8 @@ write_record() {  # write_record <path> <orders> <rejects>
 self_test() {
   local tmp out rc
   STALL_START_GRACE_S=0   # the grace is logic, not a wait: the cases below complete instantly
+  STALL_GRACE_S=0
+  unit_last_start() { echo 0; }   # no unit has started after a hold unless a case says so
   tmp=$(mktemp -d) || { echo "reject_guard_seats self-test: no temp dir" >&2; return 1; }
   seats_file=$tmp/seats
   record_dir=$tmp
@@ -200,6 +234,31 @@ self_test() {
   if [ "$rc" != 1 ] || ! grep -q 'the seat is dark' <<< "$out"; then
     echo "reject_guard_seats self-test: a dark scheduled seat did not alarm (rc=$rc): $out" >&2; rm -rf "$tmp"; return 1
   fi
+  # A deliberate stop: the hold beside the seat config keeps a down scheduled seat quiet; the same seat active with a
+  # disagreeing runtime still alarms (the hold excuses inactivity only); with the hold gone the dark alarm returns.
+  printf '#!/bin/sh\nexit 1\n' > "$tmp/fake_health.sh"; chmod +x "$tmp/fake_health.sh"
+  seat_live() { case "$1" in toyquant-live@x) return 0 ;; *) return 1 ;; esac; }
+  printf '%s 2026-12-15T16:33:00Z operator stop\n' "$(date -u -d '2026-12-15T16:33:00Z' +%s)" > "$etc_dir/stopped-x"
+  out=$(stall_pass 2>&1); rc=$?
+  if [ "$rc" != 1 ] || ! grep -q 'runtime disagrees' <<< "$out"; then
+    echo "reject_guard_seats self-test: a held but active seat with a disagreeing runtime did not alarm (rc=$rc): $out" >&2
+    rm -rf "$tmp"; return 1
+  fi
+  seat_live() { return 1; }
+  out=$(stall_pass 2>&1); rc=$?
+  if [ "$rc" != 0 ] || ! grep -q 'held stopped by the operator' <<< "$out"; then
+    echo "reject_guard_seats self-test: a held inactive scheduled seat alarmed (rc=$rc): $out" >&2; rm -rf "$tmp"; return 1
+  fi
+  # A hold is spent once the unit starts again: a later dark unit alarms even though the old hold file is still there.
+  unit_last_start() { echo $(( $(printf '2026-12-15T16:33:00Z' >/dev/null; date -u -d '2026-12-15T16:33:00Z' +%s) + 10 )); }
+  printf '%s 2026-12-15T16:33:00Z operator stop\n' "$(date -u -d '2026-12-15T16:33:00Z' +%s)" > "$etc_dir/stopped-x"
+  out=$(stall_pass 2>&1); rc=$?
+  if [ "$rc" != 1 ] || ! grep -q 'the seat is dark' <<< "$out"; then
+    echo "reject_guard_seats self-test: a hold spent by a later unit start still quieted a dark seat (rc=$rc): $out" >&2
+    rm -rf "$tmp"; return 1
+  fi
+  unit_last_start() { echo 0; }
+  rm -f "$etc_dir/stopped-x"
   # The window-start race (the 2026-12-13 15:00:04Z DNA class): a windowed seat whose pair is still starting must not
   # alarm, and a permanently dark one must.
   rm -f "$etc_dir/live-x.yaml"
@@ -211,12 +270,18 @@ self_test() {
     echo "reject_guard_seats self-test: a starting windowed pair alarmed (rc=$rc): $out" >&2; rm -rf "$tmp"; return 1
   fi
   seat_live() { return 1; }
+  printf '2026-12-15T16:33:00Z operator stop\n' > "$etc_dir/stopped-x"
+  out=$(stall_pass 2>&1); rc=$?
+  if [ "$rc" != 0 ] || ! grep -q 'held stopped by the operator' <<< "$out"; then
+    echo "reject_guard_seats self-test: a held open-window seat alarmed (rc=$rc): $out" >&2; rm -rf "$tmp"; return 1
+  fi
+  rm -f "$etc_dir/stopped-x"
   out=$(stall_pass 2>&1); rc=$?
   if [ "$rc" != 1 ] || ! grep -q "window is open" <<< "$out"; then
     echo "reject_guard_seats self-test: a dark windowed seat did not alarm (rc=$rc): $out" >&2; rm -rf "$tmp"; return 1
   fi
   rm -rf "$tmp"
-  echo "reject_guard_seats self-test OK (an alarm names its seat and exits 1; a quiet pass exits 0; a missing record is named, not alarmed; a stalled/dark seat alarms and a matching one stays quiet; a window-start race waits for the grace)"
+  echo "reject_guard_seats self-test OK (an alarm names its seat and exits 1; a quiet pass exits 0; a missing record is named, not alarmed; a stalled/dark seat alarms and a matching one stays quiet; a window-start race waits for the grace; an operator hold quiets an inactive seat but not an active one)"
   return 0
 }
 

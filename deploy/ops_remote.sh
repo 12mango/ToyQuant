@@ -185,6 +185,9 @@ case "$ACTION" in
     sudo systemctl restart "toyquant-window-start@$SEAT.timer" "toyquant-window-stop@$SEAT.timer" || exit 1
     systemctl list-timers --all "toyquant-window-start@$SEAT.timer" --no-pager 2>/dev/null | head -2 || true
     echo "toyquant-live@$SEAT: $(systemctl is-active "toyquant-live@$SEAT" 2>&1 || true)"
+    if sudo rm -f "/etc/toyquant/stopped-$SEAT" 2>/dev/null; then
+      echo "arm-seat: cleared the stop hold /etc/toyquant/stopped-$SEAT"
+    fi
     echo "arm-seat: armed"
     ;;
   seat-start)
@@ -478,6 +481,16 @@ PYSCAN
       UNITS="toyquant-live toyquant-relay"
     fi
     sudo systemctl stop $UNITS
+    # **A deliberate stop is a persisted hold, not an absence.** The guard's stall check reads a scheduled seat's live
+    # yaml and a stopped unit as a dark seat; a stop a person chose is recorded where the guard reads it, so the next
+    # timer tick does not mail a dark-seat alarm (measured 2026-12-15: a scheduled seat stopped on the hourly-funding
+    # risk-off mailed `GUARD 异常退出` every 10-minute tick). `seat-start` and `arm-seat` clear the hold on a start.
+    stop_hold="/etc/toyquant/stopped-$SEAT"
+    printf '%s %s operator stop via --ops stop --seat %s\n' "$(date -u +%s)" "$(date -u +%FT%TZ)" "$SEAT" \
+      | sudo tee "$stop_hold" >/dev/null || true
+    sudo chown root:toyquant "$stop_hold" 2>/dev/null || true
+    sudo chmod 0640 "$stop_hold" 2>/dev/null || true
+    echo "-- hold written: $stop_hold (a held inactive seat is skipped by the guard; seat-start/arm-seat clear it)"
     echo "-- after the stop of $UNITS"; probe pending; probe position
     ;;
   flatten)
