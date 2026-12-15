@@ -531,8 +531,8 @@ earlier mail times remain the `.last` fallback.
 
 ## 2026-12-15 -- a deliberate stop is a hold, not a dark seat
 
-**The tell.** `[ToyQuant 🚨] GUARD 异常退出 | 持仓: n/a | code=1` every ten minutes, from 16:40Z through 17:40Z: seven
-failures of the guard unit in one hour, four mails under the 900 s cooldown. The triage answer was one line of journal:
+**The tell.** `[ToyQuant 🚨] GUARD 异常退出 | 持仓: n/a | code=1` every ten minutes, from 16:40Z through 18:01Z: nine
+failures of the guard unit in 81 minutes, five mails under the 900 s cooldown. The triage answer was one line of journal:
 `stall: <seat> is scheduled to trade but toyquant-live@<seat> is not active -- the seat is dark`. The seat had been
 stopped on purpose about seven minutes earlier (a risk-off on a venue funding change) and stayed flat; its profile was
 unchanged, so its schedule still said ACTIVE all day.

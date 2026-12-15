@@ -422,7 +422,7 @@ The deploy's four questions, one line each:
   `deploy/reject_guard_seats.sh` skips a held inactive seat while the hold is in force (an active held seat is still
   checked, and a unit that starts after the hold spends it), and `--ops seat-start`/`--ops arm-seat` clear the hold
   when the seat comes back (`--ops retire-seat` drops it with the seat). Measured 2026-12-15: a scheduled seat stopped on the hourly-funding risk-off mailed
-  `GUARD 异常退出 | 持仓: n/a | code=1` on every 10-minute guard tick from 16:40Z through 17:40Z (7 failures, 4 mailed
+  `GUARD 异常退出 | 持仓: n/a | code=1` on every 10-minute guard tick from 16:40Z through 18:01Z (9 failures, 5 mailed
   under the 900 s cooldown) because its schedule still said ACTIVE and the stop existed only in the operator's memory.
 - **A shell line in a unit file is parsed twice, and only one of the parsers is yours.** A wait or probe is a
   tracked script beside the unit, checked by `bash -n`; the unit takes a path.
