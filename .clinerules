@@ -112,7 +112,7 @@ rule, that page the case.
   (`/var/lib/toyquant/notify/alerts.jsonl`), failed units, package-driven restarts and their upgraded packages, unit
   state, the needrestart exemption (`-r l`, never `-b`) and the journal tails of the units that alerted; it saves
   `out/runtime/triage-<UTC>.txt`. `--ops journal --since/--until` is the raw slice behind it, and `triage
-  --since/--until` replays a window. A read dispatch runs the static predeploy (about two seconds), not the host
+  --since/--until` replays a window. A read dispatch runs the static predeploy (a few seconds), not the host
   self-tests a deploy pays.
 - **Plan before acting, and put the plan in the reply.** What will change and why opens the task.
 - **Match the check to what changed; the full gate is a commit-time cost, not a per-edit one.** Measured on this

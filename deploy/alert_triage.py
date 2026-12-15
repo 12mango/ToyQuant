@@ -81,6 +81,11 @@ RECENT_NOISE = re.compile(r"\b(?:sshd|rsyslogd)\b")
 GATE_PATROL = "toyquant-gate-patrol"
 GATE_PATROL_ROUTINE = re.compile(r"\b(?:Starting|Started|Stopping|Stopped|Deactivated)\b")
 GATE_PATROL_FAILURE = re.compile(r"\b(?:Failed|Failure|error|Error)\b")
+# The periodic oneshot units' own starts/deactivations are noise in a lifecycle list; their failures are not. The guard
+# ticks every ten minutes and the patrol every minute, so a quiet 24 h window would otherwise show only their starts.
+ROUTINE_CONTROL = ("toyquant-gate-patrol", "toyquant-guard", "toyquant-report", "toyquant-calendar")
+CONTROL_ROUTINE = GATE_PATROL_ROUTINE
+CONTROL_FAILURE = GATE_PATROL_FAILURE
 UNIT_TOKEN = re.compile(r"[A-Za-z0-9_.@:\-]+\.(?:service|socket|timer|target|path|mount|automount|scope|slice|device|swap)")
 UNIT_SUFFIX = re.compile(r"\.(?:service|socket|timer|target|path|mount|automount|scope|slice|device|swap)$")
 LOG_START_RE = re.compile(r"^\s*Log started:\s*(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})")
@@ -929,8 +934,9 @@ def _recent_explicit_args(units: Sequence[str], since: str, until: str, grep: bo
 
 
 def filter_recent_lines(raw_lines: Sequence[str]) -> list[str]:
-    """Keep the stop/start/failed/OnFailure/notify lines (the brief's filter), drop routine gate-patrol start/deactivate
-    and sshd/rsyslog noise; routine patrol polls must not bury the one stop that mattered."""
+    """Keep the stop/start/failed/OnFailure/notify lines (the brief's filter), drop routine oneshot start/deactivate
+    chatter from the control plane and sshd/rsyslog noise; the guard's ten-minute tick and the patrol's minute tick must
+    not bury the one stop that mattered. A failed control-plane start is not routine and stays."""
     kept: list[str] = []
     for raw in raw_lines:
         line = raw.rstrip()
@@ -940,7 +946,8 @@ def filter_recent_lines(raw_lines: Sequence[str]) -> list[str]:
             continue
         if RECENT_NOISE.search(line):
             continue
-        if GATE_PATROL in line and GATE_PATROL_ROUTINE.search(line) and not GATE_PATROL_FAILURE.search(line):
+        if any(unit in line for unit in ROUTINE_CONTROL) and CONTROL_ROUTINE.search(line) \
+                and not CONTROL_FAILURE.search(line):
             continue
         kept.append(line)
     return kept
@@ -1678,8 +1685,8 @@ def recent_slice(lines: Sequence[str], cap: int) -> tuple[list[str], int, int]:
 
 def render_recent(data: TriageData) -> list[str]:
     lines = ["-- recent unit stop/start/failed lines in window"]
-    lines.append("  filter: Stopping|Stopped|Started|Starting|Failed|Triggering OnFailure|notify:; routine gate-patrol "
-                 "starts/deactivations and sshd/rsyslog noise excluded")
+    lines.append("  filter: Stopping|Stopped|Started|Starting|Failed|Triggering OnFailure|notify:; routine oneshot "
+                 "starts/deactivations (gate-patrol/guard/report/calendar) and sshd/rsyslog noise excluded")
     if data.recent.note:
         lines.append(f"  note: {data.recent.note}")
     if data.recent.error:
@@ -2202,6 +2209,16 @@ def self_test() -> int:
         assert stops_from_lines([stop_line]) == ["toyquant-live@up.service"], stops_from_lines([stop_line])
         assert stops_from_lines(["2026-12-15T06:24:26+00:00 h systemd[1]: Deactivated "
                                  "toyquant-gate-patrol.service."]) == []
+        # Routine oneshot chatter (guard's 10-minute tick, report/calendar) is noise; a failed tick stays.
+        routine_control = [
+            "2026-12-15T06:30:00+00:00 h systemd[1]: Starting toyquant-guard.service - guard",
+            "2026-12-15T06:30:05+00:00 h systemd[1]: Started toyquant-guard.service - guard",
+            "2026-12-15T06:30:05+00:00 h systemd[1]: toyquant-guard.service: Deactivated successfully.",
+            "2026-12-15T06:30:05+00:00 h systemd[1]: toyquant-guard.service: Failed with result 'exit-code'.",
+            "2026-12-15T06:10:00+00:00 h systemd[1]: Starting toyquant-report.service - report",
+        ]
+        kept_control = filter_recent_lines(routine_control)
+        assert len(kept_control) == 1 and "Failed with result" in kept_control[0], kept_control
         data_stop = _fixture_data(recent=RecentResult(lines=[stop_line], total=1,
                                                       stops=["toyquant-live@up.service"]))
         bullets_stop = compose_diagnosis(data_stop)

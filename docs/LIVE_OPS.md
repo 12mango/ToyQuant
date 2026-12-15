@@ -22,8 +22,7 @@ send result); the report's `-- diagnosis` is deterministic: a `[ToyQuant OK] ...
 failure alarm; a package-driven restart names the upgraded packages and whether the needrestart exemption held (`-r l`
 puts exempt units under "Service restarts being deferred"); a clean stop with no package agent points at the sudo/ssh
 rows in `journal`. If the archive is absent (the host's notifier predates the archive), triage says so and falls back to
-the `.last` mail times; a deploy installs the notifier that writes it. A read runs the static predeploy only (about two
-seconds) rather than the 67-103 s of host self-tests a deploy pays.
+the `.last` mail times; a deploy installs the notifier that writes it. A read runs the static predeploy only (a few seconds) rather than the 67-103 s of host self-tests a deploy pays.
 
 ## Before the open (T-15 minutes)
 

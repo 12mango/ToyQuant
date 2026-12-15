@@ -51,6 +51,23 @@ parse_shell() {
   done
 }
 
+no_pipefail_races() {
+  # `printf ... | grep -q` under `set -o pipefail` is a race: grep exits on the first match, printf takes SIGPIPE, and
+  # the pipeline reports 141 for a line that MATCHED. Measured 2026-12-15: `window_timers.sh --self-test` failed once
+  # under load with `printf: write error: Broken pipe`, failing tier1 and predeploy on a correct tree; the same pattern
+  # sat in `preflight.sh` and `reject_guard_seats.sh`. A here-string (`grep -q ... <<< "$text"`) has no upstream process.
+  local script
+  for script in deploy/*.sh tools/ops/*.sh tools/gate/*.sh tools/live/*.sh; do
+    [ -f "$script" ] || continue
+    grep -q 'pipefail' "$script" || continue
+    # A comment naming the pattern is documentation, not a pipeline; awk scans without an upstream pipe to kill.
+    if awk '/printf .*\| *grep -[A-Za-z]*q/ && $0 !~ /^[[:space:]]*#/ { print FILENAME ":" NR ":" $0; bad = 1 }
+            END { exit !bad }' "$script"; then
+      return 1
+    fi
+  done
+}
+
 # The remote script in deploy.yml is a heredoc; the runner hands it to bash on the host, so it is parsed here the same
 # way. An apostrophe in an echoed sentence once closed a single-quoted ssh argument and killed the step after its
 # diagnostics (measured 2026-11-27).
@@ -76,6 +93,7 @@ check "ci.yml parses"                  python3 -c 'import yaml; yaml.safe_load(o
 check "ops.yml parses"               parse_workflow .github/workflows/ops.yml
 check "deploy.yml's remote script"   parse_remote
 check "shell scripts parse"          parse_shell deploy/*.sh tools/ops/*.sh
+check "no printf|grep -q under pipefail" no_pipefail_races
 check "check_deploy rules"           python3 tools/gate/check_deploy.py
 check "check_deploy self-test"       python3 tools/gate/check_deploy.py --self-test
 # The triage reader is the one script a read-only `--ops triage` ships instead of running from the host's deploy tree, so

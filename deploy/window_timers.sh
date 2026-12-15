@@ -130,11 +130,14 @@ self_test() {
   fi
   drop="$systemd/toyquant-window-start@w.timer.d/10-seat-window.conf"
   content=$(cat "$drop" 2>/dev/null || true)
-  if ! printf '%s' "$content" | grep -qx 'OnCalendar='; then
+  # `grep -q` exits on its first match; piping a builtin printf into it lets printf take SIGPIPE, and `pipefail` then
+  # reports 141 for a line that MATCHED (measured 2026-12-15: the self-test failed once under load with
+  # `printf: write error: Broken pipe`, failing predeploy and tier1). A here-string has no upstream process to kill.
+  if ! grep -qx 'OnCalendar=' <<< "$content"; then
     echo "window_timers self-test: the drop-in has no OnCalendar= reset" >&2; rm -rf "$tmp"; return 1
   fi
   for line in 'OnCalendar=*-*-* 06:00:00 UTC' 'OnCalendar=*-*-* 15:00:00 UTC'; do
-    if ! printf '%s' "$content" | grep -qxF "$line"; then
+    if ! grep -qxF "$line" <<< "$content"; then
       echo "window_timers self-test: the drop-in is missing '$line'" >&2; rm -rf "$tmp"; return 1
     fi
   done

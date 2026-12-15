@@ -165,16 +165,16 @@ self_test() {
   seat_live() { case "$1" in toyquant-live@x|toyquant-live@y|toyquant-live@z) return 0 ;; *) return 1 ;; esac; }
   printf 'x\n' > "$tmp/seats"
   out=$(run_pass 2>&1); rc=$?
-  if [ "$rc" != 1 ] || ! printf '%s' "$out" | grep -q 'guard: x ALARM'; then
+  if [ "$rc" != 1 ] || ! grep -q 'guard: x ALARM' <<< "$out"; then
     echo "reject_guard_seats self-test: the alarming seat did not alarm (rc=$rc): $out" >&2; rm -rf "$tmp"; return 1
   fi
   printf 'y\nz\n' > "$tmp/seats"
   out=$(run_pass 2>&1); rc=$?
-  if [ "$rc" != 0 ] || printf '%s' "$out" | grep -q 'ALARM'; then
+  if [ "$rc" != 0 ] || grep -q 'ALARM' <<< "$out"; then
     echo "reject_guard_seats self-test: the quiet/missing pass did not stay quiet (rc=$rc): $out" >&2
     rm -rf "$tmp"; return 1
   fi
-  if ! printf '%s' "$out" | grep -q 'guard: z has no record'; then
+  if ! grep -q 'guard: z has no record' <<< "$out"; then
     echo "reject_guard_seats self-test: the missing record was not named: $out" >&2; rm -rf "$tmp"; return 1
   fi
   # The stall pass: a scheduled seat whose runtime disagrees with the row in force (the NES class) alarms; the same
@@ -187,7 +187,7 @@ self_test() {
   seat_live() { case "$1" in toyquant-live@x) return 0 ;; *) return 1 ;; esac; }
   printf 'x\n' > "$tmp/seats"
   out=$(stall_pass 2>&1); rc=$?
-  if [ "$rc" != 1 ] || ! printf '%s' "$out" | grep -q 'runtime disagrees'; then
+  if [ "$rc" != 1 ] || ! grep -q 'runtime disagrees' <<< "$out"; then
     echo "reject_guard_seats self-test: the stalled seat did not alarm (rc=$rc): $out" >&2; rm -rf "$tmp"; return 1
   fi
   printf '#!/bin/sh\nexit 0\n' > "$tmp/fake_health.sh"
@@ -197,7 +197,7 @@ self_test() {
   fi
   seat_live() { return 1; }
   out=$(stall_pass 2>&1); rc=$?
-  if [ "$rc" != 1 ] || ! printf '%s' "$out" | grep -q 'the seat is dark'; then
+  if [ "$rc" != 1 ] || ! grep -q 'the seat is dark' <<< "$out"; then
     echo "reject_guard_seats self-test: a dark scheduled seat did not alarm (rc=$rc): $out" >&2; rm -rf "$tmp"; return 1
   fi
   # The window-start race (the 2026-12-13 15:00:04Z DNA class): a windowed seat whose pair is still starting must not
@@ -207,12 +207,12 @@ self_test() {
   calls=0
   seat_live() { calls=$((calls + 1)); [ "$calls" -ge 2 ]; }
   out=$(stall_pass 2>&1); rc=$?
-  if [ "$rc" != 0 ] || printf '%s' "$out" | grep -q 'the seat is dark'; then
+  if [ "$rc" != 0 ] || grep -q 'the seat is dark' <<< "$out"; then
     echo "reject_guard_seats self-test: a starting windowed pair alarmed (rc=$rc): $out" >&2; rm -rf "$tmp"; return 1
   fi
   seat_live() { return 1; }
   out=$(stall_pass 2>&1); rc=$?
-  if [ "$rc" != 1 ] || ! printf '%s' "$out" | grep -q "window is open"; then
+  if [ "$rc" != 1 ] || ! grep -q "window is open" <<< "$out"; then
     echo "reject_guard_seats self-test: a dark windowed seat did not alarm (rc=$rc): $out" >&2; rm -rf "$tmp"; return 1
   fi
   rm -rf "$tmp"

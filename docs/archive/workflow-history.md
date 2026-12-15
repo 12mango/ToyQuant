@@ -512,9 +512,17 @@ one JSON line to `/var/lib/toyquant/notify/alerts.jsonl` (time, event, unit, sub
 package-driven restart and its upgraded packages, whether the needrestart exemption held, failed units, a clean stop with
 no package agent), then the evidence (archive, failed units, unattended/needrestart restarts, unit state, recent
 stops/starts, the journal tails of the alerted units, `needrestart -r l`); the wrapper saves the block under
-`out/runtime/triage-<UTC>.txt`. (3) A read-only dispatch keeps only the static predeploy (~2 s) and skips the host
+`out/runtime/triage-<UTC>.txt`. (3) A read-only dispatch keeps only the static predeploy (~5 s) and skips the host
 self-tests; a deploy still runs every self-test. `check_deploy`'s `alert_triage` rule holds the archive, reader, ops
 action, dispatch verb, saved report and read-only path together.
+
+**The gate found a second, older defect on the way.** The refactor's `fast` run answered `tier1 MISMATCH` with no
+reason: `deploy/window_timers.sh --self-test` had flaked on `printf '%s' "$content" | grep -qx` under `set -o pipefail`.
+`grep -q` exits at the first match, the builtin `printf` takes SIGPIPE, and `pipefail` reports 141 for a line that
+matched; under load the self-test took the error branch (`the drop-in has no OnCalendar= reset`) and reported a failure
+on a correct tree. The same pattern sat in `deploy/preflight.sh` (three checks) and `deploy/reject_guard_seats.sh`
+(seven self-test assertions); both now use a here-string, which has no upstream process to kill. `predeploy.sh` gained a
+static check refusing any `printf ... | grep -q` in a `pipefail` script, so the class cannot return silently.
 
 **Rule.** An alert is a record, not a mailbox: the first read when a mail or a failed unit arrives is
 `dispatch_deploy.sh triage`; `--ops journal --since/--until` is the raw slice behind it; and a future conversation reads

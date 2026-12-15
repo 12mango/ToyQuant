@@ -98,7 +98,7 @@ if [ -n "$flags" ]; then
   done
   startup=$("${runner[@]}" bash -c "cd '$REPO_DIR' && exec '$PROGRAM' ws 127.0.0.1:1 \"\$@\" --fast-validation" \
             _ "${engine_flags[@]}" 2>&1 | head -8) || true
-  if printf '%s\n' "$startup" | grep -q '\[Mode'; then
+  if grep -q '\[Mode' <<< "$startup"; then
     ok "the engine reported its [Mode] line and reached the connect"
   else
     fail "the engine did not get past startup:"
@@ -220,7 +220,7 @@ else
   # fetched layers are. Its warnings are printed and counted but do not fail the preflight -- a calendar that is running
   # out is a reason to extend it today, not a reason to refuse to start tonight's window.
   audit=$(python3 "$REPO_DIR/tools/live/calendar_gate.py" --calendar "$CALENDAR" --audit 2>&1) || true
-  if printf '%s\n' "$audit" | grep -q '^calendar: '; then
+  if grep -q '^calendar: ' <<< "$audit"; then
     printf '%s\n' "$audit" | sed 's/^/preflight:   /'
     count=$(printf '%s\n' "$audit" | grep -c 'WARN' || true)
     if [ "${count:-0}" -gt 0 ]; then
@@ -231,7 +231,7 @@ else
     printf '%s\n' "$audit" | head -3 | sed 's/^/preflight:   /' >&2
   fi
   upcoming=$(python3 "$REPO_DIR/tools/live/calendar_gate.py" --calendar "$CALENDAR" --list --days 14 2>&1) || true
-  if printf '%s\n' "$upcoming" | grep -q '^calendar: '; then
+  if grep -q '^calendar: ' <<< "$upcoming"; then
     printf '%s\n' "$upcoming" | head -6 | sed 's/^/preflight:   /'
   fi
 fi

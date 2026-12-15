@@ -503,7 +503,9 @@ cmd_window() {
   cmd_run "${args[@]}" || return 1
   cmd_wait ops.yml || return 1
   id=$(dispatched_id ops.yml)
+  html=""
   if [ -z "$id" ]; then read -r id _ _ html <<<"$(newest_run ops.yml)"; fi
+  if [ -z "$html" ]; then read -r _ _ html <<<"$(run_state "$id")"; fi
   echo "run $id: ${html:-}"
   fetch_job_log "$id" || return 1
   # `--from-log` refuses a log with no CSV in it rather than writing an empty file: a pull that reports success over
@@ -542,7 +544,9 @@ cmd_triage() {
   cmd_run "${args[@]}" || return 1
   cmd_wait ops.yml || return 1
   id=$(dispatched_id ops.yml)
+  html=""
   if [ -z "$id" ]; then read -r id _ _ html <<<"$(newest_run ops.yml)"; fi
+  if [ -z "$html" ]; then read -r _ _ html <<<"$(run_state "$id")"; fi
   echo "run $id: ${html:-}"
   fetch_job_log "$id" || return 1
   mkdir -p "$TQ_OUT_DIR/runtime"
@@ -591,7 +595,9 @@ cmd_record() {
   cmd_run "${args[@]}" || return 1
   cmd_wait ops.yml || return 1
   id=$(dispatched_id ops.yml)
+  html=""
   if [ -z "$id" ]; then read -r id _ _ html <<<"$(newest_run ops.yml)"; fi
+  if [ -z "$html" ]; then read -r _ _ html <<<"$(run_state "$id")"; fi
   echo "run $id: ${html:-}"
   fetch_job_log "$id" || return 1
   if [ -z "$save" ]; then save="$TQ_OUT_DIR/runtime/record-${seat:+$seat-}$(date -u +%Y%m%dT%H%MZ).csv"; fi
