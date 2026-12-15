@@ -251,6 +251,32 @@ def pending():
              "state": row.get("state"), "px": row.get("px")} for row in data]
 
 
+def funding_bills(begin_ms, end_ms, inst=None):
+    """The venue's own funding-fee bill rows for one instrument and window, summed in USD.
+
+    OKX bill type 8 is the funding fee; `balChg` is the signed change to the account balance (negative paid, positive
+    received), which is the cash the venue actually booked -- not the engine's ex-funding ledger.  It is the exact
+    amount the ledger reconciliation should attribute to funding, and it works for any settlement cadence (NES moved to
+    hourly on 2026-12-16 00:00 UTC+8).  A read-only GET of `/api/v5/account/bills`.
+    """
+    inst = inst or INST
+    query = urllib.parse.urlencode({"instType": "SWAP", "instId": inst, "type": "8",
+                                    "begin": str(int(begin_ms)), "end": str(int(end_ms)), "limit": "100"})
+    rows = request("GET", "/api/v5/account/bills?" + query).get("data") or []
+    amount = 0.0
+    kept = []
+    for row in rows:
+        if row.get("instId") not in (None, inst):
+            continue
+        try:
+            value = float(row.get("balChg") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        amount += value
+        kept.append({"ts": row.get("ts"), "balChg": row.get("balChg"), "billId": row.get("billId")})
+    return {"instId": inst, "usd": round(amount, 8), "count": len(kept), "rows": kept}
+
+
 def cancel_orders():
     """Cancel every order the venue still lists as pending for INST, one answer per order.
 
@@ -798,8 +824,21 @@ def self_test():
         assert error.code == 429 and len(attempts) == RETRY_ATTEMPTS, (error, len(attempts))
     else:
         raise AssertionError("the final 429 was swallowed")
+    # Funding bills: type 8 rows for the instrument sum the venue's signed balance change (negative paid, positive
+    # received); a row for another instrument is excluded rather than summed into ours.
+    saved_request, saved_inst = globals()["request"], INST
+    try:
+        globals()["request"] = lambda method, path, body="": {"code": "0", "data": [
+            {"instId": saved_inst, "balChg": "-0.25", "ts": "1"},
+            {"instId": saved_inst, "balChg": "0.10", "ts": "2"},
+            {"instId": "OTHER-USDT-SWAP", "balChg": "99", "ts": "3"}]}
+        bills = funding_bills(1, 2, saved_inst)
+        assert abs(bills["usd"] + 0.15) < 1e-12 and bills["count"] == 2, bills
+    finally:
+        globals()["request"] = saved_request
     print(f"okx_probe self-test OK (429 backoff 1/2/4/8 s over {RETRY_ATTEMPTS} attempts, a 401 raises at once, the "
-          f"last 429 raises; fills slices are {SLICE_GAP_S:.2f} s apart)")
+          f"last 429 raises; funding bills sum signed balChg and skip other instruments; fills slices are "
+          f"{SLICE_GAP_S:.2f} s apart)")
     return 0
 
 
@@ -814,6 +853,11 @@ def main():
         emit({"cmd": "position", "instId": INST, "rows": positions()})
     if command in ("pending", "all"):
         emit({"cmd": "pending", "instId": INST, "rows": pending()})
+    if command == "funding":
+        begin = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+        end = int(sys.argv[3]) if len(sys.argv) > 3 else int(time.time() * 1000)
+        emit({"cmd": "funding", **funding_bills(begin, end)})
+        return 0
     if command in ("order", "market"):
         side = sys.argv[2] if len(sys.argv) > 2 else "S"
         contracts = sys.argv[3] if len(sys.argv) > 3 else "1"

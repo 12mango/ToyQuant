@@ -191,6 +191,15 @@ read +0.04 and the venue account 992.05); the seat's own quantity stays under th
 reconciliation belongs to the seats inventory, not a per-seat mail. The strategy's own lines -- the 20% share, 2,000
 rate, 20 fills, capture > 0 -- are unchanged.
 
+**Amended 2026-12-16 (venue funding bills).** The continuous equity allowance was a 10 bps fallback for funding the
+engine did not model. OKX moved NES funding to **hourly** at 2026-12-16 00:00 UTC+8, so the report now reads the
+venue's own signed funding-fee bills (`okx_probe.funding_bills`, account bills type 8) for the window and subtracts
+that exact cash from the equity break before the normal tolerance; the 10 bps allowance is only the fallback when the
+bill read is unavailable. The ledger row carries `funding_usd`, `funding_count`, `funding_source` and
+`net_pnl_all_in_usd = net_pnl_usd + funding_usd`; `net_pnl_usd` remains the engine's ex-funding trading net. The
+engine's live ledger and kill switch are still ex-funding -- this amendment reconciles the venue cash in the report
+and series, not in the quote path.
+
 **Read on 2026-11-28, and its one failing clause was an instrument defect.** The window answered the card: refusals 0.0%,
 **34 fills** against 12, capture +2.662 ticks, markout +1.221, residual 0 with `[RECON] at=end ok` -- four of the five
 clauses met -- while `rate_limited` read 11,086. That last number was not the strategy's: the risk bucket's clock divided a

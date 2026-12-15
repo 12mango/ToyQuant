@@ -277,6 +277,28 @@ def sum_field(lines, name, integer=False):
     return f"{total:.6f}".rstrip("0").rstrip(".")
 
 
+def _net_value(groups_or_account, pnls=None):
+    """The window's ex-funding net from its [PNL] lines, or None when no summary carried it."""
+    if pnls is None:
+        return None
+    total = 0.0
+    seen = False
+    for line in pnls:
+        try:
+            total += float(field_of(line, "net_pnl_usd"))
+            seen = True
+        except (TypeError, ValueError):
+            continue
+    return total if seen else None
+
+
+def _all_in_net(row_net, funding_usd):
+    """Trading net plus the venue's signed funding cash; empty when either half is missing."""
+    if row_net is None or funding_usd is None:
+        return ""
+    return f"{row_net + funding_usd:.6f}".rstrip("0").rstrip(".")
+
+
 def ledger_row(start_utc, end_utc, lines, groups, environment=None):
     """One row per window, for the long series the mail cannot show.
 
@@ -357,6 +379,13 @@ def ledger_row(start_utc, end_utc, lines, groups, environment=None):
         "oi_change_24h_pct": (environment or {}).get("oi_change_24h_pct", ""),
         "funding_rate": (environment or {}).get("funding_rate", ""),
         "equity_usd": close_equity or account_equity,
+        # The venue's signed funding-fee bills for the window (type 8) and the all-in trading+funding net.  The engine's
+        # `net_pnl_usd` is its ex-funding ledger; funding is booked here, from the venue's own cash, not inferred.
+        "funding_usd": (f"{account['funding_usd']:.6f}".rstrip("0").rstrip(".")
+                        if account.get("funding_usd") is not None else ""),
+        "funding_count": ("" if account.get("funding_count") is None else str(account.get("funding_count"))),
+        "net_pnl_all_in_usd": _all_in_net(row_net=_net_value(account, pnls), funding_usd=account.get("funding_usd")),
+        "funding_source": account.get("funding_source", ""),
         "read_at": account.get("read_at", ""),
         "source": "journalctl",
     }
@@ -374,9 +403,11 @@ def ledger_row(start_utc, end_utc, lines, groups, environment=None):
 BAR_REFUSED_SHARE = 0.20   # `venue_rejected` (the venue's own order rejections) against the attempts it refused
 BAR_RATE_LIMITED = 2000
 BAR_FILLS = 20
-# A continuous (24/7, `schedule:`-driven) seat's venue-vs-ledger equity break carries the venue's 4-hourly funding,
-# which the engine does not model: the clause allows this fraction of the ledger equity on top of the journal's own
-# tolerance (owner 2026-12-10) and fails beyond it -- a real book error is larger than the funding drift.
+# A continuous (24/7, `schedule:`-driven) seat's venue-vs-ledger equity break used to carry the venue's funding, which
+# the engine did not model: the clause allowed this fraction of the ledger equity on top of the journal's own tolerance
+# (owner 2026-12-10).  Since 2026-12-16 the report reads the venue's own funding-fee bills (`okx_probe.funding_bills`,
+# type 8) and subtracts the exact signed cash from the break, so the allowance is only the fallback when that read is
+# unavailable; it is not the primary reconciliation.
 BAR_CONTINUOUS_EQUITY_BPS = 0.0010
 
 
@@ -458,7 +489,7 @@ def account_is_shared():
 
 
 def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, continuous=False, cap_units=0.0,
-               shared_account=False):
+               shared_account=False, funding_usd=None):
     """The bar as one line: PASS or FAIL, the clause that decided it, and every clause's number beside its limit.
 
     A verdict nobody can trace is a verdict nobody reads, so a clause the journal did not carry prints `missing` instead of
@@ -557,9 +588,12 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
             eq_tol = float(field_of(eq_line, "tolerance_usd"))
         except (TypeError, ValueError):
             eq_break = eq_tol = None
-    eq_adjusted = None if eq_break is None else eq_break - (upl_usd or 0.0 if carry else 0.0)
+    # Funding: the venue's own signed funding-fee bills (type 8) are exact cash the engine's ex-funding ledger does not
+    # carry.  When present, subtract them from the break and hold the normal tolerance; only an unavailable read falls
+    # back to the continuous funding allowance.  A carried position's UPL is still subtracted before the same test.
+    eq_adjusted = None if eq_break is None else eq_break - (upl_usd or 0.0 if carry else 0.0) - (funding_usd or 0.0)
     eq_allowance = eq_tol
-    if continuous and eq_tol is not None:
+    if continuous and eq_tol is not None and funding_usd is None:
         ledger_equity = number("[RECON] at=end", "ledger_equity_usd")
         eq_allowance = max(eq_tol, abs(ledger_equity or 0.0) * BAR_CONTINUOUS_EQUITY_BPS)
     # The continuous seat's residual: the cross-day carry is normal, so the clause passes on (a) the at=end position
@@ -596,7 +630,8 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
           "not this seat's book)") if shared_account else
          (f"{'n/a' if eq_adjusted is None else f'{eq_adjusted:+.3f} <= {eq_allowance:.3f} USD'} "
           f"{'(carry MTM excluded)' if carry and eq_adjusted is not None else ''}"
-          + (f" (continuous: {BAR_CONTINUOUS_EQUITY_BPS * 10000:.0f} bps funding allowance)" if continuous else ""))),
+          + (f" (funding {funding_usd:+.3f} USD reconciled from venue bills)" if funding_usd is not None else
+             (f" (continuous: {BAR_CONTINUOUS_EQUITY_BPS * 10000:.0f} bps funding allowance)" if continuous else "")))),
         ("venue_rejected", venue_share is None or venue_share < BAR_REFUSED_SHARE,
          f"{'n/a (pre-split journal)' if venue_share is None else f'{venue_share:.1%}'} < {BAR_REFUSED_SHARE:.0%} "
          "of the venue's own order rejections"
@@ -801,8 +836,8 @@ def session_facts(start_utc, end_utc, text=None):
     return facts
 
 
-def account_facts():
-    """USDT equity, the position and the working orders, from the venue. A missing credential is named, not faked."""
+def account_facts(start_utc=None, end_utc=None):
+    """USDT equity, the position, the working orders and the window's venue funding cash. Missing reads are named."""
     try:
         okx_probe.load_credentials()
         # `load_credentials()` also puts every `KEY=value` of the operator's file into the environment (it uses
@@ -814,9 +849,11 @@ def account_facts():
         position = okx_probe.positions()
         pending = okx_probe.pending()
     except SystemExit as error:  # `load_credentials` refuses by naming the variable
-        return {"equity": f"unavailable ({error})", "position": "unavailable", "pending": "unavailable"}
+        return {"equity": f"unavailable ({error})", "position": "unavailable", "pending": "unavailable",
+                "funding_usd": None, "funding_source": f"unavailable ({error})"}
     except OSError as error:
-        return {"equity": f"unavailable ({error})", "position": "unavailable", "pending": "unavailable"}
+        return {"equity": f"unavailable ({error})", "position": "unavailable", "pending": "unavailable",
+                "funding_usd": None, "funding_source": f"unavailable ({error})"}
     contracts = sum(float(row.get("pos", "0") or 0) for row in (position or [])
                     if row.get("instId") in (None, okx_probe.INST))
     # The carried position's unrealised PnL: a `close_out: false` seat ends a window holding its position, and the
@@ -836,12 +873,28 @@ def account_facts():
     except (TypeError, ValueError):
         return {"equity": f"unavailable (the venue's balance was not a number: {equity!r})", "position": "unavailable",
                 "pending": "unavailable"}
+    # Funding cash for the window: OKX bill type 8, the venue's own signed `balChg`.  A read failure is named and the
+    # verdict falls back to the continuous allowance; it is never silently treated as zero.
+    funding_usd = None
+    funding_source = "not requested"
+    funding_count = None
+    if start_utc is not None and end_utc is not None:
+        try:
+            bills = okx_probe.funding_bills(int(start_utc.timestamp() * 1000), int(end_utc.timestamp() * 1000))
+            funding_usd = float(bills.get("usd") or 0.0)
+            funding_count = bills.get("count")
+            funding_source = f"venue-bills type=8 n={funding_count}"
+        except Exception as error:  # noqa: BLE001 - the report names an unavailable read instead of failing the mail
+            funding_source = f"unavailable ({error})"
     # The reads happen now, after the window, so the line says when rather than leaving the reader to assume a moment.
     at = datetime.now(timezone.utc)
     return {"equity": "unavailable (the venue did not answer the balance)" if amount is None else f"{amount:,.2f} USDT",
             "position": f"{contracts:g} contract(s) on {okx_probe.INST}",
             "contracts": contracts,
             "upl_usd": upl,
+            "funding_usd": funding_usd,
+            "funding_count": funding_count,
+            "funding_source": funding_source,
             "pending": f"{len(pending or [])} working order(s)",
             "read_at": f"{at:%Y-%m-%dT%H:%MZ}"}
 
@@ -1088,7 +1141,7 @@ def main():
                    "clocks": zone_range(start_utc, end_utc),
                    "note": window_note(now, args.window_start, args.window_end)},
         "session": session_facts(start_utc, end_utc, text),
-        "account": account_facts(),
+        "account": account_facts(start_utc, end_utc),
         "environment": environment_group(environment),
         "host": host_facts(),
     }
@@ -1109,7 +1162,8 @@ def main():
     carry = seat_close_out() is False
     verdict = verdict_of(lines, units_per_contract=units_per_contract, carry=carry,
                          upl_usd=account.get("upl_usd"), continuous=(seat_shape() == "continuous"),
-                         cap_units=seat_cap_units(), shared_account=account_is_shared())
+                         cap_units=seat_cap_units(), shared_account=account_is_shared(),
+                         funding_usd=account.get("funding_usd"))
     # The row is built before the first compose: its numbers are the subject and the body's first section, so a mail
     # that says what the row says cannot be composed from anything else.
     row = ledger_row(start_utc, end_utc, (text or "").splitlines(), groups, environment)
@@ -1285,7 +1339,8 @@ def self_test():
     # The venue's balance is text, not a float: `okx_probe.balance()` returns `details[ccy=USDT].eq` verbatim. Measured on
     # the host 2026-11-27, formatting it raised `Unknown format code 'f' for object of type 'str'` -- a traceback where the
     # mail should be. Stub the four reads and pin both the number and the refusal.
-    saved = (okx_probe.load_credentials, okx_probe.balance, okx_probe.positions, okx_probe.pending)
+    saved = (okx_probe.load_credentials, okx_probe.balance, okx_probe.positions, okx_probe.pending,
+             okx_probe.funding_bills)
     try:
         okx_probe.load_credentials = lambda: None
         okx_probe.balance = lambda: "99.43355303805785"
@@ -1296,8 +1351,37 @@ def self_test():
         assert "10 contract(s)" in facts["position"], facts
         okx_probe.balance = lambda: "not-a-number"
         assert "unavailable" in account_facts()["equity"]
+        # Venue funding bills: the exact signed cash for the window, and the all-in ledger row.
+        okx_probe.balance = lambda: "100.25"
+        okx_probe.funding_bills = lambda begin, end: {"usd": 0.25, "count": 2, "rows": []}
+        facts = account_facts(datetime(2026, 12, 15, 16, 0, tzinfo=timezone.utc),
+                              datetime(2026, 12, 15, 17, 0, tzinfo=timezone.utc))
+        assert facts["funding_usd"] == 0.25 and facts["funding_count"] == 2, facts
+        assert "venue-bills type=8" in facts["funding_source"], facts
+        assert account_facts()["funding_usd"] is None
+        fund_lines = ["[PNL] gross_pnl_usd=-0.25 net_pnl_usd=-0.25"]
+        row_with_funding = ledger_row(datetime(2026, 12, 15, 16, 0, tzinfo=timezone.utc),
+                                      datetime(2026, 12, 15, 17, 0, tzinfo=timezone.utc),
+                                      fund_lines, {"account": facts})
+        assert row_with_funding["funding_usd"] == "0.25", row_with_funding
+        assert row_with_funding["funding_count"] == "2", row_with_funding
+        assert row_with_funding["net_pnl_all_in_usd"] == "0", row_with_funding
+        # With the venue's funding cash subtracted, a 0.25 USD equity break against a 0.10 tolerance passes; without
+        # the funding read it fails -- the reconciliation reads the actual bill, not a fixed allowance.
+        recon_with_funding = [
+            "[VENUE] endpoint=a orders=100 cancels=50 refused_by_adapter=0 write_failures=0",
+            "[RISK] fat_finger_bps=50 rate_limited_orders=3",
+            "[PORTFOLIO] maker_trade_count=25 taker_trade_count=0 fees_paid=0.1",
+            "[EXECUTION] captured_edge_per_unit_ticks=0.5 markout_per_unit_ticks=0.4",
+            "[WIND-DOWN] position=0 closed=10000 residual=0 total_bps=3.2",
+            "[RECON] at=end venue_equity_usd=99.55 ledger_equity_usd=99.3 equity_break_usd=0.25 "
+            "tolerance_usd=0.10 status=ok"]
+        assert "failed: equity" in verdict_of(recon_with_funding), verdict_of(recon_with_funding)
+        funded = verdict_of(recon_with_funding, funding_usd=0.25)
+        assert funded.startswith("verdict PASS") and "funding +0.250" in funded, funded
     finally:
-        (okx_probe.load_credentials, okx_probe.balance, okx_probe.positions, okx_probe.pending) = saved
+        (okx_probe.load_credentials, okx_probe.balance, okx_probe.positions, okx_probe.pending,
+         okx_probe.funding_bills) = saved
     # The ledger's columns come from lines that exist, and a line that is absent is an empty cell rather than a zero.
     lines = ["Nov 27 15:30:01 host toy_quant[1]: [PORTFOLIO] fees_paid=0.02 maker_trade_count=44 taker_trade_count=1",
              "Nov 27 15:30:01 host toy_quant[1]: [PNL] gross_pnl_usd=0.5 net_pnl_usd=-0.25 shares=1000",
