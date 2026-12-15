@@ -6,6 +6,25 @@ operator or a fresh session does, in order, with the command that does it. Every
 command below exists in `tools/ops/`; a command that is not on this page is not
 part of a standard action.
 
+## When an alert arrives (one command)
+
+A phone mail, a failed unit or an unexplained restart is triaged by **one read-only dispatch**, not by five journal
+tails:
+
+| step | command | what it answers |
+|---|---|---|
+| the whole picture | `bash tools/ops/dispatch_deploy.sh triage` | the alert archive (what was mailed, and whether it was a start notice or a failure alarm), failed units now, package-driven restarts from unattended-upgrades/needrestart and the packages they upgraded, unit state, the needrestart exemption, and the journal tails of the units that alerted -- saved to `out/runtime/triage-<UTC>.txt` |
+| a past window | `bash tools/ops/dispatch_deploy.sh triage --since <ISO> --until <ISO>` | the same picture bounded to the window (default: the last 24 hours) |
+| the raw slice | `bash tools/ops/dispatch_deploy.sh run --ops journal --since <ISO> --until <ISO>` | every unit, apt and sudo/ssh row behind the report, for a clean stop with no package cause |
+
+The notifier appends every attempted mail to `/var/lib/toyquant/notify/alerts.jsonl` (unit, event, subject, body and
+send result); the report's `-- diagnosis` is deterministic: a `[ToyQuant OK] ... 启动` mail is a start notice, not a
+failure alarm; a package-driven restart names the upgraded packages and whether the needrestart exemption held (`-r l`
+puts exempt units under "Service restarts being deferred"); a clean stop with no package agent points at the sudo/ssh
+rows in `journal`. If the archive is absent (the host's notifier predates the archive), triage says so and falls back to
+the `.last` mail times; a deploy installs the notifier that writes it. A read runs the static predeploy only (about two
+seconds) rather than the 67-103 s of host self-tests a deploy pays.
+
 ## Before the open (T-15 minutes)
 
 | check | command | what a pass looks like |

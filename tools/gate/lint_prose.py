@@ -536,6 +536,12 @@ def main():
                         # `tools/ops/predeploy.sh` is called by that same dispatcher, so its off switch is the
                         # dispatcher's flag too: a deploy that skips the local preflight says so on the command line.
                         "--no-predeploy",
+                        # The same script's read-only mode: a reader dispatch keeps the static predeploy and skips the
+                        # 67-103 s host self-tests. The dispatcher sets it for a reader action; a by-hand run names it.
+                        "--read-only",
+                        # The readers' line-count cap: `--ops tail-logs/journal/triage` and the `dispatch_deploy.sh`
+                        # writer that carries it. A reader's own switch, never the engine's.
+                        "--lines",
                         # `deploy/daily_report.py` owns these two: the window a mail reports on, named once in UTC so
                         # the host's zone cannot reinterpret it. They are in the live page and the changelog because the
                         # report's whole subject is that interval, and they are the report's flags rather than the

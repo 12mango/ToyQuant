@@ -171,6 +171,7 @@ def rule_bundled(texts):
             if name not in workflow:
                 problems.append(f"{name} is named by {unit} and never packaged by deploy.yml")
     for script in ("preflight.sh", "check_health.sh", "bootstrap_server.sh", "rollback.sh", "notify.py",
+                   "alert_triage.py",
                    "wait_for_ports.sh", "daily_report.py", "toyquant-report.service", "toyquant-report.timer",
                    "toyquant-notify@.service", "journald/toyquant.conf", "logrotate/toyquant",
                    "needrestart/toyquant.conf",
@@ -291,7 +292,8 @@ def rule_ops_actions(texts):
                            ("profile", "install_profile.sh"), ("retire-seat", "retire_seat.sh"),
                            ("unlock", "unlock_seat.sh"),
                            ("orders", "order_summary.py"), ("record", "record_window.sh"),
-                           ("cancel", "okx_probe.py"), ("fills", "okx_probe.py")):
+                           ("cancel", "okx_probe.py"), ("fills", "okx_probe.py"),
+                           ("triage", "alert_triage.py")):
         names = (script, "toyquant-" + script.replace("_", "-"))
         if f"- {action}" not in ops:
             problems.append(f"ops.yml does not offer the '{action}' action in its choices")
@@ -894,6 +896,46 @@ def rule_needrestart(texts):
     return problems
 
 
+def rule_alert_triage(texts):
+    """Alert triage is one command over a durable archive, not five tails over a mailbox.
+
+    Measured 2026-12-15: two start mails took 10 ops dispatches and ~40 minutes to a root cause because the mail was not
+    stored, no one-command reader existed, each read paid 67-103 s of host self-tests, and the cause was spread over six
+    log files. This rule holds the archive, the reader, the ops action, the dispatch verb and the read-only predeploy
+    together: a change to one without the others makes triage answer wrongly or not at all.
+    """
+    problems = []
+    ops = texts["ops_workflow"]
+    remote = texts["ops_remote"]
+    notify = texts["notify_py"]
+    triage = texts["alert_triage"]
+    dispatcher = texts["dispatcher"]
+    predeploy = texts["predeploy"]
+    if "alerts.jsonl" not in notify:
+        problems.append("deploy/notify.py does not write alerts.jsonl: a mail with no archive exists only in the mailbox")
+    if "alerts.jsonl" not in triage:
+        problems.append("deploy/alert_triage.py does not read alerts.jsonl: triage cannot see what was mailed")
+    if "/var/lib/toyquant/notify" not in notify or "/var/lib/toyquant/notify" not in triage:
+        problems.append("deploy/notify.py and deploy/alert_triage.py do not share the /var/lib/toyquant/notify archive "
+                        "directory: the reader would look where the writer never writes")
+    if "deploy/alert_triage.py" not in ops:
+        problems.append("ops.yml never ships deploy/alert_triage.py: the triage action would run the last deploy's copy, "
+                        "or none at all")
+    if "triage)" not in remote or "toyquant-alert-triage.py" not in remote:
+        problems.append("ops_remote.sh's triage action does not run toyquant-alert-triage.py")
+    if "deploy/alert_triage.py" not in texts["workflow"]:
+        problems.append("deploy.yml never packages deploy/alert_triage.py: the host's deploy copy would lag the reader")
+    if "cmd_triage" not in dispatcher:
+        problems.append("tools/ops/dispatch_deploy.sh has no triage verb: the saved report and the one-command entry "
+                        "point are missing")
+    if "alert_triage.py --self-test" not in predeploy:
+        problems.append("tools/ops/predeploy.sh never self-tests deploy/alert_triage.py")
+    if "read-only dispatch" not in predeploy:
+        problems.append("tools/ops/predeploy.sh has no read-only path that skips the host self-tests: every alert read "
+                        "would still cost 67-103 s")
+    return problems
+
+
 RULES = (("env_names", rule_env_names), ("template_keys", rule_template_keys), ("endpoints", rule_endpoints),
          ("ordering", rule_ordering), ("stop_window", rule_stop_window), ("bundled", rule_bundled),
          ("coupling", rule_coupling), ("notify_refs", rule_notify_refs), ("deploy_order", rule_deploy_order),
@@ -909,6 +951,7 @@ RULES = (("env_names", rule_env_names), ("template_keys", rule_template_keys), (
          ("ops_step_ceiling", rule_ops_step_ceiling),
          ("record_path", rule_record_path),
          ("needrestart", rule_needrestart),
+         ("alert_triage", rule_alert_triage),
          ("rollback_latch", rule_rollback_latch), ("light_path", rule_light_path),
          ("state_dir", rule_state_dir), ("schedule_sidecar", rule_schedule_sidecar),
          ("gate_patrol", rule_gate_patrol))
@@ -940,6 +983,10 @@ FILES = {"env": ".env.example",
          "activate": "deploy/activate.sh",
          "rollback": "deploy/rollback.sh",
          "release_path": "deploy/release_path.py",
+         "notify_py": "deploy/notify.py",
+         "alert_triage": "deploy/alert_triage.py",
+         "dispatcher": "tools/ops/dispatch_deploy.sh",
+         "predeploy": "tools/ops/predeploy.sh",
          "shutdown_h": "src/lines/session_shutdown.h"}
 
 
@@ -1015,7 +1062,7 @@ CLEAN = {
                 "install deploy/seat_files.py; install deploy/report_seats.sh; "
                 "install deploy/notify.py deploy/daily_report.py deploy/preflight.sh deploy/check_health.sh "
                 "deploy/wait_for_ports.sh deploy/bootstrap_server.sh deploy/rollback.sh deploy/journald/toyquant.conf "
-                "deploy/logrotate/toyquant deploy/needrestart/toyquant.conf; install deploy/reject_guard_seats.sh deploy/toyquant-guard.service deploy/toyquant-guard.timer\n"
+                "deploy/logrotate/toyquant deploy/needrestart/toyquant.conf deploy/alert_triage.py; install deploy/reject_guard_seats.sh deploy/toyquant-guard.service deploy/toyquant-guard.timer\n"
                 "states=$(systemctl show -p LoadState --value toyquant-relay toyquant-live)\n"
                 "sudo systemctl reset-failed toyquant-relay\n"
                 "sudo systemctl start toyquant-relay\n"
@@ -1023,8 +1070,9 @@ CLEAN = {
                 "sudo bash /opt/toyquant/deploy/preflight.sh\n"
                 "if systemctl is-active --quiet toyquant-live; then sudo bash /opt/toyquant/deploy/check_health.sh; fi\n"
                 "ssh host '\nset -euo pipefail\necho hello\n'\n",
-    "ops_workflow": "- seats\n- seat-start\n- retire-seat\n- orders\n- record\n- fills\n- profile\n- unlock\n- cancel\n"
+    "ops_workflow": "- seats\n- seat-start\n- retire-seat\n- orders\n- record\n- fills\n- profile\n- unlock\n- cancel\n- triage\n"
                     "      - name: Send\n        run: |\n          scp deploy/ops_remote.sh host:/tmp/toyquant-ops-remote.sh\n"
+                    "          scp deploy/alert_triage.py host:/tmp/toyquant-alert-triage.py\n"
                     "      - name: Run the action\n        run: |\n"
                     "          ssh host 'bash /tmp/toyquant-ops-remote.sh'\n",
     "ops_remote": "case \"$ACTION\" in\n"
@@ -1046,6 +1094,7 @@ CLEAN = {
                   "  cancel)\n  sudo env INST_ID=x python3 /tmp/toyquant-okx-probe.py cancel\n  ;;\n"
                   "  fills)\n  sudo env INST_ID=x python3 /tmp/toyquant-okx-probe.py fills a b\n  ;;\n"
                   "  seat)\n  sudo bash /tmp/toyquant-window-timers.sh \"$SEAT\"\n  ;;\n"
+                  "  triage)\n  sudo python3 /tmp/toyquant-alert-triage.py --lines 25\n  ;;\n"
                   "  unlock)\n  sudo bash /tmp/toyquant-unlock-seat.sh \"$SEAT\"\n  ;;\n",
     "patrol_unit": "[Service]\nExecStart=/usr/bin/python3 /opt/toyquant/deploy/gate_patrol.py\n",
     "patrol_timer": "[Timer]\nOnCalendar=*-*-* *:*:00 UTC\nUnit=toyquant-gate-patrol.service\n",
@@ -1092,6 +1141,10 @@ CLEAN = {
     "shutdown_h": "std::uint64_t deadline_ms{10'000};\n",
     "needrestart_conf": "# keep the trading units out of needrestart's automatic set\n"
                         "$nrconf{override_rc}->{qr(^toyquant-)} = 0;\n",
+    "notify_py": "STATE_DIR = '/var/lib/toyquant/notify'\nALERT_FILE = 'alerts.jsonl'\n",
+    "alert_triage": "ALERT_LOG = Path('/var/lib/toyquant/notify/alerts.jsonl')\n",
+    "dispatcher": "cmd_triage() { :; }\n# triage saves the report\n",
+    "predeploy": "check alert_triage.py --self-test\n# read-only dispatch skips host self-tests\n",
 }
 
 
@@ -1141,6 +1194,26 @@ def self_test():
         "/etc/needrestart/conf.d/toyquant.conf", "/tmp/toyquant.conf")), "never installs")
     check("needrestart", lambda t: t.update(workflow=t["workflow"].replace(
         "deploy/needrestart/toyquant.conf", "deploy/needrestart/gone.conf")), "never packages")
+    # Alert triage is one command over a durable archive: the notifier writes it, the reader reads it, the workflow ships
+    # it, the dispatcher saves it, and a read skips the host self-tests. Each link is a defect the others cannot see.
+    check("alert_triage", lambda t: t.update(notify_py=t["notify_py"].replace("alerts.jsonl", "mail.log")),
+          "does not write alerts.jsonl")
+    check("alert_triage", lambda t: t.update(notify_py=t["notify_py"].replace(
+        "/var/lib/toyquant/notify", "/tmp/notify")), "do not share")
+    check("alert_triage", lambda t: t.update(alert_triage=t["alert_triage"].replace("alerts.jsonl", "mail.log")),
+          "does not read alerts.jsonl")
+    check("alert_triage", lambda t: t.update(ops_workflow=t["ops_workflow"].replace(
+        "deploy/alert_triage.py", "deploy/gone.py")), "never ships")
+    check("alert_triage", lambda t: t.update(ops_remote=t["ops_remote"].replace(
+        "toyquant-alert-triage.py", "/tmp/gone.py")), "does not run toyquant-alert-triage.py")
+    check("alert_triage", lambda t: t.update(workflow=t["workflow"].replace(
+        "deploy/alert_triage.py", "deploy/gone.py")), "never packages")
+    check("alert_triage", lambda t: t.update(dispatcher=t["dispatcher"].replace(
+        "cmd_triage", "cmd_gone")), "no triage verb")
+    check("alert_triage", lambda t: t.update(predeploy=t["predeploy"].replace(
+        "alert_triage.py --self-test", "true")), "never self-tests")
+    check("alert_triage", lambda t: t.update(predeploy=t["predeploy"].replace(
+        "read-only dispatch", "full dispatch")), "no read-only path")
     # The record's path: a template that writes one under `/var/lib` needs the unit to declare that directory, and a path
     # under the program's own tree is refused outright because the next deploy replaces it.
     check("state_dir", lambda t: t.update(live_unit_at=t["live_unit_at"].replace("StateDirectory=toyquant\n", "")),

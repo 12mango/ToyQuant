@@ -5,6 +5,10 @@
 #   tools/ops/dispatch_deploy.sh run --ops stop   # dispatch ops.yml with an action
 #   tools/ops/dispatch_deploy.sh run --ops journal --since 2026-12-15T06:20:00Z --until 2026-12-15T06:30:00Z
 #                                                 # read the alert/stop journal slice (notify state, units, sudo/session rows)
+#   tools/ops/dispatch_deploy.sh triage [--since ISO] [--until ISO] [--lines N]
+#                                                 # the first read when an alert arrives: one dispatch, one saved report under
+#                                                 # out/runtime/triage-<UTC>.txt (alert archive, failed units, package-driven
+#                                                 # restarts, needrestart exemption, journal tails, diagnosis)
 #   tools/ops/dispatch_deploy.sh run --ops report --at 2026-11-27T15:36:00Z   # one window's report, no mail
 #   tools/ops/dispatch_deploy.sh run --ops set-key \
 #     --key engine.max_orders_per_second,engine.order_burst --value 20,4 --add   # one setting, or a zipped list
@@ -176,12 +180,13 @@ cmd_run() {
          return 2 ;;
     esac
   fi
-  # The record's and the journal's two window bounds. They belong to `--ops record`/`--ops fills`/`--ops journal`, and
-  # they are ISO instants because the tool that converts them into the record's own clock unit is the one that reads the
-  # file -- a bound converted here would be a second conversion, and a wrong one selects a window silently.
+  # The record's, the journal's and the triage's two window bounds. They belong to `--ops record`/`--ops fills`/
+  # `--ops journal`/`--ops triage`, and they are ISO instants because the tool that converts them into the record's own
+  # clock unit is the one that reads the file -- a bound converted here would be a second conversion, and a wrong one
+  # selects a window silently.
   if [ -n "$since$until" ]; then
-    if [ "$workflow" != ops.yml ] || { [ "${action:-}" != record ] && [ "${action:-}" != fills ] && [ "${action:-}" != journal ]; }; then
-      echo "dispatch_deploy: --since/--until are '--ops record'/'--ops fills'/'--ops journal' inputs, not $workflow's (action '${action:-none}')" >&2
+    if [ "$workflow" != ops.yml ] || { [ "${action:-}" != record ] && [ "${action:-}" != fills ] && [ "${action:-}" != journal ] && [ "${action:-}" != triage ]; }; then
+      echo "dispatch_deploy: --since/--until are '--ops record'/'--ops fills'/'--ops journal'/'--ops triage' inputs, not $workflow's (action '${action:-none}')" >&2
       return 2
     fi
     for instant in "$since" "$until"; do
@@ -517,6 +522,55 @@ cmd_health() {
   TAIL_LINES=${HEALTH_LINES:-160} cmd_logs ops.yml
 }
 
+cmd_triage() {
+  # **The first read when an alert arrives.** One read-only dispatch answers: which mails were attempted (archive),
+  # failures now, package-driven restarts and their upgraded packages, unit state, the needrestart exemption, and the
+  # journal tails of the units that alerted. The report is also saved under the out root so the next conversation reads
+  # a file rather than a transcript. `--since/--until` bound the window (default 24 h); `--lines` caps each tail.
+  local since="" until="" lines=${TRIAGE_LINES:-25} id save args=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --since) since=${2:-}; shift 2 ;;
+      --until) until=${2:-}; shift 2 ;;
+      --lines) lines=${2:-}; shift 2 ;;
+      *) echo "dispatch_deploy: triage takes --since/--until/--lines, not $1" >&2; return 2 ;;
+    esac
+  done
+  args=(--ops triage --lines "$lines")
+  [ -n "$since" ] && args+=(--since "$since")
+  [ -n "$until" ] && args+=(--until "$until")
+  cmd_run "${args[@]}" || return 1
+  cmd_wait ops.yml || return 1
+  id=$(dispatched_id ops.yml)
+  if [ -z "$id" ]; then read -r id _ _ html <<<"$(newest_run ops.yml)"; fi
+  echo "run $id: ${html:-}"
+  fetch_job_log "$id" || return 1
+  mkdir -p "$TQ_OUT_DIR/runtime"
+  save="$TQ_OUT_DIR/runtime/triage-$(date -u +%Y%m%dT%H%MZ).txt"
+  # The job log carries the runner's timestamp prefix and the surrounding step boilerplate; the triage reader prints
+  # BEGIN/END markers, so the saved artifact is just its block with the prefixes stripped.
+  python3 - "$save" <<'PY' || return 1
+import re, sys
+save = sys.argv[1]
+begin, end = "=== ALERT TRIAGE BEGIN ===", "=== ALERT TRIAGE END ==="
+prefix = re.compile(r"^\s*\d{4}-\d{2}-\d{2}T[0-9:.]+Z\s?")
+out, inside = [], False
+for raw in open("/tmp/tq/joblog.txt", encoding="utf-8", errors="replace").read().splitlines():
+    line = prefix.sub("", raw)
+    if begin in line:
+        inside = True
+    if inside:
+        out.append(line)
+    if end in line and inside:
+        break
+if not out:
+    sys.exit("dispatch_deploy: no ALERT TRIAGE block in the job log -- the action did not run the reader")
+open(save, "w", encoding="utf-8").write("\n".join(out) + "\n")
+print(f"triage saved: {save}")
+sys.stdout.write("\n".join(out) + "\n")
+PY
+}
+
 cmd_record() {
   # One command from the host's order record to a file in this tree, and its reading in the same pass. The record is what
   # the post-only split and the per-fill edge are read from (Tier 2 #8), and until this verb existed the only way to see
@@ -556,16 +610,18 @@ main() {
     wait) cmd_wait "$@" ;;
     logs) cmd_logs "$@" ;;
     health) cmd_health ;;
+    triage) cmd_triage "$@" ;;
     window) cmd_window "$@" ;;
     record) cmd_record "$@" ;;
     check) cmd_check ;;
     -h|--help|help) usage ;;
-    *) echo "dispatch_deploy: unknown command $command (check|run|status|wait|logs|health|window|record)" >&2; return 2 ;;
+    *) echo "dispatch_deploy: unknown command $command (check|run|status|wait|logs|health|triage|window|record)" >&2; return 2 ;;
   esac
 }
 
-# The actions that only read: no file is installed, no unit is started, so they are allowed on a dirty tree (cmd_run).
-READER_ACTIONS="${READER_ACTIONS:-status seats seats-check timers orders record report ledger tail-logs journal account diagnose}"
+# The actions that only read: no file is installed, no unit is started, so they are allowed on a dirty tree (cmd_run)
+# and their dispatch checks are the static half of predeploy only (~2 s, not the 67-103 s of host self-tests).
+READER_ACTIONS="${READER_ACTIONS:-status seats seats-check timers orders record report ledger tail-logs triage journal account diagnose}"
 
 SLUG=${TOYQUANT_REPO:-$(repo_slug)}
 if [ -z "$SLUG" ]; then

@@ -24,11 +24,19 @@ venue's and lives where the others do:
 Without that file the tool says so in the journal and exits 0: a notifier that fails because it is unconfigured is a second
 failure on top of the one it was meant to report, and the unit it runs in is `oneshot`.
 
+Every attempted alert -- a mail that was sent, a send that failed, an attempt with no SMTP settings and one suppressed by
+the cooldown -- is appended to `STATE_DIR/alerts.jsonl` (default `/var/lib/toyquant/notify`): one JSON object per line with
+the UTC timestamp, unit, subject, body, send result and `sent` flag. The archive rotates to `alerts.jsonl.1` once it passes
+`ALERT_MAX_BYTES` (4 MiB), and a write failure is one sentence on stderr, never a lost mail. `--dry-run` records nothing.
+The next session reads it through `--ops triage` (`deploy/alert_triage.py`), so what was mailed survives without the
+operator's mailbox.
+
     python3 deploy/notify.py --unit toyquant-live@dna --event started --dry-run
     python3 deploy/notify.py --unit toyquant-live@dna.service --dry-run
     python3 deploy/notify.py --self-test
 """
 import argparse
+import json
 import os
 import re
 import socket
@@ -46,6 +54,10 @@ PROPERTIES = ("ActiveState", "SubState", "Result", "NRestarts", "ExecMainStatus"
 # One mail per failure episode, not one per restart attempt (measured 2026-12-04: five mails for one crash loop).
 COOLDOWN_SECONDS = float(os.environ.get("NOTIFY_COOLDOWN_SECONDS", "900"))
 STATE_DIR = Path(os.environ.get("NOTIFY_STATE_DIR", "/var/lib/toyquant/notify"))
+# The durable alert archive: one JSON line per attempted alert, one generation of rotation at 4 MiB. `--ops triage`
+# (`deploy/alert_triage.py`) reads it when the operator's mailbox is not the place to look.
+ALERT_ARCHIVE = "alerts.jsonl"
+ALERT_MAX_BYTES = int(os.environ.get("NOTIFY_ALERT_MAX_BYTES", str(4 * 1024 * 1024)))
 # The fields a journal line prints and no reader has ever needed: they are zero on every session.
 ZERO_FIELDS = ("min_commission_per_order=0", "audit_fee_per_share=0", "clearing_fee_per_share=0",
                "maker_rebate_per_share=0", "regulatory_fee_rate=0", "fee_per_share=0")
@@ -335,9 +347,14 @@ def send(subject, body, settings):
     return f"mailed {settings['NOTIFY_TO']} via {settings['SMTP_HOST']}:{port}"
 
 
+def state_dir():
+    """The state directory, resolved at call time: the self-test swaps the module global for a temporary directory."""
+    return STATE_DIR
+
+
 def last_sent(unit):
     try:
-        return float((STATE_DIR / f"{unit}.last").read_text(encoding="utf-8").strip())
+        return float((state_dir() / f"{unit}.last").read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
         return None
 
@@ -351,10 +368,45 @@ def should_send(unit, now=None, cooldown=None):
 
 def mark_sent(unit, now=None):
     try:
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        (STATE_DIR / f"{unit}.last").write_text(f"{(time.time() if now is None else now):.0f}\n", encoding="utf-8")
+        state_dir().mkdir(parents=True, exist_ok=True)
+        (state_dir() / f"{unit}.last").write_text(f"{(time.time() if now is None else now):.0f}\n", encoding="utf-8")
     except OSError:
         pass
+
+
+def alert_record(event, unit, subject, body, result, sent, now=None):
+    """One archive row: the UTC timestamp, what the mail said and how the send ended."""
+    epoch = int(time.time() if now is None else now)
+    return {
+        "schema": 1,
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch)),
+        "epoch": epoch,
+        "event": event,
+        "unit": unit,
+        "subject": subject,
+        "body": body,
+        "result": result,
+        "sent": bool(sent),
+        "host": socket.gethostname(),
+    }
+
+
+def record_alert(event, unit, subject, body, result, sent, now=None):
+    """Append one alert to `alerts.jsonl`, rotating the old file to `alerts.jsonl.1` past ALERT_MAX_BYTES.
+
+    The archive is for the next session, never a reason for this one to miss a mail: an OSError is one sentence on
+    stderr and the notification carries on.
+    """
+    path = state_dir() / ALERT_ARCHIVE
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_size > ALERT_MAX_BYTES:
+            os.replace(path, path.with_name(path.name + ".1"))
+        line = json.dumps(alert_record(event, unit, subject, body, result, sent, now), ensure_ascii=False)
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except OSError as error:
+        print(f"notify: the alert archive could not be written ({error})", file=sys.stderr)
 
 
 def main():
@@ -394,6 +446,8 @@ def main():
     if not settings["SMTP_HOST"] or not settings["NOTIFY_TO"]:
         print(f"notify: {ENV_FILE} does not set SMTP_HOST and NOTIFY_TO; no mail sent for {args.unit}",
               file=sys.stderr)
+        record_alert(args.event, args.unit, subject, body,
+                     "no mail sent: SMTP_HOST/NOTIFY_TO are not configured", False)
         return 0
     # The cooldown covers the started event too: a crash loop restarts the unit up to StartLimitBurst times, and each
     # attempt's ExecStartPost mailed a "session started" for a session that never started (the 2026-12-04 five-mail
@@ -401,11 +455,15 @@ def main():
     if not should_send(args.unit):
         print(f"notify: {args.unit} mailed within the {COOLDOWN_SECONDS:.0f}s cooldown; suppressed this attempt "
               f"(the episode's count stays in the next mail's NRestarts)", file=sys.stderr)
+        record_alert(args.event, args.unit, subject, body,
+                     f"no mail sent: suppressed by the {COOLDOWN_SECONDS:.0f}s cooldown", False)
         return 0
     result = send(subject, body, settings)
-    if result.startswith("mailed"):
+    sent = result.startswith("mailed")
+    if sent:
         mark_sent(args.unit)
     print(f"notify: {result}", file=sys.stderr)
+    record_alert(args.event, args.unit, subject, body, result, sent)
     return 0
 
 
@@ -421,7 +479,9 @@ Dec 06 15:55:27 toyquant-test systemd[1]: Failed to start toyquant-live@dna.serv
 
 
 def self_test():
-    """The two mails a reader gets, and the extraction rules they rest on."""
+    """The two mails a reader gets, the extraction rules they rest on and the durable alert archive."""
+    import contextlib
+    import io
     import tempfile
 
     state = {"ActiveState": "failed", "SubState": "failed", "Result": "exit-code", "NRestarts": "5",
@@ -489,8 +549,155 @@ def self_test():
     os.environ.pop("NOTIFY_TO", None)
     os.environ["ALERT_EMAIL_TO"] = "operator@example.com"
     assert load_settings()["NOTIFY_TO"] == "operator@example.com", load_settings()
+
+    # The archive: one JSON object per line, UTF-8 with the emoji and Chinese kept readable, oldest first.
+    archive_dir = Path(tempfile.mkdtemp())
+    globals()["STATE_DIR"] = archive_dir
+    globals()["ALERT_MAX_BYTES"] = 4 * 1024 * 1024
+    started_subject = "[ToyQuant ✅] UP 启动 | 12/35 | 冷却盾: OFF"
+    started_body = "=== 席位启动摘要 ===\n状态:   OK 运行中 (quoting)\n"
+    failure_subject = "[ToyQuant 🚨] DNA 异常退出 | 持仓: 0 | code=1"
+    failure_body = "=== 异常摘要 ===\n当前持仓: 0 手 (安全，无裸露敞口)\n"
+    record_alert("started", "toyquant-live@up", started_subject, started_body,
+                 "mailed operator@example.com via smtp.example.com:587", True)
+    record_alert("failure", "toyquant-live@dna.service", failure_subject, failure_body,
+                 "the mail could not be sent (connection refused)", False)
+    raw = (archive_dir / "alerts.jsonl").read_text(encoding="utf-8")
+    lines = raw.splitlines()
+    assert len(lines) == 2 and raw.endswith("\n") and raw.count("\n") == 2, raw
+    # ensure_ascii=False: the emoji and the Chinese are in the file itself, not \uXXXX escapes.
+    assert "🚨" in raw and "异常退出" in raw and "\\u" not in raw, raw
+    first, second = [json.loads(line) for line in lines]
+    assert first["event"] == "started" and second["event"] == "failure", (first, second)
+    assert first["unit"] == "toyquant-live@up" and second["unit"] == "toyquant-live@dna.service"
+    assert first["subject"] == started_subject and first["body"] == started_body, first
+    assert second["subject"] == failure_subject and second["body"] == failure_body, second
+    assert first["sent"] is True and second["sent"] is False, (first["sent"], second["sent"])
+    assert first["result"].startswith("mailed") and "could not be sent" in second["result"]
+    assert list(first) == ["schema", "ts", "epoch", "event", "unit", "subject", "body", "result", "sent",
+                           "host"], list(first)
+    assert first["schema"] == 1 and isinstance(first["epoch"], int) and not isinstance(first["epoch"], bool)
+    assert abs(first["epoch"] - time.time()) < 60, first["epoch"]
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", first["ts"]), first["ts"]
+    assert first["host"] == socket.gethostname() and second["host"] == socket.gethostname()
+
+    # A broken archive (STATE_DIR is a regular file, so mkdir fails) is one stderr sentence and no exception: the
+    # archive is a second priority behind getting the mail out.
+    blocked = Path(tempfile.mkdtemp()) / "not-a-directory"
+    blocked.write_text("x", encoding="utf-8")
+    globals()["STATE_DIR"] = blocked
+    stderr = io.StringIO()
+    with contextlib.redirect_stderr(stderr):
+        record_alert("failure", "toyquant-live@up", "s", "b", "mailed a@b", True)
+    report = stderr.getvalue()
+    assert "notify: the alert archive could not be written (" in report, report
+    assert len(report.strip().splitlines()) == 1, report
+
+    # Rotation: past ALERT_MAX_BYTES the whole archive moves to alerts.jsonl.1 and the newest alert opens a new file.
+    rotated = Path(tempfile.mkdtemp())
+    globals()["STATE_DIR"] = rotated
+    globals()["ALERT_MAX_BYTES"] = 1024 * 1024
+    record_alert("started", "toyquant-live@up", "rotation old", "old body", "mailed old@example.com", True)
+    one_size = (rotated / "alerts.jsonl").stat().st_size
+    globals()["ALERT_MAX_BYTES"] = one_size + 16
+    record_alert("started", "toyquant-live@up", "rotation older", "older body", "mailed older@example.com", True)
+    two_size = (rotated / "alerts.jsonl").stat().st_size
+    assert two_size > globals()["ALERT_MAX_BYTES"], (two_size, globals()["ALERT_MAX_BYTES"])
+    assert not (rotated / "alerts.jsonl.1").exists()
+    globals()["ALERT_MAX_BYTES"] = two_size - 1
+    record_alert("failure", "toyquant-live@dna.service", "rotation newest", "newest body",
+                 "the mail could not be sent (x)", False)
+    kept = [json.loads(line) for line in (rotated / "alerts.jsonl").read_text(encoding="utf-8").splitlines()]
+    rolled = [json.loads(line) for line in (rotated / "alerts.jsonl.1").read_text(encoding="utf-8").splitlines()]
+    assert [row["subject"] for row in kept] == ["rotation newest"], kept
+    assert [row["subject"] for row in rolled] == ["rotation old", "rotation older"], rolled
+    globals()["ALERT_MAX_BYTES"] = 4 * 1024 * 1024
+
+    # main()'s branches with the journal and SMTP layer stubbed: nothing leaves the test, and each branch's archive
+    # decision is checked end to end.
+    def run_main(argv, settings, send_result=None, tail=TAIL_FAILURE):
+        saved = (sys.argv, globals()["unit_state"], globals()["load_settings"], globals()["send"])
+        sent_subjects = []
+
+        def stub_send(subject, body, smtp_settings):
+            sent_subjects.append(subject)
+            if send_result is None:
+                raise AssertionError("send() must not be called on this path")
+            return send_result
+
+        sys.argv = ["notify.py"] + argv
+        globals()["unit_state"] = lambda unit, lines=30: (state, tail)
+        globals()["load_settings"] = lambda: dict(settings)
+        globals()["send"] = stub_send
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = main()
+        finally:
+            sys.argv, globals()["unit_state"], globals()["load_settings"], globals()["send"] = saved
+        return code, out.getvalue(), err.getvalue(), sent_subjects
+
+    configured = {"SMTP_HOST": "smtp.example.com", "SMTP_PORT": "587", "SMTP_USER": "", "SMTP_PASS": "",
+                  "SMTP_FROM": "a@b", "NOTIFY_TO": "operator@example.com", "ALERT_EMAIL_TO": ""}
+    unconfigured = dict(configured, SMTP_HOST="")
+
+    # --dry-run prints the composed mail and records nothing: no send and no state directory is even created.
+    dry_dir = Path(tempfile.mkdtemp()) / "state"
+    globals()["STATE_DIR"] = dry_dir
+    code, out, err, sent_subjects = run_main(["--unit", "toyquant-live@up", "--event", "started", "--dry-run"],
+                                             configured, tail=TAIL_STARTED)
+    assert code == 0 and err == "" and sent_subjects == [], (code, err, sent_subjects)
+    assert "Subject: [ToyQuant ✅] UP 启动 | 12/35 | 冷却盾: OFF" in out, out
+    assert "To: operator@example.com" in out, out
+    assert not dry_dir.exists(), dry_dir
+
+    # No SMTP settings: the existing stderr line and exit 0 stay, and the attempt is archived with sent=false.
+    noconfig_dir = Path(tempfile.mkdtemp())
+    globals()["STATE_DIR"] = noconfig_dir
+    code, out, err, sent_subjects = run_main(["--unit", "toyquant-live@dna.service"], unconfigured)
+    assert code == 0 and sent_subjects == [], (code, sent_subjects)
+    assert "does not set SMTP_HOST and NOTIFY_TO; no mail sent for toyquant-live@dna.service" in err, err
+    rows = [json.loads(line) for line in (noconfig_dir / "alerts.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 1 and rows[0]["sent"] is False and "no mail sent" in rows[0]["result"], rows
+    assert rows[0]["event"] == "failure" and rows[0]["unit"] == "toyquant-live@dna.service", rows
+    expected_subject, expected_body = compose_failure("toyquant-live@dna.service", state, TAIL_FAILURE, lines=30)
+    assert rows[0]["subject"] == expected_subject and rows[0]["body"] == expected_body, rows
+
+    # Inside the cooldown: the existing suppression line and exit 0 stay, and the suppressed attempt is archived.
+    cooldown_dir = Path(tempfile.mkdtemp())
+    globals()["STATE_DIR"] = cooldown_dir
+    mark_sent("toyquant-live@dna.service", now=time.time())
+    code, out, err, sent_subjects = run_main(["--unit", "toyquant-live@dna.service"], configured)
+    assert code == 0 and sent_subjects == [], (code, sent_subjects)
+    assert "mailed within the 900s cooldown; suppressed this attempt" in err, err
+    rows = [json.loads(line) for line in (cooldown_dir / "alerts.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 1 and rows[0]["sent"] is False and "cooldown" in rows[0]["result"], rows
+
+    # A mailed alert: one record with sent=true, the cooldown stamp written, and stderr as before.
+    send_dir = Path(tempfile.mkdtemp())
+    globals()["STATE_DIR"] = send_dir
+    mailed = "mailed operator@example.com via smtp.example.com:587"
+    code, out, err, sent_subjects = run_main(["--unit", "toyquant-live@dna.service"], configured, send_result=mailed)
+    assert code == 0 and sent_subjects == ["[ToyQuant 🚨] DNA 异常退出 | 持仓: 0 | code=1"], sent_subjects
+    assert err == f"notify: {mailed}\n", err
+    rows = [json.loads(line) for line in (send_dir / "alerts.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 1 and rows[0]["sent"] is True and rows[0]["result"] == mailed, rows
+    assert (send_dir / "toyquant-live@dna.service.last").exists()
+
+    # A failed send is archived too with sent=false, and the cooldown stamp is not written (existing behaviour).
+    fail_dir = Path(tempfile.mkdtemp())
+    globals()["STATE_DIR"] = fail_dir
+    failed = "the mail could not be sent (connection refused)"
+    code, out, err, sent_subjects = run_main(["--unit", "toyquant-live@dna.service"], configured, send_result=failed)
+    assert code == 0 and len(sent_subjects) == 1, (code, sent_subjects)
+    assert err == f"notify: {failed}\n", err
+    rows = [json.loads(line) for line in (fail_dir / "alerts.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 1 and rows[0]["sent"] is False and rows[0]["result"] == failed, rows
+    assert not (fail_dir / "toyquant-live@dna.service.last").exists()
+
     print("notify self-test OK (prefix stripped, zero fields dropped, started subject/body, failure position + naked "
-          "flag, systemd words hidden, cooldown)")
+          "flag, systemd words hidden, cooldown, alert archive append/order/utf-8/fallback/rotation, dry-run and "
+          "main branch records)")
     return 0
 
 

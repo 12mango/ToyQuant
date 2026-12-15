@@ -134,6 +134,11 @@ jobs:
           test -f deploy/logrotate/toyquant
           python3 tools/gate/check_deploy.py --self-test
           python3 tools/gate/check_deploy.py
+          # The two files this path now ships for the alert path: the notifier archives every attempted mail and the
+          # triage reader parses that archive, the unattended logs and the needrestart list. Their self-tests are the
+          # same ones `predeploy.sh` runs, repeated here because the deploy job can run without a local dispatch.
+          python3 deploy/notify.py --self-test
+          python3 deploy/alert_triage.py --self-test
 
       # The artifact a session runs is built here, once, and started here: a binary that cannot print its own help is a
       # binary the host will crash-loop on, and the first deploy proved it (SIGILL from a `-march=native` build whose
@@ -259,6 +264,9 @@ jobs:
           install -m 0755 deploy/reject_guard.py "$staging/deploy/"
           install -m 0755 deploy/reject_guard_seats.sh "$staging/deploy/"
           install -m 0755 deploy/notify.py deploy/daily_report.py deploy/gate_patrol.py "$staging/deploy/"
+          # The alert triage reader: `--ops triage` scp's it for the read, and packaging it keeps the host's deploy copy
+          # current for a manual run on the host (the same file the workflow ships).
+          install -m 0755 deploy/alert_triage.py "$staging/deploy/"
           install -m 0755 deploy/report_seats.sh "$staging/deploy/"
           install -m 0644 deploy/notify.env.example "$staging/deploy/"
           install -m 0644 deploy/calendar.yaml "$staging/deploy/"

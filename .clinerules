@@ -107,6 +107,13 @@ rule, that page the case.
   handoff's block, the live seats, the private ledger's newest rows, the queue); `.handoff.md` is a card, and
   `docs/SESSION_START.md` maps each task to the one file and first command that owns it. A session that re-learns how
   to deploy from scratch is paying for the same lesson twice.
+- **An alert is one command first, not five tails.** `bash tools/ops/dispatch_deploy.sh triage` is the first read when a
+  mail, a failed unit or an unexplained restart arrives: one read-only dispatch over the alert archive
+  (`/var/lib/toyquant/notify/alerts.jsonl`), failed units, package-driven restarts and their upgraded packages, unit
+  state, the needrestart exemption (`-r l`, never `-b`) and the journal tails of the units that alerted; it saves
+  `out/runtime/triage-<UTC>.txt`. `--ops journal --since/--until` is the raw slice behind it, and `triage
+  --since/--until` replays a window. A read dispatch runs the static predeploy (about two seconds), not the host
+  self-tests a deploy pays.
 - **Plan before acting, and put the plan in the reply.** What will change and why opens the task.
 - **Match the check to what changed; the full gate is a commit-time cost, not a per-edit one.** Measured on this
   host:

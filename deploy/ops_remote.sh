@@ -383,6 +383,18 @@ PYSCAN
     echo '  dpkg log (tail 40):'
     sudo tail -n 40 /var/log/dpkg.log 2>/dev/null | sed 's/^/    /' || echo '    (no dpkg.log)'
     ;;
+  triage)
+    # Read-only, one dispatch: the first command a session runs when an alert arrives. The reader is a tracked script
+    # shipped by ops.yml (not the host's deploy tree) so its diagnosis is the one this commit carries; it reads the
+    # alert archive, failed units, package-driven restarts, unit state, the needrestart exemption and the journal tails
+    # for the units that alerted, then prints deterministic diagnosis bullets. `--since/--until` bound the window
+    # (default 24 h); `--lines` caps each per-unit journal tail.
+    triage_args=()
+    [ -n "${SINCE:-}" ] && triage_args+=(--since "$SINCE")
+    [ -n "${UNTIL:-}" ] && triage_args+=(--until "$UNTIL")
+    [ -n "${LINES:-}" ] && triage_args+=(--lines "$LINES")
+    sudo python3 /tmp/toyquant-alert-triage.py "${triage_args[@]}"
+    ;;
   restart)
     # The relay first, for the same reason the deploy does it: the preflight's sixth check asks whether the two
     # sockets are open, and on a host that is stopped they are not -- so the order is restart the relay, wait for

@@ -1053,6 +1053,12 @@ systemctl list-units 'toyquant-notify@*'                    # what the last fail
 With no `notify.env`, or with it still holding placeholders, the notifier says so in the journal and exits 0 -- an
 unconfigured alerting path must not become a second failure on top of the one it reports. The mail is deliberately short:
 the unit, the host, `ActiveState`/`SubState`/`Result`/`NRestarts`/`ExecMainStatus`, and the last thirty journal lines.
+Every attempted mail -- start notice, failure alarm, cooldown suppression or unconfigured attempt -- is also appended as
+one JSON line to `/var/lib/toyquant/notify/alerts.jsonl` (time, event, unit, subject, body, send result), so the mailbox
+is no longer the only record. `bash tools/ops/dispatch_deploy.sh triage` reads that archive with the failed units, the
+package-upgrade restarts, the needrestart exemption and the journal tails of the units that alerted, prints deterministic
+diagnosis bullets and saves the report under `out/runtime/triage-<UTC>.txt`; `--ops triage --since/--until` is the same
+read for a past window.
 
 **The deploy builds the program once, and the job that ships it builds nothing.** `verify` compiles 149 edges, runs the
 tests, and keeps the `toy_quant` it produced inside a tar (`upload-artifact` zips, and a zip loses the executable bit, so
@@ -1083,7 +1089,7 @@ restarted `toyquant-live@up` and `toyquant-live@nes` and their relays, which mai
 flattened/reopened both seats; measured 2026-12-13 06:24:48Z, the `libstdc++6` upgrade's hook restarted DNA (with UP,
 NES and all their relays) and the restart's port wait lost the race with the relay and failed the unit into an alarm.
 `--ops journal --since ... --until ...` reads the notify state, the apt units, the needrestart policy and the unit
-journals in one dispatch.
+journals in one dispatch; `bash tools/ops/dispatch_deploy.sh triage` is the one-command summary when an alert arrives.
 
 **One mail a day, and no SSH to get it.** `toyquant-report.timer` runs `deploy/daily_report.py` at **15:35 UTC** -- five
 minutes after the window closes, so 23:35 HKT where the operator sits and 00:35 JST on the host (`systemctl
@@ -1156,6 +1162,8 @@ menu; every action runs one SSH session and prints its result into the run's log
 |---|---|---|
 | `status` | per-unit `SubState`/`Result`/`NRestarts`/`ExecMainStatus`, the account's position/orders/equity, five lines of each journal | nothing |
 | `tail-logs` | the last N journal lines of both units | nothing |
+| `triage` | one-command alert triage (`--since`/`--until`, `--lines`): the alert archive, failed units, package-driven restarts and upgraded packages, unit state, the needrestart exemption and the journal tails of the units that alerted, with deterministic diagnosis bullets; `dispatch_deploy.sh triage` saves the report under `out/runtime/` | nothing |
+| `journal` | a time slice (`--since`/`--until`, `--lines`) over the alert path, seat pairs, control plane, sudo/sshd/logind rows, apt/unattended/packagekit units, needrestart policy and upgrade logs | nothing |
 | `restart` | restart the relay, wait for its two ports, `preflight.sh`, restart the engine, `check_health.sh` | a session restart |
 | `stop` | graceful stop: the engine cancels what it holds and confirms zero; then prints what is left open | stops trading, does not flatten |
 | `flatten` | `okx_probe.py flatten`: one market order with `reduceOnly`, then prints position and pending | closes the position |

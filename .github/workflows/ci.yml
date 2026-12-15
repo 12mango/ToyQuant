@@ -98,6 +98,10 @@ jobs:
         run: |
           python3 tools/gate/check_deploy.py --self-test
           python3 tools/gate/check_deploy.py
+          # The alert path's two host files: the notifier's archive and the triage reader that parses it. Both are
+          # host-side, need no market data, and are the files a future alert read depends on.
+          python3 deploy/notify.py --self-test
+          python3 deploy/alert_triage.py --self-test
 
       # The deploy's own scripts are shell, and a shell script that only runs on the operator's machine is a script that
       # has never been read. `bash -n` is a parse, not a test, but it is the one check a hosted runner can run.

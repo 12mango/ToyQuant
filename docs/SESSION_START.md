@@ -18,6 +18,7 @@ open the one file that owns the task. It is short on purpose -- the detail lives
 | the task | the owner file | the first command |
 |---|---|---|
 | how the project works, what a line closes | `docs/MAINLINE.md`, `docs/MAP.md` | read only |
+| an alert arrived (mail, failed unit, unexplained restart) | `docs/LIVE_OPS.md` ("When an alert arrives"), `deploy/alert_triage.py` | `bash tools/ops/dispatch_deploy.sh triage` |
 | the live seat: deploy, restart, halt, promote a profile | `docs/LIVE_OPS.md` | `tools/ops/dispatch_deploy.sh run` (deploy) |
 | one host action (seat render, reload, cleanup, timers, report) | `.github/workflows/ops.yml`'s action list | `tools/ops/dispatch_deploy.sh run --ops <action>` |
 | a quality gate | `tools/gate/verify_l2.sh` | `bash .run.sh smoke|code|docs <pages>|fast` |

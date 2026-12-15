@@ -494,3 +494,29 @@ nothing (the exempt units land under "Service restarts being deferred"); **`-b` 
 For the next unexplained clean stop, `--ops journal --since/--until` reads the notify state, the notify instances, the
 control plane and seat units, the sudo/ssh/logind rows, the apt units, the needrestart policy and that `-r l` verdict in
 one dispatch -- the ops menu had no time-bounded journal read before this day.
+
+## 2026-12-15 (later) -- alert triage becomes one read-only command over a durable archive
+
+**Measured cost before.** The two 06:25Z start notices above took about 89 minutes from the first reply to the verified
+deploy: 10 ops dispatches and 2 deploys, with 67-103 s of local predeploy per read (reject_guard ~46 s and
+seat_inventory 17-48 s). The first ~20 minutes went to proving the two mails were start notices, not failure alarms,
+because `notify.py` kept only one `.last` epoch per unit and the mailbox was the only record; the rest went to adding
+journal reads one hypothesis at a time and finding needrestart's restart list in
+`/var/log/unattended-upgrades/unattended-upgrades-dpkg.log` rather than the unit journal, the unattended log or the apt
+term log. `--ops journal --since/--until` was built during that investigation; this entry is the follow-up refactor.
+
+**What changed.** (1) `deploy/notify.py` appends every attempted mail -- sent, cooldown-suppressed or unconfigured -- as
+one JSON line to `/var/lib/toyquant/notify/alerts.jsonl` (time, event, unit, subject, body, send result), rotating at
+4 MiB; the mailbox is no longer the only record. (2) `deploy/alert_triage.py` behind `--ops triage` and
+`dispatch_deploy.sh triage` is one read-only dispatch: diagnosis bullets first (start notice vs failure alarm,
+package-driven restart and its upgraded packages, whether the needrestart exemption held, failed units, a clean stop with
+no package agent), then the evidence (archive, failed units, unattended/needrestart restarts, unit state, recent
+stops/starts, the journal tails of the alerted units, `needrestart -r l`); the wrapper saves the block under
+`out/runtime/triage-<UTC>.txt`. (3) A read-only dispatch keeps only the static predeploy (~2 s) and skips the host
+self-tests; a deploy still runs every self-test. `check_deploy`'s `alert_triage` rule holds the archive, reader, ops
+action, dispatch verb, saved report and read-only path together.
+
+**Rule.** An alert is a record, not a mailbox: the first read when a mail or a failed unit arrives is
+`dispatch_deploy.sh triage`; `--ops journal --since/--until` is the raw slice behind it; and a future conversation reads
+the saved report rather than reconstructing what mailed from `.last` and five logs. The archive starts at this deploy;
+earlier mail times remain the `.last` fallback.

@@ -1,19 +1,31 @@
 #!/usr/bin/env bash
-# Everything a deploy can be told locally, in about three seconds, before any SSH connection exists.
+# Everything a dispatch can be told locally, before any SSH connection exists.
 #
 # The rule this exists for: a fault found on the host costs a runner start, a build, an upload and a round trip through
 # the journal -- measured 2026-11-27, several rounds of four to five minutes each, every one of them ending on something a
-# local parse or a rule could have refused. So the order is: parse the workflows, parse every shell script a deploy
+# local parse or a rule could have refused. So the order is: parse the workflows, parse every shell script a dispatch
 # carries, run the rules a host would otherwise discover, and only then dispatch.
 #
 # It is deliberately not `verify_l2.sh fast`: that is the commit-time gate and it costs one to two minutes. This is the
-# deploy-time question -- "is the thing about to travel well-formed and self-consistent" -- and it stays under five
-# seconds so that running it before every dispatch is not a decision.
+# dispatch-time question -- "is the thing about to travel well-formed and self-consistent".
+#
+# **A read-only dispatch does not need the host-behaviour self-tests** (measured 2026-12-15: they cost 67-103 s per read,
+# mostly reject_guard's 46 s and seat_inventory's 17-48 s). `--read-only` (or TOYQUANT_PREDEPLOY_READ_ONLY=1, which
+# dispatch_deploy sets for a reader action) keeps the static checks -- workflow and shell parse, check_deploy + its
+# self-test, alert_triage self-test, lint_prose, check_links -- and skips the host self-tests: about two seconds instead
+# of a minute and a half. A deploy still runs every self-test.
 set -uo pipefail
 
 cd "$(dirname "$0")/../.." || exit 1
 failed=0
 start=$(date +%s)
+read_only=${TOYQUANT_PREDEPLOY_READ_ONLY:-0}
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --read-only) read_only=1; shift ;;
+    *) echo "predeploy: unknown argument $1 (predeploy.sh [--read-only])" >&2; exit 2 ;;
+  esac
+done
 
 check() {
   local name=$1; shift
@@ -66,22 +78,29 @@ check "deploy.yml's remote script"   parse_remote
 check "shell scripts parse"          parse_shell deploy/*.sh tools/ops/*.sh
 check "check_deploy rules"           python3 tools/gate/check_deploy.py
 check "check_deploy self-test"       python3 tools/gate/check_deploy.py --self-test
-check "daily_report self-test"       python3 deploy/daily_report.py --self-test
-check "seat_ready self-test"         python3 deploy/seat_ready.py --self-test
-check "notify self-test"             python3 deploy/notify.py --self-test
-check "relay self-test"              python3 tools/live/venue_relay.py --self-test
-check "reject_guard self-test"       bash deploy/reject_guard_seats.sh --self-test
-check "window_timers self-test"      bash deploy/window_timers.sh --self-test
-check "unlock_seat self-test"        bash deploy/unlock_seat.sh --self-test
-check "check_config self-test"      bash tools/gate/check_config.sh --self-test
-check "gate_patrol self-test"       python3 deploy/gate_patrol.py --self-test
-check "seat_inventory self-test"    bash deploy/seat_inventory.sh --self-test
+# The triage reader is the one script a read-only `--ops triage` ships instead of running from the host's deploy tree, so
+# its own self-test runs on every dispatch, read-only included; it is a few milliseconds and needs no host.
+check "alert_triage self-test"       python3 deploy/alert_triage.py --self-test
+if [ "$read_only" = 1 ]; then
+  echo "predeploy: read-only dispatch -- host self-tests skipped (static checks above)"
+else
+  check "daily_report self-test"       python3 deploy/daily_report.py --self-test
+  check "seat_ready self-test"         python3 deploy/seat_ready.py --self-test
+  check "notify self-test"             python3 deploy/notify.py --self-test
+  check "relay self-test"              python3 tools/live/venue_relay.py --self-test
+  check "reject_guard self-test"       bash deploy/reject_guard_seats.sh --self-test
+  check "window_timers self-test"      bash deploy/window_timers.sh --self-test
+  check "unlock_seat self-test"        bash deploy/unlock_seat.sh --self-test
+  check "check_config self-test"      bash tools/gate/check_config.sh --self-test
+  check "gate_patrol self-test"       python3 deploy/gate_patrol.py --self-test
+  check "seat_inventory self-test"    bash deploy/seat_inventory.sh --self-test
+fi
 # The two checks whose failure this file exists for: measured 2026-11-27, a new tool without a `docs/TOOLS.md` row passed
 # every local check and failed the deploy's verify job instead, one runner and one round trip later.
 check "lint_prose"                   python3 tools/gate/lint_prose.py docs
 check "check_links"                  python3 tools/gate/check_links.py
 
-if [ -n "$(git status --porcelain)" ] && [ "${TOYQUANT_PREDEPLOY_READ_ONLY:-0}" != 1 ]; then
+if [ -n "$(git status --porcelain)" ] && [ "$read_only" != 1 ]; then
   echo "predeploy: the working tree is dirty -- a deploy would carry something the gate has not seen"
   failed=1
 fi
