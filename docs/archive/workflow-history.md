@@ -469,9 +469,19 @@ system journal in the same seconds has `apt-daily-upgrade.service` (started 06:2
 `PackageKit` activation from `/usr/bin/gdbus call --system --dest org.freedesktop.PackageKit` at 06:25:18Z, and
 `/var/log/unattended-upgrades/unattended-upgrades.log` naming a `sudo` upgrade at 06:24:50Z. The host has
 `needrestart 3.6-7ubuntu4.6` and `/etc/apt/apt.conf.d/99needrestart` runs `apt-pinvoke -m u`: Ubuntu 24.04's
-needrestart restarts affected services automatically after an unattended upgrade. The same hook explains the 12-13
-06:25Z DNA alarm: the `libstdc++6`/`gcc-14-base`/`libgcc-s1` upgrade at 06:24:20Z restarted DNA, and its port wait lost
-the race with the relay's restart and failed the unit once.
+needrestart restarts affected services automatically after an unattended upgrade. Its own line in
+`/var/log/unattended-upgrades/unattended-upgrades-dpkg.log` names the exact set:
+
+    Restarting services...
+     systemctl restart toyquant-live@nes.service toyquant-live@up.service toyquant-relay@nes.service toyquant-relay@up.service
+
+UP and NES had been running since 2026-12-13 13:31Z, and the 2026-12-14 08:43Z deploy replaced `/opt/toyquant/toy_quant`
+under them without restarting a running session; DNA had started at 06:00Z with the current binary, so needrestart did
+not select it. The same hook explains the 12-13 06:25Z DNA alarm: the `libstdc++6`/`gcc-14-base`/`libgcc-s1` upgrade at
+06:24:20Z produced `Restarting services... systemctl restart multipathd.service toyquant-live@dna.service
+toyquant-live@nes.service toyquant-live@up.service toyquant-relay@nes.service toyquant-relay@up.service`, and
+`Job for toyquant-live@dna.service failed because the control process exited with error code` -- its port wait lost the
+race with the relay's restart and the unit failed once.
 
 **Rule.** A package upgrade must not restart a trading session. A host-side service that is allowed to restart
 `toyquant-*` units is a second scheduler beside the operator's `--ops restart` and the window timer. The exemption is a
