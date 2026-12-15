@@ -362,10 +362,13 @@ PYSCAN
       echo '    (no /etc/needrestart/conf.d/toyquant.conf: the trading units are NOT exempt)'
     sudo cat /etc/apt/apt.conf.d/99needrestart 2>/dev/null | sed 's/^/    /' || echo '  (no /etc/apt/apt.conf.d/99needrestart)'
     if command -v needrestart > /dev/null 2>&1; then
-      echo '  needrestart list-only verdict (batch, -r l; nothing is restarted):'
-      # `-b` is batch and `-r l` is list-only: this reads what would be restarted and changes nothing, so the effect of
-      # the exemption is visible after a deploy without waiting for the next unattended upgrade.
-      sudo needrestart -b -r l 2>&1 | grep -E 'NEEDRESTART-SVC|toyquant|rror|eval' | head -20 | sed 's/^/    /' || true
+      echo '  needrestart list-only verdict (-r l; nothing is restarted and override_rc is applied):'
+      # NOT `-b`: batch mode prints NEEDRESTART-SVC before override_rc is consulted, so it lists every service that
+      # needs a restart even when the exemption forbids it (measured 2026-12-15: `-b` still listed all six toyquant
+      # units after the drop-in worked). `-r l` is the mode that honours override_rc and restarts nothing; the exempt
+      # units belong under "Service restarts being deferred", not "Services to be restarted".
+      sudo needrestart -r l 2>&1 | grep -E 'Services to be restarted|Service restarts being deferred|systemctl restart|toyquant|ERROR|Error' |
+        head -40 | sed 's/^/    /' || true
     fi
     echo '  unattended-upgrades log (tail 40):'
     sudo tail -n 40 /var/log/unattended-upgrades/unattended-upgrades.log 2>/dev/null | sed 's/^/    /' ||
