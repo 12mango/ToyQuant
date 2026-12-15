@@ -338,6 +338,16 @@ PYSCAN
     # `+` separator. An empty answer says the host keeps no auth/session rows in the journal, not that nobody asked.
     sudo journalctl --since "$since" --until "$until" --no-pager -q --utc \
       _COMM=sudo + _COMM=sshd + _COMM=systemd-logind 2>&1 | tail -n "$julines" || true
+    echo '-- system context: any toyquant mention outside the unit journals, and package/restart agents'
+    # A clean stop whose unit journal names no requester is either a root command (no sudo row) or a host-level agent:
+    # unattended-upgrades/needrestart restarting a service after a library upgrade. The grep over the whole journal
+    # names the agent; the two log tails are the host's own record of what was upgraded and when.
+    sudo journalctl --since "$since" --until "$until" --no-pager -q --utc 2>/dev/null |
+      grep -Ei 'toyquant|needrestart|unattended|apt-daily|dpkg|Shutdown|Reboot|Stopping' |
+      tail -n "$julines" || true
+    echo '-- upgrade logs (tail)'
+    sudo tail -n 25 /var/log/unattended-upgrades/unattended-upgrades.log 2>/dev/null || echo '  (no unattended-upgrades log)'
+    sudo tail -n 15 /var/log/dpkg.log 2>/dev/null || echo '  (no dpkg.log)'
     ;;
   restart)
     # The relay first, for the same reason the deploy does it: the preflight's sixth check asks whether the two
