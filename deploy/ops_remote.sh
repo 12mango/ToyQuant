@@ -317,6 +317,9 @@ PYSCAN
     # The units whose rows answer an alert or a clean stop: the control plane, every seat's pair and window timers,
     # then the `notify: mailed|suppressed` lines the notifier itself prints.
     units="toyquant-guard.service toyquant-gate-patrol.service toyquant-report.service toyquant-calendar.service"
+    # The host's automatic-update agents: they run as root in the same window as a clean stop, and their journal is
+    # where `needrestart` says which services it restarted (the Ubuntu 24.04 default) and what was upgraded.
+    units="$units apt-daily-upgrade.service apt-daily.service unattended-upgrades.service packagekit.service"
     if [ -n "${SEAT:-}" ]; then
       seats=$(printf '%s' "$SEAT" | tr ',' ' ')
     else
@@ -344,10 +347,24 @@ PYSCAN
     # names the agent; the two log tails are the host's own record of what was upgraded and when.
     sudo journalctl --since "$since" --until "$until" --no-pager -q --utc 2>/dev/null |
       grep -Ei 'toyquant|needrestart|unattended|apt-daily|dpkg|Shutdown|Reboot|Stopping' |
+      grep -Ev 'rsyslogd|\[HEARTBEAT\]|sshd\[' |
       tail -n "$julines" || true
-    echo '-- upgrade logs (tail)'
-    sudo tail -n 25 /var/log/unattended-upgrades/unattended-upgrades.log 2>/dev/null || echo '  (no unattended-upgrades log)'
-    sudo tail -n 15 /var/log/dpkg.log 2>/dev/null || echo '  (no dpkg.log)'
+    echo '-- upgrade agents: packages, restart policy and recent apt/dpkg tails'
+    # Ubuntu 24.04's needrestart restarts affected services automatically after an apt upgrade; the override that
+    # exempts the trading units lives in /etc/needrestart/conf.d, so its presence is printed with the agent state.
+    sudo dpkg-query -W -f='${Package} ${Version} ${Status}\n' needrestart unattended-upgrades 2>&1 || true
+    sudo grep -nE 'restart|override_rc|blacklist_rc' /etc/needrestart/needrestart.conf 2>/dev/null | head -20 ||
+      echo '  (no /etc/needrestart/needrestart.conf)'
+    echo '  /etc/needrestart/conf.d:'
+    sudo ls -l /etc/needrestart/conf.d 2>/dev/null | sed 's/^/    /' || echo '    (no /etc/needrestart/conf.d)'
+    sudo cat /etc/apt/apt.conf.d/99needrestart 2>/dev/null | sed 's/^/    /' || echo '  (no /etc/apt/apt.conf.d/99needrestart)'
+    echo '  unattended-upgrades log (tail 40):'
+    sudo tail -n 40 /var/log/unattended-upgrades/unattended-upgrades.log 2>/dev/null | sed 's/^/    /' ||
+      echo '    (no unattended-upgrades log)'
+    echo '  apt history (tail 20):'
+    sudo tail -n 20 /var/log/apt/history.log 2>/dev/null | sed 's/^/    /' || echo '    (no apt history)'
+    echo '  dpkg log (tail 40):'
+    sudo tail -n 40 /var/log/dpkg.log 2>/dev/null | sed 's/^/    /' || echo '    (no dpkg.log)'
     ;;
   restart)
     # The relay first, for the same reason the deploy does it: the preflight's sixth check asks whether the two
