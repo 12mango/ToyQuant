@@ -285,6 +285,60 @@ PYSCAN
       sudo journalctl -u "$unit" -n "$LINES" --no-pager -q || true
     done
     ;;
+  journal)
+    # Read-only: a journal slice for the alert and stop questions. `tail-logs` answers "what happened last" per fixed
+    # unit; it has no time range, and it omits the notify instances, the calendar, the window timers and the
+    # sudo/session rows, so "which mail fired at 06:25 and why" and "who cleanly stopped this unit" both cost a
+    # 5000-line tail per unit and still miss the alert path. This action reads the requested window over the alert
+    # path and the seat/control-plane units, and prints the notify cooldown state first (the only durable record of
+    # which units mailed and when).
+    since=${SINCE:-}; until=${UNTIL:-}; julines=${LINES:-2000}
+    case "$julines" in ''|*[!0-9]*) echo "journal: LINES is not a number: '$julines'" >&2; exit 2 ;; esac
+    [ -n "$since" ] || since=$(date -u -d '60 min ago' '+%Y-%m-%d %H:%M:%S')
+    [ -n "$until" ] || until=$(date -u '+%Y-%m-%d %H:%M:%S')
+    echo "journal: window $since .. $until UTC, up to $julines line(s) per section"
+    echo '-- failed units now'
+    sudo systemctl list-units --failed --plain --no-legend 'toyquant-*' 2>&1 || true
+    echo '-- notify cooldown state (last mailed per unit; the epoch is the 900 s episode clock)'
+    if sudo test -d /var/lib/toyquant/notify; then
+      for f in /var/lib/toyquant/notify/*.last; do
+        [ -e "$f" ] || continue
+        epoch=$(sudo cat "$f" 2>/dev/null | tr -dc '0-9')
+        [ -n "$epoch" ] || continue
+        printf '  %s last=%s (%s UTC)\n' "$(basename "$f" .last)" "$epoch" \
+          "$(date -u -d "@$epoch" '+%Y-%m-%dT%H:%M:%SZ')"
+      done
+    else
+      echo '  (no /var/lib/toyquant/notify directory: no mail state written yet)'
+    fi
+    echo '-- the alert path (every toyquant-notify@ instance in the window)'
+    sudo journalctl -u 'toyquant-notify@*' --since "$since" --until "$until" -n "$julines" \
+      --no-pager -q --utc 2>&1 || true
+    # The units whose rows answer an alert or a clean stop: the control plane, every seat's pair and window timers,
+    # then the `notify: mailed|suppressed` lines the notifier itself prints.
+    units="toyquant-guard.service toyquant-gate-patrol.service toyquant-report.service toyquant-calendar.service"
+    if [ -n "${SEAT:-}" ]; then
+      seats=$(printf '%s' "$SEAT" | tr ',' ' ')
+    else
+      seats=$(sudo sed -e 's/#.*//' -e 's/[[:space:]]//g' /etc/toyquant/seats 2>/dev/null | grep -v '^$' || true)
+    fi
+    for seat in $seats; do
+      units="$units toyquant-relay@$seat.service toyquant-live@$seat.service toyquant-window-start@$seat.timer toyquant-window-stop@$seat.timer toyquant-window-stop@$seat.service"
+    done
+    for unit in $units; do
+      [ -n "$unit" ] || continue
+      state=$(sudo systemctl show -p LoadState --value "$unit" 2>/dev/null || true)
+      case "$state" in not-found|'') continue ;; esac
+      echo "-- $unit"
+      sudo journalctl -u "$unit" --since "$since" --until "$until" -n "$julines" \
+        --no-pager -q --utc 2>&1 || true
+    done
+    echo '-- sudo/sshd/logind rows in the window (who asked for a stop or restart)'
+    # A journalctl match is an AND across one field; the three _COMM values are a disjunction, spelled with journalctl's
+    # `+` separator. An empty answer says the host keeps no auth/session rows in the journal, not that nobody asked.
+    sudo journalctl --since "$since" --until "$until" --no-pager -q --utc \
+      _COMM=sudo + _COMM=sshd + _COMM=systemd-logind 2>&1 | tail -n "$julines" || true
+    ;;
   restart)
     # The relay first, for the same reason the deploy does it: the preflight's sixth check asks whether the two
     # sockets are open, and on a host that is stopped they are not -- so the order is restart the relay, wait for

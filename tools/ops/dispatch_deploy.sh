@@ -3,6 +3,8 @@
 #
 #   tools/ops/dispatch_deploy.sh run              # dispatch deploy.yml (data_gate stays false)
 #   tools/ops/dispatch_deploy.sh run --ops stop   # dispatch ops.yml with an action
+#   tools/ops/dispatch_deploy.sh run --ops journal --since 2026-12-15T06:20:00Z --until 2026-12-15T06:30:00Z
+#                                                 # read the alert/stop journal slice (notify state, units, sudo/session rows)
 #   tools/ops/dispatch_deploy.sh run --ops report --at 2026-11-27T15:36:00Z   # one window's report, no mail
 #   tools/ops/dispatch_deploy.sh run --ops set-key \
 #     --key engine.max_orders_per_second,engine.order_burst --value 20,4 --add   # one setting, or a zipped list
@@ -174,12 +176,12 @@ cmd_run() {
          return 2 ;;
     esac
   fi
-  # The record's two window bounds. They belong to `--ops record` alone, and they are ISO instants because the tool that
-  # converts them into the record's own clock unit is the one that reads the file -- a bound converted here would be a
-  # second conversion, and a wrong one selects a window silently.
+  # The record's and the journal's two window bounds. They belong to `--ops record`/`--ops fills`/`--ops journal`, and
+  # they are ISO instants because the tool that converts them into the record's own clock unit is the one that reads the
+  # file -- a bound converted here would be a second conversion, and a wrong one selects a window silently.
   if [ -n "$since$until" ]; then
-    if [ "$workflow" != ops.yml ] || { [ "${action:-}" != record ] && [ "${action:-}" != fills ]; }; then
-      echo "dispatch_deploy: --since/--until are '--ops record'/'--ops fills' inputs, not $workflow's (action '${action:-none}')" >&2
+    if [ "$workflow" != ops.yml ] || { [ "${action:-}" != record ] && [ "${action:-}" != fills ] && [ "${action:-}" != journal ]; }; then
+      echo "dispatch_deploy: --since/--until are '--ops record'/'--ops fills'/'--ops journal' inputs, not $workflow's (action '${action:-none}')" >&2
       return 2
     fi
     for instant in "$since" "$until"; do

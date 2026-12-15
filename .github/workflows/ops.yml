@@ -14,6 +14,7 @@ on:
         options:
           - status      # is it up, what does it hold, what does the account hold
           - tail-logs   # the last N journal lines, no state change
+          - journal     # read-only: a time slice (--since/--until) over the alert path, the seat pairs, the timers and the sudo/session lines, with the notify state
           - restart     # preflight, then a graceful restart, then the health check
           - reload      # hot-load one seat's live yaml via the unit's ExecReload (SIGHUP): the engine swaps the schedule
                         # and applies the row in force at the next boundary; a window change is a dispatch, not a deploy
@@ -51,7 +52,7 @@ on:
           - unlock      # archive the HALTED lock's reason and remove it (+ the close-out dirty lock), after a human verified the flatten and the close-out
         default: status
       lines:
-        description: journal lines for tail-logs
+        description: journal lines for tail-logs, and the per-unit cap for journal (default 2000)
         default: "100"
       seconds:
         description: seat-probe only -- how long the engine runs, 1 to 30 (the variable is PROBE_SECONDS on the host, because bash owns SECONDS)
@@ -60,10 +61,10 @@ on:
         description: report only -- the UTC instant whose window to report (empty = now)
         default: ""
       since:
-        description: record/fills -- the range's first instant, ISO-8601 UTC (empty = the record's first row)
+        description: record/fills/journal -- the range's first instant, ISO-8601 UTC (empty = the record's first row, or one hour ago for journal)
         default: ""
       until:
-        description: record only -- the window's end, ISO-8601 UTC, exclusive (empty = the record's last row)
+        description: record/fills/journal -- the range's end, ISO-8601 UTC, exclusive for record (empty = the record's last row, or now for journal)
         default: ""
       key:
         description: set-key / unset-key -- a setting (e.g. engine.ws_seconds) for set-key, or the env key's name to remove for unset-key
