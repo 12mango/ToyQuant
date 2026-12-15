@@ -87,6 +87,10 @@ ROUTINE_CONTROL = ("toyquant-gate-patrol", "toyquant-guard", "toyquant-report", 
 CONTROL_ROUTINE = GATE_PATROL_ROUTINE
 CONTROL_FAILURE = GATE_PATROL_FAILURE
 UNIT_TOKEN = re.compile(r"[A-Za-z0-9_.@:\-]+\.(?:service|socket|timer|target|path|mount|automount|scope|slice|device|swap)")
+# A long-running trading unit: the only kind whose clean stop is worth asking "who requested it" about.
+SESSION_UNIT = re.compile(r"^toyquant-(?:live|relay)(?:@[a-z0-9]+)?\.service$")
+# `journalctl -o short-iso` starts each line with this local-offset instant; the host runs UTC.
+LINE_TIME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[+-]\d{2}:\d{2}|Z))")
 UNIT_SUFFIX = re.compile(r"\.(?:service|socket|timer|target|path|mount|automount|scope|slice|device|swap)$")
 LOG_START_RE = re.compile(r"^\s*Log started:\s*(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})")
 LOG_END_RE = re.compile(r"^\s*Log ended:\s*(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})")
@@ -953,20 +957,44 @@ def filter_recent_lines(raw_lines: Sequence[str]) -> list[str]:
     return kept
 
 
+def line_time(line: str) -> datetime | None:
+    """The `short-iso` journal timestamp at the start of a filtered line, or None when it is absent."""
+    match = LINE_TIME_RE.match(line)
+    if not match:
+        return None
+    try:
+        return datetime.fromisoformat(match.group(1).replace("Z", "+00:00")).astimezone(ALL_TZ)
+    except ValueError:
+        return None
+
+
 def stops_from_lines(lines: Sequence[str]) -> list[str]:
-    """The toyquant units with a `Stopping`/`Stopped` line in the filtered window (the clean-stop question)."""
+    """The long-running session units with a `Stopping`/`Stopped` line in the filtered window (the clean-stop question).
+
+    A timer (`*.timer`) being re-synced by a deploy is not a session stop, and a windowed seat's live unit is stopped by
+    its own `toyquant-window-stop@<seat>.service` at the registered close: both are normal, not an "unexplained clean
+    stop". A stop within three minutes of a `toyquant-window-stop@` Starting/Started line is treated as that scheduled
+    close; a live/relay stop with no such line stays on the list for the sudo/sshd check."""
+    window_stops: list[datetime] = []
+    for line in lines:
+        if "toyquant-window-stop@" in line and re.search(r"\b(?:Starting|Started)\b", line):
+            moment = line_time(line)
+            if moment is not None:
+                window_stops.append(moment)
     units: list[str] = []
     for line in lines:
         if not re.search(r"\b(?:Stopping|Stopped)\b", line):
             continue
-        if GATE_PATROL in line:
-            continue
         for token in UNIT_TOKEN.findall(line):
             unit = canonical_unit(token)
-            if unit.startswith("toyquant-"):
-                if unit not in units:
-                    units.append(unit)
+            if not SESSION_UNIT.match(unit):
+                continue
+            moment = line_time(line)
+            if moment is not None and any(abs((moment - close).total_seconds()) <= 180 for close in window_stops):
                 break
+            if unit not in units:
+                units.append(unit)
+            break
     return units
 
 
@@ -1493,9 +1521,9 @@ def compose_diagnosis(data: TriageData) -> list[str]:
     # 6. A clean stop with no package agent: the raw slice names the requester, not the unit journal.
     if unexplained_stops:
         bullets.append(f"clean stop(s) in the window not explained by a package-driven restart "
-                       f"({', '.join(unexplained_stops)}): ask who requested them with "
-                       f"`bash tools/ops/dispatch_deploy.sh run --ops journal --since "
-                       f"{format_utc(data.since)} --until {format_utc(data.until)}` (sudo/sshd rows).")
+                       f"({', '.join(unexplained_stops)}): confirm whether it was a scheduled window close, or ask who "
+                       f"requested it, with `bash tools/ops/dispatch_deploy.sh run --ops journal --since "
+                       f"{format_utc(data.since)} --until {format_utc(data.until)}` (window-stop/sudo/sshd rows).")
 
     # 7. Failed units now.
     if data.failed.error:
@@ -2209,6 +2237,19 @@ def self_test() -> int:
         assert stops_from_lines([stop_line]) == ["toyquant-live@up.service"], stops_from_lines([stop_line])
         assert stops_from_lines(["2026-12-15T06:24:26+00:00 h systemd[1]: Deactivated "
                                  "toyquant-gate-patrol.service."]) == []
+        # A timer re-sync is not a session stop, and a windowed seat's live stop near its window-stop service is its
+        # registered close, not an "unexplained clean stop".
+        assert stops_from_lines([
+            "2026-12-14T18:00:00+00:00 h systemd[1]: Stopping toyquant-window-stop@dna.timer - window close...",
+            "2026-12-14T18:00:00+00:00 h systemd[1]: Stopping toyquant-live@dna.service - live seat dna...",
+            "2026-12-14T18:00:00+00:00 h systemd[1]: Starting toyquant-window-stop@dna.service - window close...",
+        ]) == [], stops_from_lines([
+            "2026-12-14T18:00:00+00:00 h systemd[1]: Stopping toyquant-live@dna.service - live seat dna...",
+            "2026-12-14T18:00:00+00:00 h systemd[1]: Starting toyquant-window-stop@dna.service - window close...",
+        ])
+        assert stops_from_lines([
+            "2026-12-14T18:00:00+00:00 h systemd[1]: Stopping toyquant-live@dna.service - live seat dna...",
+        ]) == ["toyquant-live@dna.service"], "a live stop with no window-stop line stays unexplained"
         # Routine oneshot chatter (guard's 10-minute tick, report/calendar) is noise; a failed tick stays.
         routine_control = [
             "2026-12-15T06:30:00+00:00 h systemd[1]: Starting toyquant-guard.service - guard",
