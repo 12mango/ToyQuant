@@ -363,6 +363,8 @@ PYSCAN
       echo '    (no unattended-upgrades log)'
     echo '  apt history (tail 20):'
     sudo tail -n 20 /var/log/apt/history.log 2>/dev/null | sed 's/^/    /' || echo '    (no apt history)'
+    echo '  apt term.log (tail 60; needrestart prints its restart block here, not in its own log):'
+    sudo tail -n 60 /var/log/apt/term.log 2>/dev/null | sed 's/^/    /' || echo '    (no apt term.log)'
     echo '  dpkg log (tail 40):'
     sudo tail -n 40 /var/log/dpkg.log 2>/dev/null | sed 's/^/    /' || echo '    (no dpkg.log)'
     ;;
