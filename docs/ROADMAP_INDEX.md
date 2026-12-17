@@ -220,3 +220,4 @@
 | 2026-12-03 | Change log | **The new-listing bonus window is archived: the local data predates no listing.** | 1295 |
 | 2026-12-03 | Change log | **The strategy research line is closed: ten hypotheses falsified, UP is the only supported config.** | 1297 |
 | 2026-12-03 | Change log | **UP scaling: the CE peak is 15/150, the owner targets 20/200 for the higher absolute return.** | 1299 |
+| 2026-12-17 | Change log | **A high-price short-inventory cap for the binary maker, and the B1 pre-registration it serves.** | 1301 |

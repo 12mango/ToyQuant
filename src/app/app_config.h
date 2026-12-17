@@ -163,6 +163,11 @@ struct AppConfig
     double base_spread_bps = 0.0;
     // From --onesided-inventory-frac: the adding side stops at this share of the inventory cap. 0 quotes both sides.
     double onesided_inventory_frac = 0.0;
+    // From --high-price-short-cap=price:frac: while the reference price is strictly above `price`, the sell side may
+    // not take the position below -frac * inventory_limit. Both 0 (the default) leave every recorded run unchanged;
+    // replay-only, so the live-key schema does not carry them.
+    double high_price_short_cap_price = 0.0;
+    double high_price_short_cap_frac = 0.0;
     // The size throttle: the adding side's size once the carried position is marked against us by this many basis
     // points, and the size it is cut to (zero pauses that side). Zero on the threshold leaves the rule off.
     double throttle_adverse_bps = 0.0;

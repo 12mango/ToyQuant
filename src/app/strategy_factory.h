@@ -55,6 +55,10 @@ struct StrategyFactoryConfig
     double base_spread_bps = 0.0;
     // The adding side stops at this fraction of the inventory cap, from --onesided-inventory-frac. 0 quotes both sides.
     double onesided_inventory_frac = 0.0;
+    // The high-price short-inventory cap, from --high-price-short-cap=price:frac: while the reference price is above
+    // the threshold the sell side may not take the position below -frac * inventory_limit. 0/0 leave the run unchanged.
+    double high_price_short_cap_price = 0.0;
+    double high_price_short_cap_frac = 0.0;
     // From --throttle-adverse-bps/--throttle-units: cut the adding side to that size once the position is that far under
     // water. Zero on the threshold leaves it off.
     double throttle_adverse_bps = 0.0;

@@ -1703,6 +1703,120 @@ int main()
         assert(retreat[0].side == Side::Sell);
     }
 
+    // The high-price short-inventory cap (--high-price-short-cap=price:frac): a binary book with the reference price
+    // strictly above the threshold stops the sell side taking the position below -frac * inventory_limit, while the
+    // buy side keeps quoting.  Below the threshold, and at the threshold itself, the sell side is unchanged; a sell
+    // that would cross the cap from a long position is clipped to the room above it (or suppressed when that room is
+    // below the venue minimum, never rounded up past the cap).
+    {
+        const auto binary = [](double bid, double ask) {
+            L2OrderBook book;
+            book.apply_snapshot(MarketDepthSnapshot{.ts = 100,
+                                                    .symbol = "POLY-TEST",
+                                                    .sequence = 1,
+                                                    .bids = {{bid, 1000}},
+                                                    .asks = {{ask, 1000}},
+                                                    .exchange = "polymarket"});
+            return book.market_view();
+        };
+        const L2MarketView hi = binary(0.69, 0.71);   // fair 0.70 > 0.55
+        const L2MarketView at = binary(0.54, 0.56);   // fair 0.55 == threshold (strict >, so cap off)
+        const L2MarketView lo = binary(0.39, 0.41);   // fair 0.40 < threshold
+        const auto drive = [](const L2MarketMakerBaseConfig& config, const L2MarketView& first_view,
+                              Side open_side, uint64_t open_quantity, const L2MarketView& check_view) {
+            L2MarketMakerBase strategy(config);
+            const auto initial = strategy.on_l2_market_view(first_view);
+            const auto it = std::find_if(initial.begin(), initial.end(),
+                                         [&](const StrategyOrder& order) { return order.side == open_side; });
+            assert(it != initial.end() && it->quantity >= open_quantity);
+            strategy.on_order_submitted(
+                StrategyOrder{open_side, first_view.symbol.str(), it->price, open_quantity, 31});
+            strategy.on_order_update(ExecutionReport{.order_id = 31,
+                                                    .side = open_side == Side::Buy ? exchange::Side::Buy
+                                                                                   : exchange::Side::Sell,
+                                                    .exec_type = ExecType::Trade,
+                                                    .symbol = first_view.symbol.str(),
+                                                    .price = it->price,
+                                                    .quantity = open_quantity,
+                                                    .owner = "MarketMaker"});
+            return strategy.on_l2_market_view(check_view);
+        };
+        const auto config = [](uint64_t order_size, double frac, uint64_t minimum = 1) {
+            return L2MarketMakerBaseConfig{
+                .risk = {.inventory_limit = 100,
+                         .high_price_short_cap_price = frac > 0.0 ? 0.55 : 0.0,
+                         .high_price_short_cap_frac = frac},
+                .quote = {.order_size = order_size,
+                          .min_order_quantity = minimum,
+                          .base_spread = 0.01,
+                          .tick_size = 0.01},
+                .signal = {.signal_mode = L2SignalMode::Baseline},
+            };
+        };
+        const auto quantity_of = [](const std::vector<StrategyOrder>& orders, Side side) -> uint64_t {
+            const auto it = std::find_if(orders.begin(), orders.end(),
+                                         [&](const StrategyOrder& order) { return order.side == side; });
+            return it == orders.end() ? uint64_t{0} : it->quantity;
+        };
+
+        // Baseline: with no cap, a short of 20 against a 100 cap still quotes 20 on the sell side at the high price.
+        {
+            const auto orders = drive(config(20, 0.0), hi, Side::Sell, 20, hi);
+            assert(quantity_of(orders, Side::Sell) == 20);
+            assert(quantity_of(orders, Side::Buy) == 20);
+        }
+        // Cap of 0.25 x 100 = 25: at -20 the sell side keeps only the 5 units of room; the buy side is untouched.
+        {
+            const auto orders = drive(config(20, 0.25), hi, Side::Sell, 20, hi);
+            assert(quantity_of(orders, Side::Sell) == 5);
+            assert(quantity_of(orders, Side::Buy) == 20);
+        }
+        // At the cap (-25) the sell side is suppressed; the closing (buy) side still quotes its full size.
+        {
+            const auto orders = drive(config(25, 0.25), hi, Side::Sell, 25, hi);
+            assert(quantity_of(orders, Side::Sell) == 0);
+            assert(quantity_of(orders, Side::Buy) == 25);
+            assert(orders.size() == 1 && orders[0].side == Side::Buy);
+        }
+        // A short carried in from below the threshold (-30) is not added to once the price is high; the cap is not a
+        // forced buy, and the buy side keeps quoting.
+        {
+            const auto orders = drive(config(30, 0.25), lo, Side::Sell, 30, hi);
+            assert(quantity_of(orders, Side::Sell) == 0);
+            assert(quantity_of(orders, Side::Buy) == 30);
+        }
+        // At the threshold itself (fair 0.55) the cap is off: a short of 25 still quotes the full sell size.
+        {
+            const auto orders = drive(config(25, 0.25), at, Side::Sell, 25, at);
+            assert(quantity_of(orders, Side::Sell) == 25);
+            assert(quantity_of(orders, Side::Buy) == 25);
+        }
+        // Below the threshold the cap is off as well.
+        {
+            const auto orders = drive(config(25, 0.25), lo, Side::Sell, 25, lo);
+            assert(quantity_of(orders, Side::Sell) == 25);
+        }
+        // A long of 5 is reduced freely: room is 25 + 5 = 30, so the 20-unit sell quote is unchanged.
+        {
+            const auto orders = drive(config(20, 0.25), hi, Side::Buy, 5, hi);
+            assert(quantity_of(orders, Side::Sell) == 20);
+            assert(quantity_of(orders, Side::Buy) == 20);
+        }
+        // A long near a small cap: K = 0.05 x 100 = 5, position +2 -> room 7, so the 20-unit sell is clipped to 7.
+        {
+            const auto orders = drive(config(20, 0.05), hi, Side::Buy, 2, hi);
+            assert(quantity_of(orders, Side::Sell) == 7);
+            assert(quantity_of(orders, Side::Buy) == 20);
+        }
+        // A room below the venue minimum is suppressed, never rounded up past the cap: K = 25, position -20 leaves 5
+        // units of room against a minimum order of 10.
+        {
+            const auto orders = drive(config(20, 0.25, 10), hi, Side::Sell, 20, hi);
+            assert(quantity_of(orders, Side::Sell) == 0);
+            assert(quantity_of(orders, Side::Buy) == 20);
+        }
+    }
+
     // The size throttle: the adding side is cut once the carried position is marked against us, and the closing side
     // keeps its full size. The long here is entered at the ask (6421.5) against a midpoint of 6421.25, so it is 0.39 bps
     // under water: a 0.5 bps threshold leaves both sides quoting, and a 0.3 bps threshold removes the buy alone. That

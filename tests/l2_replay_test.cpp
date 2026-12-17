@@ -352,4 +352,48 @@ int main()
         assert(!parse_config(static_cast<int>(live_argv.size()), live_argv.data(), refused, live_error));
         assert(live_error.find("replay-only") != std::string::npos);
     }
+
+    // The high-price short-inventory cap is one price:frac pair on the l2_replay/ws family: a good pair parses into
+    // both fields, a malformed pair or a non-binary price is refused by name, and a mode that is not the L2 maker
+    // refuses the flag rather than silently ignoring it.
+    {
+        std::vector<std::string> tokens{"toy_quant", "l2_replay", trades_path.string(), depth_path.string(),
+                                        "AAPL", "0", "active_l2", "1", "prorata",
+                                        "--high-price-short-cap=0.55:0.25"};
+        std::vector<char*> argv;
+        for (auto& token : tokens)
+            argv.push_back(token.data());
+        AppConfig cfg;
+        std::string error;
+        assert(parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error));
+        assert(std::abs(cfg.high_price_short_cap_price - 0.55) < 1e-12);
+        assert(std::abs(cfg.high_price_short_cap_frac - 0.25) < 1e-12);
+
+        for (const char* bad : {"--high-price-short-cap=0.55", "--high-price-short-cap=0.55:0",
+                                "--high-price-short-cap=1.0:0.25", "--high-price-short-cap=0.55:1.5",
+                                "--high-price-short-cap=0.55:0.25:1"})
+        {
+            std::vector<std::string> bad_tokens{"toy_quant", "l2_replay", trades_path.string(), depth_path.string(),
+                                                "AAPL", "0", "active_l2", "1", "prorata", bad};
+            std::vector<char*> bad_argv;
+            for (auto& token : bad_tokens)
+                bad_argv.push_back(token.data());
+            AppConfig refused;
+            std::string bad_error;
+            assert(!parse_config(static_cast<int>(bad_argv.size()), bad_argv.data(), refused, bad_error));
+            assert(bad_error.find("--high-price-short-cap") != std::string::npos);
+        }
+
+        std::vector<std::string> legacy{"toy_quant", "replay", trades_path.string(), depth_path.string(),
+                                        "AAPL", "0", "optimized", "1000000", "prorata",
+                                        "--high-price-short-cap=0.55:0.25"};
+        std::vector<char*> legacy_argv;
+        for (auto& token : legacy)
+            legacy_argv.push_back(token.data());
+        AppConfig legacy_cfg;
+        std::string legacy_error;
+        assert(!parse_config(static_cast<int>(legacy_argv.size()), legacy_argv.data(), legacy_cfg,
+                             legacy_error));
+        assert(legacy_error.find("--high-price-short-cap") != std::string::npos);
+    }
 }

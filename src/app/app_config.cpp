@@ -125,6 +125,8 @@ constexpr std::string_view kCloseSidePrefix = "--close-side-ticks=";
 // The exit-side quote floor: the reducing side may not quote closer than this to the fair (the P1 mechanism).
 constexpr std::string_view kCloseFloorTicksPrefix = "--close-floor-ticks=";
 constexpr std::string_view kCloseFloorFracPrefix = "--close-floor-frac=";
+// The high-price short-inventory cap: the B1 engine arm (a binary reference price and a fraction of the cap).
+constexpr std::string_view kHighPriceShortCapPrefix = "--high-price-short-cap=";
 // The deep-band instruments: the exit-size reduction and the entry-side widening.
 constexpr std::string_view kExitSizeFracPrefix = "--exit-size-frac=";
 constexpr std::string_view kExitStateTicksPrefix = "--exit-state-ticks=";
@@ -289,7 +291,9 @@ void print_usage(const char* executable)
                      "L further passive layers one tick behind the first; --quote-distance-bps=D sets the half width "
                      "in basis points of the reference price -- max(2, round(D / tick_bps)) ticks, the same "
                      "economic distance on every instrument -- and --onesided-inventory-frac=F stops the adding "
-                     "side at F of the inventory cap, while --throttle-adverse-bps=X cuts the adding side's size to "
+                     "side at F of the inventory cap, --high-price-short-cap=PRICE:FRAC caps the sell side at -FRAC of "
+                     "the inventory limit while the reference price is strictly above PRICE (a binary high-probability "
+                     "tail; replay-only), and --throttle-adverse-bps=X cuts the adding side's size to "
                      "--throttle-units=U (zero pauses it) once the carried position is marked against us by X basis "
                      "points and leaves the closing side at its full size; --layer-step-bps=D sets the step between extra layers in basis "
                      "points of the reference price, where one tick a layer would put them on almost the same price; "
@@ -1819,6 +1823,35 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.close_floor_frac = frac;
             }
+            else if (flag.compare(0, kHighPriceShortCapPrefix.size(), kHighPriceShortCapPrefix) == 0)
+            {
+                const std::string value = flag.substr(kHighPriceShortCapPrefix.size());
+                const auto colon = value.find(':');
+                double price = 0.0;
+                double frac = 0.0;
+                bool parsed = colon != std::string::npos;
+                if (parsed)
+                {
+                    std::istringstream price_stream(value.substr(0, colon));
+                    std::istringstream frac_stream(value.substr(colon + 1));
+                    parsed = (price_stream >> price) && (frac_stream >> frac);
+                    if (parsed)
+                    {
+                        price_stream >> std::ws;
+                        frac_stream >> std::ws;
+                        parsed = price_stream.eof() && frac_stream.eof();
+                    }
+                }
+                if (!parsed || !std::isfinite(price) || !std::isfinite(frac) || !(price > 0.0) || !(price < 1.0) ||
+                    !(frac > 0.0) || !(frac <= 1.0))
+                {
+                    error = "--high-price-short-cap=<price>:<frac> is a binary reference price in (0, 1) and a short "
+                            "cap in (0, 1] of the inventory limit (e.g. 0.55:0.25)";
+                    return false;
+                }
+                cfg.high_price_short_cap_price = price;
+                cfg.high_price_short_cap_frac = frac;
+            }
             else if (flag.compare(0, kExitSizeFracPrefix.size(), kExitSizeFracPrefix) == 0)
             {
                 double frac = 0.0;
@@ -2287,6 +2320,16 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         if (cfg.close_floor_frac > 0.0 && cfg.close_floor_ticks <= 0.0)
         {
             error = "--close-floor-frac needs --close-floor-ticks (a fraction with no floor is no floor)";
+            return false;
+        }
+        if ((cfg.high_price_short_cap_price > 0.0 || cfg.high_price_short_cap_frac > 0.0) && !is_l2_family)
+        {
+            error = "--high-price-short-cap is the l2 maker's high-price short-inventory cap; it needs l2_replay or ws";
+            return false;
+        }
+        if ((cfg.high_price_short_cap_price > 0.0) != (cfg.high_price_short_cap_frac > 0.0))
+        {
+            error = "--high-price-short-cap needs both a price and a fraction (price:frac)";
             return false;
         }
         if ((cfg.exit_size_frac > 0.0 || cfg.exit_size_frac < 0.0) && !is_l2_family)

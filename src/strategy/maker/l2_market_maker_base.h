@@ -49,6 +49,12 @@ struct L2MarketMakerBaseConfig
         // alone instead of being carried into the mark; `inventory_limit` is the same rule at 1.0. Zero, the default,
         // quotes both sides until the cap.
         double onesided_inventory_frac{0.0};
+        // The high-price short-inventory cap (--high-price-short-cap=price:frac): while the reference price is strictly
+        // above `high_price_short_cap_price` (a binary book in its high-probability tail, where a short position carries
+        // the terminal jump), the sell side may not take the position below `-frac * inventory_limit`. Zero on either
+        // field leaves every recorded run unchanged; replay-only, like the exit-side geometry.
+        double high_price_short_cap_price{0.0};
+        double high_price_short_cap_frac{0.0};
         // The size throttle, which is the *state* version of the rule above: once the carried position is marked against us
         // by more than `throttle_adverse_bps` (a negative `open_pnl_bps`), the side that would add to it quotes
         // `throttle_units` -- zero pauses that side -- while the closing side keeps its full size. It removes adverse flow
@@ -1421,6 +1427,30 @@ class L2MarketMakerBase : public Strategy
                 buy_quantity = 0;
             else if (static_cast<double>(position_) <= -opening_at)
                 sell_quantity = 0;
+        }
+        // The high-price short-inventory cap (--high-price-short-cap=price:frac): in the high-probability tail the
+        // short side is the expensive side of the terminal jump, so while the reference price is strictly above the
+        // threshold the sell side is capped so that it cannot take the position below `-frac * inventory_limit`.
+        // The room is clipped out of the sell quantity (or the side is suppressed when the room is empty or below the
+        // venue minimum); the buy side and the long-reducing sells keep their size. This is a quote rule, not a
+        // post-hoc fill clip: the engine re-quotes and re-fills under it. Zero on either field leaves every recorded
+        // run unchanged.
+        if (config_.risk.high_price_short_cap_frac > 0.0 && config_.risk.high_price_short_cap_price > 0.0 &&
+            config_.risk.inventory_limit > 0 && fair_price > config_.risk.high_price_short_cap_price)
+        {
+            const int64_t short_cap = static_cast<int64_t>(
+                config_.risk.high_price_short_cap_frac * static_cast<double>(config_.risk.inventory_limit));
+            const int64_t room = short_cap + position_;
+            if (room <= 0)
+            {
+                sell_quantity = 0;
+            }
+            else if (static_cast<uint64_t>(room) < sell_quantity)
+            {
+                sell_quantity = static_cast<uint64_t>(room) < config_.quote.min_order_quantity
+                                    ? uint64_t{0}
+                                    : static_cast<uint64_t>(room);
+            }
         }
         // The size throttle: while the carried position is marked against us by at least `throttle_adverse_bps`, the
         // side that would ADD to it quotes `throttle_units` -- zero pauses that side entirely -- and the closing side
