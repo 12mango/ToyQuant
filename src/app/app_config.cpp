@@ -125,8 +125,10 @@ constexpr std::string_view kCloseSidePrefix = "--close-side-ticks=";
 // The exit-side quote floor: the reducing side may not quote closer than this to the fair (the P1 mechanism).
 constexpr std::string_view kCloseFloorTicksPrefix = "--close-floor-ticks=";
 constexpr std::string_view kCloseFloorFracPrefix = "--close-floor-frac=";
-// The high-price short-inventory cap: the B1 engine arm (a binary reference price and a fraction of the cap).
+// The high-price short-inventory cap: the B1 engine arm (a binary reference price and a fraction of the cap), and its
+// B2 dwell gate.
 constexpr std::string_view kHighPriceShortCapPrefix = "--high-price-short-cap=";
+constexpr std::string_view kHighPriceShortCapDwellMsPrefix = "--high-price-short-cap-dwell-ms=";
 // The deep-band instruments: the exit-size reduction and the entry-side widening.
 constexpr std::string_view kExitSizeFracPrefix = "--exit-size-frac=";
 constexpr std::string_view kExitStateTicksPrefix = "--exit-state-ticks=";
@@ -293,7 +295,9 @@ void print_usage(const char* executable)
                      "economic distance on every instrument -- and --onesided-inventory-frac=F stops the adding "
                      "side at F of the inventory cap, --high-price-short-cap=PRICE:FRAC caps the sell side at -FRAC of "
                      "the inventory limit while the reference price is strictly above PRICE (a binary high-probability "
-                     "tail; replay-only), and --throttle-adverse-bps=X cuts the adding side's size to "
+                     "tail; replay-only; --high-price-short-cap-dwell-ms=N turns the cap on only after the price has "
+                     "stayed strictly above PRICE for N ms, 0 = instantaneous), and --throttle-adverse-bps=X cuts the "
+                     "adding side's size to "
                      "--throttle-units=U (zero pauses it) once the carried position is marked against us by X basis "
                      "points and leaves the closing side at its full size; --layer-step-bps=D sets the step between extra layers in basis "
                      "points of the reference price, where one tick a layer would put them on almost the same price; "
@@ -1852,6 +1856,28 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 cfg.high_price_short_cap_price = price;
                 cfg.high_price_short_cap_frac = frac;
             }
+            else if (flag.compare(0, kHighPriceShortCapDwellMsPrefix.size(), kHighPriceShortCapDwellMsPrefix) == 0)
+            {
+                const std::string value = flag.substr(kHighPriceShortCapDwellMsPrefix.size());
+                bool parsed = !value.empty() && value.find_first_not_of("0123456789") == std::string::npos;
+                uint64_t dwell_ms = 0;
+                if (parsed)
+                {
+                    std::istringstream stream(value);
+                    parsed = static_cast<bool>(stream >> dwell_ms);
+                    if (parsed)
+                    {
+                        stream >> std::ws;
+                        parsed = stream.eof();
+                    }
+                }
+                if (!parsed || dwell_ms > 86'400'000ULL)
+                {
+                    error = "--high-price-short-cap-dwell-ms=N is an integer number of milliseconds, 0 to 86400000";
+                    return false;
+                }
+                cfg.high_price_short_cap_dwell_ms = dwell_ms;
+            }
             else if (flag.compare(0, kExitSizeFracPrefix.size(), kExitSizeFracPrefix) == 0)
             {
                 double frac = 0.0;
@@ -2330,6 +2356,16 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         if ((cfg.high_price_short_cap_price > 0.0) != (cfg.high_price_short_cap_frac > 0.0))
         {
             error = "--high-price-short-cap needs both a price and a fraction (price:frac)";
+            return false;
+        }
+        if (cfg.high_price_short_cap_dwell_ms > 0 && !(cfg.high_price_short_cap_price > 0.0))
+        {
+            error = "--high-price-short-cap-dwell-ms needs --high-price-short-cap=price:frac";
+            return false;
+        }
+        if (cfg.high_price_short_cap_dwell_ms > 86'400'000ULL)
+        {
+            error = "--high-price-short-cap-dwell-ms is an integer number of milliseconds, 0 to 86400000";
             return false;
         }
         if ((cfg.exit_size_frac > 0.0 || cfg.exit_size_frac < 0.0) && !is_l2_family)

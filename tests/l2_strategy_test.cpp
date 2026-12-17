@@ -1817,6 +1817,91 @@ int main()
         }
     }
 
+    // The B2 dwell-time arm (--high-price-short-cap-dwell-ms=N): the cap turns on only after the reference price has
+    // been strictly above the threshold at every observed view for at least N ms; a view at or below the threshold
+    // resets the spell; dwell 0 is the instantaneous B1 rule.  The clock is converted through
+    // clock_units_per_second, so a millisecond and a microsecond fixture are both exercised.
+    {
+        const auto view_at = [](uint64_t ts, double bid, double ask) {
+            L2OrderBook book;
+            book.apply_snapshot(MarketDepthSnapshot{.ts = ts,
+                                                    .symbol = "POLY-TEST",
+                                                    .sequence = 1,
+                                                    .bids = {{bid, 1000}},
+                                                    .asks = {{ask, 1000}},
+                                                    .exchange = "polymarket"});
+            return book.market_view();
+        };
+        const auto config = [](uint64_t dwell_ms) {
+            return L2MarketMakerBaseConfig{
+                .risk = {.inventory_limit = 100,
+                         .high_price_short_cap_price = 0.55,
+                         .high_price_short_cap_frac = 0.25,
+                         .high_price_short_cap_dwell_ms = dwell_ms},
+                .quote = {.order_size = 20, .min_order_quantity = 1, .base_spread = 0.01, .tick_size = 0.01},
+                .signal = {.signal_mode = L2SignalMode::Baseline},
+            };
+        };
+        const auto sell_qty = [](const std::vector<StrategyOrder>& orders) -> uint64_t {
+            const auto it = std::find_if(orders.begin(), orders.end(),
+                                         [](const StrategyOrder& order) { return order.side == Side::Sell; });
+            return it == orders.end() ? uint64_t{0} : it->quantity;
+        };
+        // Open a short of 20 at a low-price view (the cap is off), then probe the sell side at the given views.
+        const auto probe = [&](uint64_t dwell_ms, const std::vector<L2MarketView>& views) {
+            L2MarketMakerBase strategy(config(dwell_ms));
+            const auto first = strategy.on_l2_market_view(views[0]);
+            const auto it = std::find_if(first.begin(), first.end(),
+                                         [](const StrategyOrder& order) { return order.side == Side::Sell; });
+            assert(it != first.end() && it->quantity >= 20);
+            strategy.on_order_submitted(StrategyOrder{Side::Sell, views[0].symbol.str(), it->price, 20, 31});
+            strategy.on_order_update(ExecutionReport{.order_id = 31,
+                                                    .side = exchange::Side::Sell,
+                                                    .exec_type = ExecType::Trade,
+                                                    .symbol = views[0].symbol.str(),
+                                                    .price = it->price,
+                                                    .quantity = 20,
+                                                    .owner = "MarketMaker"});
+            std::vector<uint64_t> out;
+            for (std::size_t i = 1; i < views.size(); ++i)
+                out.push_back(sell_qty(strategy.on_l2_market_view(views[i])));
+            return out;
+        };
+        const uint64_t t0 = 1'794'818'000'000ULL;  // a millisecond epoch
+        const L2MarketView lo = view_at(t0, 0.39, 0.41);
+        const auto hi_at = [&](uint64_t ts) { return view_at(ts, 0.69, 0.71); };
+        const auto at_at = [&](uint64_t ts) { return view_at(ts, 0.54, 0.56); };
+        // dwell 0 = the instantaneous B1 rule: the cap is on at the first high-price view.
+        {
+            const auto out = probe(0, {lo, hi_at(t0 + 1000)});
+            assert(out.size() == 1 && out[0] == 5);
+        }
+        // dwell 3 min: 1 s and 2 min above the threshold are not enough (full sell 20); at 3 min the cap clips to the
+        // 5 units of room above -20.
+        {
+            const auto out = probe(180000, {lo, hi_at(t0 + 1000), hi_at(t0 + 121000), hi_at(t0 + 181000)});
+            assert(out.size() == 3 && out[0] == 20 && out[1] == 20 && out[2] == 5);
+        }
+        // A view at the threshold resets the spell: 3 min after the reset the cap turns on, not before.
+        {
+            const auto out = probe(180000, {lo, hi_at(t0 + 1000), at_at(t0 + 50000), hi_at(t0 + 60000),
+                                            hi_at(t0 + 240000)});
+            assert(out.size() == 4 && out[0] == 20 && out[1] == 20 && out[2] == 20 && out[3] == 5);
+        }
+        // dwell 5 min: 4 min above is not enough, 5 min is.
+        {
+            const auto out = probe(300000, {lo, hi_at(t0 + 1000), hi_at(t0 + 241000), hi_at(t0 + 301000)});
+            assert(out.size() == 3 && out[0] == 20 && out[1] == 20 && out[2] == 5);
+        }
+        // A microsecond fixture clock converts the dwell through clock_units_per_second: 180 s is 180e6 us.
+        {
+            const uint64_t us0 = 1'000'000ULL;
+            const auto out = probe(180000, {view_at(us0, 0.39, 0.41), view_at(us0 + 1'000'000ULL, 0.69, 0.71),
+                                            view_at(us0 + 181'000'000ULL, 0.69, 0.71)});
+            assert(out.size() == 2 && out[0] == 20 && out[1] == 5);
+        }
+    }
+
     // The size throttle: the adding side is cut once the carried position is marked against us, and the closing side
     // keeps its full size. The long here is entered at the ask (6421.5) against a midpoint of 6421.25, so it is 0.39 bps
     // under water: a 0.5 bps threshold leaves both sides quoting, and a 0.3 bps threshold removes the buy alone. That

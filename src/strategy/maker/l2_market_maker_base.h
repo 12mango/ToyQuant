@@ -55,6 +55,10 @@ struct L2MarketMakerBaseConfig
         // field leaves every recorded run unchanged; replay-only, like the exit-side geometry.
         double high_price_short_cap_price{0.0};
         double high_price_short_cap_frac{0.0};
+        // From --high-price-short-cap-dwell-ms=N: the cap turns on only after the reference price has been strictly
+        // above `high_price_short_cap_price` at every observed view for at least N ms. 0 is the instantaneous rule;
+        // replay-only, off by default.
+        uint64_t high_price_short_cap_dwell_ms{0};
         // The size throttle, which is the *state* version of the rule above: once the carried position is marked against us
         // by more than `throttle_adverse_bps` (a negative `open_pnl_bps`), the side that would add to it quotes
         // `throttle_units` -- zero pauses that side -- while the closing side keeps its full size. It removes adverse flow
@@ -735,6 +739,39 @@ class L2MarketMakerBase : public Strategy
     // inside the frozen 30 s window. False in the base, so the state-routed machine is inert outside the active class.
     virtual bool drift_state_active() const { return false; }
 
+    // The B2 dwell state: the cap is eligible only while the reference price has been strictly above the high-price
+    // short cap's threshold at every observed quote view for at least `high_price_short_cap_dwell_ms`. The state is
+    // updated at the top of `quote_active` (before any early return) so the timer measures observed continuous time
+    // above the threshold, not only the views that reach the cap block; a view at or below the threshold resets it.
+    // `dwell_ms == 0` leaves the B1 instantaneous rule exactly as it was.
+    void update_high_price_short_cap_state(double ref_price)
+    {
+        const double threshold = config_.risk.high_price_short_cap_price;
+        if (config_.risk.high_price_short_cap_frac <= 0.0 || threshold <= 0.0 || ref_price <= threshold)
+        {
+            high_price_above_ts_ = 0;
+            high_price_short_cap_ready_ = false;
+            return;
+        }
+        const uint64_t now = last_view_ts_;
+        if (config_.risk.high_price_short_cap_dwell_ms == 0)
+        {
+            high_price_above_ts_ = now;
+            high_price_short_cap_ready_ = true;
+            return;
+        }
+        if (now == 0)
+        {
+            high_price_short_cap_ready_ = false;
+            return;
+        }
+        if (high_price_above_ts_ == 0 || now < high_price_above_ts_) high_price_above_ts_ = now;
+        const uint64_t units = clock_units_per_second(now);
+        const uint64_t dwell_units =
+            config_.risk.high_price_short_cap_dwell_ms * units / 1'000ULL;
+        high_price_short_cap_ready_ = dwell_units == 0 || (now - high_price_above_ts_) >= dwell_units;
+    }
+
     // How far into the wind-down the view is: 0 before it starts, 1 at `wind_down_end_minute`, linear between the two.
     // The clock is the view's own -- milliseconds on an OKX cut, microseconds on the Deribit fixtures -- and the
     // wall-clock second is what the end is named in, so the conversion goes through `clock_units_per_second` rather than
@@ -1244,6 +1281,8 @@ class L2MarketMakerBase : public Strategy
         last_view_mid_ = 0.0;
         last_view_ts_ = 0;
         fair_change_ts_ = 0;
+        high_price_above_ts_ = 0;
+        high_price_short_cap_ready_ = false;
         quote_age_ = 0;
         queue_activity_ = 0;
         queue_hold_count_ = 0;
@@ -1309,6 +1348,10 @@ class L2MarketMakerBase : public Strategy
             cancel_pending_ = !open_orders_.empty();
             return orders;
         }
+
+        // B2 dwell state: updated on every active view before any early return, so the timer measures observed
+        // continuous time above the threshold rather than only the views that reach the cap block.
+        update_high_price_short_cap_state(fair_price > 0.0 ? fair_price : (top.bid_price + top.ask_price) / 2.0);
 
         // Inventory discipline, before anything else: a position above the band is reduced rather than carried.
         // The order is a taker, not a quote: it is IOC (the unfilled remainder never rests) and reduce-only (the venue
@@ -1434,9 +1477,11 @@ class L2MarketMakerBase : public Strategy
         // The room is clipped out of the sell quantity (or the side is suppressed when the room is empty or below the
         // venue minimum); the buy side and the long-reducing sells keep their size. This is a quote rule, not a
         // post-hoc fill clip: the engine re-quotes and re-fills under it. Zero on either field leaves every recorded
-        // run unchanged.
+        // run unchanged. With --high-price-short-cap-dwell-ms=N (B2) the cap is also gated on the dwell state, so a
+        // brief excursion above the threshold does not arm it.
         if (config_.risk.high_price_short_cap_frac > 0.0 && config_.risk.high_price_short_cap_price > 0.0 &&
-            config_.risk.inventory_limit > 0 && fair_price > config_.risk.high_price_short_cap_price)
+            config_.risk.inventory_limit > 0 && fair_price > config_.risk.high_price_short_cap_price &&
+            (config_.risk.high_price_short_cap_dwell_ms == 0 || high_price_short_cap_ready_))
         {
             const int64_t short_cap = static_cast<int64_t>(
                 config_.risk.high_price_short_cap_frac * static_cast<double>(config_.risk.inventory_limit));
@@ -1853,6 +1898,10 @@ class L2MarketMakerBase : public Strategy
     // The view clock and the last time the fair price moved, which is what the asymmetric refresh measures.
     uint64_t last_view_ts_{0};
     uint64_t fair_change_ts_{0};
+    // The B2 dwell state: the first view of the current strictly-above-threshold spell, and whether the dwell has
+    // elapsed (see update_high_price_short_cap_state).
+    uint64_t high_price_above_ts_{0};
+    bool high_price_short_cap_ready_{false};
     // What the last requote actually sent per side, so the next one can tell chasing from retreating.
     double last_placed_bid_{0.0};
     double last_placed_ask_{0.0};

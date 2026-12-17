@@ -146,6 +146,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.onesided_inventory_frac = config.onesided_inventory_frac;
         base_config.risk.high_price_short_cap_price = config.high_price_short_cap_price;
         base_config.risk.high_price_short_cap_frac = config.high_price_short_cap_frac;
+        base_config.risk.high_price_short_cap_dwell_ms = config.high_price_short_cap_dwell_ms;
         base_config.risk.throttle_adverse_bps = config.throttle_adverse_bps;
         base_config.risk.throttle_units = config.throttle_units;
         base_config.quote.layer_step_bps = config.layer_step_bps;
@@ -248,6 +249,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.onesided_inventory_frac = config.onesided_inventory_frac;
         base_config.risk.high_price_short_cap_price = config.high_price_short_cap_price;
         base_config.risk.high_price_short_cap_frac = config.high_price_short_cap_frac;
+        base_config.risk.high_price_short_cap_dwell_ms = config.high_price_short_cap_dwell_ms;
         base_config.risk.throttle_adverse_bps = config.throttle_adverse_bps;
         base_config.risk.throttle_units = config.throttle_units;
         base_config.quote.layer_step_bps = config.layer_step_bps;

@@ -228,6 +228,7 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .onesided_inventory_frac = cfg_.onesided_inventory_frac,
         .high_price_short_cap_price = cfg_.high_price_short_cap_price,
         .high_price_short_cap_frac = cfg_.high_price_short_cap_frac,
+        .high_price_short_cap_dwell_ms = cfg_.high_price_short_cap_dwell_ms,
         .throttle_adverse_bps = cfg_.throttle_adverse_bps,
         .throttle_units = cfg_.throttle_units,
         .layer_step_bps = cfg_.layer_step_bps,

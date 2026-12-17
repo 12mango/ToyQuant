@@ -396,4 +396,53 @@ int main()
                              legacy_error));
         assert(legacy_error.find("--high-price-short-cap") != std::string::npos);
     }
+
+    // The B2 dwell flag pairs with --high-price-short-cap: a non-negative integer number of milliseconds (0 = the
+    // instantaneous rule), refused by name when malformed, when it has no cap to gate, or on a non-L2 mode.
+    {
+        const auto parse_with = [&](std::initializer_list<const char*> extra, AppConfig& cfg, std::string& error) {
+            std::vector<std::string> tokens{"toy_quant", "l2_replay", trades_path.string(), depth_path.string(),
+                                            "AAPL", "0", "active_l2", "1", "prorata"};
+            for (const char* token : extra) tokens.emplace_back(token);
+            std::vector<char*> argv;
+            for (auto& token : tokens) argv.push_back(token.data());
+            return parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error);
+        };
+        AppConfig cfg;
+        std::string error;
+        assert(parse_with({"--high-price-short-cap=0.55:0.25", "--high-price-short-cap-dwell-ms=180000"}, cfg, error));
+        assert(cfg.high_price_short_cap_dwell_ms == 180000);
+        AppConfig zero;
+        std::string zero_error;
+        assert(parse_with({"--high-price-short-cap=0.55:0.25", "--high-price-short-cap-dwell-ms=0"}, zero, zero_error));
+        assert(zero.high_price_short_cap_dwell_ms == 0);
+
+        for (const char* bad : {"--high-price-short-cap-dwell-ms=-1", "--high-price-short-cap-dwell-ms=abc",
+                                "--high-price-short-cap-dwell-ms=180000.5", "--high-price-short-cap-dwell-ms=",
+                                "--high-price-short-cap-dwell-ms=86400001"})
+        {
+            AppConfig refused;
+            std::string bad_error;
+            assert(!parse_with({"--high-price-short-cap=0.55:0.25", bad}, refused, bad_error));
+            assert(bad_error.find("--high-price-short-cap-dwell-ms") != std::string::npos);
+        }
+        {
+            AppConfig refused;
+            std::string bad_error;
+            assert(!parse_with({"--high-price-short-cap-dwell-ms=180000"}, refused, bad_error));
+            assert(bad_error.find("--high-price-short-cap-dwell-ms") != std::string::npos);
+        }
+        {
+            std::vector<std::string> legacy{"toy_quant", "replay", trades_path.string(), depth_path.string(),
+                                            "AAPL", "0", "optimized", "1000000", "prorata",
+                                            "--high-price-short-cap=0.55:0.25",
+                                            "--high-price-short-cap-dwell-ms=180000"};
+            std::vector<char*> legacy_argv;
+            for (auto& token : legacy) legacy_argv.push_back(token.data());
+            AppConfig refused;
+            std::string bad_error;
+            assert(!parse_config(static_cast<int>(legacy_argv.size()), legacy_argv.data(), refused, bad_error));
+            assert(bad_error.find("--high-price-short-cap") != std::string::npos);
+        }
+    }
 }

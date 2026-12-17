@@ -168,6 +168,9 @@ struct AppConfig
     // replay-only, so the live-key schema does not carry them.
     double high_price_short_cap_price = 0.0;
     double high_price_short_cap_frac = 0.0;
+    // From --high-price-short-cap-dwell-ms=N: the high-price short cap turns on only after the reference price has
+    // stayed strictly above the threshold for N ms (0 = the instantaneous B1 rule); replay-only.
+    uint64_t high_price_short_cap_dwell_ms = 0;
     // The size throttle: the adding side's size once the carried position is marked against us by this many basis
     // points, and the size it is cut to (zero pauses that side). Zero on the threshold leaves the rule off.
     double throttle_adverse_bps = 0.0;

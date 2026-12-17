@@ -59,6 +59,8 @@ struct StrategyFactoryConfig
     // the threshold the sell side may not take the position below -frac * inventory_limit. 0/0 leave the run unchanged.
     double high_price_short_cap_price = 0.0;
     double high_price_short_cap_frac = 0.0;
+    // The B2 dwell gate of the high-price short cap, from --high-price-short-cap-dwell-ms; 0 is instantaneous.
+    uint64_t high_price_short_cap_dwell_ms = 0;
     // From --throttle-adverse-bps/--throttle-units: cut the adding side to that size once the position is that far under
     // water. Zero on the threshold leaves it off.
     double throttle_adverse_bps = 0.0;
