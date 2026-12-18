@@ -95,6 +95,19 @@ seat_endpoint() {  # seat_endpoint <envfile> <key>: the seat's own listener, the
   printf '%s' "$value"
 }
 
+# The waiter is the deployed one when it exists, not `dirname $0`: `--ops seat-start` runs this script from
+# /tmp/toyquant-start-seat.sh, and a relative neighbour would be `/tmp/wait_for_ports.sh`, which the workflow never sends.
+# The side-by-side copy is the fallback for a checkout run before a deploy.
+wait_ports_bin() {
+  if [ -n "${WAIT_PORTS_BIN:-}" ]; then
+    printf '%s' "$WAIT_PORTS_BIN"
+  elif [ -f /opt/toyquant/deploy/wait_for_ports.sh ]; then
+    printf '%s' /opt/toyquant/deploy/wait_for_ports.sh
+  else
+    printf '%s' "$(cd "$(dirname "$0")" && pwd)/wait_for_ports.sh"
+  fi
+}
+
 # Wait for the relay to be active and its two sockets to listen before the engine is started. The engine's own
 # ExecStartPre also waits for the ports, but starting the engine while the relay's start transaction is still in flight
 # is what produced the 2026-12-18 09:00:16Z false failure: `Requires=toyquant-relay@%i` made the relay restart stop the
@@ -116,7 +129,7 @@ wait_relay_ready() {  # wait_relay_ready <seat> <envfile>
   market=$(seat_endpoint "$envfile" RELAY_MARKET_LISTEN)
   order=$(seat_endpoint "$envfile" RELAY_ORDER_LISTEN)
   if [ -n "$market" ] && [ -n "$order" ]; then
-    if ! "${WAIT_PORTS_BIN:-$(dirname "$0")/wait_for_ports.sh}" "$market" "$order"; then
+    if ! "$(wait_ports_bin)" "$market" "$order"; then
       echo "start_seat: $RELAY_PREFIX@$seat is active but $market/$order do not listen; not starting $UNIT_PREFIX@$seat" >&2
       return 1
     fi

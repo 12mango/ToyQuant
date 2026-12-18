@@ -190,8 +190,9 @@ def rule_restart_and_hold(texts):
         problems.append("deploy/start_seat.sh still uses `systemctl restart`: the relay restart stops the live unit "
                         "through Requires= and the immediate live restart's first start is TERMed (the 2026-12-18 "
                         "09:00:16Z false OnFailure mail)")
-    if "wait_for_ports.sh" not in start and "WAIT_PORTS_BIN" not in start:
-        problems.append("deploy/start_seat.sh never waits for the relay's ports before starting the engine")
+    if "/opt/toyquant/deploy/wait_for_ports.sh" not in start and "WAIT_PORTS_BIN" not in start:
+        problems.append("deploy/start_seat.sh does not resolve the deployed wait_for_ports.sh: `--ops seat-start` runs "
+                        "it from /tmp, where a `dirname $0` waiter does not exist and the engine is never started")
     health = texts["check_health"]
     if "seat_held_inactive" not in health or "stopped-$seat" not in health:
         problems.append("deploy/check_health.sh does not read the persisted operator hold "
@@ -1171,7 +1172,7 @@ CLEAN = {
                   '  "$SYSTEMCTL" start "$RELAY_PREFIX@$seat" || true\n'
                   '  wait_relay_ready "$seat" "$envfile" || relay_ready=0\n'
                   '  if [ "$relay_ready" = 1 ]; then "$SYSTEMCTL" start "$UNIT_PREFIX@$seat" || true; fi\n}\n'
-                  'wait_relay_ready() { WAIT_PORTS_BIN="${WAIT_PORTS_BIN:-$(dirname "$0")/wait_for_ports.sh}"; }\n',
+                  'wait_relay_ready() { wait_ports_bin() { [ -n "${WAIT_PORTS_BIN:-}" ] && printf "%s" "$WAIT_PORTS_BIN" || printf "%s" /opt/toyquant/deploy/wait_for_ports.sh; }; }\n',
     "check_health": 'seat_held_inactive() {\n  [ -f "$ETC_DIR/stopped-$seat" ] || return 1\n'
                     '  [ "$(systemctl is-active "toyquant-live@$seat")" != active ] || return 1\n'
                     '  [ "$(systemctl is-active "toyquant-relay@$seat")" != active ] || return 1\n}\n'
