@@ -107,6 +107,11 @@ class LateFillVenue : public IMatchingEngine
     void process_market_trade(const MarketTrade& trade) override { (void)trade; }
     void set_report_callback(ReportCallback cb) override { callback_ = std::move(cb); }
 
+    // The adapter's session order cap is spent: the pipeline's quote loop must stop before recording another order.
+    void set_session_cap_reached(bool on) { session_cap_reached_ = on; }
+    bool session_cap_reached() const override { return session_cap_reached_; }
+    std::size_t sent_orders() const { return sent_.size(); }
+
    private:
     void emit(const ExecutionReport& report)
     {
@@ -128,6 +133,7 @@ class LateFillVenue : public IMatchingEngine
     ReportCallback callback_;
     uint64_t late_fill_cancels_{0};
     bool refuse_closes_{false};
+    bool session_cap_reached_{false};
     uint64_t extra_fills_{0};
 };
 }  // namespace
@@ -1313,6 +1319,52 @@ int main()
         assert(refuse_left != nullptr && refuse_left->quantity == -20);
     }
 
+    // The adapter session cap is a ceiling, not a refusal stream: once the adapter reports its session budget spent,
+    // the pipeline must not build or record another opening order for the rest of that view. The strategy-order loop
+    // checks `session_cap_reached()` before `submit_order`, so the order record and the refusal counter stay at zero;
+    // cancels and the close-out path remain reachable (a close is exempt from the cap).
+    {
+        test_support::TempFile cap_orders_file("pipeline_cap_orders.csv");
+        test_support::TempFile cap_trades_file("pipeline_cap_trades.csv");
+        std::ofstream cap_orders = cap_orders_file.open();
+        std::ofstream cap_trades = cap_trades_file.open();
+        L2MarketMakerBase cap_strategy(L2MarketMakerBaseConfig{
+            .risk = {.inventory_limit = 100},
+            .quote = {.order_size = 10, .base_spread = 0.5, .tick_size = 1.0},
+            .signal = {.signal_mode = L2SignalMode::Baseline},
+        });
+        LateFillVenue cap_venue;
+        cap_venue.set_session_cap_reached(true);
+        Portfolio cap_portfolio(1, 1000.0);
+        Pipeline cap_pipeline(cap_orders, cap_trades, cap_strategy, cap_venue, cap_portfolio, 1.0);
+        cap_pipeline.process_l2_market_view(L2MarketView{.symbol = "CAP",
+                                                          .ts = 10,
+                                                          .top = TopOfBook{100.0, 100, 101.0, 100},
+                                                          .micro_price = 100.5});
+        assert(cap_pipeline.session_cap_reached());
+        assert(cap_venue.sent_orders() == 0);
+        assert(cap_pipeline.submitted_orders() == 0);
+        // A control with the same book and strategy sends quotes, so the zero above is the latch and not an empty view.
+        LateFillVenue open_venue;
+        L2MarketMakerBase open_strategy(L2MarketMakerBaseConfig{
+            .risk = {.inventory_limit = 100},
+            .quote = {.order_size = 10, .base_spread = 0.5, .tick_size = 1.0},
+            .signal = {.signal_mode = L2SignalMode::Baseline},
+        });
+        Portfolio open_portfolio(1, 1000.0);
+        test_support::TempFile open_orders_file("pipeline_cap_open_orders.csv");
+        test_support::TempFile open_trades_file("pipeline_cap_open_trades.csv");
+        std::ofstream open_orders = open_orders_file.open();
+        std::ofstream open_trades = open_trades_file.open();
+        Pipeline open_pipeline(open_orders, open_trades, open_strategy, open_venue, open_portfolio, 1.0);
+        open_pipeline.process_l2_market_view(L2MarketView{.symbol = "CAP",
+                                                          .ts = 10,
+                                                          .top = TopOfBook{100.0, 100, 101.0, 100},
+                                                          .micro_price = 100.5});
+        assert(open_venue.sent_orders() > 0);
+        assert(!open_pipeline.session_cap_reached());
+    }
+
     // The heartbeat's line and cadence on a fake clock. The wiring is in `application.cpp` and only a live
     // session prints it; these blocks pin the two things that can be wrong without a socket -- the shape of the
     // line and the state derived from the existing counters -- and the replay's guarantee that it prints nothing.
@@ -1324,42 +1376,58 @@ int main()
         tick.fill_count = 3;
         assert(format_heartbeat(tick, 1234) ==
                "[HEARTBEAT] state=quoting quote_age_ms=1234 risk_pause=7 position=-11 fills=3 "
-               "regime=active refused_by_adapter=0");
+               "regime=active refused_by_adapter=0 refused_delta=0 risk_paused=0 kill_switch=0 "
+               "orders_sent=0 max_orders=0");
 
-        // The three existing facts decide the state, and the first true one wins. A resting quote is not a
-        // pause; a quote whose cancel is outstanding is.
+        // A resting quote is not a pause; a quote whose cancel is outstanding is. A risk pause and the kill switch
+        // share `blocked`; a refusal storm is its own `refusing` state; the adapter cap latch outranks a scheduled
+        // standby because the seat is silent at ACTIVE rows too (2026-12-18).
         HeartbeatTick state = tick;
         assert(heartbeat_state_of(state) == HeartbeatState::Quoting);
         state.pending_cancel_orders = 1;
         assert(heartbeat_state_of(state) == HeartbeatState::Paused);
+        // A refusal storm outranks a pending cancel, and a risk pause outranks the storm: the storm is only when the
+        // seat is active and neither risk-paused nor kill-switched.
+        state.refused_delta = 10;
+        assert(heartbeat_state_of(state) == HeartbeatState::Refusing);
         state.risk_paused = true;
         assert(heartbeat_state_of(state) == HeartbeatState::Blocked);
+        state.risk_paused = false;
+        state.kill_switch = true;
+        assert(heartbeat_state_of(state) == HeartbeatState::Blocked);
+        state.kill_switch = false;
+        state.refused_delta = 0;
         state.market_event_seen = false;
         assert(heartbeat_state_of(state) == HeartbeatState::Warmup);
         // The session's own state outranks the strategy's: a STANDBY or a HALTED latch is not quoting.
         state.market_event_seen = true;
         state.regime = "standby";
         assert(heartbeat_state_of(state) == HeartbeatState::Standby);
+        state.adapter_cap = true;
+        assert(heartbeat_state_of(state) == HeartbeatState::AdapterCap);
         state.halted = true;
         assert(heartbeat_state_of(state) == HeartbeatState::Halted);
 
-        // Two beats of a fake clock: one line per interval, and the quote age moves with the last submission.
+        // Two beats of a fake clock: one line per interval, and the quote age moves with the last order that reached
+        // the wire (`observe_quote`'s count), not with an adapter refusal.
         Heartbeat heartbeat(true, 0, 60'000);
         HeartbeatTick live_tick = tick;
-        live_tick.submitted_orders = 0;
+        live_tick.orders_sent = 0;
         assert(!heartbeat.due(59'999));
         assert(heartbeat.due(60'000));
         assert(heartbeat.beat(60'000, live_tick) ==
                "[HEARTBEAT] state=quoting quote_age_ms=60000 risk_pause=7 position=-11 fills=3 "
-               "regime=active refused_by_adapter=0");
+               "regime=active refused_by_adapter=0 refused_delta=0 risk_paused=0 kill_switch=0 "
+               "orders_sent=0 max_orders=0");
         assert(!heartbeat.due(60'001));
         heartbeat.observe_quote(65'000, 1);
-        live_tick.submitted_orders = 1;
+        live_tick.orders_sent = 1;
         assert(!heartbeat.due(119'999));
         assert(heartbeat.due(120'000));
         assert(heartbeat.beat(120'000, live_tick) ==
                "[HEARTBEAT] state=quoting quote_age_ms=55000 risk_pause=7 position=-11 fills=3 "
-               "regime=active refused_by_adapter=0");
+               "regime=active refused_by_adapter=0 refused_delta=0 risk_paused=0 kill_switch=0 "
+               "orders_sent=1 max_orders=0");
 
         // A replay constructs it disabled, and neither a tick nor a submission can print.
         Heartbeat replay(false, 0, 60'000);

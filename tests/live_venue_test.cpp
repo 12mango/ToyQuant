@@ -128,6 +128,48 @@ int main()
         assert(wire.frames.back() == "CLOSE 3 BTC-PERPETUAL B 10");
         assert(venue.counters().orders_sent == 2);
         assert(venue.counters().refused_by_adapter == 1);
+        // The session budget is a latch, latched when it is spent and not only when a later order is refused: the
+        // pipeline's order loop reads it before building another submission. The cap branch also counts the refusal
+        // apart as `cap_refused`, and the close that was exempt still went out after the latch.
+        assert(venue.session_cap_reached());
+        assert(venue.counters().cap_refused == 1);
+        assert(venue.counters().rate_limited == 0);
+    }
+
+    // The latch at the moment the last allowed order is sent: two orders against a budget of two leave the latch set
+    // with zero refusals, which is why the heartbeat and the report read `orders_sent`/`max_orders` beside the state.
+    // A budget of zero disables both the cap and the latch, and a quantity/notional/rate refusal does not spend it.
+    {
+        RecordingTransport wire;
+        LiveVenue venue(wire, LiveVenueConfig{.max_orders = 2});
+        assert(!venue.session_cap_reached());
+        venue.send_order(make_order(1, exchange::Side::Buy, 10.0, 1));
+        assert(!venue.session_cap_reached());
+        venue.send_order(make_order(2, exchange::Side::Buy, 10.0, 1));
+        assert(venue.session_cap_reached());
+        assert(venue.counters().orders_sent == 2);
+        assert(venue.counters().refused_by_adapter == 0);
+        assert(venue.counters().cap_refused == 0);
+        venue.send_order(make_order(3, exchange::Side::Buy, 10.0, 1));
+        assert(wire.frames.size() == 2);
+        assert(venue.counters().cap_refused == 1);
+        exchange::Order close = make_order(4, exchange::Side::Buy, 0.0, 5);
+        close.reduce_only = true;
+        venue.send_order(close);
+        assert(wire.frames.size() == 3);
+        assert(wire.frames.back() == "CLOSE 4 BTC-PERPETUAL B 5");
+        assert(venue.counters().orders_sent == 3);
+    }
+    {
+        RecordingTransport wire;
+        LiveVenue venue(wire, LiveVenueConfig{.max_orders = 0, .max_order_quantity = 10,
+                                              .max_order_notional_usd = 1000.0});
+        venue.send_order(make_order(1, exchange::Side::Buy, 10.0, 1));
+        venue.send_order(make_order(2, exchange::Side::Buy, 10.0, 11));
+        venue.send_order(make_order(3, exchange::Side::Buy, 1000.0, 2));
+        assert(wire.frames.size() == 1);
+        assert(venue.counters().refused_by_adapter == 2);
+        assert(!venue.session_cap_reached());
     }
 
     // The size bound is separate from the count bound: a strategy that sends three orders of a thousand units

@@ -120,7 +120,17 @@ def main() -> int:
             except Exception as error:  # noqa: BLE001 -- a sidecar the reader cannot parse is a mismatch
                 sidecar_problems.append(f"the sidecar {sidecar_path} does not parse: {error}")
     expected = expected_at(taken_rows, minute_of_day)
+    # The adapter's local session order cap latch is a runtime fact beside the schedule, not a second schedule: it is
+    # reported here and checked for internal consistency, while the guard's runtime-cap check is what alarms on it
+    # (2026-12-18). A consistent latch therefore leaves the schedule verdict OK and makes `adapter_cap=True` visible.
+    adapter_cap = bool(state.get("adapter_cap", False))
+    orders_sent = int(state.get("orders_sent", 0) or 0)
+    max_orders = int(state.get("max_orders", 0) or 0)
+    refused_by_adapter = state.get("refused_by_adapter")
     problems = list(sidecar_problems)
+    if adapter_cap and not (max_orders > 0 and orders_sent >= max_orders):
+        problems.append(f"adapter_cap is set while orders_sent={orders_sent} max_orders={max_orders} does not show "
+                        "a spent session cap")
     if bool(state.get("halted")) != lock_present:
         problems.append(f"halted {bool(state.get('halted'))} != the day's lock {lock_path or '(no seat)'}"
                         " (a restart has not taken the lock, or the trip's lock write failed)")
@@ -141,14 +151,17 @@ def main() -> int:
         problems.append(f"schedule_rows {state.get('schedule_rows')} != {len(taken_rows)}")
     verdict = {"clock": clock, "ok": not problems, "problems": problems, "halted_lock": lock_path or None,
                "expected": expected, "regime": state.get("regime"),
-               "position_units": state.get("position_units"), "halted": bool(state.get("halted"))}
+               "position_units": state.get("position_units"), "halted": bool(state.get("halted")),
+               "adapter_cap": adapter_cap, "orders_sent": orders_sent, "max_orders": max_orders,
+               "refused_by_adapter": refused_by_adapter}
     if args.json:
         print(json.dumps(verdict))
     elif problems:
         print("health_schedule: MISMATCH at " + clock + ": " + "; ".join(problems))
     else:
         print(f"health_schedule: OK at {clock} regime={state.get('regime')} position={state.get('position_units')} "
-              f"halted={bool(state.get('halted'))}")
+              f"halted={bool(state.get('halted'))} adapter_cap={adapter_cap} orders_sent={orders_sent} "
+              f"max_orders={max_orders}")
     return 0 if not problems else 1
 
 
@@ -232,7 +245,26 @@ schedule:
         sidecar.write_text(f"hash=not-the-states\nrows=5\napply=now\nschedule={degraded}\n")
         result = at_0705()
         assert result.returncode == 1 and "schedule_hash" in result.stdout, result.stdout
-    print("health_schedule self-test OK (the tiling, the expected row, the hash, the mismatch)")
+        # The adapter cap latch is reported as a runtime fact beside the schedule, not a schedule mismatch: a consistent
+        # latch (orders_sent >= max_orders) leaves the verdict OK and prints adapter_cap=True; an inconsistent latch
+        # (orders_sent below its own budget) is a problem. 2026-12-18: the guard reads the latch from the runtime JSON.
+        carry = dict(state)
+        carry.update({"halted": False, "regime": "active", "order_size": 10000000, "inventory_limit": 190000000,
+                      "spread_ticks": 3.0, "skew_bps": 0.0, "schedule_hash": config_hash(rows), "schedule_rows": 5,
+                      "adapter_cap": True, "orders_sent": 20000, "max_orders": 20000, "refused_by_adapter": 0})
+        carry_state = Path(tmp) / "runtime-nes2.json"
+        carry_state.write_text(json.dumps(carry))
+        at_cap = lambda: subprocess.run([sys.executable, str(Path(__file__).resolve()), "--state", str(carry_state),
+                                         "--config", str(cfg), "--now", "07:05", "--lock-dir", tmp],
+                                        capture_output=True, text=True)
+        result = at_cap()
+        assert result.returncode == 0 and "adapter_cap=True orders_sent=20000 max_orders=20000" in result.stdout, \
+            result.stdout
+        carry["orders_sent"] = 1
+        carry_state.write_text(json.dumps(carry))
+        result = at_cap()
+        assert result.returncode == 1 and "adapter_cap is set" in result.stdout, result.stdout
+    print("health_schedule self-test OK (the tiling, the expected row, the hash, the mismatch, the adapter-cap latch)")
     return 0
 
 

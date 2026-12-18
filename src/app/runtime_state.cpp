@@ -58,7 +58,14 @@ std::string runtime_state_json(const RuntimeState& state)
         << ",\"pid\":" << state.pid
         << ",\"halted\":" << (state.halted ? "true" : "false")
         << ",\"depth_depletion_triggers_bid\":" << state.depth_depletion_triggers_bid
-        << ",\"depth_depletion_triggers_ask\":" << state.depth_depletion_triggers_ask << "}\n";
+        << ",\"depth_depletion_triggers_ask\":" << state.depth_depletion_triggers_ask
+        << ",\"adapter_cap\":" << (state.adapter_cap ? "true" : "false")
+        << ",\"orders_sent\":" << state.orders_sent
+        << ",\"max_orders\":" << state.max_orders
+        << ",\"refused_by_adapter\":" << state.refused_by_adapter
+        << ",\"refused_delta\":" << state.refused_delta
+        << ",\"risk_paused\":" << (state.risk_paused ? "true" : "false")
+        << ",\"kill_switch\":" << (state.kill_switch ? "true" : "false") << "}\n";
     return out.str();
 }
 

@@ -109,6 +109,12 @@ class OrderGateway : public IMatchingEngine
         return venue_.rejected_orders();
     }
 
+    // Forwarded: the session order budget belongs to the venue underneath, and the pipeline's order loop stops on it.
+    bool session_cap_reached() const override
+    {
+        return venue_.session_cap_reached();
+    }
+
     // The reconciliation query goes to the venue, not to the client table: the question is what the venue
     // holds, not what the gateway hoped it had sent.
     OrderQuery query_order(uint64_t order_id) const override

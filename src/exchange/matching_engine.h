@@ -220,6 +220,15 @@ class IMatchingEngine
         return 0;
     }
 
+    // Whether the venue's own session order budget is spent. A session cap is a ceiling rather than a refusal the
+    // strategy can trade through: a live adapter latches this the moment the budget is spent, so the pipeline stops
+    // building and recording opening orders instead of turning every later quote into a local refusal. False for
+    // every engine without such a budget (the in-process matcher, a recording).
+    virtual bool session_cap_reached() const
+    {
+        return false;
+    }
+
     // A query, not a report: it says whether the venue still holds the order. It is the reconciliation step
     // a timeout needs; it must never be used to synthesize a fill or a cancel.
     virtual OrderQuery query_order(uint64_t order_id) const

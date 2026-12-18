@@ -27,6 +27,17 @@ struct RuntimeState
     int64_t last_event_utc_ms{0};
     long pid{0};
     bool halted{false};
+    // The adapter's local session order cap latch: a terminal fact for this process (`halted` remains the kill-switch
+    // lock latch, and a latched seat does not write that lock). The order budget and refusal counters travel beside
+    // it so a guard or status read can tell a spent cap from a normal risk pause or a scheduled standby, and a
+    // `refused_delta >= 10` storm from a quote.
+    bool adapter_cap{false};
+    uint64_t orders_sent{0};
+    uint64_t max_orders{0};
+    uint64_t refused_by_adapter{0};
+    uint64_t refused_delta{0};
+    bool risk_paused{false};
+    bool kill_switch{false};
     // The #4 depth-depletion retreat's per-side arming counts (P0.1): the live canary's own measurement of how often
     // the pre-warning fired, which the order stream alone cannot separate from the ordinary re-quote.
     uint64_t depth_depletion_triggers_bid{0};

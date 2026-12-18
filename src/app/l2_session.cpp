@@ -383,6 +383,16 @@ void L2Session::refresh_runtime_state()
     const StrategyMetrics strategy_metrics = strategy_.metrics();
     state.depth_depletion_triggers_bid = strategy_metrics.depth_depletion_triggers_bid;
     state.depth_depletion_triggers_ask = strategy_metrics.depth_depletion_triggers_ask;
+    // The adapter cap latch and the order-budget counters that explain it: the health tool and the guard read these
+    // rather than inferring a spent cap from a refusal count that an adapter refusal never records (2026-12-18).
+    const LiveVenue* live_venue = live_.enabled() ? live_.venue() : nullptr;
+    state.adapter_cap = adapter_cap_latched_;
+    state.orders_sent = live_venue != nullptr ? live_venue->counters().orders_sent : 0;
+    state.max_orders = live_venue != nullptr ? live_venue->max_orders() : 0;
+    state.refused_by_adapter = pipeline_ != nullptr ? pipeline_->refused_by_adapter() : 0;
+    state.refused_delta = last_refused_delta_;
+    state.risk_paused = strategy_.quote_state().risk_paused;
+    state.kill_switch = pipeline_ != nullptr && pipeline_->kill_switch_triggered();
     std::string error;
     if (!write_runtime_state(cfg_.runtime_json_path, state, error))
         logger_.log("[RUNTIME] ", error);
@@ -614,7 +624,11 @@ void L2Session::apply_regime(int64_t ts_ms, double mid)
     {
         strategy_.reset_view_state();
     }
-    strategy_.set_regime(row.mode, row.order_size, row.inventory_limit, row.spread_ticks, row.skew_bps);
+    // The adapter cap latch silences opening orders without altering the schedule: while latched, every row is handed
+    // to the strategy as STANDBY (the maker pulls its resting quotes and builds no new one), while the STANDBY
+    // close-out below still runs on its own boundary because reduce-only closes remain exempt from the session cap.
+    const RegimeMode strategy_mode = adapter_cap_latched_ ? RegimeMode::Standby : row.mode;
+    strategy_.set_regime(strategy_mode, row.order_size, row.inventory_limit, row.spread_ticks, row.skew_bps);
     if (entering_standby && close_out_ != nullptr && cfg_.close_out)
     {
         // The old window mode ends with the live unit's graceful stop: the close-out cancels and flattens the residual
@@ -828,6 +842,33 @@ double L2Session::final_mid() const
     return final_mid_;
 }
 
+void L2Session::check_adapter_cap()
+{
+    // The adapter's own session budget is the fact; the pipeline reads it through whatever decorator wraps the live
+    // venue (the order recorder is the outer layer on every live profile), so a latch cannot be hidden by recording.
+    if (adapter_cap_latched_) return;
+    if (!live_.enabled() || live_.venue() == nullptr || pipeline_ == nullptr) return;
+    if (pipeline_->session_cap_reached()) trip_adapter_cap();
+}
+
+void L2Session::trip_adapter_cap()
+{
+    if (adapter_cap_latched_) return;
+    adapter_cap_latched_ = true;
+    const LiveVenue* venue = live_.enabled() ? live_.venue() : nullptr;
+    const std::uint64_t orders_sent = venue != nullptr ? venue->counters().orders_sent : 0;
+    const std::uint64_t max_orders = venue != nullptr ? venue->max_orders() : 0;
+    // The same gate the schedule's STANDBY uses: the maker builds no new quotes and its next view pulls the resting
+    // ones through the normal cancel path. No close-out, no HALTED lock and no exit are taken here: the position is
+    // held, the schedule's own STANDBY close-out still runs when that boundary arrives (a reduce-only close is exempt
+    // from the cap), and the operator recovers by raising the cap and restarting the process.
+    strategy_.set_regime(RegimeMode::Standby, 0, 0, 0.0, 0.0);
+    logger_.log("[ADAPTER_CAP] seat=", seat_, " orders_sent=", orders_sent, " max_orders=", max_orders,
+                " refused_by_adapter=", pipeline_->refused_by_adapter(), " position=", strategy_.net_position(),
+                " reason=the adapter's local session order cap is exhausted; opening orders stopped, position held");
+    refresh_runtime_state();
+}
+
 void L2Session::heartbeat_tick(bool market_event)
 {
     // Phase 5a S1: a scheduled live session applies a regime boundary at its own clock. The event path applies it on a
@@ -841,10 +882,17 @@ void L2Session::heartbeat_tick(bool market_event)
     if (!heartbeat_ || !heartbeat_->enabled() || close_out_->finished()) return;
     if (market_event) market_event_seen_ = true;
     const uint64_t now = steady_ms();
-    heartbeat_->observe_quote(now, pipeline_->submitted_orders());
+    // The quote's age is the last order that actually reached the wire: the adapter refuses a cap-exhausted order
+    // before sending it, so the pipeline's submission count used to age a session that was refusing everything
+    // (2026-12-18). A simulated ws run without a live venue keeps the submission count as its only fact.
+    const LiveVenue* venue = live_.enabled() ? live_.venue() : nullptr;
+    const std::uint64_t orders_sent_now =
+        venue != nullptr ? venue->counters().orders_sent : pipeline_->submitted_orders();
+    heartbeat_->observe_quote(now, orders_sent_now);
     // The trip and the expiry run every tick, not only on the 60 s beat: a kill must write its lock at once (a crash
     // inside the beat lost it, 2026-12-11 audit), and the expiry compares *wall-clock* days -- the old `now` was
-    // `steady_ms`, uptime days, against a wall-clock day, so it could never expire.
+    // `steady_ms`, uptime days, against a wall-clock day, so it could never expire. The adapter cap latch runs on the
+    // same tick so the next view cannot build a quote against a spent budget.
     maybe_reload_schedule();
     const int64_t wall_now = wall_clock_ms();
     if (halted_ && halted_day_ >= 0 && static_cast<int>(wall_now / 86'400'000LL) > halted_day_)
@@ -857,27 +905,32 @@ void L2Session::heartbeat_tick(bool market_event)
         kill_latch_seen_ = true;
         trip_halted();
     }
+    check_adapter_cap();
     if (!heartbeat_->due(now)) return;
     const Strategy::QuoteState quote = strategy_.quote_state();
     const StrategyMetrics metrics = strategy_.metrics();
     HeartbeatTick tick;
     tick.market_event_seen = market_event_seen_;
     tick.risk_paused = quote.risk_paused;
-    refresh_runtime_state();
-    tick.blocked = pipeline_->kill_switch_triggered();
-    tick.halted = halted_;
-    tick.regime = (cfg_.mode == AppMode::WebSocket && !schedule_.empty() && regime_applied_)
-                      ? regime_name(regime_.mode)
-                      : (halted_ ? "halted" : "active");
+    // The refusal delta is the storm signal and the runtime state's `refused_delta`; compute it before the runtime
+    // write so both carry the same beat.
     const std::uint64_t refused_now = pipeline_->refused_by_adapter();
     const std::uint64_t refused_delta =
         refused_now >= last_refused_by_adapter_ ? refused_now - last_refused_by_adapter_ : refused_now;
     last_refused_by_adapter_ = refused_now;
+    last_refused_delta_ = refused_delta;
     tick.refused_by_adapter = refused_now;
-    // A refusal storm is not a quoting session: ten or more adapter refusals between two beats means the venue is
-    // not taking the orders, and the line has to say so (2026-12-11 audit; the 12-10 seat refused 12,988 over a day
-    // while every heartbeat read `quoting`).
-    if (refused_delta >= 10) tick.blocked = true;
+    tick.refused_delta = refused_delta;
+    tick.kill_switch = pipeline_->kill_switch_triggered();
+    tick.blocked = tick.kill_switch;
+    tick.halted = halted_;
+    tick.adapter_cap = adapter_cap_latched_;
+    tick.orders_sent = orders_sent_now;
+    tick.max_orders = venue != nullptr ? venue->max_orders() : 0;
+    tick.regime = (cfg_.mode == AppMode::WebSocket && !schedule_.empty() && regime_applied_)
+                      ? regime_name(regime_.mode)
+                      : (halted_ ? "halted" : "active");
+    refresh_runtime_state();
     tick.pending_cancel_orders = quote.pending_cancel_orders;
     tick.risk_pause_count = metrics.risk_pause_count;
     tick.fill_count = metrics.fill_count;

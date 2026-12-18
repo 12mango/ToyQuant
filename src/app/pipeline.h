@@ -277,6 +277,11 @@ class Pipeline
     // quiet book, is what the session is doing (2026-12-11 audit).
     std::uint64_t refused_by_adapter() const { return engine_.rejected_orders(); }
 
+    // The adapter's session order budget is spent. The strategy-order loop stops on this before building another
+    // submission or recording an order row, while the strategy's cancels, the kill switch and the close-out path stay
+    // reachable: a session cap is a ceiling, not a refusal stream (2026-12-18).
+    bool session_cap_reached() const { return engine_.session_cap_reached(); }
+
     bool kill_switch_triggered() const
     {
         return risk_pipeline_.kill_switch_triggered();

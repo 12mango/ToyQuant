@@ -101,6 +101,10 @@ class RecordingEngine : public IMatchingEngine
     // every rejected order from the audit.
     uint64_t rejected_orders() const override { return venue_.rejected_orders(); }
 
+    // Forwarded for the same reason: this decorator is the outer layer on a live profile that records its order leg,
+    // and a latch it hid would let the pipeline keep building quotes into the exhausted cap.
+    bool session_cap_reached() const override { return venue_.session_cap_reached(); }
+
     OrderRecorder& recorder() { return recorder_; }
 
    private:

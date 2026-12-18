@@ -203,7 +203,11 @@ decision 4 forbids -- and both are refused outside `l2_replay` and `ws`, and on 
 adds a rate beside the session cap: the cap counts the orders a whole run sends, which a maker that replaces its quotes
 spends in seconds, so the rest of the session is refused -- 383 quotes and 362 refusals against a twenty-order cap in
 one 60 s demo run -- while a rate bounds how fast the risk accumulates without ending the quoting, and a close is exempt
-from both. `--venue-max-notional=USD`
+from both. The session cap is also a latch: when `orders_sent` reaches `--venue-max-orders` the adapter sets
+`session_cap_reached` (and counts the cap refusals apart as `cap_refused`), the pipeline stops before building or
+recording another opening order, the strategy is held silent, the position is held and the heartbeat reads
+`state=adapter_cap`; only a restart re-arms the budget, and a scheduled STANDBY close-out still runs because a
+reduce-only close is exempt. `--venue-max-notional=USD`
 adds the cap a reader can price: one order's notional, computed with `fill_notional_usd`, the same helper the ledger
 books with, so the number refused is the number the accounting would have recorded. What the venue echoes back is only
 an order id, so the adapter stamps the owner and the side from the order it sent: a report with no owner is a fill that
@@ -259,7 +263,7 @@ in `cancels_after_fill` instead of being sent to a venue with nothing to cancel.
 the gateway forwards every call and every report, and a run with it reports the numbers of the same run
 without it.
 
-**The regime schedule.** `--schedule=` is the seat's regime table: `<start>-<stop>,<mode>,<clip>,<cap>,<spread>,<skew>` rows joined by `;`, a tiling of the UTC day from 00:00 to 24:00 with no gap or overlap, each row one of `active`, `reduce_only`, `wind_down` or `standby` and carrying the engine's own units for the size pair. `tools/live/live_config.py` serializes a seat's `schedule:` block into this one argument and validates the tiling where the file is read. **The runtime state file.** `--runtime-json=PATH` is where a live session writes its state for the health check: the regime and its parameters, the position, the schedule hash and row count, the next boundary, the last transition and the halted latch, atomically rewritten at the heartbeat and every transition. The unit names the path; the seat's trading configuration does not carry it.
+**The regime schedule.** `--schedule=` is the seat's regime table: `<start>-<stop>,<mode>,<clip>,<cap>,<spread>,<skew>` rows joined by `;`, a tiling of the UTC day from 00:00 to 24:00 with no gap or overlap, each row one of `active`, `reduce_only`, `wind_down` or `standby` and carrying the engine's own units for the size pair. `tools/live/live_config.py` serializes a seat's `schedule:` block into this one argument and validates the tiling where the file is read. **The runtime state file.** `--runtime-json=PATH` is where a live session writes its state for the health check: the regime and its parameters, the position, the schedule hash and row count, the next boundary, the last transition and the halted latch, plus the adapter cap latch and order-budget counters (`adapter_cap`, `orders_sent`, `max_orders`, `refused_by_adapter`, `refused_delta`, `risk_paused`, `kill_switch`) that the guard and health read, atomically rewritten at the heartbeat and every transition. The unit names the path; the seat's trading configuration does not carry it.
 
 **The state machine that switches on the table is the Phase 5a engine increment**: the table parses and validates today, and a run refuses the flag by name rather than accepting a table it would quote the base parameters through.
 

@@ -650,6 +650,18 @@ them as often as one whose orders are refused. Both runs end with `strategy_net_
 and `[RECON] at=end status=ok`; a session's activity varies with the market, so the numbers to read are the ratio of
 refusals to placements and whether the run is still quoting at the last second, not the fill count of one window.
 
+**The session cap is a ceiling and a latch, not a refusal stream.** `--venue-max-orders` is read at process start and
+counts the opening orders a session may send; when `orders_sent` reaches it the adapter latches `session_cap_reached`
+and counts the cap refusals apart as `cap_refused`. The pipeline then stops before building or recording another
+opening order, the strategy is held silent, and the position is held: the latch does not flatten, does not write the
+HALTED lock and does not exit, so systemd cannot restart it into a fresh budget. Reduce-only closes remain exempt, and a
+scheduled STANDBY's close-out still runs on its own boundary. The live heartbeat reads `state=adapter_cap` with
+`orders_sent`/`max_orders` beside `refused_delta`, `risk_paused` and `kill_switch`; the runtime state JSON carries the
+same latch, and the guard's per-seat tick reads it and alarms (a `state=refusing` per-beat refusal storm is a separate
+alarm; a risk pause stays `blocked`). Recovery is a cap raise and a restart, because the cap is a process-start setting:
+the next process opens with a fresh budget. Raising the cap alone does not make a future hit safe; the latch and the
+alarm do.
+
 **A cancel the venue refuses is counted as a rejection.** When the venue answers a cancel with `51400` -- the order has
 been filled, cancelled or does not exist -- the relay passes that answer on as `REJECT` and the order ends as rejected,
 so `audited_rejected_orders` includes those orders in a run that had them. The fills such an order carried arrive after

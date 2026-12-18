@@ -17,21 +17,33 @@
 // session is not live. The values are the strategy's and the pipeline's existing counters -- no new statistic
 // is kept -- and the state is derived from facts the engine already holds:
 //
-//   warmup   no market event has arrived yet (the session has nothing to quote from)
-//   blocked  the risk path has stopped new orders: the strategy's own halt, or the pipeline's latched kill switch
-//   paused   a working order's cancel is outstanding, so the next quote waits behind it
-//   quoting  none of the above: the engine is placing and refreshing quotes
+//   warmup        no market event has arrived yet (the session has nothing to quote from)
+//   blocked       the risk path has stopped new orders: the strategy's own risk pause, or the pipeline's latched
+//                 kill switch (`risk_paused` and `kill_switch` say which)
+//   refusing      ten or more adapter refusals between two beats while the seat is active and neither risk-paused
+//                 nor kill-switched; an adapter refusal storm is not a risk halt
+//   adapter_cap   the adapter's local session order cap is spent and has latched: opening orders are stopped for the
+//                 rest of the process, the position is held, and only a restart re-arms the budget
+//   paused        a working order's cancel is outstanding, so the next quote waits behind it
+//   quoting       none of the above: the engine is placing and refreshing quotes
 //
-// `quote_age_ms` is the age of the last quote on the steady clock the session loop already runs on, or the
-// time since the session began while no order has been sent yet. It is what turns "nothing happened" into
-// "nothing happened for 3,900,000 ms".
+// `quote_age_ms` is the age of the last order that actually reached the wire (the adapter's `orders_sent`, or the
+// pipeline's submission count where no live adapter exists), or the time since the session began while nothing has
+// been sent. It is what turns "nothing happened" into "nothing happened for 3,900,000 ms"; an adapter refusal does
+// not reset it, because a refused order was never a quote.
 
 struct HeartbeatTick
 {
-    // The three facts the state is derived from, read from the objects that own them.
+    // The facts the state is derived from, read from the objects that own them.
     bool market_event_seen{false};
     bool risk_paused{false};
+    // The pipeline's latched kill switch, kept apart from the strategy's risk pause so a silent line can say which.
+    bool kill_switch{false};
+    // The old single "new orders are stopped" word, kept for existing callers; the state derivation below also
+    // consults `risk_paused` and `kill_switch` directly.
     bool blocked{false};
+    // The adapter's local session order cap is spent: the terminal latch that stops opening orders until a restart.
+    bool adapter_cap{false};
     // Working orders whose cancel the strategy asked for and whose end it is still waiting on. A resting quote
     // on its own is not a pause: it is the quote. This is the wait that a stalled cancel turns into a freeze.
     std::size_t pending_cancel_orders{0};
@@ -49,7 +61,18 @@ struct HeartbeatTick
     // The adapter's cumulative refusals; a storm between two beats is not a quoting session, and the number itself is
     // what an operator needs when the venue is refusing without a fill.
     std::uint64_t refused_by_adapter{0};
+    // The refusals between the previous beat and this one: the storm is the delta, not the cumulative count, and the
+    // cumulative count alone read as if a frozen risk pause explained a growing cap loop (2026-12-18).
+    std::uint64_t refused_delta{0};
+    // The live adapter's successful sends and its session order budget: the two numbers that show how near the latch
+    // was before it fired, and why a latch at exactly `max_orders` can read `refused_delta=0`.
+    std::uint64_t orders_sent{0};
+    std::uint64_t max_orders{0};
 };
+
+// The refusal count in one 60 s beat that separates a refusal storm from ordinary re-quoting; the same threshold the
+// 2026-12-11 audit used when the storm was folded into `blocked`.
+inline constexpr std::uint64_t kHeartbeatRefusalStorm = 10;
 
 enum class HeartbeatState
 {
@@ -57,6 +80,8 @@ enum class HeartbeatState
     Paused,
     Warmup,
     Blocked,
+    Refusing,
+    AdapterCap,
     Standby,
     Halted
 };
@@ -73,6 +98,10 @@ inline const char* heartbeat_state_name(HeartbeatState state)
             return "warmup";
         case HeartbeatState::Blocked:
             return "blocked";
+        case HeartbeatState::Refusing:
+            return "refusing";
+        case HeartbeatState::AdapterCap:
+            return "adapter_cap";
         case HeartbeatState::Standby:
             return "standby";
         case HeartbeatState::Halted:
@@ -85,11 +114,18 @@ inline const char* heartbeat_state_name(HeartbeatState state)
 inline HeartbeatState heartbeat_state_of(const HeartbeatTick& tick)
 {
     // The session's own state comes first: a seat in a scheduled STANDBY or behind the day's HALTED lock is not
-    // quoting, whatever the strategy's counters say (2026-12-11 audit).
+    // quoting, whatever the strategy's counters say (2026-12-11 audit). The adapter cap latch is a session-wide halt
+    // that outranks a scheduled STANDBY: a latched seat is silently quoting nothing at ACTIVE rows too, and the line
+    // has to say why (2026-12-18).
     if (tick.halted) return HeartbeatState::Halted;
+    if (tick.adapter_cap) return HeartbeatState::AdapterCap;
     if (tick.regime == "standby") return HeartbeatState::Standby;
     if (!tick.market_event_seen) return HeartbeatState::Warmup;
-    if (tick.blocked || tick.risk_paused) return HeartbeatState::Blocked;
+    if (tick.blocked || tick.risk_paused || tick.kill_switch) return HeartbeatState::Blocked;
+    // A refusal storm is not a risk halt: the risk pause and the kill switch are `blocked`, an adapter refusing the
+    // orders while the seat is active is `refusing` (2026-12-18: the two shared one word and a frozen risk_pause
+    // counter read as if it explained the state).
+    if (tick.refused_delta >= kHeartbeatRefusalStorm) return HeartbeatState::Refusing;
     if (tick.pending_cancel_orders > 0) return HeartbeatState::Paused;
     return HeartbeatState::Quoting;
 }
@@ -100,13 +136,16 @@ inline std::string format_heartbeat(const HeartbeatTick& tick, std::uint64_t quo
     stream << "[HEARTBEAT] state=" << heartbeat_state_name(heartbeat_state_of(tick))
            << " quote_age_ms=" << quote_age_ms << " risk_pause=" << tick.risk_pause_count
            << " position=" << tick.position << " fills=" << tick.fill_count
-           << " regime=" << tick.regime << " refused_by_adapter=" << tick.refused_by_adapter;
+           << " regime=" << tick.regime << " refused_by_adapter=" << tick.refused_by_adapter
+           << " refused_delta=" << tick.refused_delta << " risk_paused=" << (tick.risk_paused ? 1 : 0)
+           << " kill_switch=" << (tick.kill_switch || tick.blocked ? 1 : 0) << " orders_sent=" << tick.orders_sent
+           << " max_orders=" << tick.max_orders;
     return stream.str();
 }
 
 // The cadence, kept apart from the formatting so a test can drive it with a fake clock instead of a sleep.
 // `beat` is called only when `due` says so, and it resets the clock; `observe_quote` is called on every tick
-// and records the moment the pipeline's submission count moved.
+// and records the moment the count of orders that reached the wire moved.
 class Heartbeat
 {
    public:
@@ -126,10 +165,10 @@ class Heartbeat
         return enabled_;
     }
 
-    void observe_quote(std::uint64_t now_ms, std::uint64_t submitted_orders)
+    void observe_quote(std::uint64_t now_ms, std::uint64_t orders_sent)
     {
-        if (!enabled_ || submitted_orders == last_submitted_orders_) return;
-        last_submitted_orders_ = submitted_orders;
+        if (!enabled_ || orders_sent == last_submitted_orders_) return;
+        last_submitted_orders_ = orders_sent;
         last_quote_ms_ = now_ms;
     }
 

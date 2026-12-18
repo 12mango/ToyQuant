@@ -26,6 +26,15 @@ int main()
     state.halted = true;
     state.depth_depletion_triggers_bid = 3;
     state.depth_depletion_triggers_ask = 1;
+    // The adapter cap latch and the order-budget counters: the guard and health check read these, and `halted` stays
+    // the kill-switch lock latch rather than the adapter cap (2026-12-18).
+    state.adapter_cap = true;
+    state.orders_sent = 4000;
+    state.max_orders = 4000;
+    state.refused_by_adapter = 123;
+    state.refused_delta = 7;
+    state.risk_paused = true;
+    state.kill_switch = false;
     const std::string json = runtime_state_json(state);
     assert(json.find("\"regime\":\"standby\"") != std::string::npos);
     assert(json.find("\"order_size\":10000000") != std::string::npos);
@@ -35,6 +44,15 @@ int main()
     assert(json.find("\"pid\":4242") != std::string::npos);
     assert(json.find("\"depth_depletion_triggers_bid\":3") != std::string::npos);
     assert(json.find("\"depth_depletion_triggers_ask\":1") != std::string::npos);
+    assert(json.find("\"adapter_cap\":true") != std::string::npos);
+    assert(json.find("\"orders_sent\":4000") != std::string::npos);
+    assert(json.find("\"max_orders\":4000") != std::string::npos);
+    assert(json.find("\"refused_by_adapter\":123") != std::string::npos);
+    assert(json.find("\"refused_delta\":7") != std::string::npos);
+    assert(json.find("\"risk_paused\":true") != std::string::npos);
+    assert(json.find("\"kill_switch\":false") != std::string::npos);
+    // The old keys keep their order and values: a reader of the pre-2026-12-18 file still finds them where it did.
+    assert(json.find("\"halted\":true,\"depth_depletion_triggers_bid\":3") != std::string::npos);
     // The escape: a mode string can never break the one-line JSON.
     state.regime = "a\"b";
     assert(runtime_state_json(state).find("\"regime\":\"a\\\"b\"") != std::string::npos);

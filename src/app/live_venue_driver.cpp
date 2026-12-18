@@ -327,7 +327,11 @@ void LiveVenueDriver::log_end_recon(Portfolio& portfolio, double final_mid)
                 " max_orders=", cfg_.venue_max_orders,
                 " max_notional_usd=", cfg_.venue_max_notional_usd,
                 " orders_per_second=", cfg_.venue_orders_per_second,
-                " rate_limited=", counters.rate_limited);
+                " rate_limited=", counters.rate_limited,
+                // The session cap's own count and whether the latch fired: the daily report reads these, and
+                // `session_cap_reached=1` explains a session that hit its budget at zero refusals.
+                " cap_refused=", counters.cap_refused,
+                " session_cap_reached=", live_venue_->session_cap_reached() ? 1 : 0);
     const PortfolioMetrics account = portfolio.metrics();
     std::optional<double> ledger_equity;
     if (account.marks_complete) ledger_equity = account.equity;

@@ -183,6 +183,22 @@ def journal_facts(tail):
     return facts
 
 
+def guard_alarm_of(tail):
+    """The guard's alarm class and seat from its journal tail, or '' for any other failure.
+
+    The guard writes `reject_guard: ADAPTER_CAP seat=nes ...` or `reject_guard: REFUSAL_STORM seat=...`; a control-plane
+    failure's subject that names the class and seat is intelligible without borrowing a seat's `持仓` slot (the
+    2026-12-18 cap loop is a guard alarm, not a seat crash). Anything else keeps the existing unit subject.
+    """
+    for line in reversed(tail.splitlines()):
+        clean = strip_prefix(line)
+        if "reject_guard: ADAPTER_CAP" in clean or "reject_guard: REFUSAL_STORM" in clean:
+            cls = "adapter_cap" if "ADAPTER_CAP" in clean else "refusal storm"
+            seat = re.search(r"\bseat=([a-z0-9]+)", clean)
+            return f"{seat.group(1).upper()} {cls}" if seat else cls
+    return ""
+
+
 def env_value(name, seat):
     """One key from the seat's env file, then the shared file (the relay's own order: the seat's file wins)."""
     for path in (ETC_DIR / f"live-{seat}.env", ETC_DIR / "live.env"):
@@ -296,8 +312,13 @@ def compose_failure(unit, state, tail, lines=30):
     result = state.get("Result", "") or "?"
     restarts = state.get("NRestarts", "") or "?"
     flag = " 🚨" if naked else ""
+    guard_label = "" if is_seat else guard_alarm_of(tail)
     if is_seat:
         subject = f"[ToyQuant 🚨] {unit_label(unit)} 异常退出 | 持仓: {position.split(' ')[0]}{flag} | code={code}"
+    elif guard_label:
+        # A guard alarm names the class and seat in the subject, with no seat-shaped `持仓` slot: the 2026-12-18 cap
+        # loop's guard mail must read as a guard alarm, not as a seat crash.
+        subject = f"[ToyQuant 🚨] {unit_label(unit)} 告警 | {guard_label} | code={code}"
     else:
         # A control-plane unit has no position; do not print "持仓: n/a" in a seat-shaped alarm. A systemd timeout
         # names itself (the guard's 2026-12-18 60 s timeout read as a crash otherwise).
@@ -538,6 +559,18 @@ def self_test():
     assert subject.startswith("[ToyQuant 🚨] GUARD 超时终止 | code=15"), subject
     assert "Result=timeout" in body and "TimeoutStartSec" in body and "SIGTERM" in body, body
     assert "当前持仓: n/a (非交易单元" in body, body
+    # The adapter-cap guard alarm names its class and seat in the subject, with no seat-shaped `持仓` slot: the
+    # 2026-12-18 NES/UP cap loop must read as a guard alarm rather than a seat crash. The guard line is the evidence.
+    tail_guard_cap = ("Dec 18 09:10:00 toyquant-test bash[1]: guard: nes ALARM\n"
+                      "Dec 18 09:10:00 toyquant-test bash[1]: reject_guard: ADAPTER_CAP seat=nes orders_sent=4000 "
+                      "max_orders=4000 refused_by_adapter=0 position=0 state=adapter_cap")
+    subject, body = compose_failure("toyquant-guard.service", state, tail_guard_cap, lines=30)
+    assert subject == "[ToyQuant 🚨] GUARD 告警 | NES adapter_cap | code=1", subject
+    assert "持仓" not in subject.split("] ", 1)[1], subject
+    assert "ADAPTER_CAP seat=nes" in body, body
+    tail_guard_storm = "Dec 18 09:10:00 toyquant-test bash[1]: reject_guard: REFUSAL_STORM seat=up refused_delta=12"
+    subject, _ = compose_failure("toyquant-guard.service", state, tail_guard_storm, lines=30)
+    assert subject == "[ToyQuant 🚨] GUARD 告警 | UP refusal storm | code=1", subject
 
     # Rule 4: no meaningless systemd state words; a condition skip says what it is in one sentence.
     state_skip = {"ActiveState": "activating", "SubState": "condition", "Result": "success", "NRestarts": "0",

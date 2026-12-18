@@ -82,6 +82,8 @@ void LiveVenue::send_order(const exchange::Order& order)
     if (!order.reduce_only && config_.max_orders != 0 && counters_.orders_sent >= config_.max_orders)
     {
         ++counters_.refused_by_adapter;
+        ++counters_.cap_refused;
+        session_cap_reached_ = true;
         return;
     }
     // The session cap above bounds what a whole run may place; this bounds how fast, which is the shape of the risk a
@@ -147,6 +149,10 @@ void LiveVenue::send_order(const exchange::Order& order)
         return;
     }
     ++counters_.orders_sent;
+    // The session budget is spent at this order, not at the first refusal after it. Latching here lets the pipeline
+    // stop before the next quote is built and recorded; the close path above stays exempt and still reaches the venue.
+    if (config_.max_orders != 0 && counters_.orders_sent >= config_.max_orders)
+        session_cap_reached_ = true;
     // Kept until the order ends, because the venue's frames carry the id and nothing else. The size sent is what a
     // fill is measured against when it completes the order.
     sent_[order.id] = SentOrder{.owner = order.owner,

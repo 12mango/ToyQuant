@@ -28,8 +28,11 @@ unit_last_start() {  # unit_last_start <unit>: the unit's last activation as uni
 }
 
 guard_one() {  # guard_one <seat> <record>: 0 quiet or skipped, 1 alarm
-  local seat=$1 record=$2 out rc
-  out=$("$python3" "$here/reject_guard.py" --file "$record" --tail-rows "$guard_tail_rows" 2>&1); rc=$?
+  local seat=$1 record=$2 runtime="$record_dir/runtime-${seat}.json" out rc
+  # The runtime half is what can see an adapter-cap exhaustion: an adapter refusal before the wire emits no report row,
+  # so the record scan alone would read the NES loop as 0% rejected. The same call still scans the record when present.
+  out=$("$python3" "$here/reject_guard.py" --file "$record" --runtime "$runtime" --seat "$seat" \
+        --tail-rows "$guard_tail_rows" 2>&1); rc=$?
   case "$rc" in
     0) return 0 ;;
     2) echo "guard: $seat has no record at $record yet; skipped"; return 0 ;;
@@ -281,8 +284,66 @@ self_test() {
   if [ "$rc" != 1 ] || ! grep -q "window is open" <<< "$out"; then
     echo "reject_guard_seats self-test: a dark windowed seat did not alarm (rc=$rc): $out" >&2; rm -rf "$tmp"; return 1
   fi
+  # The adapter-cap latch: an active seat whose runtime carries `adapter_cap` (or a spent order budget) alarms even
+  # with a clean order record, because an adapter refusal emits no report row. A normal risk pause, a scheduled
+  # standby beat and an inactive/held seat alarm nothing; a refusal storm is the new `refusing` signal, not `blocked`.
+  seat_live() { case "$1" in toyquant-live@x) return 0 ;; *) return 1 ;; esac; }
+  printf 'x\n' > "$tmp/seats"
+  write_record "$tmp/live-x_orders.csv" 5 0
+  rm -f "$tmp/runtime-x.json"
+  out=$(run_pass 2>&1); rc=$?
+  if [ "$rc" != 0 ] || grep -q 'ALARM' <<< "$out"; then
+    echo "reject_guard_seats self-test: a clean record with no runtime alarmed (rc=$rc): $out" >&2
+    rm -rf "$tmp"; return 1
+  fi
+  printf '{"regime":"active","halted":false,"adapter_cap":true,"orders_sent":4000,"max_orders":4000,"refused_by_adapter":0,"refused_delta":0,"risk_paused":false,"kill_switch":false,"position_units":0}\n' \
+    > "$tmp/runtime-x.json"
+  out=$(run_pass 2>&1); rc=$?
+  if [ "$rc" != 1 ] || ! grep -q 'ADAPTER_CAP seat=x' <<< "$out"; then
+    echo "reject_guard_seats self-test: a latched active seat did not alarm (rc=$rc): $out" >&2
+    rm -rf "$tmp"; return 1
+  fi
+  # A latched seat that is inactive (stopped or held) is not checked: off-schedule seats never alarm.
+  seat_live() { return 1; }
+  out=$(run_pass 2>&1); rc=$?
+  if [ "$rc" != 0 ] || grep -q 'ALARM' <<< "$out"; then
+    echo "reject_guard_seats self-test: an inactive latched seat alarmed (rc=$rc): $out" >&2
+    rm -rf "$tmp"; return 1
+  fi
+  seat_live() { case "$1" in toyquant-live@x) return 0 ;; *) return 1 ;; esac; }
+  # A normal risk pause is `blocked`, not the cap latch or a storm: quiet.
+  printf '{"regime":"active","halted":false,"adapter_cap":false,"orders_sent":5,"max_orders":4000,"refused_by_adapter":0,"refused_delta":0,"risk_paused":true,"kill_switch":false,"position_units":0}\n' \
+    > "$tmp/runtime-x.json"
+  out=$(run_pass 2>&1); rc=$?
+  if [ "$rc" != 0 ] || grep -q 'ALARM' <<< "$out"; then
+    echo "reject_guard_seats self-test: a risk pause alarmed (rc=$rc): $out" >&2
+    rm -rf "$tmp"; return 1
+  fi
+  # A scheduled STANDBY beat is not a storm either.
+  printf '{"regime":"standby","halted":false,"adapter_cap":false,"orders_sent":5,"max_orders":4000,"refused_by_adapter":0,"refused_delta":0,"risk_paused":false,"kill_switch":false,"position_units":0}\n' \
+    > "$tmp/runtime-x.json"
+  out=$(run_pass 2>&1); rc=$?
+  if [ "$rc" != 0 ] || grep -q 'ALARM' <<< "$out"; then
+    echo "reject_guard_seats self-test: a standby beat alarmed (rc=$rc): $out" >&2
+    rm -rf "$tmp"; return 1
+  fi
+  # A refusal storm while active and not risk-paused is its own alarm; the same delta under a risk pause is quiet.
+  printf '{"regime":"active","halted":false,"adapter_cap":false,"orders_sent":5,"max_orders":4000,"refused_by_adapter":40,"refused_delta":12,"risk_paused":false,"kill_switch":false,"position_units":0}\n' \
+    > "$tmp/runtime-x.json"
+  out=$(run_pass 2>&1); rc=$?
+  if [ "$rc" != 1 ] || ! grep -q 'REFUSAL_STORM seat=x' <<< "$out"; then
+    echo "reject_guard_seats self-test: a refusal storm did not alarm (rc=$rc): $out" >&2
+    rm -rf "$tmp"; return 1
+  fi
+  printf '{"regime":"active","halted":false,"adapter_cap":false,"orders_sent":5,"max_orders":4000,"refused_by_adapter":40,"refused_delta":12,"risk_paused":true,"kill_switch":false,"position_units":0}\n' \
+    > "$tmp/runtime-x.json"
+  out=$(run_pass 2>&1); rc=$?
+  if [ "$rc" != 0 ] || grep -q 'ALARM' <<< "$out"; then
+    echo "reject_guard_seats self-test: a refusal delta under a risk pause alarmed (rc=$rc): $out" >&2
+    rm -rf "$tmp"; return 1
+  fi
   rm -rf "$tmp"
-  echo "reject_guard_seats self-test OK (an alarm names its seat and exits 1; a quiet pass exits 0; a missing record is named, not alarmed; a stalled/dark seat alarms and a matching one stays quiet; a window-start race waits for the grace; an operator hold quiets an inactive seat but not an active one)"
+  echo "reject_guard_seats self-test OK (an alarm names its seat and exits 1; a quiet pass exits 0; a missing record is named, not alarmed; a stalled/dark seat alarms and a matching one stays quiet; a window-start race waits for the grace; an operator hold quiets an inactive seat but not an active one; an adapter-cap latch alarms an active seat while a risk pause, a standby beat and an inactive seat stay quiet; a refusal storm is refusing, not blocked)"
   return 0
 }
 

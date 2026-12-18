@@ -114,6 +114,8 @@ class PaperBroker : public IMatchingEngine
     // was accepted by watching this counter change across a submission, so a broker refusal has to be
     // in it and not only in the summary.
     uint64_t rejected_orders() const override;
+    // Forwarded: a broker refusal does not spend the venue's session budget; the venue's own answer is the cap.
+    bool session_cap_reached() const override;
 
     uint64_t queue_ahead_consumed() const override;
     uint64_t queue_ahead_consumed(Side side) const override;

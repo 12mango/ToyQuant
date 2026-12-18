@@ -521,6 +521,10 @@ void Pipeline::submit_strategy_actions(uint64_t ts, std::vector<StrategyOrder> o
 
     for (auto& order : orders)
     {
+        // The adapter's session budget is a ceiling, not a refusal stream: once it is spent, the rest of this view's
+        // quotes are not built into orders, recorded or refused. Cancels and amends above, the kill-switch close and
+        // the close-out path are untouched -- a reduce-only exit remains reachable after the latch.
+        if (engine_.session_cap_reached()) break;
         const auto quote_it = latest_quotes_.find(SymbolName{order.symbol}.id());
         submit_order(order, ts, quote_it != latest_quotes_.end() ? &quote_it->second : nullptr);
     }

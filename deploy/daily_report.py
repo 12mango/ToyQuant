@@ -488,6 +488,50 @@ def account_is_shared():
     return False
 
 
+def window_ran(lines):
+    """Whether the window's journal shows a live session ran, even when no `[PNL]` summary was printed.
+
+    A continuous (`schedule:`-driven) seat prints `[PORTFOLIO]`/`[PNL]` only when its process ends; a sub-window that
+    never crossed a STANDBY boundary has heartbeats and regime transitions but no summary. `sessions == 0` therefore
+    means "no summary", not "no session", and using it alone as the skip hid the 2026-12-18 NES cap window's FAIL.
+    """
+    return any(("[HEARTBEAT]" in line or "[RECON] at=start" in line or "[START] step=" in line
+                or "[REGIME_TRANSITION]" in line or "[ADAPTER_CAP]" in line) for line in lines)
+
+
+def no_session_skip(row, lines):
+    """A window with no session end summary and no sign a live engine ran: the gate never opened, so skip the mail."""
+    return str(row.get("sessions", "")).strip() in ("0", "0.0") and not window_ran(lines)
+
+
+def latch_note_of(lines):
+    """A one-line note for the adapter session-cap latch seen in the window, or '' when no latch is present.
+
+    Reads the engine's own `[ADAPTER_CAP]` line first and falls back to a heartbeat with `state=adapter_cap`, so a
+    window whose journal predates the new line still says what the state meant.
+    """
+    line = next((ln for ln in reversed(lines) if "[ADAPTER_CAP]" in ln), "")
+    if not line:
+        line = next((ln for ln in reversed(lines) if "[HEARTBEAT]" in ln and "state=adapter_cap" in ln), "")
+    if not line:
+        return ""
+    parts = [f"{name}={field_of(line, name)}" for name in
+             ("seat", "orders_sent", "max_orders", "refused_by_adapter", "position") if field_of(line, name)]
+    return "adapter_cap latched (" + ", ".join(parts) + ")" if parts else "adapter_cap latched"
+
+
+def last_heartbeat_position(lines):
+    """The engine's last reported position in units, or None when the window has no heartbeat."""
+    for line in reversed(lines):
+        if "[HEARTBEAT]" not in line:
+            continue
+        try:
+            return int(field_of(line, "position"))
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
 def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, continuous=False, cap_units=0.0,
                shared_account=False, funding_usd=None):
     """The bar as one line: PASS or FAIL, the clause that decided it, and every clause's number beside its limit.
@@ -561,12 +605,18 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
     position_recon_ok = any("[RECON]" in line and "at=end" in line and "position_break=" in line
                             and field_of(line, "position_break") in ("0", "0.0") and "status=ok" in line
                             for line in lines)
-    # The two refusal classes (2026-12-10 split): the adapter's own cap/quantity refusals (zero expected after the
-    # 20000 order cap) and the venue's own order rejections (minus the restart-window client-id collisions, shown but
-    # not counted against the red line).
+    # The two refusal classes (2026-12-10 split): the adapter's own cap/quantity refusals and the venue's own order
+    # rejections (minus the restart-window client-id collisions, shown but not counted against the red line). The cap
+    # is a session budget, not a promise it never binds: a hit now latches the seat and ends its quoting (2026-12-18),
+    # so `adapter_cap_refused` fails on a latch even at zero refusals, and reads the explicit `[VENUE] cap_refused`
+    # field when the journal carries one (falling back to the old arithmetic for older runs).
     write_failures = number("[VENUE]", "write_failures") or 0.0
     adapter_rate_limited = number("[VENUE]", "rate_limited") or 0.0
-    cap_refused = None if refused is None else refused - adapter_rate_limited - write_failures
+    cap_refused_field = number("[VENUE]", "cap_refused")
+    cap_refused = (cap_refused_field if cap_refused_field is not None
+                   else (None if refused is None else refused - adapter_rate_limited - write_failures))
+    latch = any("[ADAPTER_CAP]" in line or ("[HEARTBEAT]" in line and "state=adapter_cap" in line)
+                for line in lines)
     venue_rejected = number("[VENUE]", "venue_rejected")
     collisions = number("[VENUE]", "client_id_collisions") or 0.0
     venue_clean = None if venue_rejected is None else venue_rejected - collisions
@@ -605,9 +655,9 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
          and abs(residual_units) <= cap_units + 1e-9)
         or (residual is None and not reconciled))
     clauses = [
-        ("adapter_cap_refused", cap_refused is not None and cap_refused <= 0.0,
-         f"{'missing' if cap_refused is None else f'{cap_refused:.0f}'} == 0 "
-         "(the adapter's session/quantity caps; zero expected at the 20000 order cap)"),
+        ("adapter_cap_refused", (cap_refused is not None and cap_refused <= 0.0) and not latch,
+         f"{'latched' if latch else ('missing' if cap_refused is None else f'{cap_refused:.0f}')} == 0 "
+         "(the adapter's session/quantity caps; zero inside the session budget, a hit latches the seat)"),
         ("rate_limited", rate_limited is not None and rate_limited < BAR_RATE_LIMITED,
          f"{'missing' if rate_limited is None else f'{rate_limited:.0f}'} < {BAR_RATE_LIMITED}"),
         ("fills", fills is not None and fills >= BAR_FILLS,
@@ -978,11 +1028,13 @@ def seat_label():
     return UNIT.split("@")[-1].upper() if "@" in UNIT else UNIT.upper()
 
 
-def compose(groups, host=None, row=None):
+def compose(groups, host=None, row=None, position_units=None, units_per_contract=None, latch_note=None):
     """The mail the owner reads on a lock screen: five subject slots, then result, attribution, audit.
 
     A normal close omits the residual and the status -- the owner's own rule, and PASS with residual 0 on every good
-    day is a slot that never says anything. A failure keeps both, because that is the day they carry the message.
+    day is a slot that never says anything. A failure keeps both, because that is the day they carry the message. When
+    a continuous seat's window has no `[WIND-DOWN]` residual, the subject shows its last reported position instead of
+    a misleading `残余:n/a` (2026-12-18: the cap window's mail had to answer "is anything naked" for a seat).
     """
     row = row or {}
     session = " ".join(str(value) for value in groups.get("session", {}).values())
@@ -995,6 +1047,9 @@ def compose(groups, host=None, row=None):
     verdict = (row.get("verdict") or "PASS").strip()
     verdict_detail = (row.get("verdict_detail") or "").strip()
     failed = verdict_detail.split("(failed:", 1)[1].rstrip(")").strip() if "(failed:" in verdict_detail else ""
+    position_contracts = None
+    if position_units is not None:
+        position_contracts = position_units / (units_per_contract or 10_000_000.0)
     bps = (net / notional * 1e4) if net is not None and notional else None
     close_cost = (gross - fees - net) if None not in (gross, fees, net) else None
     if close_cost is not None and abs(close_cost) < 5e-3:
@@ -1015,7 +1070,15 @@ def compose(groups, host=None, row=None):
         f"0.00 U (SKIP: L4 {turnover / 1e3:.0f}k < {floor / 1e3:.0f}k)" if mode == "SKIP" and turnover and floor
         else f"{_signed(net)} U" + (f" ({bps:+.1f} bps)" if bps is not None else "")))
     if dirty:
-        subject += f" | 残余:{residual or 'n/a'}张 | {verdict}" + (f" (failed: {failed})" if failed and verdict == "FAIL" else "")
+        if residual:
+            slot = f"残余:{residual}张"
+        elif position_contracts is not None:
+            # A continuous seat's sub-window has no [WIND-DOWN] residual: the position is the number a reader asks for.
+            shown = "0" if position_contracts == 0 else f"{position_contracts:+.0f}"
+            slot = f"持仓:{shown}张"
+        else:
+            slot = "残余:n/a张"
+        subject += f" | {slot} | {verdict}" + (f" (failed: {failed})" if failed and verdict == "FAIL" else "")
     elif verdict == "SETTLED":
         subject += f" | SETTLED (residual {residual or 'n/a'} settled by [SETTLE])"
     bar = "=" * 50
@@ -1049,6 +1112,8 @@ def compose(groups, host=None, row=None):
         lines.append(f"  [x] 期末残余:  {residual} 张 {note}")
     if recon not in ("ok",):
         lines.append(f"  [x] 尾盘对账:  [RECON] at=end status={recon or 'n/a'}")
+    if latch_note:
+        lines.append(f"  [x] 适配器上限:  {latch_note}")
     lines.append(f"  [x] 席位/构建: {seat_label()} | {host or socket.gethostname()} | commit {commit or 'n/a'}")
     lines.append("")
     return subject, "\n".join(lines)
@@ -1175,7 +1240,12 @@ def main():
         # the [RECON] line carries, converted to the 张 the mail and the bar speak in.
         units = units_per_contract or 1e7
         row["residual_units"] = f"{rec_units / units:.0f}"
-    subject, body = compose(groups, row=row)
+    latch_note = latch_note_of(lines)
+    position_units = last_heartbeat_position(lines)
+    if position_units is None and rec_units is not None:
+        position_units = int(rec_units)
+    mail_args = dict(position_units=position_units, units_per_contract=units_per_contract, latch_note=latch_note)
+    subject, body = compose(groups, row=row, **mail_args)
     settings = notify.load_settings()
     if args.dry_run:
         print(f"To: {settings['NOTIFY_TO'] or '<ALERT_EMAIL_TO is not set>'}\nSubject: {subject}\n\n{body}")
@@ -1195,11 +1265,13 @@ def main():
     groups["ledger"] = {"file": args.ledger, "result": ledger_status,
                         "row": " ".join(f"{name}={value}" for name, value in row.items() if value)}
     # A window the gate never opened is a SKIP: the row lands in the series, but no mail goes out for a seat that did not
-    # trade (measured 2026-12-02: NES mailed an empty report to a seat with no session).
-    if str(row.get("sessions", "")).strip() in ("0", "0.0"):
+    # trade (measured 2026-12-02: NES mailed an empty report to a seat with no session). A continuous seat prints no
+    # [PNL] summary inside a sub-window, so `sessions == 0` alone is not "no session": heartbeats or a transition in the
+    # window mean an engine ran, and its FAIL (the 2026-12-18 cap loop) must mail.
+    if no_session_skip(row, lines):
         print(f"daily_report: {seat_label()} skipped (no session); row written, no mail", file=sys.stderr)
         return 0
-    subject, body = compose(groups, row=row)
+    subject, body = compose(groups, row=row, **mail_args)
     # Result first, then the three sections.
     body = f"{verdict}\n\n{body}\n"
     if args.no_mail:
@@ -1298,6 +1370,23 @@ def self_test():
     gate = {"session": {"gate": "turnover_24h_usd=38000 floor_usd=50000 verdict=closed"}}
     subject, _ = compose(gate, row=skipped)
     assert subject == "[SKIP][UP] 2026-11-28 | 0.00 U (SKIP: L4 38k < 50k)", subject
+    # A continuous seat's FAIL with no residual shows its position in the subject, not a misleading `残余:n/a`, and
+    # its body names the adapter cap latch. A known residual keeps the established `残余:N张` slot.
+    latch_lines = ["[ADAPTER_CAP] seat=nes orders_sent=4000 max_orders=4000 refused_by_adapter=0 position=0",
+                   "[HEARTBEAT] state=adapter_cap quote_age_ms=60000 position=0 fills=62 regime=active "
+                   "orders_sent=4000 max_orders=4000"]
+    latch_row = dict(row, sessions="0", residual_units="", verdict="FAIL",
+                     verdict_detail="verdict FAIL (failed: adapter_cap_refused, rate_limited, fills, capture)")
+    latch_groups = dict(groups, account={"equity": "900.00 USDT", "contracts": 0})
+    subject, body = compose(latch_groups, row=latch_row, position_units=0, units_per_contract=1e7,
+                            latch_note=latch_note_of(latch_lines))
+    assert "持仓:0张" in subject and "残余:n/a" not in subject and "FAIL" in subject, subject
+    assert "适配器上限" in body and "adapter_cap latched" in body, body
+    subject, _ = compose(latch_groups, row=dict(latch_row, residual_units="12"), position_units=0,
+                         units_per_contract=1e7)
+    assert "残余:12张" in subject, subject
+    subject, _ = compose(latch_groups, row=latch_row, position_units=-160000000, units_per_contract=1e7)
+    assert "持仓:-16张" in subject, subject
     # The three readings of one interval: seat 1's window is 12:30-15:30 UTC, which is 20:30-23:30 in Hong Kong and
     # 21:30-00:30 in Tokyo -- the crossing of local midnight is the point, and the reason the mail names the clock.
     start, end = window_at(datetime(2026, 11, 27, 16, 0, tzinfo=timezone.utc))
@@ -1536,6 +1625,28 @@ def self_test():
     said = verdict_of(capped)
     assert said.startswith("verdict FAIL (failed: adapter_cap_refused)"), said
     assert "12988 == 0" in said, said
+    # The 2026-12-18 cap window: a continuous seat with no [PNL] summary and a latch, even at zero refusals. The latch
+    # is read from `[ADAPTER_CAP]` or a heartbeat's `state=adapter_cap`; the explicit `[VENUE] cap_refused` field wins
+    # over the old arithmetic; and a genuine no-session window is still a SKIP while a window with heartbeats is not.
+    heartbeat_latch = ("[HEARTBEAT] state=adapter_cap quote_age_ms=60000 risk_pause=2549 position=0 fills=62 "
+                       "regime=active refused_by_adapter=749730 refused_delta=0 risk_paused=0 kill_switch=0 "
+                       "orders_sent=4000 max_orders=4000")
+    assert window_ran([heartbeat_latch]) and not window_ran(["no session lines here"])
+    assert no_session_skip({"sessions": "0"}, [heartbeat_latch]) is False
+    assert no_session_skip({"sessions": "0"}, []) is True
+    assert no_session_skip({"sessions": "1"}, []) is False
+    latch_lines = ["[ADAPTER_CAP] seat=nes orders_sent=4000 max_orders=4000 refused_by_adapter=0 position=0",
+                   heartbeat_latch]
+    said = verdict_of(latch_lines, continuous=True)
+    assert said.startswith("verdict FAIL") and "failed:" in said and "adapter_cap_refused" in said, said
+    assert "latched == 0" in said, said
+    assert "adapter_cap_refused" in verdict_of(["[VENUE] orders=4000 refused_by_adapter=0 cap_refused=0"]
+                                               + latch_lines[:1], continuous=True)
+    # A `[VENUE] cap_refused` field is read first and fails on its own count (no latch needed).
+    explicit = [line.replace("refused_by_adapter=0", "refused_by_adapter=5 cap_refused=5 rate_limited=0")
+                for line in passing]
+    said = verdict_of(explicit)
+    assert said.startswith("verdict FAIL (failed: adapter_cap_refused)") and "5 == 0" in said, said
     # The venue's own rejections: the restart collisions are shown and excluded; the rest is read at the 20% line.
     venue = [line if "[VENUE]" not in line else
              "[VENUE] endpoint=a orders=100 refused_by_adapter=0 write_failures=0 venue_rejected=6 "

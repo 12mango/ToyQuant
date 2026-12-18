@@ -106,6 +106,10 @@ class L2Session
     void check_halted_lock();
     void trip_halted();
     void clear_halted_state();
+    // The adapter's local session order cap latch: checked every tick (like the kill latch), it silences opening
+    // orders while the schedule's own STANDBY close-out stays unchanged, holds the position, and never exits.
+    void check_adapter_cap();
+    void trip_adapter_cap();
     // Phase 5a S6: the SIGHUP hot reload -- the reader's sidecar, validated and swapped from the heartbeat.
     void maybe_reload_schedule();
 
@@ -119,6 +123,11 @@ class L2Session
     std::string state_dir_;
     bool halted_{false};
     bool kill_latch_seen_{false};
+    // Terminal for this process: the adapter's session order budget is spent, so opening orders are silent until a
+    // restart re-arms the budget. It does not write the HALTED lock and does not stop the schedule's close-out.
+    bool adapter_cap_latched_{false};
+    // The refusal count between the last two beats, written into the runtime state as the storm signal.
+    std::uint64_t last_refused_delta_{0};
     std::string schedule_text_;
     std::string schedule_hash_;
     int last_utc_day_{-1};

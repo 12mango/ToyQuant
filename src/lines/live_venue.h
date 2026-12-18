@@ -66,6 +66,10 @@ struct LiveVenueCounters
     // it. It is the number `rejected_orders` hands the pipeline, so every one of them becomes a terminal rejection
     // rather than an order the strategy goes on believing in.
     uint64_t refused_by_adapter{0};
+    // The subset of those the session cap refused. The cap is a session budget and a hard latch, not a refusal the
+    // strategy can trade through: the daily report reads this apart from the rate and write failures, and the `[VENUE]`
+    // line prints it beside `session_cap_reached` so a latch at exactly the budget is visible with zero refusals.
+    uint64_t cap_refused{0};
     // The subset of those the rate bound refused, kept apart because it says something different: the order was
     // well-formed and the venue reachable, it was too soon after the last one. A session cap exhausted says the run
     // is over; a rate refusal says the next window is.
@@ -158,6 +162,14 @@ class LiveVenue : public IMatchingEngine
     // `IMatchingEngine::rejected_orders` is for.
     uint64_t rejected_orders() const override { return counters_.refused_by_adapter; }
 
+    // Whether the session order budget (`max_orders`) is spent. Latched when the last allowed order is sent, not only
+    // when a later order is refused: the pipeline's order loop stops on this before building another submission, so
+    // the refusal storm that followed a 4000-order cap (2026-12-16/18) cannot happen again. A close stays exempt.
+    bool session_cap_reached() const override { return session_cap_reached_; }
+
+    // The configured session budget, read by the runtime state and the heartbeat beside `orders_sent`.
+    uint64_t max_orders() const { return config_.max_orders; }
+
     // The clock a report is stamped with when the frame carries no time, which is every frame: a venue
     // answers on its own clock and the wire has no field for the run's. A session recorded through this
     // adapter needs the stamp, because `RecordedVenue` releases each answer once the replay's clock passes
@@ -221,6 +233,9 @@ class LiveVenue : public IMatchingEngine
     IVenueTransport& transport_;
     LiveVenueConfig config_;
     LiveVenueCounters counters_;
+    // A terminal latch for this process: the session budget is spent, so no opening order may leave it again. The
+    // cap is read at process start, so only a restart re-arms the budget; the latch deliberately does not reset.
+    bool session_cap_reached_{false};
     ReportCallback callback_;
     // What the venue echoed back is only the order's id, so everything the accounting reads from a report has
     // to come from the order that was sent: its owner (the pipeline books a fill only for its own), its side (the

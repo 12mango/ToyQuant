@@ -588,3 +588,42 @@ new-code tick 07:30Z: 40 s wall, 8.72 s CPU (the deploy's own I/O); next tick 07
 **Rule.** A periodic read-only alarm must bound both its rows and its time below the unit timeout: scan the recent
 window in one pass, keep the timeout above the worst measured pass, and never let a control-plane unit borrow a seat's
 position field in the alarm. A guard killed by its own timeout is a guard that is not running.
+
+## 2026-12-18 -- an exhausted session order cap became a silent refusal loop; the cap is now a latch and an alarm
+
+**The tell.** `[HEARTBEAT] state=blocked quote_age_ms=... risk_pause=2549 position=0 fills=62 regime=active
+refused_by_adapter=733042`, with `refused_by_adapter` rising about 324/min and the NES order record at **766,004 rows**
+(753,970 of them `order` rows) while the relay showed no order after 16:50:31Z on 12-16. The same loop was running on
+the second all-day seat at its 20,000-order cap (`refused_by_adapter=109,261` at 08:23Z). `state=blocked` was the
+2026-12-11 refusal-storm fold, not a risk pause: `risk_pause` had been flat for 39.5 h and `halted=False`, and
+`quote_age_ms` read a median **838 ms** because the pipeline counted a submission before the adapter refused it.
+
+**Root cause was the session budget, then the response to it.** `--venue-max-orders` (4,000 and 20,000) was exhausted by
+all-day quoting; every later market view built its quotes, wrote an order-record row and met a purely local refusal
+before the wire (`LiveVenue::send_order`), so the refusal emitted no `report` row. The guard counts
+`kind=report exec_type=rejected` and saw ~0% rejected; the stall pass saw a live unit, fresh runtime and matching regime;
+the daily report read `sessions=0` for a continuous seat's sub-window (no `[PNL]` summary is printed between day-boundary
+closes) and suppressed the FAIL mail. The loop therefore had no ceiling and no alarm; its record growth had already
+pushed the guard's scan past its 60 s timeout (`eee983e` bounded it).
+
+**What changed.** The adapter latches `session_cap_reached` when `orders_sent` reaches `--venue-max-orders` (cap
+refusals counted apart as `cap_refused`), forwards it through the order-path decorators, and the pipeline's
+strategy-order loop stops before building or recording another opening order; the session latches `adapter_cap`, holds
+the strategy in STANDBY for active rows, holds the position, writes no HALTED lock and does not exit. The scheduled
+STANDBY close-out still runs on its boundary (reduce-only closes are exempt from the cap), and staying alive keeps
+`Restart=on-failure` from re-arming a fresh budget into the same loop. The heartbeat adds `state=adapter_cap` and
+`state=refusing`, `refused_delta`, `risk_paused`, `kill_switch`, `orders_sent` and `max_orders`, and `quote_age_ms`
+ages on successful sends; the runtime state JSON carries the latch and counters; `health_schedule` reports them; the
+guard reads the runtime JSON (`reject_guard.py --runtime`) and alarms an active latch or a refusal storm while a risk
+pause, a standby beat and an off-schedule seat stay quiet; the daily report mails a FAIL when a window has heartbeat or
+transition evidence but no `[PNL]` summary, fails `adapter_cap_refused` on a latch even at zero refusals (and reads
+`[VENUE] cap_refused` first), and shows a continuous seat's position instead of `残余:n/a`; the guard's failure subject
+names the alarm class and seat without borrowing a `持仓` slot. Raising the profiles' caps (`dc4226f`, 200,000) is the
+immediate recovery; the latch, the alarms and the report are what make the next cap hit bounded and visible. A restart
+opens a fresh session budget by construction, so a cap left too low can be hit again -- bounded and alerted, not a
+silent loop.
+
+**Rule.** A local order budget is a latch and an alarm, never an invisible refusal stream: when the adapter's own cap is
+spent, stop building and recording opening orders, keep the existing exits reachable, hold the position, and make the
+session, its runtime state, the guard and the report say the same word (`adapter_cap`). A refusal that never reaches
+the wire is not a rejection the record can count.

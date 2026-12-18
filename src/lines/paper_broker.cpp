@@ -53,6 +53,11 @@ uint64_t PaperBroker::rejected_orders() const
     return venue_.rejected_orders() + broker_rejects_;
 }
 
+bool PaperBroker::session_cap_reached() const
+{
+    return venue_.session_cap_reached();
+}
+
 uint64_t PaperBroker::queue_ahead_consumed() const
 {
     return venue_.queue_ahead_consumed();
