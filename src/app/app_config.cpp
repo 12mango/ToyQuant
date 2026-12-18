@@ -107,6 +107,8 @@ constexpr std::string_view kHawkesHoldPrefix = "--hawkes-hold-ms=";
 // The displayed-imbalance hysteresis: the touch imbalance magnitude and the thin side's widening in ticks.
 constexpr std::string_view kObiAdverseThresholdPrefix = "--obi-adverse-threshold=";
 constexpr std::string_view kObiAdverseTicksPrefix = "--obi-adverse-ticks=";
+// The B5 top-1 imbalance guard (replay-only): the at-risk side is cancelled and withheld at or above this magnitude.
+constexpr std::string_view kObiCancelThresholdPrefix = "--obi-cancel-threshold=";
 constexpr std::string_view kFlowGuardPrefix = "--flow-guard=";
 constexpr std::string_view kTradeWindowPrefix = "--trade-window=";
 constexpr std::string_view kToxicityFlowThresholdPrefix = "--toxicity-flow-threshold=";
@@ -372,7 +374,10 @@ void print_usage(const char* executable)
         std::cerr << "   displayed imbalance: --obi-adverse-threshold=X (0<X<=1; off by default) places the thin "
                      "side's new quote --obi-adverse-ticks=T ticks further from the mid when the touch's depth "
                      "imbalance |bid_size-ask_size|/(bid_size+ask_size) is at or above X; it acts on quote placement "
-                     "only, never as a cancel trigger\n";
+                     "only, never as a cancel trigger; --obi-cancel-threshold=X (0 = off, 0<X<=1; replay-only) is the "
+                     "B5 guard on the same touch imbalance: at or above X the at-risk side is cancelled and withheld "
+                     "(imb>=X the ask, imb<=-X the bid), both adding and reducing quotes, with no hysteresis or "
+                     "cooldown\n";
         std::cerr << "   flow bias: --single-sided-enter=W --single-sided-exit=W2 pause the side the recent trade "
                      "imbalance is hitting when it reaches W one-sided, and resume it below W2 (the hysteresis band; "
                      "off by default)\n";
@@ -1624,6 +1629,24 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.obi_adverse_ticks = ticks;
             }
+            else if (flag.compare(0, kObiCancelThresholdPrefix.size(), kObiCancelThresholdPrefix) == 0)
+            {
+                const std::string value = flag.substr(kObiCancelThresholdPrefix.size());
+                double threshold = 0.0;
+                std::istringstream stream(value);
+                bool parsed = static_cast<bool>(stream >> threshold);
+                if (parsed)
+                {
+                    stream >> std::ws;
+                    parsed = stream.eof();
+                }
+                if (!parsed || !std::isfinite(threshold) || threshold < 0.0 || threshold > 1.0)
+                {
+                    error = "--obi-cancel-threshold is a touch imbalance magnitude in [0, 1] (0 = off)";
+                    return false;
+                }
+                cfg.obi_cancel_threshold = threshold;
+            }
             else if (flag.compare(0, kFlowGuardPrefix.size(), kFlowGuardPrefix) == 0)
             {
                 const std::string mode = std::string(flag.substr(kFlowGuardPrefix.size()));
@@ -2238,6 +2261,24 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 return false;
             }
         }
+        // The B5 imbalance guard is a replay arm: the live-key schema does not carry it, and a live run (ws or
+        // --live-orders) is refused by name rather than silently ignored. A ws rehearsal or a live seat has no B5 cell
+        // until the owner promotes one after the OOS read.
+        if (cfg.obi_cancel_threshold > 0.0)
+        {
+            if (cfg.mode != AppMode::L2Replay)
+            {
+                error = "--obi-cancel-threshold is replay-only: the B5 guard is the replay arm's, and a live key does "
+                        "not carry it";
+                return false;
+            }
+            if (cfg.live_orders)
+            {
+                error = "--obi-cancel-threshold is replay-only: a live seat has no B5 cell until the owner promotes "
+                        "one";
+                return false;
+            }
+        }
         if (!cfg.order_log_path.empty())
         {
             if (!is_l2_family)
@@ -2533,6 +2574,12 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             cfg.strategy_name != "adaptive_l2")
         {
             error = "--obi-adverse-threshold is the active_l2 quote placement: it needs --strategy active_l2";
+            return false;
+        }
+        if (cfg.obi_cancel_threshold > 0.0 && cfg.strategy_name != "active_l2" &&
+            cfg.strategy_name != "adaptive_l2")
+        {
+            error = "--obi-cancel-threshold is the active_l2 touch-imbalance guard: it needs --strategy active_l2";
             return false;
         }
         if ((cfg.single_sided_enter > 0 || cfg.single_sided_exit > 0) && cfg.strategy_name != "active_l2" &&

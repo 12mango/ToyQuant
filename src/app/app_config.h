@@ -475,6 +475,10 @@ struct AppConfig
     // into it. A zero threshold leaves every recorded run unchanged.
     double obi_adverse_threshold = 0.0;
     double obi_adverse_ticks = 1.0;
+    // The B5 top-1 imbalance guard (replay-only): at or above this touch-imbalance magnitude the at-risk side is
+    // cancelled and withheld (imb >= X the ask, imb <= -X the bid), with no hysteresis or cooldown. 0 leaves it off,
+    // so every recorded run stands; absent from the live-key schema.
+    double obi_cancel_threshold = 0.0;
     double jump_ticks = 0.0;
     uint64_t jump_cooldown_ms = 0;
     // The same cooldown written in basis points of the current mid: when `jump_bps > 0` the trigger compares the

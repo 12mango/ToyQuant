@@ -213,6 +213,9 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
             base_config.signal.obi_adverse_threshold = config.obi_adverse_threshold;
             base_config.signal.obi_adverse_ticks = config.obi_adverse_ticks;
         }
+        // The B5 imbalance guard's threshold; zero leaves the guard off and every recorded run unchanged.
+        if (config.obi_cancel_threshold > 0.0)
+            base_config.signal.obi_cancel_threshold = config.obi_cancel_threshold;
         base_config.signal.flow_guard = config.flow_guard;
         // The live candidate's mode: the depth head with the flow guards off. The mode is a whole arm, so it sets the
         // guard after the flag (the mode wins when both name the guard); the replay's separate arms are the

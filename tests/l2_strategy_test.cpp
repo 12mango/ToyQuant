@@ -3038,4 +3038,247 @@ int main()
         assert(warm.on_l2_market_view(view).size() == 2);
     }
 
+    // The B5 top-1 imbalance guard (--obi-cancel-threshold=X): the thin side of a one-sided touch is the at-risk
+    // side -- a bid-heavy touch is an ask a buyer would lift, an ask-heavy touch is a bid a seller would hit -- and the
+    // guard cancels and withholds it (imb >= X the ask, imb <= -X the bid) for the whole side, with no hysteresis or
+    // cooldown. Off at zero the strategy is the baseline bit-for-bit. On the signal's onset view a resting at-risk
+    // order is actually cancelled through the side-specific cancel (not left for the next refresh, not held by the
+    // queue-hold rule), the safe side keeps its queue position, and the side re-enters at its next normal refresh
+    // after the signal clears (the Option 2 arm: no release-time refresh, no one-side re-quote path). The fixtures
+    // use a 0.25 tick and prices on its grid so every fair-price move and deadband comparison is exact in binary.
+    {
+        const auto guarded_view = [](double bid_price, double ask_price, double bid_size, double ask_size,
+                                     uint64_t ts) {
+            L2OrderBook book;
+            book.apply_snapshot(MarketDepthSnapshot{.ts = ts,
+                                                    .symbol = "POLY-TEST",
+                                                    .sequence = 1,
+                                                    .bids = {{bid_price, bid_size}},
+                                                    .asks = {{ask_price, ask_size}},
+                                                    .exchange = "polymarket"});
+            return book.market_view();
+        };
+        const auto config = [](double threshold) {
+            return L2MarketMakerBaseConfig{
+                .risk = {.inventory_limit = 100},
+                .quote = {.order_size = 10, .base_spread = 0.25, .tick_size = 0.25},
+                .signal = {.signal_mode = L2SignalMode::Baseline, .obi_cancel_threshold = threshold},
+            };
+        };
+        const auto baseline_config = L2MarketMakerBaseConfig{
+            .risk = {.inventory_limit = 100},
+            .quote = {.order_size = 10, .base_spread = 0.25, .tick_size = 0.25},
+            .signal = {.signal_mode = L2SignalMode::Baseline},
+        };
+
+        // Off at zero: the guarded strategy quotes exactly the baseline on a one-sided touch.
+        {
+            L2MarketMakerBase off(config(0.0));
+            L2MarketMakerBase plain(baseline_config);
+            const L2MarketView bid_heavy = guarded_view(1.0, 1.25, 900, 100, 1000);
+            const auto guarded_orders = off.on_l2_market_view(bid_heavy);
+            const auto plain_orders = plain.on_l2_market_view(bid_heavy);
+            assert(guarded_orders.size() == 2 && plain_orders.size() == 2);
+            for (std::size_t i = 0; i < 2; ++i)
+            {
+                assert(guarded_orders[i].side == plain_orders[i].side);
+                assert(std::abs(guarded_orders[i].price - plain_orders[i].price) < 1e-12);
+                assert(guarded_orders[i].quantity == plain_orders[i].quantity);
+            }
+        }
+        // A bid-heavy touch (imb = +0.80) withholds the ask only; an ask-heavy one (imb = -0.80) withholds the bid
+        // only. The boundary is inclusive at +X and -X, a touch just inside it quotes both sides, and a balanced
+        // touch is untouched.
+        {
+            L2MarketMakerBase bid_heavy_arm(config(0.70));
+            const auto ask_withheld = bid_heavy_arm.on_l2_market_view(guarded_view(1.0, 1.25, 900, 100, 1000));
+            assert(ask_withheld.size() == 1 && ask_withheld[0].side == Side::Buy);
+            L2MarketMakerBase at_boundary(config(0.70));
+            const auto at_orders = at_boundary.on_l2_market_view(guarded_view(1.0, 1.25, 850, 150, 2000));
+            assert(at_orders.size() == 1 && at_orders[0].side == Side::Buy);
+            L2MarketMakerBase below(config(0.70));
+            assert(below.on_l2_market_view(guarded_view(1.0, 1.25, 849, 151, 3000)).size() == 2);
+            L2MarketMakerBase ask_heavy_arm(config(0.70));
+            const auto bid_withheld = ask_heavy_arm.on_l2_market_view(guarded_view(1.0, 1.25, 100, 900, 4000));
+            assert(bid_withheld.size() == 1 && bid_withheld[0].side == Side::Sell);
+            L2MarketMakerBase at_negative(config(0.70));
+            const auto at_neg_orders = at_negative.on_l2_market_view(guarded_view(1.0, 1.25, 150, 850, 5000));
+            assert(at_neg_orders.size() == 1 && at_neg_orders[0].side == Side::Sell);
+            L2MarketMakerBase balanced(config(0.70));
+            assert(balanced.on_l2_market_view(guarded_view(1.0, 1.25, 600, 400, 6000)).size() == 2);
+        }
+        // The whole at-risk side goes quiet, adding and reducing quotes alike: B5 removes the at-risk side's fills
+        // whichever way the carried position runs.
+        {
+            L2MarketMakerBase long_book(config(0.70));
+            const auto neutral = guarded_view(1.0, 1.25, 500, 500, 1000);
+            const auto first = long_book.on_l2_market_view(neutral);
+            assert(first.size() == 2);
+            long_book.on_order_submitted(StrategyOrder{Side::Buy, "POLY-TEST", first[0].price, 20, 11});
+            long_book.on_order_update(ExecutionReport{.order_id = 11,
+                                                      .side = exchange::Side::Buy,
+                                                      .exec_type = ExecType::Trade,
+                                                      .symbol = "POLY-TEST",
+                                                      .price = first[0].price,
+                                                      .quantity = 20,
+                                                      .owner = "MarketMaker"});
+            // Long 20: the sell is the reducing side, and a bid-heavy touch suppresses it all the same.
+            const auto long_quotes = long_book.on_l2_market_view(guarded_view(1.0, 1.25, 900, 100, 2000));
+            assert(long_quotes.size() == 1 && long_quotes[0].side == Side::Buy);
+
+            L2MarketMakerBase short_book(config(0.70));
+            const auto first_short = short_book.on_l2_market_view(neutral);
+            assert(first_short.size() == 2);
+            short_book.on_order_submitted(StrategyOrder{Side::Sell, "POLY-TEST", first_short[1].price, 20, 12});
+            short_book.on_order_update(ExecutionReport{.order_id = 12,
+                                                       .side = exchange::Side::Sell,
+                                                       .exec_type = ExecType::Trade,
+                                                       .symbol = "POLY-TEST",
+                                                       .price = first_short[1].price,
+                                                       .quantity = 20,
+                                                       .owner = "MarketMaker"});
+            // Short 20: the buy is the reducing side, and an ask-heavy touch suppresses it all the same.
+            const auto short_quotes = short_book.on_l2_market_view(guarded_view(1.0, 1.25, 100, 900, 2000));
+            assert(short_quotes.size() == 1 && short_quotes[0].side == Side::Sell);
+        }
+        // A resting at-risk order is cancelled on the onboarding view: the ask alone is pulled, the safe bid is
+        // untouched, the same order is not asked for twice, and after the signal clears the cancelled side waits for
+        // the next normal refresh (no release-time refresh and no one-side re-quote).
+        {
+            L2MarketMakerBase strategy(config(0.70));
+            const auto placed = strategy.on_l2_market_view(guarded_view(1.0, 1.25, 500, 500, 1000));
+            assert(placed.size() == 2);
+            const uint64_t bid_id = 21;
+            const uint64_t ask_id = 22;
+            strategy.on_order_submitted(StrategyOrder{Side::Buy, "POLY-TEST", placed[0].price, 10, bid_id});
+            strategy.on_order_submitted(StrategyOrder{Side::Sell, "POLY-TEST", placed[1].price, 10, ask_id});
+            // Bid-heavy touch: the ask is at risk and no refresh is due (prices unchanged), so a placement-only gate
+            // would leave it resting. The onset view asks for the ask alone.
+            assert(strategy.on_l2_market_view(guarded_view(1.0, 1.25, 900, 100, 2000)).empty());
+            auto cancels = strategy.cancel_requests();
+            assert(cancels.size() == 1 && cancels[0] == ask_id);
+            // A repeated view on the same signal does not ask for the same order again.
+            assert(strategy.on_l2_market_view(guarded_view(1.0, 1.25, 900, 100, 3000)).empty());
+            assert(strategy.cancel_requests().empty());
+            strategy.on_order_update(ExecutionReport{.order_id = ask_id,
+                                                     .side = exchange::Side::Sell,
+                                                     .exec_type = ExecType::Cancelled,
+                                                     .symbol = "POLY-TEST"});
+            // Signal cleared, fair unchanged: the safe bid still rests and the cancelled ask is not re-placed on its
+            // own; the next normal refresh (a one-tick fair move) pulls the bid and re-quotes both sides after it.
+            assert(strategy.on_l2_market_view(guarded_view(1.0, 1.25, 500, 500, 4000)).empty());
+            assert(strategy.cancel_requests().empty());
+            assert(strategy.on_l2_market_view(guarded_view(1.25, 1.5, 500, 500, 5000)).empty());
+            cancels = strategy.cancel_requests();
+            assert(cancels.size() == 1 && cancels[0] == bid_id);
+            strategy.on_order_update(ExecutionReport{.order_id = bid_id,
+                                                     .side = exchange::Side::Buy,
+                                                     .exec_type = ExecType::Cancelled,
+                                                     .symbol = "POLY-TEST"});
+            const auto requoted = strategy.on_l2_market_view(guarded_view(1.25, 1.5, 500, 500, 6000));
+            assert(requoted.size() == 2);
+            assert(requoted[0].side == Side::Buy && requoted[1].side == Side::Sell);
+        }
+        // The onset cancel is not held by the queue-hold rule: the view that the refresh policy would hold while its
+        // queue is being consumed still pulls the at-risk side when the signal fires there.
+        {
+            L2MarketMakerBase held(L2MarketMakerBaseConfig{
+                .risk = {.inventory_limit = 100},
+                .quote = {.order_size = 10,
+                          .base_spread = 0.25,
+                          .tick_size = 0.25,
+                          .refresh_price_ticks = 2,
+                          .max_quote_age = 2,
+                          .max_queue_hold_count = 3},
+                .signal = {.signal_mode = L2SignalMode::Baseline, .obi_cancel_threshold = 0.70},
+            });
+            const auto placed = held.on_l2_market_view(guarded_view(1.0, 1.25, 500, 500, 1000));
+            assert(placed.size() == 2);
+            held.on_order_submitted(StrategyOrder{Side::Buy, "POLY-TEST", placed[0].price, 10, 31});
+            held.on_order_submitted(StrategyOrder{Side::Sell, "POLY-TEST", placed[1].price, 10, 32});
+            held.on_queue_activity(Side::Sell, 10);
+            // One tick up: quote age 1, price not changed on the two-tick refresh ruler -> no refresh.
+            assert(held.on_l2_market_view(guarded_view(1.25, 1.5, 500, 500, 2000)).empty());
+            // The second one-tick view would queue-hold the stale quotes; the bid-heavy touch fires the guard there.
+            assert(held.on_l2_market_view(guarded_view(1.25, 1.5, 900, 100, 3000)).empty());
+            const auto cancels = held.cancel_requests();
+            assert(cancels.size() == 1 && cancels[0] == 32);
+        }
+        // The guard composes with the advance debounce: on the settled view the safe bid goes out at once and the
+        // at-risk ask is withheld, while the same view without the guard would have quoted both.
+        {
+            const auto debounced_config = [](double threshold) {
+                return L2MarketMakerBaseConfig{
+                    .risk = {.inventory_limit = 100},
+                    .quote = {.order_size = 10,
+                              .base_spread = 0.25,
+                              .tick_size = 0.25,
+                              .advance_debounce_ms = 40},
+                    .signal = {.signal_mode = L2SignalMode::Baseline, .obi_cancel_threshold = threshold},
+                };
+            };
+            const uint64_t t0 = 1'794'834'900'000ULL;  // a millisecond clock
+            L2MarketMakerBase debounced(debounced_config(0.70));
+            const auto placed = debounced.on_l2_market_view(guarded_view(1.0, 1.25, 500, 500, t0));
+            assert(placed.size() == 2);
+            debounced.on_order_submitted(StrategyOrder{Side::Buy, "POLY-TEST", placed[0].price, 10, 41});
+            debounced.on_order_submitted(StrategyOrder{Side::Sell, "POLY-TEST", placed[1].price, 10, 42});
+            // One tick up with a bid-heavy touch: the refresh arms the cancel and the guard marks the retreating ask
+            // at risk, so the view that would have sent the ask alone sends nothing.
+            const L2MarketView rising = guarded_view(1.25, 1.5, 900, 100, t0 + 1000);
+            assert(debounced.on_l2_market_view(rising).empty());
+            const auto pulled = debounced.cancel_requests();
+            assert(pulled.size() == 2);
+            for (const uint64_t id : pulled)
+                debounced.on_order_update(ExecutionReport{.order_id = id,
+                                                          .exec_type = ExecType::Cancelled,
+                                                          .symbol = "POLY-TEST"});
+            // The fair has been still for the debounce (60 ms): the safe bid goes out, the at-risk ask stays withheld.
+            const auto fresh = debounced.on_l2_market_view(guarded_view(1.25, 1.5, 900, 100, t0 + 60000));
+            assert(fresh.size() == 1 && fresh[0].side == Side::Buy);
+        }
+        // With the amend path on, the at-risk side is still cancelled rather than amended in place: the amend would
+        // keep it in the book and the cancel path would skip it as amended.
+        {
+            const auto amend_config = [](double threshold) {
+                return L2MarketMakerBaseConfig{
+                    .risk = {.inventory_limit = 100},
+                    .quote = {.order_size = 10,
+                              .base_spread = 0.25,
+                              .tick_size = 0.25,
+                              .amend_instead_of_cancel = true,
+                              .amend_deadband_ticks = 1.0},
+                    .signal = {.signal_mode = L2SignalMode::Baseline, .obi_cancel_threshold = threshold},
+                };
+            };
+            const auto probe = [&](double threshold, std::vector<Strategy::AmendRequest>& amends,
+                                   std::vector<uint64_t>& cancels) {
+                L2MarketMakerBase strategy(amend_config(threshold));
+                const auto placed = strategy.on_l2_market_view(guarded_view(1.0, 1.25, 500, 500, 1000));
+                assert(placed.size() == 2);
+                strategy.on_order_submitted(StrategyOrder{Side::Buy, "POLY-TEST", placed[0].price, 10, 51});
+                strategy.on_order_submitted(StrategyOrder{Side::Sell, "POLY-TEST", placed[1].price, 10, 52});
+                // Two ticks up with a bid-heavy touch: the ask's target retreats two ticks (an amend without the
+                // guard) and the guard marks the ask at risk.
+                assert(strategy.on_l2_market_view(guarded_view(1.5, 1.75, 900, 100, 2000)).empty());
+                // The pipeline consumes cancels before amends; call them in that order so the amended-order skip
+                // sees the amend list the strategy built for this view.
+                cancels = strategy.cancel_requests();
+                amends = strategy.amend_requests();
+            };
+            std::vector<Strategy::AmendRequest> amends;
+            std::vector<uint64_t> cancels;
+            probe(0.0, amends, cancels);
+            // Without the guard the ask is amended in place and only the advancing bid is pulled.
+            assert(amends.size() == 1 && amends[0].order_id == 52);
+            assert(cancels.size() == 1 && cancels[0] == 51);
+            probe(0.70, amends, cancels);
+            // With the guard the ask is not amended; the refresh pulls both, so the at-risk side is really cancelled.
+            assert(amends.empty());
+            assert(cancels.size() == 2);
+            assert(std::find(cancels.begin(), cancels.end(), 51) != cancels.end());
+            assert(std::find(cancels.begin(), cancels.end(), 52) != cancels.end());
+        }
+    }
+
 }

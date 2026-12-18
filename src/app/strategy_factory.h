@@ -147,6 +147,9 @@ struct StrategyFactoryConfig
     // (0 = off).
     double obi_adverse_threshold = 0.0;
     double obi_adverse_ticks = 1.0;
+    // The B5 top-1 imbalance guard: the magnitude at or above which the at-risk side is cancelled and withheld
+    // (0 = off). Replay-only, active_l2's quote path.
+    double obi_cancel_threshold = 0.0;
     // The forced-flow cooldown: a mid-price range of `jump_ticks` inside `jump_window_ms` pulls the quotes and holds
     // them off for `jump_cooldown_ms`. Any of the three at zero leaves it off.
     uint64_t jump_window_ms = 0;

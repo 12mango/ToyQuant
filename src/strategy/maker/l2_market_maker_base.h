@@ -245,6 +245,15 @@ struct L2MarketMakerBaseConfig
         // gate's null at +22 % orders / +23 % cancels; the Hawkes arms' nulls).
         double obi_adverse_threshold{0.0};
         double obi_adverse_ticks{1.0};
+        // The B5 top-1 imbalance guard (--obi-cancel-threshold=X; 0 = off, 0<X<=1; replay-only): when the touch's
+        // top-1 imbalance `(bid_size - ask_size) / (bid_size + ask_size)` is at or above X the at-risk side is
+        // cancelled and withheld -- `imb >= X` suppresses the ask (a bid-heavy touch is an ask a buyer would lift),
+        // `imb <= -X` the bid -- for the whole side (adding and reducing quotes alike; B5 removes the at-risk side's
+        // fills whichever way the position runs). No hysteresis and no cooldown: the rule is the current view's top
+        // only. A resting at-risk order is cancelled on the view the signal fires (the side-specific cancel the
+        // directional shield and the #4 retreats use), bypassing the queue-hold refresh, and the side is quoted
+        // again at its next normal refresh once the signal clears. Off at zero, so every recorded run stands.
+        double obi_cancel_threshold{0.0};
         // The state-conditional inventory tier (the D2 UP 12:30-15:30 arm): when |position|/cap >=
         // `inventory_tier_frac` (0 = off), the center steps `inventory_tier_bps` toward the reducing side -- a step,
         // not the linear skew the as50 cell recorded as a negative control. Every other state keeps the base quotes.
@@ -721,6 +730,23 @@ class L2MarketMakerBase : public Strategy
         return static_cast<double>(buy_volume_) / static_cast<double>(total_volume) * 2.0 - 1.0;
     }
 
+    // The top-1 touch imbalance the B5 guard reads: `(bid_size - ask_size) / (bid_size + ask_size)`, 0 for an empty
+    // touch. `top.bid_size`/`ask_size` are the best level's total displayed quantity (not cumulative depth), the same
+    // quantity the displayed-imbalance hysteresis uses in `target_prices`.
+    static double touch_imbalance(const TopOfBook& top)
+    {
+        const double touch = static_cast<double>(top.bid_size) + static_cast<double>(top.ask_size);
+        if (touch <= 0.0) return 0.0;
+        return (static_cast<double>(top.bid_size) - static_cast<double>(top.ask_size)) / touch;
+    }
+
+    // Whether the working set holds any order on this side; the guard's onset cancel and the amend skip both read it.
+    bool has_working_order(Side side) const
+    {
+        return std::any_of(open_orders_.begin(), open_orders_.end(),
+                           [side](const auto& entry) { return entry.second.side == side; });
+    }
+
    protected:
     // The state the amend's toxicity switch reads. The flow half lives here because the base owns the trade window; a
     // derived strategy that has a faster signal of its own -- `ActiveL2MarketMaker`'s short-window range -- adds it to
@@ -1191,11 +1217,19 @@ class L2MarketMakerBase : public Strategy
     {
         const auto targets = target_prices(top, fair_price, position_ratio(), trade_imbalance());
         if (!targets.valid) return;
+        // The B5 guard's at-risk side is being cancelled, not moved: an amend would leave it in the book and the cancel
+        // path skips an order that was amended. Zero threshold leaves every recorded amend arm unchanged.
+        const double guard_imbalance = config_.signal.obi_cancel_threshold > 0.0 ? touch_imbalance(top) : 0.0;
+        const bool guard_skip_buy =
+            config_.signal.obi_cancel_threshold > 0.0 && guard_imbalance <= -config_.signal.obi_cancel_threshold;
+        const bool guard_skip_sell =
+            config_.signal.obi_cancel_threshold > 0.0 && guard_imbalance >= config_.signal.obi_cancel_threshold;
         const double deadband = std::max(1.0, config_.quote.amend_deadband_ticks) * config_.quote.tick_size;
         for (auto& entry : open_orders_)
         {
             StrategyOrder& order = entry.second;
             const bool buy = order.side == Side::Buy;
+            if ((buy && guard_skip_buy) || (!buy && guard_skip_sell)) continue;
             const double target = buy ? targets.bid : targets.ask;
             const double primary_price = buy ? last_placed_bid_ : last_placed_ask_;
             if (std::abs(order.price - primary_price) > 0.5 * config_.quote.tick_size) continue;
@@ -1353,6 +1387,22 @@ class L2MarketMakerBase : public Strategy
         // continuous time above the threshold rather than only the views that reach the cap block.
         update_high_price_short_cap_state(fair_price > 0.0 ? fair_price : (top.bid_price + top.ask_price) / 2.0);
 
+        // The B5 imbalance guard's onset cancel (--obi-cancel-threshold): the thin side of a one-sided touch is the
+        // at-risk side, and a resting order there must leave the book on the view the signal fires rather than wait
+        // for the next refresh or be held by the queue-hold rule. This is the side-specific pull the directional
+        // shield and the #4 retreats already use (`request_cancel_side`), so the safe side keeps its queue position
+        // and a repeated view on the same signal does not ask twice (the one-request-per-order bound). It sits before
+        // the flatten early return so every active view runs it; the quantity gate below withholds the side's new
+        // quotes while the signal holds. Zero threshold skips the block, so every recorded run stands.
+        if (config_.signal.obi_cancel_threshold > 0.0)
+        {
+            const double imbalance = touch_imbalance(top);
+            if (imbalance >= config_.signal.obi_cancel_threshold && has_working_order(Side::Sell))
+                request_cancel_side(Side::Sell);
+            else if (imbalance <= -config_.signal.obi_cancel_threshold && has_working_order(Side::Buy))
+                request_cancel_side(Side::Buy);
+        }
+
         // Inventory discipline, before anything else: a position above the band is reduced rather than carried.
         // The order is a taker, not a quote: it is IOC (the unfilled remainder never rests) and reduce-only (the venue
         // caps it at the position instead of flipping it), so the run pays the spread and the taker fee for the risk it
@@ -1459,6 +1509,20 @@ class L2MarketMakerBase : public Strategy
         uint64_t sell_quantity = config_.quote.order_size;
         if (position_ >= config_.risk.inventory_limit) buy_quantity = 0;
         if (position_ <= -config_.risk.inventory_limit) sell_quantity = 0;
+        // The B5 imbalance guard's quote gate (--obi-cancel-threshold): a bid-heavy touch is an ask a buyer would
+        // lift, an ask-heavy touch is a bid a seller would hit, so the at-risk side is not quoted at all while the
+        // top-1 imbalance is at or above X. The whole side goes quiet, adding and reducing quotes alike: B5 removes
+        // the at-risk side's fills regardless of whether the quote would open or close the position. No hysteresis
+        // and no cooldown; after the signal clears the side is eligible again and returns at its next normal refresh.
+        // It can only zero, and no later gate re-opens a zero quantity. Zero threshold skips the block.
+        if (config_.signal.obi_cancel_threshold > 0.0)
+        {
+            const double imbalance = touch_imbalance(top);
+            if (imbalance >= config_.signal.obi_cancel_threshold)
+                sell_quantity = 0;
+            else if (imbalance <= -config_.signal.obi_cancel_threshold)
+                buy_quantity = 0;
+        }
         // The one-sided retreat: from a fraction of the cap the adding side stops opening, so the inventory is worked
         // down by the closing side alone instead of being carried into the mark. The hard cap above is this rule at
         // 1.0 and the fraction acts earlier; it is off at zero, which is what every recorded run asks for.

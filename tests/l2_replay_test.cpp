@@ -445,4 +445,85 @@ int main()
             assert(bad_error.find("--high-price-short-cap") != std::string::npos);
         }
     }
+
+    // The B5 top-1 imbalance guard (--obi-cancel-threshold=X) is one replay-only magnitude on active_l2's quote
+    // path: 0 = off, (0, 1] is the at-risk threshold; a malformed/out-of-range value, a non-active strategy, a legacy
+    // mode, a ws live-rehearsal run and a --live-orders leg are each refused by name, because the live-key schema
+    // does not carry the flag. The parser accepts a zero threshold as off, so a run can name the arm's off state.
+    {
+        const auto parse_with = [&](std::vector<std::string> tokens, AppConfig& cfg, std::string& error) {
+            std::vector<char*> argv;
+            for (auto& token : tokens) argv.push_back(token.data());
+            return parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error);
+        };
+        const std::vector<std::string> base_tokens{"toy_quant", "l2_replay", trades_path.string(),
+                                                   depth_path.string(), "BTC-PERPETUAL", "0", "active_l2", "1",
+                                                   "prorata"};
+        const auto l2_with = [&](const std::string& flag, AppConfig& cfg, std::string& error) {
+            std::vector<std::string> tokens = base_tokens;
+            tokens.push_back(flag);
+            return parse_with(std::move(tokens), cfg, error);
+        };
+        {
+            AppConfig cfg;
+            std::string error;
+            assert(l2_with("--obi-cancel-threshold=0.70", cfg, error));
+            assert(std::abs(cfg.obi_cancel_threshold - 0.70) < 1e-12);
+            AppConfig off;
+            std::string off_error;
+            assert(l2_with("--obi-cancel-threshold=0", off, off_error));
+            assert(off.obi_cancel_threshold == 0.0);
+            AppConfig one;
+            std::string one_error;
+            assert(l2_with("--obi-cancel-threshold=1", one, one_error));
+            assert(std::abs(one.obi_cancel_threshold - 1.0) < 1e-12);
+        }
+        for (const char* bad : {"--obi-cancel-threshold=-0.1", "--obi-cancel-threshold=1.5",
+                                "--obi-cancel-threshold=abc", "--obi-cancel-threshold=nan",
+                                "--obi-cancel-threshold=0.70x", "--obi-cancel-threshold="})
+        {
+            AppConfig refused;
+            std::string bad_error;
+            assert(!l2_with(bad, refused, bad_error));
+            assert(bad_error.find("--obi-cancel-threshold") != std::string::npos);
+        }
+        {
+            // A strategy whose quote path does not carry the guard is refused rather than silently ignoring it.
+            std::vector<std::string> tokens{"toy_quant", "l2_replay", trades_path.string(), depth_path.string(),
+                                            "BTC-PERPETUAL", "0", "inventory_aware_l2", "1", "prorata",
+                                            "--obi-cancel-threshold=0.70"};
+            AppConfig refused;
+            std::string error;
+            assert(!parse_with(std::move(tokens), refused, error));
+            assert(error.find("--obi-cancel-threshold") != std::string::npos);
+            assert(error.find("active_l2") != std::string::npos);
+        }
+        {
+            // Replay-only: the legacy L1 replay and a ws run (live rehearsal) both refuse it by name.
+            std::vector<std::string> legacy{"toy_quant", "replay", trades_path.string(), depth_path.string(),
+                                            "AAPL", "0", "optimized", "1000000", "prorata",
+                                            "--obi-cancel-threshold=0.70"};
+            AppConfig refused;
+            std::string error;
+            assert(!parse_with(std::move(legacy), refused, error));
+            assert(error.find("--obi-cancel-threshold") != std::string::npos);
+            std::vector<std::string> ws{"toy_quant", "ws", "127.0.0.1:1", "BTC-PERPETUAL", "active_l2", "1",
+                                        "prorata", "--obi-cancel-threshold=0.70"};
+            AppConfig ws_refused;
+            std::string ws_error;
+            assert(!parse_with(std::move(ws), ws_refused, ws_error));
+            assert(ws_error.find("replay-only") != std::string::npos);
+        }
+        {
+            // The live order leg is refused as well: a live seat has no B5 cell until the owner promotes one.
+            std::vector<std::string> live = base_tokens;
+            live.insert(live.end(), {"--obi-cancel-threshold=0.70", "--live-orders",
+                                     "--venue-endpoint=127.0.0.1:8768", "--venue-max-orders=100"});
+            AppConfig refused;
+            std::string error;
+            assert(!parse_with(std::move(live), refused, error));
+            assert(error.find("replay-only") != std::string::npos);
+            assert(error.find("--obi-cancel-threshold") != std::string::npos);
+        }
+    }
 }

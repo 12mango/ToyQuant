@@ -278,6 +278,7 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .hawkes_hold_ms = cfg_.hawkes_hold_ms,
         .obi_adverse_threshold = cfg_.obi_adverse_threshold,
         .obi_adverse_ticks = cfg_.obi_adverse_ticks,
+        .obi_cancel_threshold = cfg_.obi_cancel_threshold,
         .jump_window_ms = cfg_.jump_window_ms,
         .jump_ticks = cfg_.jump_ticks,
         .jump_cooldown_ms = cfg_.jump_cooldown_ms,
