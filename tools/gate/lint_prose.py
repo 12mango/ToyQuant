@@ -306,6 +306,9 @@ def main():
                         # `deploy/order_summary.py`'s three: which record, which instrument's rows, and how many rows to
                         # print last. The record is a file the tool reads, not a run the engine makes.
                         "--file", "--symbol", "--tail",
+                        # `deploy/reject_guard.py`'s bounded scan (2026-12-18): the guard reads a multi-day all-day
+                        # record from its recent tail when it exceeds 32 MiB; a guard-tool input, not an engine flag.
+                        "--tail-rows",
                         # `tools/live/close_cost.py`'s quantity: how many contracts the wind-down had to take out, which
                         # is the size the day's book is walked for. The tool's flag, not the engine's -- a run sizes its
                         # orders from its own position, and this names a number a reader asks about after the fact.

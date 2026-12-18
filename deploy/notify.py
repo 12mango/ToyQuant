@@ -296,13 +296,19 @@ def compose_failure(unit, state, tail, lines=30):
     result = state.get("Result", "") or "?"
     restarts = state.get("NRestarts", "") or "?"
     flag = " 🚨" if naked else ""
-    subject = f"[ToyQuant 🚨] {unit_label(unit)} 异常退出 | 持仓: {position.split(' ')[0]}{flag} | code={code}"
+    if is_seat:
+        subject = f"[ToyQuant 🚨] {unit_label(unit)} 异常退出 | 持仓: {position.split(' ')[0]}{flag} | code={code}"
+    else:
+        # A control-plane unit has no position; do not print "持仓: n/a" in a seat-shaped alarm. A systemd timeout
+        # names itself (the guard's 2026-12-18 60 s timeout read as a crash otherwise).
+        what = "超时终止" if result == "timeout" else "异常退出"
+        subject = f"[ToyQuant 🚨] {unit_label(unit)} {what} | code={code}"
     body = [
         "=== 异常摘要 ===",
         "状态:     ALARM 服务异常",
         f"标的:     {symbol} (seat: {seat})",
         f"时间:     {time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime())} UTC",
-        f"当前持仓: {position}",
+        f"当前持仓: {position if is_seat else 'n/a (非交易单元，无持仓)'}",
         f"退出状态: Result={result} / ExecMainStatus={code} (Restarts: {restarts})",
         "",
         "=== 异常前最后心跳 ===",
@@ -314,7 +320,10 @@ def compose_failure(unit, state, tail, lines=30):
     body += [f"  {line}" for line in shown] or ["  (the unit's journal is empty)"]
     # A single sentence about the ending, in place of systemd's four properties: the states are `activating` or
     # `condition` only when nothing is wrong, and printing them made every alarm look alike.
-    if result == "success" and code == "0":
+    if result == "timeout":
+        body += ["", "说明: systemd 在 TimeoutStartSec 内未完成, 超时后被 SIGTERM 终止 (Result=timeout, code=15).",
+                 "      该单元是只读/一次性任务; 先看它是否扫描了过大的记录或等待了过久的依赖."]
+    elif result == "success" and code == "0":
         body += ["", "说明: 退出码 0 但触发了告警钩子 (启动条件未满足或正常停止被计为失败)."]
     elif state.get("ActiveState") == "activating" or state.get("SubState") == "condition":
         body += ["", "说明: 单元尚未开始运行 (条件未满足); 输出是 systemd 的中间状态, 不是崩溃."]
@@ -518,8 +527,17 @@ def self_test():
     # A failure of a control-plane unit is not a seat crash: it gets its own name and no position. Measured 2026-12-12,
     # the guard's schedule race mailed `1 异常退出 | 持仓: 未知 | code=1` and the owner asked which seat had died.
     subject, body = compose_failure("toyquant-guard.service", state, TAIL_FAILURE, lines=30)
-    assert subject.startswith("[ToyQuant 🚨] GUARD 异常退出 | 持仓: n/a | code=1"), subject
-    assert "n/a (not a seat)" in body and "当前持仓: n/a" in body, body
+    assert subject.startswith("[ToyQuant 🚨] GUARD 异常退出 | code=1"), subject
+    assert "持仓" not in subject.split("] ", 1)[1], subject
+    assert "n/a (not a seat)" in body and "当前持仓: n/a (非交易单元" in body, body
+    # A systemd timeout of a control-plane unit names itself; 2026-12-18 the guard was killed at 60 s (code=15) and
+    # the old subject said "GUARD 异常退出 | 持仓: n/a | code=15".
+    state_to = {"ActiveState": "failed", "SubState": "failed", "Result": "timeout", "NRestarts": "0",
+                "ExecMainStatus": "15"}
+    subject, body = compose_failure("toyquant-guard.service", state_to, TAIL_FAILURE, lines=30)
+    assert subject.startswith("[ToyQuant 🚨] GUARD 超时终止 | code=15"), subject
+    assert "Result=timeout" in body and "TimeoutStartSec" in body and "SIGTERM" in body, body
+    assert "当前持仓: n/a (非交易单元" in body, body
 
     # Rule 4: no meaningless systemd state words; a condition skip says what it is in one sentence.
     state_skip = {"ActiveState": "activating", "SubState": "condition", "Result": "success", "NRestarts": "0",

@@ -557,3 +557,30 @@ failed-start and retirement cases.
 **Rule.** A deliberate stop is a persisted hold, not an absence: the operator's intent is written where the guard that
 reads the seat's liveness can see it, and a successful start is what clears it. The hold excuses inactivity, never an
 active seat's schedule or runtime disagreement.
+
+## 2026-12-18 -- the rejection guard timed out on its own scan; the timeout alarm borrowed a seat's position field
+
+**The tell.** `[ToyQuant 🚨] GUARD 异常退出 | 持仓: n/a | code=15` at 06:31:06Z and 07:11:04Z; `--ops triage` answered
+`toyquant-guard.service: Failed with result 'timeout'`, `Main process exited, code=killed, status=15/TERM`, and the
+ticks between them finished in **54-59 s** (06:40:54Z, 06:50:54Z, 07:00:59Z) after consuming **28.0-30.6 s CPU**.
+The alert's subject carried a seat-shaped `持仓: n/a` for a control-plane unit, so the mail read like a seat crash.
+
+**Root cause was the guard's own work, not a seat.** `deploy/reject_guard.py` read each active seat's order record
+**twice** (a `DictReader` pass for reports, then a second pass for orders). The all-day records had grown for days:
+the UP record at 07:15Z was **161,970 rows** (101,841 orders, 40,916 reports, 19,213 cancels; 11 `venue:50013` and 2
+`venue:51400` rejects -- no rejection storm). Two passes over UP + NES + DNA at ~30k rows/s was ~28-30 s CPU plus
+record I/O, so the pass sat on the unit's `TimeoutStartSec=60`; two ticks crossed it and systemd sent SIGTERM, whose
+`code=15` the notifier reported as "异常退出".
+
+**What changed.** `reject_guard.py` now one-pass `csv.reader` (180k synthetic rows: old 2.10 s, new 0.14-0.58 s; a
+36 MB / 600k-row record with `--tail-rows 200000`: 1.09 s vs old 5.71 s). A record over 32 MiB is scanned from its
+recent 200,000-row tail (`--tail-rows`, `GUARD_TAIL_ROWS`), so an all-day record can no longer grow the pass past its
+budget; smaller records are read whole (current UP is 12 MB). `toyquant-guard.service` raises `TimeoutStartSec` 60 ->
+120 for I/O headroom. `notify.py` no longer puts `持仓: n/a` in a control-plane subject: a non-seat failure is
+`[ToyQuant 🚨] GUARD 异常退出 | code=...`, a systemd timeout is `[ToyQuant 🚨] GUARD 超时终止 | code=15`, and the body
+names `Result=timeout` and SIGTERM with `当前持仓: n/a (非交易单元，无持仓)`. The notify self-test pins both; the guard
+self-test pins the alarm/quiet/hold cases.
+
+**Rule.** A periodic read-only alarm must bound both its rows and its time below the unit timeout: scan the recent
+window in one pass, keep the timeout above the worst measured pass, and never let a control-plane unit borrow a seat's
+position field in the alarm. A guard killed by its own timeout is a guard that is not running.

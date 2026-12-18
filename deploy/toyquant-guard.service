@@ -4,9 +4,12 @@ Description=ToyQuant rejection guard (one pass per timer tick over every active 
 # It must sit in [Unit] -- in [Service] systemd ignores it ("Unknown key name 'OnFailure'") and the alarm is silent,
 # which is how the guard's mail never worked until 2026-12-12.
 OnFailure=toyquant-notify@%n.service
-# The guard reads files only; no network, no state. It must not be able to keep a failing host busy: one pass, a short
-# timeout, no retry. A flagged seat fails this unit and the notifier mails the journal tail -- the seat's name and the
-# guard's reasons -- so the alarm arrives as the same phone-shaped mail as a session failure.
+# The guard reads files only; no network, no state. It must not be able to keep a failing host busy: one pass, a
+# bounded timeout, no retry. The scan is one pass over each active seat's record (the recent 200k rows when it
+# exceeds 32 MiB; see reject_guard.py --tail-rows); 120 s leaves headroom over the all-day records measured
+# 2026-12-18 (a 60 s TimeoutStartSec killed the guard at 06:31Z and 07:11Z while it was still reading). A flagged
+# seat fails this unit and the notifier mails the journal tail -- the seat's name and the guard's reasons -- so the
+# alarm arrives as the same phone-shaped mail as a session failure.
 [Service]
 Type=oneshot
 User=toyquant
@@ -14,7 +17,7 @@ Group=toyquant
 Environment=PYTHONUNBUFFERED=1
 WorkingDirectory=/opt/toyquant
 ExecStart=/bin/bash /opt/toyquant/deploy/reject_guard_seats.sh
-TimeoutStartSec=60
+TimeoutStartSec=120
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true

@@ -17,6 +17,7 @@ record_dir=${TOYQUANT_RECORD_DIR:-/var/lib/toyquant}
 etc_dir=${TOYQUANT_ETC_DIR:-/etc/toyquant}
 health_schedule=${HEALTH_SCHEDULE:-/opt/toyquant/tools/live/health_schedule.py}
 stall_max_age_s=${STALL_MAX_AGE_S:-600}
+guard_tail_rows=${GUARD_TAIL_ROWS:-200000}   # bounded scan for records >32 MiB; 2026-12-18 timeout fix
 
 # The unit check is a function so the self-test can stub it: the guard is one file read and one `is-active` per seat.
 seat_live() { systemctl is-active --quiet "$1"; }
@@ -28,7 +29,7 @@ unit_last_start() {  # unit_last_start <unit>: the unit's last activation as uni
 
 guard_one() {  # guard_one <seat> <record>: 0 quiet or skipped, 1 alarm
   local seat=$1 record=$2 out rc
-  out=$("$python3" "$here/reject_guard.py" --file "$record" 2>&1); rc=$?
+  out=$("$python3" "$here/reject_guard.py" --file "$record" --tail-rows "$guard_tail_rows" 2>&1); rc=$?
   case "$rc" in
     0) return 0 ;;
     2) echo "guard: $seat has no record at $record yet; skipped"; return 0 ;;
