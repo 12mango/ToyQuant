@@ -581,6 +581,10 @@ budget; smaller records are read whole (current UP is 12 MB). `toyquant-guard.se
 names `Result=timeout` and SIGTERM with `当前持仓: n/a (非交易单元，无持仓)`. The notify self-test pins both; the guard
 self-test pins the alarm/quiet/hold cases.
 
+**Verified after the deploy (run 50248077276, 07:31Z).** Old-code tick 07:20Z: 55 s wall, 29.70 s CPU. First
+new-code tick 07:30Z: 40 s wall, 8.72 s CPU (the deploy's own I/O); next tick 07:40Z: **19 s wall, 8.87 s CPU**, both
+`Finished` success. `toyquant-guard.service last=07:11:05Z` was unchanged across both ticks: **no OnFailure mail**.
+
 **Rule.** A periodic read-only alarm must bound both its rows and its time below the unit timeout: scan the recent
 window in one pass, keep the timeout above the worst measured pass, and never let a control-plane unit borrow a seat's
 position field in the alarm. A guard killed by its own timeout is a guard that is not running.
