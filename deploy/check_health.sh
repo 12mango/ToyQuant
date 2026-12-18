@@ -84,6 +84,19 @@ wait_listening() {  # wait_listening <host:port> <seconds>
   return 1
 }
 
+# A persisted operator hold is not a dark seat. `--ops stop --seat <s>` writes `/etc/toyquant/stopped-<s>` and stops
+# both the engine and its relay; `deploy/reject_guard_seats.sh` already skips a held inactive seat. The socket loop below
+# checks every seat in `/etc/toyquant/seats`, so without this a deploy or `--ops health` while a seat is deliberately
+# held failed on that seat's closed ports (measured 2026-12-18: NES held while its cap was fixed). The hold excuses
+# inactivity only: a held seat with either unit active is still checked, and an unheld dark seat keeps failing.
+seat_held_inactive() {  # seat_held_inactive <seat>: persisted hold and both units inactive
+  local seat=$1
+  [ -f "$ETC_DIR/stopped-$seat" ] || return 1
+  [ "$(systemctl is-active "toyquant-live@$seat" 2>/dev/null || true)" != "active" ] || return 1
+  [ "$(systemctl is-active "toyquant-relay@$seat" 2>/dev/null || true)" != "active" ] || return 1
+  return 0
+}
+
 fail() {
   echo "health: FAIL $*" >&2
   failures=$((failures + 1))
@@ -116,10 +129,15 @@ else
   ok "$relays relay process(es) for $relays_expected relay unit(s)"
 fi
 # Each seat's two sockets, read from its own env -- @up's 8765/8766 and @nes's 8767/8768 alike. The relay is always up,
-# so the sockets are checked whether or not the engine is inside its window. The plain pair's two defaults are the fallback
-# only when there is no /etc/toyquant/seats.
+# so the sockets are checked whether or not the engine is inside its window; a deliberately held seat whose pair is
+# inactive is the one exception (its ports are closed by that stop, not by a fault). The plain pair's two defaults are the
+# fallback only when there is no /etc/toyquant/seats.
 if [ -f "$ETC_DIR/seats" ]; then
   for seat in $(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$ETC_DIR/seats" | grep -v '^$'); do
+    if seat_held_inactive "$seat"; then
+      ok "seat $seat is held stopped (pair inactive): its sockets are not checked"
+      continue
+    fi
     env_file="$ETC_DIR/live-$seat.env"
     market=$(sed -n 's/^RELAY_MARKET_LISTEN=//p' "$env_file" | tail -1)
     order=$(sed -n 's/^RELAY_ORDER_LISTEN=//p' "$env_file" | tail -1)

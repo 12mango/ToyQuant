@@ -88,8 +88,46 @@ venue() {  # venue <seat>: reconcile the two env files, and refuse a simulated o
   echo "start_seat: order leg is live on $place"
 }
 
+seat_endpoint() {  # seat_endpoint <envfile> <key>: the seat's own listener, then the shared file's
+  local value
+  value=$(value_of "$1" "$2")
+  [ -n "$value" ] || value=$(value_of "$ETC_DIR/live.env" "$2")
+  printf '%s' "$value"
+}
+
+# Wait for the relay to be active and its two sockets to listen before the engine is started. The engine's own
+# ExecStartPre also waits for the ports, but starting the engine while the relay's start transaction is still in flight
+# is what produced the 2026-12-18 09:00:16Z false failure: `Requires=toyquant-relay@%i` made the relay restart stop the
+# live unit, and `start_seat.sh`'s immediate live restart had its first start TERMed, which systemd reported as a unit
+# failure and `OnFailure=` mailed. One deterministic order has no transaction for systemd to race:
+#   stop engine (if active) -> stop relay -> start relay -> wait relay active and listening -> start engine.
+wait_relay_ready() {  # wait_relay_ready <seat> <envfile>
+  local seat=$1 envfile=$2 waited=0 limit=${RELAY_WAIT_S:-60} state="" market="" order=""
+  while [ "$waited" -lt "$limit" ]; do
+    state=$("$SYSTEMCTL" is-active "$RELAY_PREFIX@$seat" 2>/dev/null || true)
+    [ "$state" = "active" ] && break
+    sleep 1
+    waited=$((waited + 1))
+  done
+  if [ "$state" != "active" ]; then
+    echo "start_seat: $RELAY_PREFIX@$seat is ${state:-unknown} after ${waited}s; not starting $UNIT_PREFIX@$seat" >&2
+    return 1
+  fi
+  market=$(seat_endpoint "$envfile" RELAY_MARKET_LISTEN)
+  order=$(seat_endpoint "$envfile" RELAY_ORDER_LISTEN)
+  if [ -n "$market" ] && [ -n "$order" ]; then
+    if ! "${WAIT_PORTS_BIN:-$(dirname "$0")/wait_for_ports.sh}" "$market" "$order"; then
+      echo "start_seat: $RELAY_PREFIX@$seat is active but $market/$order do not listen; not starting $UNIT_PREFIX@$seat" >&2
+      return 1
+    fi
+  else
+    echo "start_seat: $seat names no RELAY_MARKET_LISTEN/RELAY_ORDER_LISTEN; the unit's ExecStartPre will refuse" >&2
+  fi
+  return 0
+}
+
 start() {  # start <seat> <0|1 start>
-  local seat=$1 do_start=$2 yaml envfile active
+  local seat=$1 do_start=$2 yaml envfile active relay_ready=1
   yaml="$ETC_DIR/live-$seat.yaml"
   envfile="$ETC_DIR/live-$seat.env"
   for file in "$yaml" "$envfile"; do
@@ -103,16 +141,22 @@ start() {  # start <seat> <0|1 start>
   [ "$do_start" = 1 ] || { echo "start_seat: repair only; the order leg is not started"; return 0; }
   venue "$seat" || return 1
   "$SYSTEMCTL" reset-failed "$RELAY_PREFIX@$seat" "$UNIT_PREFIX@$seat" 2>/dev/null || true
-  # Starting the instance pulls the relay through `Requires=`; the unit's own ExecStartPre then runs the config check
-  # and the port wait, so this command cannot start an engine against a socket that is not open. A seat that is already
-  # running is restarted instead, because a repaired environment that is never re-read is a repair that did not happen
-  # -- and the relay (which reads the venue) is restarted before the engine, the deploy's own order.
+  # One deterministic order, so no transaction races another: stop the engine first (a graceful wind-down, not a
+  # restart), stop and start the relay, wait until it is active and listening, then start the engine. The old
+  # `restart relay` then `restart live` pair raced: `Requires=toyquant-relay@%i` made the relay restart stop the live
+  # unit, and the immediate live restart's first start was TERMed -- a unit failure `OnFailure=` mailed (measured
+  # 2026-12-18 09:00:16Z on UP). A repaired environment is still re-read, because the engine is stopped and started again.
   if [ "$("$SYSTEMCTL" is-active "$UNIT_PREFIX@$seat" 2>/dev/null || true)" = "active" ]; then
-    echo "start_seat: $UNIT_PREFIX@$seat was active, restarting the pair so the repaired environment is read"
-    "$SYSTEMCTL" restart "$RELAY_PREFIX@$seat" || true
-    "$SYSTEMCTL" restart "$UNIT_PREFIX@$seat" || true
-  else
+    echo "start_seat: $UNIT_PREFIX@$seat was active; stopping it gracefully before the relay"
+    "$SYSTEMCTL" stop "$UNIT_PREFIX@$seat" || true
+  fi
+  "$SYSTEMCTL" stop "$RELAY_PREFIX@$seat" 2>/dev/null || true
+  "$SYSTEMCTL" start "$RELAY_PREFIX@$seat" || true
+  wait_relay_ready "$seat" "$envfile" || relay_ready=0
+  if [ "$relay_ready" = 1 ]; then
     "$SYSTEMCTL" start "$UNIT_PREFIX@$seat" || true
+  else
+    echo "start_seat: relay not ready; leaving $UNIT_PREFIX@$seat stopped" >&2
   fi
   sleep "$SETTLE_S"
   active=$("$SYSTEMCTL" is-active "$UNIT_PREFIX@$seat" 2>/dev/null || true)
@@ -130,6 +174,9 @@ self_test() {
   local scratch seat status
   scratch=$(mktemp -d)
   seat=testseat
+  # The port wait is a real wait on a host; the self-test stubs it so the ordering, not a socket, is what the case pins.
+  printf '#!/bin/sh\nexit 0\n' > "$scratch/fake-wait-ports.sh"
+  chmod +x "$scratch/fake-wait-ports.sh"
   printf 'engine:\n  symbol: NES-USDT-SWAP\n  max_exposure_usd: 100\n' > "$scratch/live-$seat.yaml"
   # The seat names the demo venue and the shared file names the live one: a repair-only run keeps the seat's own trio
   # (the per-seat isolation) and never rewrites the shared file.
@@ -162,7 +209,8 @@ self_test() {
   chmod +x "$scratch/fake-systemctl.sh"
   printf 'RELAY_ORDER_VENUE=wss://ws.okx.com:8443/ws/v5/private\nRELAY_ORDER_LIVE=1\nRELAY_MARKET_LISTEN=127.0.0.1:8897\nRELAY_ORDER_LISTEN=127.0.0.1:8898\n' > "$scratch/live-testseat.env"
   printf '2026-12-15T16:33:00Z operator stop\n' > "$scratch/stopped-testseat"
-  ETC_DIR=$scratch OWNER_GROUP= RUNUSER= SETTLE_S=0 SYSTEMCTL=$scratch/fake-systemctl.sh JOURNALCTL=/bin/echo \
+  ETC_DIR=$scratch OWNER_GROUP= RUNUSER= SETTLE_S=0 RELAY_WAIT_S=1 WAIT_PORTS_BIN="$scratch/fake-wait-ports.sh" \
+    SYSTEMCTL=$scratch/fake-systemctl.sh JOURNALCTL=/bin/echo \
     bash "$0" testseat > "$scratch/out4.txt" 2>&1
   status=$?
   [ "$status" -eq 0 ] || { echo "self-test: a held seat did not start (rc=$status)" >&2; cat "$scratch/out4.txt" >&2; rm -rf "$scratch"; return 1; }
@@ -170,13 +218,42 @@ self_test() {
   grep -q 'cleared the stop hold' "$scratch/out4.txt" || { echo "self-test: the hold clear was not named" >&2; rm -rf "$scratch"; return 1; }
   printf '2026-12-15T16:33:00Z operator stop\n' > "$scratch/stopped-testseat"
   printf 'RELAY_ORDER_VENUE=wss://wspap.okx.com:443/ws/v5/private?brokerId=9999\nRELAY_ORDER_LIVE=0\nRELAY_MARKET_LISTEN=127.0.0.1:8897\nRELAY_ORDER_LISTEN=127.0.0.1:8898\n' > "$scratch/live-testseat.env"
-  ETC_DIR=$scratch OWNER_GROUP= RUNUSER= SETTLE_S=0 SYSTEMCTL=$scratch/fake-systemctl.sh JOURNALCTL=/bin/echo \
+  ETC_DIR=$scratch OWNER_GROUP= RUNUSER= SETTLE_S=0 RELAY_WAIT_S=1 WAIT_PORTS_BIN="$scratch/fake-wait-ports.sh" \
+    SYSTEMCTL=$scratch/fake-systemctl.sh JOURNALCTL=/bin/echo \
     bash "$0" testseat > "$scratch/out5.txt" 2>&1
   status=$?
   [ "$status" -ne 0 ] || { echo "self-test: a simulated seat started" >&2; rm -rf "$scratch"; return 1; }
   [ -f "$scratch/stopped-testseat" ] || { echo "self-test: a failed start cleared the stop hold" >&2; rm -rf "$scratch"; return 1; }
+  # The restart order: an active engine is stopped before the relay is touched, the relay is stopped then started, the
+  # script waits for the relay's ports, and only then is the engine started -- never a concurrent `restart` (the
+  # 2026-12-18 09:00:16Z false OnFailure: relay restart stopped live, then the immediate live restart was TERMed).
+  printf 'RELAY_ORDER_VENUE=wss://ws.okx.com:8443/ws/v5/private\nRELAY_ORDER_LIVE=1\nRELAY_MARKET_LISTEN=127.0.0.1:8897\nRELAY_ORDER_LISTEN=127.0.0.1:8898\n' > "$scratch/live-testseat.env"
+  printf '#!/bin/sh\nprintf "systemctl %%s\\n" "$*" >> "$SYSTEMCTL_LOG"\ncase "$1" in is-active) echo active ;; *) exit 0 ;; esac\n' > "$scratch/fake-systemctl-log.sh"
+  printf '#!/bin/sh\nprintf "wait-ports %%s\\n" "$*" >> "$SYSTEMCTL_LOG"\nexit 0\n' > "$scratch/fake-wait-ports-log.sh"
+  chmod +x "$scratch/fake-systemctl-log.sh" "$scratch/fake-wait-ports-log.sh"
+  : > "$scratch/calls.log"
+  rm -f "$scratch/stopped-testseat"
+  ETC_DIR=$scratch OWNER_GROUP= RUNUSER= SETTLE_S=0 RELAY_WAIT_S=1 WAIT_PORTS_BIN="$scratch/fake-wait-ports-log.sh" \
+    SYSTEMCTL_LOG="$scratch/calls.log" SYSTEMCTL=$scratch/fake-systemctl-log.sh JOURNALCTL=/bin/echo \
+    bash "$0" testseat > "$scratch/out6.txt" 2>&1
+  status=$?
+  [ "$status" -eq 0 ] || { echo "self-test: the ordered restart failed (rc=$status)" >&2; cat "$scratch/out6.txt" >&2; rm -rf "$scratch"; return 1; }
+  line_of() { grep -n "$1" "$scratch/calls.log" | head -1 | cut -d: -f1; }
+  a=$(line_of 'systemctl stop toyquant-live@testseat')
+  b=$(line_of 'systemctl stop toyquant-relay@testseat')
+  c=$(line_of 'systemctl start toyquant-relay@testseat')
+  d=$(line_of 'wait-ports 127.0.0.1:8897 127.0.0.1:8898')
+  e=$(line_of 'systemctl start toyquant-live@testseat')
+  if [ -z "$a" ] || [ -z "$b" ] || [ -z "$c" ] || [ -z "$d" ] || [ -z "$e" ] || \
+     [ "$a" -ge "$b" ] || [ "$b" -ge "$c" ] || [ "$c" -ge "$d" ] || [ "$d" -ge "$e" ]; then
+    echo "self-test: the restart order is wrong (stop engine=$a stop relay=$b start relay=$c wait ports=$d start engine=$e):" >&2
+    cat "$scratch/calls.log" >&2; rm -rf "$scratch"; return 1
+  fi
+  if grep -q 'systemctl restart' "$scratch/calls.log"; then
+    echo "self-test: the restart still used a concurrent restart:" >&2; cat "$scratch/calls.log" >&2; rm -rf "$scratch"; return 1
+  fi
   rm -rf "$scratch"
-  echo "start_seat self-test OK (0640 on both files, the seat's own venue kept, the shared file untouched, a simulated seat refused by name, a missing seat named, a start clears a stop hold and a failed start keeps it)"
+  echo "start_seat self-test OK (0640 on both files, the seat's own venue kept, the shared file untouched, a simulated seat refused by name, a missing seat named, a start clears a stop hold and a failed start keeps it; an active seat stops its engine before stopping/starting the relay, waits for the relay's ports, then starts the engine with no concurrent restart)"
   return 0
 }
 

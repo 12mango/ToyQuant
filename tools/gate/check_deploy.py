@@ -159,6 +159,50 @@ def rule_stop_window(texts):
     return []
 
 
+def rule_restart_and_hold(texts):
+    """A seat restart must not race its own relay, and a held seat must not fail the health check's sockets.
+
+    Two observed defects from the 2026-12-18 NES/UP cap fix. (1) `start_seat.sh` restarted the relay then immediately
+    restarted the live unit; `Requires=toyquant-relay@%i` made the relay restart stop the live unit, and the immediate
+    live restart's first start was TERMed, so systemd reported a unit failure and `OnFailure=` mailed a false alarm
+    (09:00:16Z on UP). The deterministic order is stop engine -> stop/start relay -> wait relay active and listening ->
+    start engine, never `systemctl restart`. (2) `--ops stop --seat nes` stops both units while `check_health.sh` checked
+    every seat's sockets, so a deploy or `--ops health` while a seat was deliberately held failed on that seat's closed
+    ports. The persisted hold now excuses an inactive pair's socket checks only; an unheld dark seat still fails.
+    """
+    problems = []
+    start = texts["start_seat"]
+    required = ['"$SYSTEMCTL" stop "$UNIT_PREFIX@$seat"', '"$SYSTEMCTL" stop "$RELAY_PREFIX@$seat"',
+                '"$SYSTEMCTL" start "$RELAY_PREFIX@$seat"', 'wait_relay_ready "$seat" "$envfile"',
+                '"$SYSTEMCTL" start "$UNIT_PREFIX@$seat"']
+    positions = []
+    for needle in required:
+        found = start.find(needle)
+        if found < 0:
+            problems.append(f"deploy/start_seat.sh is missing `{needle}`: the active-seat restart order must stop the "
+                            "engine, stop/start the relay, wait for it, then start the engine")
+        else:
+            positions.append(found)
+    if len(positions) == len(required) and positions != sorted(positions):
+        problems.append("deploy/start_seat.sh does not run stop-engine -> stop-relay -> start-relay -> wait-relay -> "
+                        "start-engine in that order: a relay restart can pull the engine down mid-start")
+    if '"$SYSTEMCTL" restart' in start or 'systemctl restart "$' in start or "systemctl restart toyquant" in start:
+        problems.append("deploy/start_seat.sh still uses `systemctl restart`: the relay restart stops the live unit "
+                        "through Requires= and the immediate live restart's first start is TERMed (the 2026-12-18 "
+                        "09:00:16Z false OnFailure mail)")
+    if "wait_for_ports.sh" not in start and "WAIT_PORTS_BIN" not in start:
+        problems.append("deploy/start_seat.sh never waits for the relay's ports before starting the engine")
+    health = texts["check_health"]
+    if "seat_held_inactive" not in health or "stopped-$seat" not in health:
+        problems.append("deploy/check_health.sh does not read the persisted operator hold "
+                        "(`/etc/toyquant/stopped-<seat>`): a deliberately held seat fails the health check's sockets")
+    elif health.find('seat_held_inactive "$seat"') < 0 or \
+            health.find('seat_held_inactive "$seat"') > health.find('wait_listening "$endpoint"'):
+        problems.append("deploy/check_health.sh's socket loop does not skip a held inactive seat before waiting on its "
+                        "ports; an unheld seat must still fail")
+    return problems
+
+
 def rule_bundled(texts):
     """Every program a unit names is in the package step, or the host gets a unit for a file it never received."""
     workflow = texts["workflow"]
@@ -937,7 +981,8 @@ def rule_alert_triage(texts):
 
 
 RULES = (("env_names", rule_env_names), ("template_keys", rule_template_keys), ("endpoints", rule_endpoints),
-         ("ordering", rule_ordering), ("stop_window", rule_stop_window), ("bundled", rule_bundled),
+         ("ordering", rule_ordering), ("stop_window", rule_stop_window), ("restart_and_hold", rule_restart_and_hold),
+         ("bundled", rule_bundled),
          ("coupling", rule_coupling), ("notify_refs", rule_notify_refs), ("deploy_order", rule_deploy_order),
          ("unit_reload", rule_unit_reload), ("ssh_quoting", rule_ssh_quoting),
          ("preflight_isolation", rule_preflight_isolation), ("preflight_fatal", rule_preflight_fatal),
@@ -975,6 +1020,8 @@ FILES = {"env": ".env.example",
          "bootstrap": "deploy/bootstrap_server.sh",
          "needrestart_conf": "deploy/needrestart/toyquant.conf",
          "preflight": "deploy/preflight.sh",
+         "start_seat": "deploy/start_seat.sh",
+         "check_health": "deploy/check_health.sh",
          "report_timer": "deploy/toyquant-report.timer",
          "calendar_timer": "deploy/toyquant-calendar.timer",
          "daily_report": "deploy/daily_report.py",
@@ -1117,6 +1164,20 @@ CLEAN = {
                  "case \"$unit\" in *@) continue ;; esac\n"
                  "echo \"bootstrap: systemd did not load toyquant-relay\"\n",
     "preflight": "startup=$(engine ws 127.0.0.1:1 --venue-endpoint=127.0.0.1:1)\n",
+    "start_seat": 'start() {\n'
+                  '  if [ "$("$SYSTEMCTL" is-active "$UNIT_PREFIX@$seat")" = "active" ]; then\n'
+                  '    "$SYSTEMCTL" stop "$UNIT_PREFIX@$seat" || true\n  fi\n'
+                  '  "$SYSTEMCTL" stop "$RELAY_PREFIX@$seat" 2>/dev/null || true\n'
+                  '  "$SYSTEMCTL" start "$RELAY_PREFIX@$seat" || true\n'
+                  '  wait_relay_ready "$seat" "$envfile" || relay_ready=0\n'
+                  '  if [ "$relay_ready" = 1 ]; then "$SYSTEMCTL" start "$UNIT_PREFIX@$seat" || true; fi\n}\n'
+                  'wait_relay_ready() { WAIT_PORTS_BIN="${WAIT_PORTS_BIN:-$(dirname "$0")/wait_for_ports.sh}"; }\n',
+    "check_health": 'seat_held_inactive() {\n  [ -f "$ETC_DIR/stopped-$seat" ] || return 1\n'
+                    '  [ "$(systemctl is-active "toyquant-live@$seat")" != active ] || return 1\n'
+                    '  [ "$(systemctl is-active "toyquant-relay@$seat")" != active ] || return 1\n}\n'
+                    'for seat in $seats; do\n  if seat_held_inactive "$seat"; then\n'
+                    '    ok "seat $seat is held stopped (pair inactive): its sockets are not checked"\n    continue\n  fi\n'
+                    '  if wait_listening "$endpoint" "$WAIT_LISTEN_S"; then ok; else fail "nothing listens"; fi\ndone\n',
     "report_timer": "[Timer]\nOnCalendar=*-*-* 16:15:00 UTC\nPersistent=true\n",
     "report_unit": "[Service]\nUser=toyquant\nSupplementaryGroups=systemd-journal\nProtectSystem=strict\nReadWritePaths=-/opt/toyquant/data/runtime\n",
     "activate": "systemctl daemon-reload\nsystemctl reset-failed toyquant-relay toyquant-live || true\n"
@@ -1151,6 +1212,16 @@ CLEAN = {
 def self_test():
     """Every rule fires on its own defect and stays quiet on the clean copy: a check nobody has seen fail is a wish."""
     assert evaluate(CLEAN) == [], evaluate(CLEAN)
+    # The two 2026-12-18 alert/lifecycle fixes: start_seat's active restart must not race the relay, and check_health's
+    # socket loop must skip a held inactive seat. Each defect must fire its own rule on the otherwise clean fixture.
+    bad_restart = dict(CLEAN, start_seat=CLEAN["start_seat"].replace(
+        '"$SYSTEMCTL" stop "$UNIT_PREFIX@$seat"', ""))
+    assert any(p.startswith("restart_and_hold:") for p in evaluate(bad_restart)), evaluate(bad_restart)
+    bad_race = dict(CLEAN, start_seat=CLEAN["start_seat"].replace(
+        '"$SYSTEMCTL" start "$UNIT_PREFIX@$seat"', '"$SYSTEMCTL" restart "$RELAY_PREFIX@$seat"'))
+    assert any("restart" in p for p in evaluate(bad_race) if p.startswith("restart_and_hold:")), evaluate(bad_race)
+    bad_hold = dict(CLEAN, check_health=CLEAN["check_health"].replace("seat_held_inactive", "seat_not_held"))
+    assert any(p.startswith("restart_and_hold:") for p in evaluate(bad_hold)), evaluate(bad_hold)
     defects = {
         "env_names": ("env", "RELAY_TYPO_NAME=1\n"),
         "template_keys": ("live_yaml", "  not_a_setting: 1\n"),

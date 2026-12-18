@@ -623,6 +623,18 @@ immediate recovery; the latch, the alarms and the report are what make the next 
 opens a fresh session budget by construction, so a cap left too low can be hit again -- bounded and alerted, not a
 silent loop.
 
+**Two alert/lifecycle defects travelled with the same fix.** Restarting an active seat on the new cap
+(`--ops seat-start --seat up`, 09:00:16Z) mailed a false `OnFailure`: `start_seat.sh` restarted the relay first, which
+`Requires=toyquant-relay@%i` turns into a stop of the live unit, and its immediate live restart had its first start
+TERMed, so systemd reported a unit failure before the clean start. Separately, `--ops stop --seat <seat>` stops both the
+engine and its relay while `check_health.sh` checked every seat's sockets, so a deploy or `--ops health` while a seat
+was deliberately held failed on that seat's closed ports. `start_seat.sh` now has one deterministic order -- stop the
+engine gracefully if active, stop then start the relay, wait for the relay to be active and listening, then start the
+engine (no concurrent `restart`); `check_health.sh` skips the socket checks of a held seat whose pair is inactive and
+still fails an unheld dark seat; `check_deploy.py`'s `restart_and_hold` rule, the start script's self-test and the
+health script's held-seat simulation pin both. The hold still excuses inactivity only: a held seat with either unit
+active is still checked.
+
 **Rule.** A local order budget is a latch and an alarm, never an invisible refusal stream: when the adapter's own cap is
 spent, stop building and recording opening orders, keep the existing exits reachable, hold the position, and make the
 session, its runtime state, the guard and the report say the same word (`adapter_cap`). A refusal that never reaches
