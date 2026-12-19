@@ -1124,6 +1124,27 @@ line the append failed with `Read-only file system`, the mail said nothing about
 `check_deploy.py`'s fifteenth rule holds the two ends of that coupling together.
 `python3 deploy/daily_report.py --dry-run --at 2026-11-27T16:20:00Z` prints the mail without waiting for the timer.
 
+**A window whose close is a schedule boundary prints no session summary, and the report reads its own evidence rather than
+failing four clauses as `missing` (2026-12-19).** A continuous seat (`schedule:`) does not end its process at `00:00`
+(ACTIVE->STANDBY) or at `06:00`/`09:00` (ACTIVE->ACTIVE), so the journal carries heartbeats, `[REGIME_TRANSITION]` and
+`[WIND-DOWN]` but no `[PORTFOLIO]`/`[PNL]`/`[EXECUTION]`/`[VENUE]`/`[RISK]`/`[RECON] at=end`. `daily_report.py`
+synthesizes the window's facts from real evidence and labels the row `source: synthesized-standby` (or `mixed` when
+printed session summaries stand beside a synthesized tail): the order record slice (maker/taker fills split by
+`liquidity_role`, fees, average-price realized PnL, and capture ticks re-derived from each fill's own `mid`), the last
+heartbeat before the boundary (`refused_by_adapter`, `max_orders`, `orders_sent`, `position`, `risk_paused`,
+`kill_switch`), the `[WIND-DOWN]` residual and the post-boundary transition or beat that shows the position flat. The mail
+carries a `数据来源` line and the verdict reads `[source=...]`. A clause whose number is genuinely not stamped at such a
+close is an explicit `n/a` with its reason in the verdict, never a silent pass: `rate_limited_orders` (the `[RISK]` line
+exists only at a process end; the heartbeat and record carry no such counter) and `capture` when the order record has no
+`mid` (markout needs post-fill mids a standby close never stores). A printed count over the bar still fails, and a safety
+clause with no vouch -- no heartbeat for the adapter cap, no flat evidence for the residual -- prints `missing` and fails.
+**`fills` is the window's maker fills, summed over every `[PORTFOLIO]` summary in it**: a mid-window restart is one window
+with several sessions, so reading only the last session's `maker_trade_count` failed the UP 2026-12-18 window at 5
+against the window's 926, and the un-summarised tail session is now booked from the record too. `--ops report --seat <s>`
+derives a scheduled seat's window from its schedule's ACTIVE rows (the same pairs `report_seats.sh` walks), so `--at 00:03`
+for NES names `09:00-24:00`; a windowed seat still takes the env pair. The `source` column is `journalctl` for a window
+whose sessions summarized themselves.
+
 **The row carries the window's order path, so reading a window does not start with a journal paste.** Beside the fills,
 fees, net, residual and markout it already had, the row holds the numbers the journal itself prints --
 `submitted_orders`, `cancel_requests`, `post_only_cancels`, `rate_limited_orders`, `quote_count`, `price_refresh_count`,
@@ -1183,7 +1204,7 @@ menu; every action runs one SSH session and prints its result into the run's log
 | `diagnose` | what systemd knows about both units (load state, file path, unit-file state, stop timeout), what is on disk, the unit search path, the three timers' next fires, the host's clock, the flags the session will run with, and whether the manager can be written to | nothing |
 | `set-key` | the settings of `live.yaml` the instrument owns or the owner delegated (`engine.ws_seconds=10800`), one or a comma-separated list zipped with `value`; the tool's allowlist (**`AGENT_KEYS | OWNER_DELEGATED`**) refuses the seat and the endpoints by name -- the **size pair** (`engine.order_size`, `engine.inventory_limit`), the exposure cap (`engine.max_exposure_usd`) and, since the owner's rule of 2026-11-30, the brake (`engine.kill_switch_loss_usd`, whose value is *derived* as `beta_eq * E` and whose lower bound is measured by `tools/study/window_sigma.py`) are in the delegated set -- the file's lines are replaced with their comments kept, the write is atomic with one backup, and the flags are printed again. A key whose line is absent is refused unless `add` is set, because a new key is a decision | the next session's arguments |
 | `ledger` | the window series `daily_report.py` appends to `/opt/toyquant/data/runtime/window_ledger.csv`: the header, the last twenty rows and the line count, or a sentence when the file does not exist yet | nothing |
-| `report` | `daily_report.py --no-mail` for the window the `at` input names (empty = now): the mail printed, the ledger row written, nothing sent | one ledger row |
+| `report` | `daily_report.py --no-mail` for the window the `at` input names (empty = now): the mail printed, the ledger row written, nothing sent. A scheduled seat's window comes from its schedule's ACTIVE rows; a windowed seat's from its env pair | one ledger row |
 | `orders` | the order record summarised where it lives, by `deploy/order_summary.py`: counts by kind and by cancel/reject reason, then the last `lines` rows -- the price beside its refusal | nothing |
 | `record` | the whole record for a window, row by row, in the recorder's own columns -- the fifteen the session writes plus `local_us` (the writer's epoch microseconds) and `mid` (the midpoint at that row) since 2026-11-30: `since`/`until` are ISO-8601 UTC and the tool converts them into the record's clock unit, measured from the file; `seat` chooses a seat's file. `bash tools/ops/dispatch_deploy.sh record --since ... --until ...` dispatches it, saves `out/runtime/record-*.csv` and prints `tools/live/record_stats.py`'s table in the same command | nothing |
 

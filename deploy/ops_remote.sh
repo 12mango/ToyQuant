@@ -601,10 +601,17 @@ PYSCAN
       # The seat's own hours: `daily_report.py`'s default is seat 1's 12:30-15:30, so a NES report without these names
       # the wrong window (measured 2026-12-01, the first NES close: the row for 01:30-04:30 was never written because
       # the report was aimed at seat 1's clock). The env file is the one the bootstrap turns into the drop-ins.
-      SEAT_START=$(sudo sed -n 's/^WINDOW_START=//p' "/etc/toyquant/live-$SEAT.env" 2>/dev/null | tail -1)
-      SEAT_STOP=$(sudo sed -n 's/^WINDOW_STOP=//p' "/etc/toyquant/live-$SEAT.env" 2>/dev/null | tail -1)
-      if [ -n "$SEAT_START" ]; then SEAT_ARGS="$SEAT_ARGS --window-start $SEAT_START"; fi
-      if [ -n "$SEAT_STOP" ]; then SEAT_ARGS="$SEAT_ARGS --window-end $SEAT_STOP"; fi
+      # A scheduled (`schedule:` table) seat's report windows are its schedule's ACTIVE rows -- NES reports
+      # 00:01-06:00, 06:00-09:00 and 09:00-24:00, UP 00:01-24:00 -- and `daily_report.py --seat` reads them from the
+      # live yaml itself. The env's WINDOW_START/WINDOW_STOP is the all-day report clock and would name the wrong window
+      # for a 06:05 or 09:05 report (read 2026-12-19: `--ops report --seat nes` would have reported 00:01-24:00);
+      # the env pair is passed only to a windowed seat, whose windows really are those two clocks.
+      if ! sudo grep -qE '^schedule:' "/etc/toyquant/live-$SEAT.yaml" 2>/dev/null; then
+        SEAT_START=$(sudo sed -n 's/^WINDOW_START=//p' "/etc/toyquant/live-$SEAT.env" 2>/dev/null | tail -1)
+        SEAT_STOP=$(sudo sed -n 's/^WINDOW_STOP=//p' "/etc/toyquant/live-$SEAT.env" 2>/dev/null | tail -1)
+        if [ -n "$SEAT_START" ]; then SEAT_ARGS="$SEAT_ARGS --window-start $SEAT_START"; fi
+        if [ -n "$SEAT_STOP" ]; then SEAT_ARGS="$SEAT_ARGS --window-end $SEAT_STOP"; fi
+      fi
     fi
     if [ -n "${AT:-}" ]; then
       sudo -u toyquant /usr/bin/python3 /opt/toyquant/deploy/daily_report.py --no-mail --at "$AT" $SEAT_ARGS

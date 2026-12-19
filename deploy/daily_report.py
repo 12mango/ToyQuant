@@ -299,7 +299,7 @@ def _all_in_net(row_net, funding_usd):
     return f"{row_net + funding_usd:.6f}".rstrip("0").rstrip(".")
 
 
-def ledger_row(start_utc, end_utc, lines, groups, environment=None):
+def ledger_row(start_utc, end_utc, lines, groups, environment=None, source="journalctl"):
     """One row per window, for the long series the mail cannot show.
 
     The columns are the numbers the window's own journal carries, so the ledger cannot say anything the journal did not:
@@ -313,6 +313,11 @@ def ledger_row(start_utc, end_utc, lines, groups, environment=None):
     the window's own question turned on (2026-11-28: 343 submissions against 11,086 rate-limited attempts is a statement
     about the budget; 34 fills and +1.22 ticks is a statement about the strategy, and the row could only say the second).
     A row that carries them is read once, from the host, by `tools/ops/dispatch_deploy.sh window`.
+
+    `source` says what the row's facts were read from: `journalctl` for a window whose sessions printed their own
+    summaries, `mixed` when printed session summaries stand beside a synthesized tail, and `synthesized-standby` when no
+    session summary covered the window (a scheduled ACTIVE->STANDBY or ACTIVE->ACTIVE close). A synthesized row is not a
+    full-journal row; its `source` and its verdict's N/A clauses say which facts the journal did not stamp.
 
     **The three context columns are not the strategy's numbers and are not read from its journal.** Turnover, open
     interest and funding are what the *instrument* was doing in the 24 hours before the window opened, from the venue's
@@ -387,7 +392,7 @@ def ledger_row(start_utc, end_utc, lines, groups, environment=None):
         "net_pnl_all_in_usd": _all_in_net(row_net=_net_value(account, pnls), funding_usd=account.get("funding_usd")),
         "funding_source": account.get("funding_source", ""),
         "read_at": account.get("read_at", ""),
-        "source": "journalctl",
+        "source": source,
     }
 
 
@@ -533,11 +538,22 @@ def last_heartbeat_position(lines):
 
 
 def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, continuous=False, cap_units=0.0,
-               shared_account=False, funding_usd=None):
+               shared_account=False, funding_usd=None, synthesis=None):
     """The bar as one line: PASS or FAIL, the clause that decided it, and every clause's number beside its limit.
 
     A verdict nobody can trace is a verdict nobody reads, so a clause the journal did not carry prints `missing` instead of
     passing quietly -- an absent number is not a met one, which is the same rule the empty cells above follow.
+
+    **Two measurement shapes this bar has to read honestly.** `fills` is the window's maker fills, summed over every
+    `[PORTFOLIO]` summary the window holds (a mid-window restart is one window with several sessions; reading the last
+    session's count failed the UP 2026-12-18 window at 5 against the window's 926). And `synthesis` (from
+    `standby_snapshot`) marks a window whose close is a scheduled boundary rather than a process end: a quantity that
+    close does not stamp is an explicit N/A with its reason, never a silent pass, and a clause with a real failure
+    evidenced (a printed rate-limited count over the bar, a printed capture <= 0) still fails. The two N/A classes are
+    the local risk bucket's `rate_limited_orders` (the `[RISK]` line prints only at a process end; no beat or record row
+    carries that counter) and `capture` with no `mid` in the record (the quantity-weighted capture needs the mid, and
+    markout needs later mids a standby close never stores). A safety clause without a vouch -- no beat for the adapter
+    cap, no flat evidence for the residual -- prints `missing` and fails; the window does not pass on absence.
     """
     def number(tag, name):
         found = [line for line in lines if tag in line]
@@ -548,12 +564,64 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
         except (TypeError, ValueError):
             return None
 
+    synth = synthesis or {}
+    tail_synth = bool(synth.get("synthesized"))
     orders = number("[VENUE]", "orders")
     refused = number("[VENUE]", "refused_by_adapter")
-    rate_limited = number("[RISK]", "rate_limited_orders")
-    fills = number("[PORTFOLIO]", "maker_trade_count")
-    capture = number("[EXECUTION]", "captured_edge_per_unit_ticks")
-    markout = number("[EXECUTION]", "markout_per_unit_ticks")
+    # The window's maker fills: every `[PORTFOLIO]` summary in it, printed and synthesized. A mid-window restart is one
+    # window with several sessions; the bar is on the window's maker fills, not the last session's (2026-12-18 UP).
+    fills = None
+    for line in [ln for ln in lines if "[PORTFOLIO]" in ln]:
+        try:
+            value = float(field_of(line, "maker_trade_count"))
+        except (TypeError, ValueError):
+            continue
+        fills = (fills or 0.0) + value
+    printed_rate = number("[RISK]", "rate_limited_orders")
+    rate_na = False
+    if tail_synth and not synth.get("replace_printed"):
+        # The tail was closed at a schedule boundary, where [RISK] is not printed: the tail's count is unstamped. A
+        # printed session's count over the bar still fails; otherwise the clause is an explicit N/A with the evidence.
+        if printed_rate is not None and printed_rate >= BAR_RATE_LIMITED:
+            rate_pass = False
+            rate_shown = f"{printed_rate:.0f} < {BAR_RATE_LIMITED} (printed session; the tail's counter is not stamped)"
+        else:
+            rate_na = True
+            rate_pass = True
+            hb = synth.get("heartbeat") or ""
+            rate_shown = ("n/a (standby close: [RISK] prints only at a process end; the tail has no stamped "
+                          "rate_limited_orders and the heartbeat carries no such counter; printed sessions: "
+                          + ("none" if printed_rate is None else f"{printed_rate:.0f}")
+                          + (f"; last heartbeat refused_by_adapter={field_of(hb, 'refused_by_adapter')} "
+                             f"risk_paused={field_of(hb, 'risk_paused')} kill_switch={field_of(hb, 'kill_switch')}"
+                             if hb else "; no heartbeat in the window"))
+    else:
+        rate_pass = printed_rate is not None and printed_rate < BAR_RATE_LIMITED
+        rate_shown = f"{'missing' if printed_rate is None else f'{printed_rate:.0f}'} < {BAR_RATE_LIMITED}"
+    printed_capture = number("[EXECUTION]", "captured_edge_per_unit_ticks")
+    printed_markout = number("[EXECUTION]", "markout_per_unit_ticks")
+    capture_na = False
+    markout = printed_markout
+    if tail_synth:
+        tail_capture = synth.get("capture")
+        if tail_capture is not None:
+            capture = tail_capture
+            markout = None
+            capture_shown = (f"{capture:+.3f} > 0 (re-derived from the order record's mid per fill; markout n/a: a "
+                             "standby close stores no post-fill mid)")
+        elif printed_capture is not None and printed_capture <= 0.0:
+            capture = printed_capture
+            capture_shown = (f"{capture:+.3f} > 0, markout n/a (printed session's capture <= 0; the tail's mids are "
+                             "not in the record)")
+        else:
+            capture = None
+            capture_na = True
+            capture_shown = ("n/a (standby close: the order record carries no mid for the tail's fills, so capture "
+                             "cannot be re-derived; markout needs post-fill mids a standby close never stores)")
+    else:
+        capture = printed_capture
+        capture_shown = (f"{'missing' if capture is None else f'{capture:+.3f}'} > 0, markout "
+                         f"{'missing' if markout is None else f'{markout:+.3f}'} ticks beside it")
     residual = number("[WIND-DOWN]", "residual")
     residual_units = None
     if residual is None:
@@ -658,13 +726,10 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
         ("adapter_cap_refused", (cap_refused is not None and cap_refused <= 0.0) and not latch,
          f"{'latched' if latch else ('missing' if cap_refused is None else f'{cap_refused:.0f}')} == 0 "
          "(the adapter's session/quantity caps; zero inside the session budget, a hit latches the seat)"),
-        ("rate_limited", rate_limited is not None and rate_limited < BAR_RATE_LIMITED,
-         f"{'missing' if rate_limited is None else f'{rate_limited:.0f}'} < {BAR_RATE_LIMITED}"),
+        ("rate_limited", rate_pass, rate_shown),
         ("fills", fills is not None and fills >= BAR_FILLS,
-         f"{'missing' if fills is None else f'{fills:.0f}'} >= {BAR_FILLS}"),
-        ("capture", capture is not None and capture > 0.0,
-         f"{'missing' if capture is None else f'{capture:+.3f}'} > 0, markout "
-         f"{'missing' if markout is None else f'{markout:+.3f}'} ticks beside it"),
+         f"{'missing' if fills is None else f'{fills:.0f}'} >= {BAR_FILLS} (window sum over the [PORTFOLIO] summaries)"),
+        ("capture", capture_na or (capture is not None and capture > 0.0), capture_shown),
         ("residual", (residual is not None and abs(residual) < 0.5 and reconciled)
          or (carry and position_recon_ok) or residual_carry_ok,
          f"{'missing' if residual is None else f'{residual:.0f}'} 张 and [RECON] at=end "
@@ -688,12 +753,19 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
          + (f" (excludes {collisions:.0f} restart collision(s))" if collisions else "")),
     ]
     failed = [name for name, passed, _ in clauses if not passed]
+    # A synthesized-standby window says so in its verdict, and names the clauses it could not stamp: a PASS here is not
+    # a full-journal PASS, and a reader of the mail or the ledger row has to be able to see which is which.
+    suffix = ""
+    if tail_synth:
+        na = [name for name, flag in (("rate_limited", rate_na), ("capture", capture_na)) if flag]
+        suffix = f" [source={synth.get('source', 'synthesized-standby')}" + (
+            f"; n/a: {', '.join(na)}" if na else "") + "]"
     if failed == ["residual"] and residual_settled:
-        head = "verdict SETTLED (the [SETTLE] cleared the wind-down's residual)"
+        head = "verdict SETTLED (the [SETTLE] cleared the wind-down's residual)" + suffix
     elif not failed:
-        head = "verdict PASS"
+        head = "verdict PASS" + suffix
     else:
-        head = f"verdict FAIL (failed: {', '.join(failed)})"
+        head = f"verdict FAIL (failed: {', '.join(failed)})" + suffix
     return f"{head} -- " + "; ".join(f"{name}: {shown}" for name, _, shown in clauses)
 
 
@@ -770,6 +842,13 @@ def append_equity_sample(path, read_at, equity_usd, source):
 
 
 RECORD_DIR = Path("/var/lib/toyquant")
+# How far past a scheduled standby close the order record is read for the close-out's own fills. The boundary's
+# reduce-only order fills within a second of the edge and the same process resumes ACTIVE at +60 s (the all-day seats'
+# `00:00-00:01` standby row), so ten seconds takes the close-out and nothing of the next active stretch.
+RECORD_TAIL_GRACE_S = 10
+# How close to the window edge a `to=standby` transition must be to count as the window's scheduled close.
+STANDBY_EDGE_S = 10
+SCHEDULE_ROW = re.compile(r'^\s+[A-Za-z0-9_-]+:\s*"?(\d{1,2}:\d{2})-(\d{1,2}:\d{2})\s+(active|reduce_only|standby)\b')
 
 
 def record_path(seat):
@@ -778,40 +857,203 @@ def record_path(seat):
     return RECORD_DIR / f"{name}_orders.csv"
 
 
-def record_window_facts(seat, start_utc, end_utc):
-    """A window's facts from the seat's ORDER RECORD, for a window whose journal has no session summary.
+def journal_stamp(line, anchor):
+    """The UTC instant a `journalctl --utc --no-pager -q` line carries, in the year of `anchor`.
 
-    A scheduled seat's ACTIVE->STANDBY close does not end the process, so the engine never prints the
-    `[PORTFOLIO]`/`[PNL]` summary a timer seat's window end prints (measured 2026-12-08: the NES 18:00-21:00 close
-    produced only `[WIND-DOWN]`, and the report skipped the window as `no session` while the seat had traded). The record
-    carries every fill with its side, price, quantity and fee, which is enough to book the window: fills, fees, notional
-    and the realized result under the average-price method the portfolio itself uses (closes realize against the carried
-    average; a flip re-bases at the flip's price). Returns None when there is no record or no fill -- a seat that never
-    traded has nothing to synthesize, and the caller keeps the journal's `no session` skip.
+    The short format prints `Mon DD HH:MM:SS` with no year, so the year comes from the window's end (`anchor`): a stamp
+    more than half a year before it belongs to the following year (a window crossing 31 December into 1 January), one
+    more than half a year after it to the previous. A line without a stamp returns None -- a date printed in another
+    format is not silently read as the window's.
+    """
+    match = re.match(r"^\s*([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\b", line)
+    if not match:
+        return None
+    months = {name: index for index, name in enumerate(
+        ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)}
+    month = months.get(match.group(1))
+    if month is None:
+        return None
+    try:
+        stamp = datetime(anchor.year, month, int(match.group(2)), int(match.group(3)), int(match.group(4)),
+                         int(match.group(5)), tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    if (stamp - anchor).days > 183:
+        try:
+            stamp = stamp.replace(year=anchor.year - 1)
+        except ValueError:
+            return None
+    elif (anchor - stamp).days > 183:
+        try:
+            stamp = stamp.replace(year=anchor.year + 1)
+        except ValueError:
+            return None
+    return stamp
+
+
+def last_summary_time(lines, anchor):
+    """When the window's last session-end summary printed, or None when the window has none.
+
+    `[PNL]` is the money line of every session end and is printed once per run (a mid-window restart prints one per
+    session), so the last one is the end of the last summarised session. A session closed at a scheduled STANDBY
+    boundary prints none: the process does not end, and the journal's last words are `[WIND-DOWN]` and a heartbeat.
+    """
+    stamps = [journal_stamp(line, anchor) for line in lines if "[PNL]" in line]
+    stamps = [stamp for stamp in stamps if stamp is not None]
+    return max(stamps) if stamps else None
+
+
+def last_standby_time(lines, anchor):
+    """When the last `ACTIVE->STANDBY` transition printed, or None."""
+    stamps = [journal_stamp(line, anchor) for line in lines
+              if "[REGIME_TRANSITION]" in line and "to=standby" in line]
+    stamps = [stamp for stamp in stamps if stamp is not None]
+    return max(stamps) if stamps else None
+
+
+def standby_heartbeat_of(lines, anchor, start_utc, end_utc):
+    """The boundary snapshot the engine printed: the last STANDBY heartbeat, else the last beat before the close.
+
+    A scheduled seat prints `state=standby` at the boundary (`00:00:25` for UP, `00:00:58` for NES on 2026-12-18) and
+    resumes `state=quoting` at `00:01`; a window whose close is ACTIVE->ACTIVE (the NES `00:01-06:00` and `06:00-09:00`
+    rows) has no standby beat, and its last beat before the edge is the truth the window has. The beat carries the
+    fields the bar reads and a session-end summary would have carried: `refused_by_adapter`, `max_orders`, `orders_sent`,
+    `position`, `risk_paused`, `kill_switch`.
+    """
+    beats = []
+    for line in lines:
+        if "[HEARTBEAT]" not in line:
+            continue
+        stamp = journal_stamp(line, anchor)
+        if stamp is not None and start_utc <= stamp <= end_utc + timedelta(seconds=SCAN_GRACE_S):
+            beats.append((stamp, line))
+    standby = [line for _, line in beats if "state=standby" in line or "regime=standby" in line]
+    if standby:
+        return standby[-1]
+    before = [line for stamp, line in beats if stamp <= end_utc]
+    return before[-1] if before else ""
+
+
+def flat_after(lines, anchor, since):
+    """Whether the journal shows the position flat after `since`: a transition or beat carrying position 0.
+
+    This is the position half of the end reconciliation, read from the same evidence the `[SETTLE]` clause already
+    accepts (`[REGIME_TRANSITION] ... position_units=0` or a heartbeat `position=0` after the close). It says nothing
+    about the venue/ledger equity comparison, which a standby close does not print.
+    """
+    for line in lines:
+        stamp = journal_stamp(line, anchor)
+        if stamp is None or stamp < since:
+            continue
+        if "[REGIME_TRANSITION]" in line and "position_units=0" in line:
+            return True
+        if "[HEARTBEAT]" in line and "position=0" in line:
+            return True
+    return False
+
+
+def seat_tick_size(seat=""):
+    """The seat's price tick (`RELAY_TICK_SIZE` in its env), for re-deriving capture ticks from the record's mids."""
+    candidates = []
+    if seat:
+        candidates += [Path(f"/etc/toyquant/live-{seat}.env"), Path(f"/opt/toyquant/live-{seat}.env")]
+    candidates += [Path("/etc/toyquant/live.env"), Path("/opt/toyquant/live.env")]
+    for path in candidates:
+        try:
+            for line in path.read_text().splitlines():
+                key, _, value = line.partition("=")
+                if key.strip() == "RELAY_TICK_SIZE":
+                    try:
+                        return float(value.strip())
+                    except ValueError:
+                        continue
+        except OSError:
+            continue
+    try:
+        return float(os.environ.get("RELAY_TICK_SIZE", ""))
+    except ValueError:
+        return None
+
+
+def seat_schedule_windows():
+    """The scheduled seat's ACTIVE rows as window start/stop lists, or None when the seat has no schedule table.
+
+    A `schedule:` seat's report windows are the ACTIVE rows of its live yaml, the same pairs `report_seats.sh` walks.
+    Its env's `WINDOW_START`/`WINDOW_STOP` is the all-day report clock (`00:01`..`24:00`): using it for a report at
+    06:05 or 09:05 would name a window the seat never reported (NES scheduled 00:01-06:00, 06:00-09:00 and 09:00-24:00;
+    measured 2026-12-19: `--ops report --seat nes` took the env pair and would have reported 00:01-24:00). The pair
+    whose close is the latest is chosen by `window_at`, the same rule the timer's forwarding uses.
+    """
+    text = seat_live_yaml()
+    if text is None or not any(line.strip().startswith("schedule:") for line in text.splitlines()):
+        return None
+    starts, stops = [], []
+    for line in text.splitlines():
+        match = SCHEDULE_ROW.match(line)
+        if match and match.group(3) in ("active", "reduce_only"):
+            starts.append(match.group(1))
+            stops.append(match.group(2))
+    if not starts:
+        return None
+    return ",".join(starts), ",".join(stops)
+
+
+def record_facts(seat, start_utc, end_utc, tick=None):
+    """The order record's facts for the rows in `[start_utc, end_utc]` (the session's or the window's own slice).
+
+    The record is the only per-trade evidence a scheduled seat has at a close that prints no `[PORTFOLIO]`/`[PNL]`
+    summary: an ACTIVE->STANDBY boundary (or an ACTIVE->ACTIVE schedule boundary) does not end the process, so the
+    engine never prints the session summary a timer seat's stop prints (measured 2026-12-08, the NES 18:00-21:00 close,
+    and 2026-12-18, NES 09:00-24:00 and UP's un-summarised tail session). The record carries every fill with its side,
+    price, quantity, fee and the writer's last mid, plus every submission and cancel, which is enough to book the slice:
+    fills, fees, notional and the realized result under the average-price method the portfolio itself uses (closes
+    realize against the carried average; a flip re-bases at the flip's price), and the capture ticks under the engine's
+    own quantity-weighted definition (`(mid - price)/tick` on a buy, `(price - mid)/tick` on a sell, over every trade
+    report -- a close-out's taker fill included, exactly as `FillAccounting::apply` books it).
+
+    `liquidity_role` splits maker from taker fills: the engine's `maker_trade_count` excludes a taker close-out, and a
+    synthesized `[PORTFOLIO]` must not inflate it. A short record with no role column books its fills as maker (the
+    format predates roles). Returns None when the record file is missing; a record present but with no rows in the
+    slice returns zero counts (a window that traded nothing, which the bar must fail), and `first_ts` always names the
+    file's first row so the caller can tell a session that began before the window.
     """
     path = record_path(seat)
     if not path.exists():
         return None
     lo = int(start_utc.timestamp() * 1000)
-    hi = int(end_utc.timestamp() * 1000) + SCAN_GRACE_S * 1000
-    fills = orders = 0
-    fees = notional = realized = 0.0
-    position = 0.0
-    average = 0.0
-    last_price = 0.0
+    hi = int(end_utc.timestamp() * 1000)
+    orders = cancels = post_only = reports = 0
+    maker = taker = 0
+    fees = notional = maker_notional = realized = 0.0
+    position = average = last_price = 0.0
+    capture_ticks_num = capture_units = capture_usd = 0.0
+    capture_mids = 0
+    first_ts = None
     with open(path, newline="") as handle:
         for row in csv.DictReader(handle):
             try:
-                stamp = int(float(row.get("ts", "0")))
+                stamp = int(float(row.get("ts", "0") or 0))
             except (TypeError, ValueError):
                 continue
+            if first_ts is None or stamp < first_ts:
+                first_ts = stamp
             if not (lo <= stamp <= hi):
                 continue
             kind = row.get("kind", "")
             if kind == "order":
                 orders += 1
                 continue
-            if kind != "report" or row.get("exec_type") != "trade":
+            if kind == "cancel":
+                cancels += 1
+                continue
+            if kind != "report":
+                continue
+            reports += 1
+            exec_type = row.get("exec_type", "")
+            if exec_type == "cancelled" and (row.get("cancel_reason", "") or "").strip().lower() == "post_only":
+                post_only += 1
+                continue
+            if exec_type != "trade":
                 continue
             try:
                 quantity = float(row.get("qty", 0) or 0)
@@ -820,7 +1062,12 @@ def record_window_facts(seat, start_utc, end_utc):
                 continue
             if quantity <= 0 or price <= 0:
                 continue
-            fills += 1
+            role = (row.get("liquidity_role", "") or "").strip().lower()
+            if role == "taker":
+                taker += 1
+            else:
+                maker += 1
+                maker_notional += quantity * price / 1e6
             fees += float(row.get("fee", 0) or 0)
             notional += quantity * price / 1e6
             last_price = price
@@ -838,17 +1085,176 @@ def record_window_facts(seat, start_utc, end_utc):
                     average = price
                 if position == 0.0:
                     average = 0.0
-    if fills == 0:
-        return None
+            try:
+                mid = float(row.get("mid", 0) or 0)
+            except (TypeError, ValueError):
+                mid = 0.0
+            if tick and mid > 0.0:
+                edge = (mid - price) if str(row.get("side", "")).upper().startswith("B") else (price - mid)
+                capture_ticks_num += edge / tick * quantity
+                capture_units += quantity
+                capture_usd += quantity * edge / 1e6
+                capture_mids += 1
     unrealized = position * (last_price - average) / 1e6 if position != 0.0 else 0.0
     net = realized + unrealized
     return {
-        "trades": f"[PORTFOLIO] maker_trade_count={fills} taker_trade_count=0 fees_paid={fees:.8f}",
-        "pnl": (f"[PNL] gross_pnl_usd={net + fees:.8f} net_pnl_usd={net:.8f} "
-                f"gross_closed_pnl_usd={realized + fees:.8f} closed_pnl_usd={realized:.8f} "
-                f"maker_notional_usd={notional:.6f}"),
-        "execution": f"[EXECUTION] submitted_orders={orders} trade_reports={fills}",
-        "record": str(path),
+        "rows": orders + cancels + reports,
+        "first_ts": first_ts,
+        "orders": orders,
+        "cancels": cancels,
+        "post_only_cancels": post_only,
+        "reports": reports,
+        "maker_fills": maker,
+        "taker_fills": taker,
+        "fees": fees,
+        "notional": notional,
+        "maker_notional": maker_notional,
+        "realized": realized,
+        "net": net,
+        "capture_ticks": (capture_ticks_num / capture_units) if capture_units > 0 else None,
+        "capture_usd": capture_usd if capture_units > 0 else None,
+        "capture_mids": capture_mids,
+        "path": str(path),
+    }
+
+
+def synthesized_trade_lines(facts):
+    """The `[PORTFOLIO]`/`[PNL]`/`[EXECUTION]` lines of an un-summarised slice, each labelled as synthesized.
+
+    Every number is the order record's own or the average-price/capture arithmetic `record_facts` documents; nothing
+    is copied from another session. An absent capture (no mid in the slice) omits the two capture fields rather than
+    writing a zero, so the verdict can report the explicit N/A instead of reading 0 as a failed capture.
+    """
+    maker, taker = facts["maker_fills"], facts["taker_fills"]
+    net = facts["net"]
+    fees = facts["fees"]
+    captured = facts["capture_ticks"]
+    execution = (f"[EXECUTION] submitted_orders={facts['orders']} cancel_requests={facts['cancels']} "
+                 f"trade_reports={maker + taker}"
+                 + (f" captured_edge_per_unit_ticks={captured:.6g} captured_edge_usd={facts['capture_usd']:.6f}"
+                    if captured is not None else "")
+                 + " source=synthesized-standby")
+    return [
+        f"[PORTFOLIO] maker_trade_count={maker} taker_trade_count={taker} fees_paid={fees:.8f} "
+        "source=synthesized-standby",
+        (f"[PNL] gross_pnl_usd={net + fees:.8f} net_pnl_usd={net:.8f} "
+         f"gross_closed_pnl_usd={facts['realized'] + fees:.8f} closed_pnl_usd={facts['realized']:.8f} "
+         f"maker_notional_usd={facts['maker_notional']:.6f} source=synthesized-standby"),
+        execution,
+    ]
+
+
+def standby_snapshot(seat, start_utc, end_utc, lines, tick=None):
+    """The synthesized end-of-window snapshot for a close that prints no session summary, or None.
+
+    Two shapes have no summary at the window's close, and both are the process staying alive:
+    * an ACTIVE->STANDBY boundary (`to=standby` at the edge) -- the scheduled all-day seats close at `00:00` and resume
+      at `00:01`; the journal carries `[WIND-DOWN]`, the standby heartbeat and the transitions, none of the
+      `[PORTFOLIO]`/`[PNL]`/`[EXECUTION]`/`[VENUE]`/`[RISK]`/`[RECON] at=end` block;
+    * an ACTIVE->ACTIVE schedule boundary (the NES `00:01-06:00` and `06:00-09:00` rows) -- the session runs through,
+      so the window has no summary either; the last heartbeat and the record slice are its evidence.
+
+    The snapshot is built only from real evidence in or around the window: the record slice (fill counts split by
+    role, fees, realized result under the average-price method, capture ticks from each fill's own `mid`), the last
+    heartbeat (`refused_by_adapter`, `max_orders`, `orders_sent`, `position`, `risk_paused`, `kill_switch`, `state`),
+    the `[WIND-DOWN]` line (`residual`, `closed`), and the post-boundary transition or beat that shows the position
+    flat. A window whose session began in an earlier window and whose end summary printed here is booked as the
+    window's record slice for its trade/money/execution facts (the summary's counters are the whole session's) while
+    the printed `[VENUE]`/`[RISK]`/`[RECON]` stay as the session's own end-state evidence.
+
+    Returns None when the window's tail summarized itself (the normal timer seat). The dict carries the synthesized
+    lines, the lines to keep, the `source` label (`synthesized-standby` or `mixed`) and what was and was not stamped, so
+    `verdict_of` passes or fails on evidence and reports the genuinely unstamped clauses as explicit N/A.
+    """
+    anchor = end_utc
+    last_pnl = last_summary_time(lines, anchor)
+    standby = last_standby_time(lines, anchor)
+    standby_at_edge = standby is not None and abs((standby - end_utc).total_seconds()) <= STANDBY_EDGE_S
+    record_hi = end_utc + (timedelta(seconds=RECORD_TAIL_GRACE_S) if standby_at_edge else timedelta(0))
+    tick = seat_tick_size(seat) if tick is None else tick
+    facts_window = record_facts(seat, start_utc, record_hi, tick=tick)
+    if (facts_window is not None and facts_window["first_ts"] is not None
+            and facts_window["first_ts"] > int(record_hi.timestamp() * 1000)):
+        # The record rotated past this window (a backfill of a session whose file is already archived): no rows is a
+        # missing input, not a zero-trade day. Only a record that reaches into the window can book its zero.
+        facts_window = None
+    session_started_before = (facts_window is not None and facts_window["first_ts"] is not None
+                              and facts_window["first_ts"] < int(start_utc.timestamp() * 1000) - 1000)
+    replace_printed = bool(last_pnl is not None and session_started_before)
+    if last_pnl is None:
+        facts = facts_window
+    elif replace_printed:
+        facts = facts_window
+    else:
+        tail = record_facts(seat, last_pnl + timedelta(milliseconds=1), record_hi, tick=tick)
+        facts = tail if (tail is not None and tail["rows"] > 0) else None
+    whole = last_pnl is None
+    tail_rows = bool(facts is not None and facts["rows"] > 0)
+    tail_needed = replace_printed or standby_at_edge or tail_rows or (whole and window_ran(lines))
+    if not tail_needed:
+        return None
+    kept = lines
+    if replace_printed:
+        kept = [line for line in lines if not any(tag in line for tag in
+                                                   ("[PORTFOLIO]", "[PNL]", "[EXECUTION]", "[STRATEGY_METRICS]"))]
+    synthesized = []
+    if facts is not None:
+        synthesized += synthesized_trade_lines(facts)
+    # `mixed`: printed session summaries stand beside a synthesized tail, or printed end-state lines stand beside a
+    # record-sliced trade block. `synthesized-standby`: no printed session summary covered the window.
+    source = "mixed" if last_pnl is not None else "synthesized-standby"
+    hb = standby_heartbeat_of(lines, anchor, start_utc, end_utc)
+    hb_refused = field_of(hb, "refused_by_adapter") if hb else ""
+    hb_orders = field_of(hb, "orders_sent") if hb else ""
+    hb_max = field_of(hb, "max_orders") if hb else ""
+    venue_line = ""
+    if not replace_printed and hb and hb_refused not in ("", None):
+        try:
+            refused = float(hb_refused)
+        except ValueError:
+            refused = None
+        if refused is not None:
+            venue_line = (f"[VENUE] endpoint=synthesized-standby orders={hb_orders or 0} "
+                          f"cancels={facts['cancels'] if facts else 0} refused_by_adapter={refused:.0f} "
+                          f"write_failures=0 rate_limited=0 cap_refused={refused:.0f} max_orders={hb_max or 0} "
+                          "source=synthesized-standby")
+    if venue_line:
+        synthesized.append(venue_line)
+    elif not replace_printed:
+        # No beat to vouch for the tail: a placeholder as the LAST [VENUE] line, so a printed session's counters cannot
+        # pass the adapter-cap clause for a tail they do not describe -- the clause reads `missing` and fails.
+        synthesized.append("[VENUE] endpoint=synthesized-standby source=synthesized-standby unverified=1")
+    earlier = start_utc if (whole or replace_printed) else (last_pnl + timedelta(milliseconds=1))
+    wind_downs = [line for line in lines if "[WIND-DOWN]" in line
+                  and (journal_stamp(line, anchor) or end_utc) >= earlier]
+    wind_down = wind_downs[-1] if wind_downs else ""
+    flat = False
+    if wind_down:
+        try:
+            residual = float(field_of(wind_down, "residual"))
+        except (TypeError, ValueError):
+            residual = None
+        stamp = journal_stamp(wind_down, anchor) or end_utc
+        if residual is not None and abs(residual) < 0.5 and flat_after(lines, anchor, stamp):
+            flat = True
+            synthesized.append("[RECON] at=end position venue_units=0 ledger_units=0 position_break=0 "
+                               "tolerance_units=0 status=ok source=synthesized-standby")
+    return {
+        "synthesized": True,
+        "lines": synthesized,
+        "kept": kept,
+        "source": source,
+        "replace_printed": replace_printed,
+        "whole": whole,
+        "standby_at_edge": standby_at_edge,
+        "record": facts["path"] if facts is not None else None,
+        "maker_fills": facts["maker_fills"] if facts is not None else None,
+        "taker_fills": facts["taker_fills"] if facts is not None else None,
+        "capture": facts["capture_ticks"] if facts is not None else None,
+        "capture_mids": facts["capture_mids"] if facts is not None else None,
+        "heartbeat": hb,
+        "flat": flat,
+        "wind_down": wind_down,
     }
 
 
@@ -1046,7 +1452,7 @@ def compose(groups, host=None, row=None, position_units=None, units_per_contract
     residual = (row.get("residual_units") or "").strip()
     verdict = (row.get("verdict") or "PASS").strip()
     verdict_detail = (row.get("verdict_detail") or "").strip()
-    failed = verdict_detail.split("(failed:", 1)[1].rstrip(")").strip() if "(failed:" in verdict_detail else ""
+    failed = verdict_detail.split("(failed:", 1)[1].split(")", 1)[0].strip() if "(failed:" in verdict_detail else ""
     position_contracts = None
     if position_units is not None:
         position_contracts = position_units / (units_per_contract or 10_000_000.0)
@@ -1114,6 +1520,13 @@ def compose(groups, host=None, row=None, position_units=None, units_per_contract
         lines.append(f"  [x] 尾盘对账:  [RECON] at=end status={recon or 'n/a'}")
     if latch_note:
         lines.append(f"  [x] 适配器上限:  {latch_note}")
+    # A synthesized row is not a full-journal row and the mail says so: the close was a scheduled boundary (no process
+    # end), so the facts come from the order record, the boundary heartbeat and the [WIND-DOWN]/flat evidence, and the
+    # clauses with no stamped number are the verdict's explicit N/A clauses (never a silent pass).
+    source = (row.get("source") or "").strip()
+    if source in ("synthesized-standby", "mixed") or "[source=" in verdict_detail:
+        lines.append(f"  [x] 数据来源:  {source or 'synthesized'} -- 收盘是定时边界(无进程结束摘要); 成交/盈亏/执行由订单记录重算, "
+                     "适配器上限与残余由边界心跳/[WIND-DOWN]/平仓证据重建; 未落盘的子句在 verdict 中标为 n/a (非全日志 PASS)")
     lines.append(f"  [x] 席位/构建: {seat_label()} | {host or socket.gethostname()} | commit {commit or 'n/a'}")
     lines.append("")
     return subject, "\n".join(lines)
@@ -1128,8 +1541,12 @@ def main():
     parser.add_argument("--equity-sample", action="store_true",
                         help="append one account-equity sample to equity_series.csv and exit (the 16:00Z HKT-boundary sample)")
     parser.add_argument("--self-test", action="store_true")
-    parser.add_argument("--window-start", default=WINDOW_START, metavar="HH:MM", help="window open, UTC")
-    parser.add_argument("--window-end", default=WINDOW_END, metavar="HH:MM", help="window close, UTC")
+    # No default: a `--seat` whose live yaml carries a `schedule:` table takes its windows from the schedule's ACTIVE
+    # rows (the pairs `report_seats.sh` walks); the env's WINDOW_START/WINDOW_STOP is the all-day report clock and would
+    # name a window a scheduled seat never reported (`--ops report --seat nes` at 00:03 would take 00:01-24:00 instead of
+    # 09:00-24:00). An explicit flag always wins.
+    parser.add_argument("--window-start", default=None, metavar="HH:MM", help="window open, UTC (default: the seat's schedule or env)")
+    parser.add_argument("--window-end", default=None, metavar="HH:MM", help="window close, UTC (default: the seat's schedule or env)")
     parser.add_argument("--at", metavar="ISO8601", help="pretend it is this UTC instant (for a dry run)")
     # **One row per seat.** Seat 1 is the plain unit and its ledger is `window_ledger.csv`; every other seat is an instance
     # of the templated unit with its own journal and its own file, so a two-seat window leaves two rows rather than one row
@@ -1167,6 +1584,15 @@ def main():
         series = str(Path(args.ledger).with_name("equity_series.csv"))
         print(f"daily_report: equity sample {append_equity_sample(series, read_at, equity, seat_label())}")
         return 0 if equity else 1
+    window_start, window_end = args.window_start, args.window_end
+    if bool(window_start) != bool(window_end):
+        raise SystemExit("daily_report: --window-start and --window-end go together; one without the other names half a window")
+    if not window_start and args.seat:
+        scheduled = seat_schedule_windows()
+        if scheduled:
+            window_start, window_end = scheduled
+    window_start = window_start or WINDOW_START
+    window_end = window_end or WINDOW_END
     if args.at:
         parsed = datetime.fromisoformat(args.at.replace("Z", "+00:00"))
         # An offset in `--at` is the operator's zone, not UTC: `replace(tzinfo=utc)` silently moved the window by the
@@ -1174,7 +1600,7 @@ def main():
         now = parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
     else:
         now = datetime.now(timezone.utc)
-    start_utc, end_utc = window_at(now, args.window_start, args.window_end)
+    start_utc, end_utc = window_at(now, window_start, window_end)
     # A window that has not closed has no numbers yet, and a row for it is a row of blanks that the next real run has to
     # overwrite: measured 2026-11-28, a `--at` dispatch naming a future instant (15:36) ran at 12:48, wrote a 2026-11-28 row
     # reading `sessions=0` about a session that later traded 34 times, and the same command after the close replaced it. The
@@ -1190,21 +1616,25 @@ def main():
         return 0
     text = journal_text(start_utc, end_utc)
     lines = (text or "").splitlines()
-    # A scheduled seat's window ends at an ACTIVE->STANDBY boundary, not at a process end, so the journal carries no
-    # `[PORTFOLIO]`/`[PNL]` summary for it (only the boundary's `[WIND-DOWN]`). The order record is the window's own
-    # evidence then: its fills, fees and realized result are booked into synthesized lines the row and the mail read, and
-    # the window stops being a `no session` skip (measured 2026-12-08, the NES 18:00-21:00 window).
-    if args.seat and "[PNL]" not in (text or "") and any("to=standby" in line for line in lines):
-        synthesized = record_window_facts(args.seat, start_utc, end_utc)
-        if synthesized is not None:
-            lines = lines + [synthesized["trades"], synthesized["pnl"], synthesized["execution"]]
+    # A scheduled seat's window ends at an ACTIVE->STANDBY boundary (or an ACTIVE->ACTIVE schedule boundary), not at a
+    # process end, so the journal carries no `[PORTFOLIO]`/`[PNL]` summary for the session that closed there. The order
+    # record, the last heartbeat and the `[WIND-DOWN]`/flat evidence are the window's own facts then; the synthesized
+    # lines are labelled and the row's `source` says synthesized-standby or mixed (measured 2026-12-08, the NES
+    # 18:00-21:00 close; 2026-12-18, NES 09:00-24:00 and UP's un-summarised tail session). A window whose session
+    # summarized itself returns None and is reported from the journal exactly as before.
+    synthesis = None
+    if args.seat and window_ran(lines):
+        synthesis = standby_snapshot(args.seat, start_utc, end_utc, lines)
+        if synthesis is not None:
+            lines = list(synthesis["kept"]) + list(synthesis["lines"])
             text = "\n".join(lines)
+    source = synthesis["source"] if synthesis is not None else "journalctl"
     # The instrument's own context, read once: the ledger row and the mail's group are the same three numbers.
     environment = context_facts(start_utc)
     groups = {
         "window": {"utc": f"{start_utc:%Y-%m-%dT%H:%MZ} .. {end_utc:%H:%MZ}",
                    "clocks": zone_range(start_utc, end_utc),
-                   "note": window_note(now, args.window_start, args.window_end)},
+                   "note": window_note(now, window_start, window_end)},
         "session": session_facts(start_utc, end_utc, text),
         "account": account_facts(start_utc, end_utc),
         "environment": environment_group(environment),
@@ -1228,10 +1658,10 @@ def main():
     verdict = verdict_of(lines, units_per_contract=units_per_contract, carry=carry,
                          upl_usd=account.get("upl_usd"), continuous=(seat_shape() == "continuous"),
                          cap_units=seat_cap_units(), shared_account=account_is_shared(),
-                         funding_usd=account.get("funding_usd"))
+                         funding_usd=account.get("funding_usd"), synthesis=synthesis)
     # The row is built before the first compose: its numbers are the subject and the body's first section, so a mail
     # that says what the row says cannot be composed from anything else.
-    row = ledger_row(start_utc, end_utc, (text or "").splitlines(), groups, environment)
+    row = ledger_row(start_utc, end_utc, (text or "").splitlines(), groups, environment, source=source)
     row["verdict"] = ("SETTLED" if verdict.startswith("verdict SETTLED")
                       else "PASS" if verdict.startswith("verdict PASS") else "FAIL")
     row["verdict_detail"] = verdict.split(" -- ")[0]
@@ -1340,27 +1770,284 @@ def self_test():
     _, clean_body = compose(clean, host="toyquant-test", row=row)
     assert "期末残余" not in clean_body and "尾盘对账" not in clean_body, clean_body
     assert "commit abc1234" in clean_body, clean_body
-    # A scheduled window's facts come from the order record when the journal has no summary: a buy, a partial close and
-    # a flip, booked at the average price with a fee, inside and outside the window.
+    # **The order record is the per-trade evidence of a close that prints no session summary.** Maker/taker fills split by
+    # `liquidity_role`, realized PnL under the average-price method, and capture ticks re-derived from each fill's own
+    # `mid` (the engine's quantity-weighted definition, taker close-out included). A buy, a partial close and a flip
+    # inside the window; the out-of-window row excluded.
+    def _ms(*parts):
+        return int(datetime(*parts, tzinfo=timezone.utc).timestamp() * 1000)
+
     with tempfile.TemporaryDirectory() as record_tmp:
         record = Path(record_tmp) / "live-nes_orders.csv"
-        record.write_text("seq,kind,order_id,symbol,side,price,qty,ts,exec_type,fee\n"
-                          "0,report,1,NES-USDT-SWAP,B,0.10,10000000,1000,trade,0.001\n"
-                          "1,report,2,NES-USDT-SWAP,S,0.12,5000000,1005,trade,0.001\n"
-                          "2,order,3,NES-USDT-SWAP,B,0.11,0,1006,,\n"
-                          "3,report,4,NES-USDT-SWAP,S,0.11,10000000,1010,trade,0.001\n"
-                          "4,report,5,NES-USDT-SWAP,B,0.09,10000000,400000,trade,0.001\n")
+        record.write_text(
+            "seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,liquidity_role,fee,mid\n"
+            "0,report,1,NES-USDT-SWAP,B,0.10,10000000,1000,trade,none,maker,0.001,0.1001\n"
+            "1,report,2,NES-USDT-SWAP,S,0.12,5000000,1005,trade,none,maker,0.001,0.1199\n"
+            "2,order,3,NES-USDT-SWAP,B,0.11,0,1006,,,,,,\n"
+            "3,report,4,NES-USDT-SWAP,S,0.11,10000000,1010,trade,none,maker,0.001,0.1099\n"
+            "4,report,5,NES-USDT-SWAP,B,0.10,40000000,1020,trade,none,taker,0.004,0.1001\n"
+            "5,report,6,NES-USDT-SWAP,S,0.09,10000000,400000,trade,none,maker,0.001,0.0901\n")
         global RECORD_DIR
         RECORD_DIR = Path(record_tmp)
-        facts = record_window_facts("nes", datetime(1970, 1, 1, 0, 0, 0, tzinfo=timezone.utc),
-                                    datetime(1970, 1, 1, 0, 0, 2, tzinfo=timezone.utc))
-        assert facts is not None and "maker_trade_count=3" in facts["trades"], facts
-        assert "trade_reports=3" in facts["execution"], facts
-        # 1 contract bought at 0.10; 0.5 closed at 0.12 (+0.10 USD); the flip's 0.5 closed at 0.11 (+0.05 USD); the
-        # out-of-window row at ts 400 s is excluded. ctVal 10 is inside the engine unit: USD = units x price / 1e6.
-        closed = float(re.search(r" closed_pnl_usd=([-0-9.e]+)", facts["pnl"]).group(1))
-        assert abs(closed - 0.15) < 1e-9, facts["pnl"]
+        facts = record_facts("nes", datetime(1970, 1, 1, 0, 0, 0, tzinfo=timezone.utc),
+                             datetime(1970, 1, 1, 0, 0, 2, tzinfo=timezone.utc), tick=0.0001)
+        assert facts is not None, facts
+        assert facts["maker_fills"] == 3 and facts["taker_fills"] == 1 and facts["orders"] == 1, facts
+        # 1 contract bought at 0.10; 0.5 closed at 0.12 (+0.10 USD); the flip's 0.5 closed at 0.11 (+0.05 USD); the taker
+        # buy 4 contracts at 0.10 closes the 0.5 short (+0.05 USD) and re-bases long 3.5. The out-of-window row at
+        # ts 400 s is excluded. ctVal 10 is inside the engine unit: USD = units x price / 1e6.
+        assert abs(facts["realized"] - 0.20) < 1e-9, facts
+        assert facts["first_ts"] == 1000, facts
+        # Every fill is a tick inside its own mid -> +1.0 tick per unit over all four fills (the taker close-out included).
+        assert abs(facts["capture_ticks"] - 1.0) < 1e-9, facts
+        assert abs(facts["capture_usd"] - 0.0065) < 1e-9, facts
+
+        # --- a scheduled ACTIVE->STANDBY close, the NES 2026-12-18 09:00-24:00 window, rebuilt from real evidence ---
+        # Record: 24 maker buys @0.0641 (mid 0.0642, +1 tick), 23 maker sells @0.0651 (mid 0.0650, +1 tick), the taker
+        # close-out selling the remaining 10M @0.0640 (mid 0.0641, -1 tick), 2 orders and 2 cancels. Journal: the last
+        # active beat, the 00:00:00 active->standby transition, the [WIND-DOWN] residual 0, the standby->active
+        # transition at position 0 and the 00:00:58 standby beat. No [PORTFOLIO]/[PNL]/[VENUE]/[RISK]/[RECON] at=end.
+        nes_start, nes_end = datetime(2026, 12, 18, 9, 0, tzinfo=timezone.utc), datetime(2026, 12, 19, 0, 0, tzinfo=timezone.utc)
+        base = int(nes_start.timestamp() * 1000) + 44 * 60 * 1000
+        rec = ["seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,liquidity_role,fee,mid"]
+        seq = 0
+        for i in range(24):
+            seq += 1
+            rec.append(f"{seq},report,{i + 1},NES-USDT-SWAP,B,0.0641,10000000,{base + i * 1000},trade,none,maker,0.0001,0.0642")
+        for i in range(23):
+            seq += 1
+            rec.append(f"{seq},report,{i + 100},NES-USDT-SWAP,S,0.0651,10000000,{base + 30000 + i * 1000},trade,none,maker,0.0001,0.0650")
+        seq += 1
+        rec.append(f"{seq},report,999,NES-USDT-SWAP,S,0.0640,10000000,{base + 60000},trade,none,taker,0.0001,0.0641")
+        for line in ("order,1001,NES-USDT-SWAP,B,0.0641,10000000", "order,1002,NES-USDT-SWAP,S,0.0651,10000000",
+                     "cancel,1001,NES-USDT-SWAP,B,0.0641,10000000", "cancel,1002,NES-USDT-SWAP,S,0.0651,10000000"):
+            seq += 1
+            rec.append(f"{seq},{line},{base + 88000 + seq * 100}")
+        Path(record_tmp, "live-nes_orders.csv").write_text("\n".join(rec) + "\n")
+        nes_lines = [
+            "Dec 18 23:59:58 toyquant-test bash[1148886]: [HEARTBEAT] state=quoting quote_age_ms=85096 risk_pause=1148 "
+            "position=40000000 fills=48 regime=active refused_by_adapter=0 refused_delta=0 risk_paused=0 kill_switch=0 "
+            "orders_sent=2294 max_orders=200000",
+            "Dec 19 00:00:00 toyquant-test bash[1148886]: [REGIME_TRANSITION] ts=1797638400000 from=active to=standby "
+            "clip=0 cap=0 spread_ticks=3 skew_bps=0 position_units=40000000 mid=0.06415 mtm_usd=0.132 basis_usd=0.00127291",
+            "Dec 19 00:00:00 toyquant-test bash[1148886]: [WIND-DOWN] symbol=NES-USDT-SWAP position=40000000 "
+            "closed=40000000 residual=0 notional_usd=2.566 spread_bps=7.79423 fees_usd=0.001282 fees_bps=4.9961 total_bps=12.7903",
+            "Dec 19 00:00:00 toyquant-test bash[1148886]: [REGIME_TRANSITION] ts=1797638399701 from=standby to=active "
+            "clip=10000000 cap=190000000 spread_ticks=3 skew_bps=0 position_units=0 mid=0.06415 mtm_usd=0 basis_usd=0",
+            "Dec 19 00:00:58 toyquant-test bash[1148886]: [HEARTBEAT] state=standby quote_age_ms=58307 risk_pause=1148 "
+            "position=0 fills=49 regime=standby refused_by_adapter=0 refused_delta=0 risk_paused=0 kill_switch=0 "
+            "orders_sent=2295 max_orders=200000",
+        ]
+        snap = standby_snapshot("nes", nes_start, nes_end, nes_lines, tick=0.0001)
+        assert snap is not None and snap["source"] == "synthesized-standby", snap
+        report_lines = snap["kept"] + snap["lines"]
+        assert any("maker_trade_count=47" in line for line in report_lines), report_lines
+        assert any("refused_by_adapter=0" in line and "max_orders=200000" in line for line in report_lines), report_lines
+        assert any("[RECON] at=end position venue_units=0" in line for line in report_lines), report_lines
+        said = verdict_of(report_lines, continuous=True, shared_account=True, synthesis=snap)
+        assert said.startswith("verdict PASS"), said
+        assert "source=synthesized-standby" in said and "n/a: rate_limited" in said, said
+        assert "fills: 47 >= 20" in said and "0.958 > 0" in said and "re-derived from the order record" in said, said
+        nes_row = ledger_row(nes_start, nes_end, report_lines,
+                             {"account": {"equity": "968.98 USDT", "read_at": "2026-12-19T00:09Z"}}, source=snap["source"])
+        assert nes_row["source"] == "synthesized-standby" and nes_row["maker_trades"] == "47", nes_row
+        assert nes_row["taker_trades"] == "1" and nes_row["sessions"] == "1", nes_row
+        assert abs(float(nes_row["net_pnl_usd"]) - 0.229) < 1e-6, nes_row
+        assert nes_row["residual_units"] == "0" and nes_row["submitted_orders"] == "2", nes_row
+        assert abs(float(nes_row["capture_ticks"]) - 0.958333) < 1e-5, nes_row
+        nes_subject, nes_body = compose({"session": {"trades": "[PORTFOLIO] maker_trade_count=47",
+                                                     "pnl": "[PNL] net_pnl_usd=0.229"},
+                                          "window": {"clocks": "UTC 09:00-00:00"},
+                                          "account": {}, "host": {"commit": "abc1234"}},
+                                         host="toyquant-test", row=dict(nes_row, verdict="PASS",
+                                                                        verdict_detail=said.split(" -- ")[0]))
+        assert nes_subject.startswith("[LIVE]") and "0.23 U" in nes_subject, nes_subject
+        assert "数据来源" in nes_body and "synthesized-standby" in nes_body and "n/a" in nes_body, nes_body
+        # A printed session's rate-limited count over the bar still fails the clause: an N/A never hides a failure.
+        hot = nes_lines + ["Dec 18 20:00:00 toyquant-test bash[1]: [RISK] fat_finger_bps=200 max_orders_per_second=20 "
+                           "order_burst=4 fat_finger_rejections=0 rate_limited_orders=2500"]
+        snap_hot = standby_snapshot("nes", nes_start, nes_end, hot, tick=0.0001)
+        said_hot = verdict_of(snap_hot["kept"] + snap_hot["lines"], continuous=True, shared_account=True,
+                              synthesis=snap_hot)
+        assert said_hot.startswith("verdict FAIL (failed: rate_limited)"), said_hot
+        # A heartbeat whose refused_by_adapter is above zero fails the adapter-cap clause (conservative: the split into
+        # cap/rate/write is not stamped, so the whole refusal count is held against the cap).
+        capped = [line.replace("refused_by_adapter=0", "refused_by_adapter=122545") for line in nes_lines]
+        snap_cap = standby_snapshot("nes", nes_start, nes_end, capped, tick=0.0001)
+        said_cap = verdict_of(snap_cap["kept"] + snap_cap["lines"], continuous=True, shared_account=True,
+                              synthesis=snap_cap)
+        assert said_cap.startswith("verdict FAIL (failed: adapter_cap_refused)"), said_cap
+        assert "122545 == 0" in said_cap, said_cap
+        # A wind-down with a residual and no flat evidence fails the residual clause: no synthesized recon, no pass.
+        dirty = [line.replace("residual=0", "residual=520000000")
+                 .replace("position_units=0", "position_units=520000000")
+                 .replace("position=0 fills=49", "position=520000000 fills=49") for line in nes_lines]
+        snap_dirty = standby_snapshot("nes", nes_start, nes_end, dirty, tick=0.0001)
+        assert not snap_dirty["flat"], snap_dirty
+        said_dirty = verdict_of(snap_dirty["kept"] + snap_dirty["lines"], continuous=True, shared_account=True,
+                                synthesis=snap_dirty)
+        assert said_dirty.startswith("verdict FAIL (failed: residual)"), said_dirty
+        # A captured edge that is negative fails capture even when the record's mids exist.
+        bad = [line.replace("0.0642", "0.0640").replace("0.0650", "0.0652").replace("0.0641,0.0641", "0.0640,0.0642")
+               for line in rec]
+        Path(record_tmp, "live-nes_orders.csv").write_text("\n".join(bad) + "\n")
+        snap_bad = standby_snapshot("nes", nes_start, nes_end, nes_lines, tick=0.0001)
+        assert snap_bad["capture"] is not None and snap_bad["capture"] < 0, snap_bad
+        said_bad = verdict_of(snap_bad["kept"] + snap_bad["lines"], continuous=True, shared_account=True,
+                              synthesis=snap_bad)
+        assert said_bad.startswith("verdict FAIL (failed: capture)"), said_bad
+
+    # --- no order record: the tail cannot be booked, so the window fails on the missing fills and has no [VENUE] vouch ---
+    nes_start, nes_end = datetime(2026, 12, 18, 9, 0, tzinfo=timezone.utc), datetime(2026, 12, 19, 0, 0, tzinfo=timezone.utc)
+    with tempfile.TemporaryDirectory() as empty_tmp:
+        RECORD_DIR = Path(empty_tmp)
+        snap_none = standby_snapshot("nes", nes_start, nes_end, nes_lines, tick=0.0001)
+        assert snap_none is not None and snap_none["record"] is None, snap_none
+        assert not any("[PORTFOLIO]" in line for line in snap_none["lines"]), snap_none["lines"]
+        said_none = verdict_of(snap_none["kept"] + snap_none["lines"], continuous=True, shared_account=True,
+                               synthesis=snap_none)
+        assert said_none.startswith("verdict FAIL (failed: fills)"), said_none
+        assert "fills: missing" in said_none and "n/a: rate_limited, capture" in said_none, said_none
+        # With no heartbeat either, the adapter-cap clause has nothing to vouch for it: it prints `missing` and fails.
+        bare = [line for line in nes_lines if "[HEARTBEAT]" not in line]
+        snap_bare = standby_snapshot("nes", nes_start, nes_end, bare, tick=0.0001)
+        said_bare = verdict_of(snap_bare["kept"] + snap_bare["lines"], continuous=True, shared_account=True,
+                               synthesis=snap_bare)
+        assert said_bare.startswith("verdict FAIL (failed: adapter_cap_refused, fills)"), said_bare
+        assert "adapter_cap_refused: missing" in said_bare, said_bare
+        # A zero-trade session: the record has an order but no fill, and the window must FAIL fills (0 >= 20), not skip.
+        Path(empty_tmp, "live-nes_orders.csv").write_text(
+            "seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,liquidity_role,fee,mid\n"
+            f"0,order,1,NES-USDT-SWAP,B,0.0641,10000000,{_ms(2026, 12, 18, 23, 0)},,,,,\n")
+        snap_zero = standby_snapshot("nes", nes_start, nes_end, nes_lines, tick=0.0001)
+        assert snap_zero is not None and snap_zero["maker_fills"] == 0, snap_zero
+        said_zero = verdict_of(snap_zero["kept"] + snap_zero["lines"], continuous=True, shared_account=True,
+                               synthesis=snap_zero)
+        assert said_zero.startswith("verdict FAIL (failed: fills)"), said_zero
+        assert "0 >= 20" in said_zero, said_zero
         RECORD_DIR = Path("/var/lib/toyquant")
+
+    # --- an UP-style mid-window restart: two printed sessions and one un-summarised standby tail from the record ---
+    up_start, up_end = datetime(2026, 12, 18, 0, 1, tzinfo=timezone.utc), datetime(2026, 12, 19, 0, 0, tzinfo=timezone.utc)
+    up_lines = [
+        "Dec 18 09:00:15 toyquant-test bash[986846]: [SHUTDOWN] step=record path=/var/lib/toyquant/live-up_orders.csv submissions=142545 cancels=19213 reports=40916",
+        "Dec 18 09:00:15 toyquant-test bash[986846]: [WIND-DOWN] symbol=UP-USDT-SWAP position=-160000000 closed=160000000 residual=0 total_bps=23.2907",
+        "Dec 18 09:00:15 toyquant-test bash[986846]: [EXECUTION] submitted_orders=100 cancel_requests=90 trade_reports=9 captured_edge_per_unit_ticks=2.8 markout_per_unit_ticks=0.3",
+        "Dec 18 09:00:15 toyquant-test bash[986846]: [PORTFOLIO] maker_trade_count=8 taker_trade_count=1 fees_paid=0.02",
+        "Dec 18 09:00:15 toyquant-test bash[986846]: [PNL] gross_pnl_usd=0.52 net_pnl_usd=0.50",
+        "Dec 18 09:00:15 toyquant-test bash[986846]: [RISK] rate_limited_orders=0",
+        "Dec 18 09:00:15 toyquant-test bash[986846]: [VENUE] orders=50 refused_by_adapter=0 write_failures=0 venue_rejected=0",
+        "Dec 18 09:00:15 toyquant-test bash[986846]: [RECON] at=end position venue_units=0 ledger_units=0 position_break=0 status=ok",
+        "Dec 18 09:40:41 toyquant-test bash[1131308]: [EXECUTION] submitted_orders=20 cancel_requests=15 trade_reports=8 captured_edge_per_unit_ticks=2.7 markout_per_unit_ticks=0.2",
+        "Dec 18 09:40:41 toyquant-test bash[1131308]: [PORTFOLIO] maker_trade_count=7 taker_trade_count=1 fees_paid=0.01",
+        "Dec 18 09:40:41 toyquant-test bash[1131308]: [PNL] gross_pnl_usd=0.21 net_pnl_usd=0.20",
+        "Dec 18 09:40:41 toyquant-test bash[1131308]: [RISK] rate_limited_orders=0",
+        "Dec 18 09:40:41 toyquant-test bash[1131308]: [VENUE] orders=18 refused_by_adapter=0 write_failures=0 venue_rejected=0",
+        "Dec 18 09:40:41 toyquant-test bash[1131308]: [RECON] at=end position venue_units=0 ledger_units=0 position_break=0 status=ok",
+        "Dec 19 00:00:00 toyquant-test bash[1147309]: [REGIME_TRANSITION] ts=1797638400000 from=active to=standby clip=0 cap=0 spread_ticks=3 skew_bps=0 position_units=-40000000 mid=0.04805 mtm_usd=0.238 basis_usd=0.00218945",
+        "Dec 19 00:00:00 toyquant-test bash[1147309]: [WIND-DOWN] symbol=UP-USDT-SWAP position=-40000000 closed=40000000 residual=0 total_bps=15.411",
+        "Dec 19 00:00:00 toyquant-test bash[1147309]: [REGIME_TRANSITION] ts=1797638399701 from=standby to=active clip=100000000 cap=500000000 spread_ticks=3 skew_bps=0 position_units=0 mid=0.048 mtm_usd=0 basis_usd=0",
+        "Dec 19 00:00:25 toyquant-test bash[1147309]: [HEARTBEAT] state=standby quote_age_ms=25667 risk_pause=2500 position=0 fills=110 regime=standby refused_by_adapter=0 refused_delta=0 risk_paused=0 kill_switch=0 orders_sent=4027 max_orders=200000",
+    ]
+    with tempfile.TemporaryDirectory() as up_tmp:
+        tail_rec = ["seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,liquidity_role,fee,mid"]
+        for i in range(5):
+            tail_rec.append(f"{i},report,{i + 1},UP-USDT-SWAP,B,0.05,10000000,{_ms(2026, 12, 18, 10 + i)},trade,none,maker,0.001,0.0501")
+        tail_rec.append(f"5,report,9,UP-USDT-SWAP,S,0.049,10000000,{_ms(2026, 12, 19, 0, 0, 1)},trade,none,taker,0.001,0.0491")
+        tail_rec.append(f"6,order,10,UP-USDT-SWAP,B,0.05,10000000,{_ms(2026, 12, 18, 10)},,,,,")
+        Path(up_tmp, "live-up_orders.csv").write_text("\n".join(tail_rec) + "\n")
+        RECORD_DIR = Path(up_tmp)
+        snap_up = standby_snapshot("up", up_start, up_end, up_lines, tick=0.0001)
+        assert snap_up is not None and snap_up["source"] == "mixed", snap_up
+        up_report = snap_up["kept"] + snap_up["lines"]
+        said_up = verdict_of(up_report, continuous=True, shared_account=True, synthesis=snap_up)
+        # 8 + 7 printed plus 5 record maker fills = 20: the window sum passes where the last session's 7 failed.
+        assert said_up.startswith("verdict PASS"), said_up
+        assert "fills: 20 >= 20" in said_up and "source=mixed" in said_up, said_up
+        assert "n/a: rate_limited" in said_up and "n/a: capture" not in said_up, said_up
+        up_row = ledger_row(up_start, up_end, up_report, {"account": {"equity": "966.34 USDT"}}, source=snap_up["source"])
+        assert up_row["maker_trades"] == "20" and up_row["sessions"] == "3" and up_row["source"] == "mixed", up_row
+        assert up_row["submitted_orders"] == "121", up_row  # 100 + 20 + 1
+        RECORD_DIR = Path("/var/lib/toyquant")
+
+    # --- a session that began in an earlier window and ended here: the window's slice is the record's, the printed
+    # [VENUE]/[RISK]/[RECON] stay as the session's end-state evidence (the summary's counters are the whole session's). ---
+    with tempfile.TemporaryDirectory() as slice_tmp:
+        slice_rec = ["seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,liquidity_role,fee,mid"]
+        # One row from the previous window proves the session began before 06:00 (the record rotates at each start);
+        # the six in-window rows are the 06:00-09:00 slice.
+        slice_rec.append(f"0,report,0,NES-USDT-SWAP,B,0.06,10000000,{_ms(2026, 12, 18, 5, 10)},trade,none,maker,0.0001,0.0601")
+        for i in range(6):
+            slice_rec.append(f"{i + 1},report,{i + 1},NES-USDT-SWAP,B,0.06,10000000,{_ms(2026, 12, 18, 6, 10 + i)},trade,none,maker,0.0001,0.0601")
+        Path(slice_tmp, "live-nes_orders.csv").write_text("\n".join(slice_rec) + "\n")
+        RECORD_DIR = Path(slice_tmp)
+        slice_lines = [
+            "Dec 18 05:10:00 toyquant-test bash[1]: [START] step=session (the first event is the next line that matters)",
+            "Dec 18 06:00:00 toyquant-test bash[1]: [REGIME_TRANSITION] ts=1797573600000 from=active to=active clip=12500000 cap=237500000 spread_ticks=3 skew_bps=0 position_units=0 mid=0.06 mtm_usd=0 basis_usd=0",
+            "Dec 18 08:49:30 toyquant-test bash[1]: [WIND-DOWN] symbol=NES-USDT-SWAP position=10000000 closed=10000000 residual=0 total_bps=10.0",
+            "Dec 18 08:49:35 toyquant-test bash[1]: [EXECUTION] submitted_orders=760000 cancel_requests=3970 trade_reports=62 captured_edge_per_unit_ticks=2.97 markout_per_unit_ticks=-0.05",
+            "Dec 18 08:49:35 toyquant-test bash[1]: [PORTFOLIO] maker_trade_count=60 taker_trade_count=2 fees_paid=0.008",
+            "Dec 18 08:49:35 toyquant-test bash[1]: [PNL] gross_pnl_usd=-0.129 net_pnl_usd=-0.137",
+            "Dec 18 08:49:35 toyquant-test bash[1]: [RISK] rate_limited_orders=146578",
+            "Dec 18 08:49:35 toyquant-test bash[1]: [VENUE] orders=5000 refused_by_adapter=749730 write_failures=0 venue_rejected=0",
+            "Dec 18 08:49:35 toyquant-test bash[1]: [RECON] at=end position venue_units=0 ledger_units=0 position_break=0 status=ok",
+        ]
+        slice_start, slice_end = datetime(2026, 12, 18, 6, 0, tzinfo=timezone.utc), datetime(2026, 12, 18, 9, 0, tzinfo=timezone.utc)
+        snap_slice = standby_snapshot("nes", slice_start, slice_end, slice_lines, tick=0.0001)
+        assert snap_slice is not None and snap_slice["replace_printed"], snap_slice
+        kept = snap_slice["kept"]
+        assert not any("[PORTFOLIO]" in line for line in kept) and not any("[PNL]" in line for line in kept), kept
+        slice_report = kept + snap_slice["lines"]
+        said_slice = verdict_of(slice_report, continuous=True, shared_account=True, synthesis=snap_slice)
+        assert said_slice.startswith("verdict FAIL (failed: adapter_cap_refused, rate_limited, fills)"), said_slice
+        assert "fills: 6 >= 20" in said_slice and "6.000" not in said_slice, said_slice
+        slice_row = ledger_row(slice_start, slice_end, slice_report, {"account": {"equity": "966.08 USDT"}},
+                               source=snap_slice["source"])
+        assert slice_row["source"] == "mixed" and slice_row["maker_trades"] == "6", slice_row
+        assert slice_row["submitted_orders"] == "0" and slice_row["net_pnl_usd"] == "0", slice_row
+        RECORD_DIR = Path("/var/lib/toyquant")
+
+    # --- a normal timer-seat close summarized itself: the snapshot stays out of the way ---
+    with tempfile.TemporaryDirectory() as normal_tmp:
+        normal_rec = ["seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,liquidity_role,fee,mid",
+                      f"0,report,1,DNA-USDT-SWAP,B,0.15,10000000,{_ms(2026, 12, 18, 15, 30)},trade,none,maker,0.001,0.1501"]
+        Path(normal_tmp, "live-dna_orders.csv").write_text("\n".join(normal_rec) + "\n")
+        RECORD_DIR = Path(normal_tmp)
+        normal_lines = [
+            "Dec 18 18:00:02 toyquant-test bash[1163740]: [WIND-DOWN] symbol=DNA-USDT-SWAP position=150000000 closed=150000000 residual=0 total_bps=11.7579",
+            "Dec 18 18:00:02 toyquant-test bash[1163740]: [PORTFOLIO] maker_trade_count=34 taker_trade_count=1 fees_paid=0.011085",
+            "Dec 18 18:00:02 toyquant-test bash[1163740]: [PNL] gross_pnl_usd=0.602 net_pnl_usd=0.347031",
+            "Dec 18 18:00:02 toyquant-test bash[1163740]: [RECON] at=end position venue_units=0 ledger_units=0 position_break=0 status=ok",
+        ]
+        assert standby_snapshot("dna", datetime(2026, 12, 18, 15, 0, tzinfo=timezone.utc),
+                                datetime(2026, 12, 18, 18, 0, tzinfo=timezone.utc), normal_lines, tick=0.0001) is None
+        RECORD_DIR = Path("/var/lib/toyquant")
+
+    # --- the schedule's ACTIVE rows are a scheduled seat's report windows; the env's all-day clock is not ---
+    global seat_live_yaml
+    saved_live_yaml = seat_live_yaml
+    try:
+        seat_live_yaml = lambda: ('schedule:\n'
+                                  '  boundary: "00:00-00:01 standby 0 0 3 0"\n'
+                                  '  night: "00:01-06:00 active 10000000 190000000 3 0"\n'
+                                  '  morning: "06:00-09:00 active 12500000 237500000 3 0"\n'
+                                  '  day: "09:00-24:00 active 10000000 190000000 3 0"\n')
+        assert seat_schedule_windows() == ("00:01,06:00,09:00", "06:00,09:00,24:00"), seat_schedule_windows()
+        start, end = window_at(datetime(2026, 12, 19, 0, 3, tzinfo=timezone.utc), *seat_schedule_windows())
+        assert (start, end) == (datetime(2026, 12, 18, 9, 0, tzinfo=timezone.utc),
+                                datetime(2026, 12, 19, 0, 0, tzinfo=timezone.utc)), (start, end)
+        start, end = window_at(datetime(2026, 12, 19, 6, 6, tzinfo=timezone.utc), *seat_schedule_windows())
+        assert (start, end) == (datetime(2026, 12, 19, 0, 1, tzinfo=timezone.utc),
+                                datetime(2026, 12, 19, 6, 0, tzinfo=timezone.utc)), (start, end)
+        seat_live_yaml = lambda: "inventory_limit: 100\n"
+        assert seat_schedule_windows() is None, seat_schedule_windows()
+    finally:
+        seat_live_yaml = saved_live_yaml
+    # Journal stamps: the short format has no year; the window's end supplies it, across New Year's too.
+    anchor = datetime(2027, 1, 1, 0, 5, tzinfo=timezone.utc)
+    assert journal_stamp("Dec 31 23:59:59 host bash[1]: x", anchor) == datetime(2026, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
+    assert journal_stamp("Jan 01 00:00:00 host bash[1]: x", anchor) == datetime(2027, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+    assert journal_stamp("-- No entries --", anchor) is None
     # The gate's row line is collected into the facts, so a live mail's L4 floor is a number rather than n/a (the
     # 2026-12-07 NES mail read n/a while the floor file had 50,000).
     gate_text = "instrument=NES-USDT-SWAP turnover_24h_usd=38000 floor_usd=50000 order_venue=live verdict=open"
@@ -1593,6 +2280,28 @@ def self_test():
     said = verdict_of(thin)
     assert said.startswith("verdict FAIL (failed: fills)"), said
     assert verdict_of([]).startswith("verdict FAIL"), verdict_of([])
+    # `fills` is the window's maker fills, summed over every session summary in it: UP 2026-12-18 held two printed
+    # sessions (15 and 7) and the last one's count must not decide the window; a window whose total is under the bar,
+    # or that never traded, still fails.
+    two_session = [line for line in passing if "[PORTFOLIO]" not in line] + [
+        "[PORTFOLIO] maker_trade_count=15 taker_trade_count=1", "[PNL] net_pnl_usd=0.10",
+        "[PORTFOLIO] maker_trade_count=7 taker_trade_count=1", "[PNL] net_pnl_usd=0.05",
+    ]
+    said = verdict_of(two_session)
+    assert said.startswith("verdict PASS"), said
+    assert "fills: 22 >= 20" in said, said
+    under = [line.replace("maker_trade_count=15", "maker_trade_count=8") for line in two_session]
+    said = verdict_of(under)
+    assert said.startswith("verdict FAIL (failed: fills)"), said
+    assert "fills: 15 >= 20" in said, said
+    zero = [line.replace("maker_trade_count=25", "maker_trade_count=0") for line in passing]
+    said = verdict_of(zero)
+    assert said.startswith("verdict FAIL (failed: fills)") and "0 >= 20" in said, said
+    # A taker fill (the close-out) does not count toward the maker-fill bar: a window with 0 maker fills and 30 taker
+    # fills still fails.
+    taker_only = [line.replace("maker_trade_count=25 taker_trade_count=0", "maker_trade_count=0 taker_trade_count=30")
+                  for line in passing]
+    assert verdict_of(taker_only).startswith("verdict FAIL (failed: fills)"), verdict_of(taker_only)
     # The residual clause reads the reconciliation line when no wind-down ran: the engine stops at `--ws-seconds` on this host,
     # so `[WIND-DOWN]` is absent and the position it ended on is the `[RECON] at=end position` line.
     without_wind_down = [line for line in passing if "[WIND-DOWN]" not in line]
