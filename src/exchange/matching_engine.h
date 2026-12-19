@@ -244,9 +244,14 @@ class IMatchingEngine
     virtual void settle_queries() {}
 
     // An order moved in place, and whether this engine can. The default is "cannot", and the pipeline then sends the
-    // cancel the amend replaced: an engine that has no amend must cost a strategy that asks nothing. A venue does have
-    // one -- measured at 83.2 ms p50 against cancel-and-place's 163.1 on OKX's own route -- so the seam exists and the
-    // live adapter is what fills it.
+    // cancel the amend replaced: an engine that has no amend must cost a strategy that asks nothing. Only the
+    // in-process matcher below overrides it: `LiveVenue`, `RecordedVenue`, `PaperBroker`, `RecordingEngine` and
+    // `OrderGateway` do not forward `supports_amend`/`amend_order`, so a live, recorded, paper or gateway run takes the
+    // cancel fallback -- the only OKX amend traffic is `tools/live/okx_probe.py` (demo), and no live profile sets an
+    // amend flag. The three amend flags the strategies read (`--amend-instead-of-cancel`, `--amend-deadband-ticks`,
+    // `--amend-on-toxicity`) are price-only repricing and never send a size decrease. Measured 2026-12-19: a demo probe
+    // put a price change at 83.2 ms p50 against cancel-and-place's 163.1; the FIFO priority a same-price size decrease
+    // may retain is documented only for OKX's Exchange OS product, not for CEX v5.
     virtual bool supports_amend() const { return false; }
     virtual void amend_order(uint64_t order_id, double price, uint64_t quantity)
     {
@@ -303,8 +308,9 @@ class MatchingEngine : public IMatchingEngine
     void process_market_trade(const MarketTrade& trade) override;
     void cancel_order(uint64_t order_id) override;
     // This engine can amend, and this is where the amend's price is paid as well as saved: the order keeps its id and
-    // never leaves the book as a cancel, but it lands at the back of the level it moves to, so an amended quote is a new
-    // queue position at a better price rather than the old position kept.
+    // never leaves the book as a cancel, but a price change or a size increase lands at the back of the level it moves
+    // to, so an amended quote is a new queue position at a better price rather than the old position kept. A same-price
+    // size decrease is the one amend that keeps its place.
     bool supports_amend() const override { return true; }
     void amend_order(uint64_t order_id, double price, uint64_t quantity) override;
 

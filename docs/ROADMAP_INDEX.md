@@ -226,3 +226,4 @@
 | 2026-12-19 | Change log | **The OKX microstructure rebuild stops at its observation base: three pre-registered mechanisms are killed on the old-data** | 1332 |
 | 2026-12-19 | Change log | **The report's fills floor scales with the window's length, and a session-attributed or record-less row is INCOMPLETE (not** | 1333 |
 | 2026-12-19 | Change log | **Polymarket Route B closes on its Phase A tension: the cold-start wide spread is price impact, not maker rent, and reward** | 1334 |
+| 2026-12-19 | Change log | **OKX amend rules are verified only for Exchange OS, not CEX v5, and the engine's amend exists only in the in-process matc** | 1335 |

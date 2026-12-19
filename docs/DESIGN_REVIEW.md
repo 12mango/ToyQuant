@@ -13,7 +13,7 @@ legacy CSV / UDP / Binance ─────────────────�
 
 | | |
 |---|---|
-| **Size** | 171 files, 43,381 lines: `accounting` 778, `app` 14,336, `backtest` 622, `bench` 563, `calib` 356, `common` 1,718, `concurrency` 176, `exchange` 2,808, `legacy` 2,253, `lines` 8,329, `main` 39, `market` 4,224, `orderbook` 763, `strategy` 5,928, `utils` 488 |
+| **Size** | 171 files, 43,387 lines: `accounting` 778, `app` 14,336, `backtest` 622, `bench` 563, `calib` 356, `common` 1,718, `concurrency` 176, `exchange` 2,814, `legacy` 2,253, `lines` 8,329, `main` 39, `market` 4,224, `orderbook` 763, `strategy` 5,928, `utils` 488 |
 | **Tests** | test binaries, at least one per module, run by tier 0 of the gate (47 in the default build; the two L1 ones only with `-DBUILD_LEGACY_L1=ON`) |
 | **Tools** | the scripts under `tools/` (`*.py` and `*.sh`, grouped by what they do) and one C harness: the gate and its six lints in `tools/gate/`, the measurement sweeps, the source fetches, the one-off studies, and the live harnesses. `docs/TOOLS.md` is the inventory, and the lint requires a line there for every file |
 | **Build** | CMake + presets, C++20, standard library only (zlib for `.gz` inputs) |
