@@ -202,6 +202,18 @@ bill read is unavailable. The ledger row carries `funding_usd`, `funding_count`,
 engine's live ledger and kill switch are still ex-funding -- this amendment reconciles the venue cash in the report
 and series, not in the quote path.
 
+**Amended 2026-12-19 (the fill floor scales with the window's length).** The flat "fills of 20 or more" floor was
+registered on full-session windows (UP 00:01-24:00, NES 09:00-24:00, the old 12:30-15:30 entry), and a flat floor fails
+every short scheduled sub-window by construction: NES 00:01-06:00 closes at 06:00 and traded **15 maker fills** on
+2026-12-19, failed 20, and mailed `[ALERT][NES] ... FAIL (failed: fills)` for a healthy overnight session (06:06Z; the
+only new failure of the night -- engine `refused_by_adapter=0`, `adapter_cap=False`, capture +3.467 ticks). The floor
+for a window of `h` hours is now `max(3, ceil(20 * h / 24))` -- 24 h and 00:01-24:00 **20, unchanged**; 15 h
+(09:00-24:00) **13**; 6 h (00:01-06:00) **5**; 3 h (06:00-09:00, DNA 15:00-18:00, the old 12:30-15:30) **3** -- and the
+verdict prints the floor it used (`fills 15 >= 5 (window sum over the [PORTFOLIO] summaries; 6.0 h window bar, base
+20/24h)`). A zero-trade window still fails (0 < 3), and a dry window still fails (0-4 fills in 6 h, 0-2 in 3 h); the
+fills semantics (maker fills summed over the window's `[PORTFOLIO]` summaries, taker fills excluded), the synthesis
+and `n/a` rules and every other clause are unchanged.
+
 **Read on 2026-11-28, and its one failing clause was an instrument defect.** The window answered the card: refusals 0.0%,
 **34 fills** against 12, capture +2.662 ticks, markout +1.221, residual 0 with `[RECON] at=end ok` -- four of the five
 clauses met -- while `rate_limited` read 11,086. That last number was not the strategy's: the risk bucket's clock divided a

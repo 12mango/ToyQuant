@@ -36,6 +36,7 @@ alerts (`SMTP_*`, `ALERT_EMAIL_TO` or `NOTIFY_TO`). No credentials means no mail
 """
 import argparse
 import csv
+import math
 import os
 import re
 import shutil
@@ -408,6 +409,21 @@ def ledger_row(start_utc, end_utc, lines, groups, environment=None, source="jour
 BAR_REFUSED_SHARE = 0.20   # `venue_rejected` (the venue's own order rejections) against the attempts it refused
 BAR_RATE_LIMITED = 2000
 BAR_FILLS = 20
+# The fill floor scales with the window's length. The 20-fill floor was registered on the full-session windows (UP
+# 00:01-24:00, NES 09:00-24:00, the old 12:30-15:30 entry); a flat floor fails every short scheduled sub-window by
+# construction: NES 00:01-06:00 closes at 06:00 and trades ~3 fills/h, so 15 fills failed 20 and the report mailed an
+# `[ALERT][NES] ... FAIL (failed: fills)` for a healthy overnight session (2026-12-19 06:06Z). The floor is
+# `max(3, ceil(20 * hours / 24))` -- 24 h -> 20 (unchanged), 15 h -> 13, 6 h -> 5, 3 h -> 3 -- and the base floor of
+# 20 still governs every full window. A zero-trade window still fails (0 < 3); a 6 h window with 0-4 fills or a 3 h
+# window with 0-2 fills still fails.
+def fill_bar_for_hours(hours):
+    """The fill floor for a window of `hours` hours: `max(3, ceil(BAR_FILLS * hours / 24))`."""
+    return max(3, math.ceil(BAR_FILLS * float(hours) / 24.0))
+
+
+def fill_bar_for(start_utc, end_utc):
+    """The fill floor for a window's own two ends, in the bar's length rule."""
+    return fill_bar_for_hours((end_utc - start_utc).total_seconds() / 3600.0)
 # A continuous (24/7, `schedule:`-driven) seat's venue-vs-ledger equity break used to carry the venue's funding, which
 # the engine did not model: the clause allowed this fraction of the ledger equity on top of the journal's own tolerance
 # (owner 2026-12-10).  Since 2026-12-16 the report reads the venue's own funding-fee bills (`okx_probe.funding_bills`,
@@ -538,7 +554,7 @@ def last_heartbeat_position(lines):
 
 
 def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, continuous=False, cap_units=0.0,
-               shared_account=False, funding_usd=None, synthesis=None):
+               shared_account=False, funding_usd=None, synthesis=None, window_hours=None):
     """The bar as one line: PASS or FAIL, the clause that decided it, and every clause's number beside its limit.
 
     A verdict nobody can trace is a verdict nobody reads, so a clause the journal did not carry prints `missing` instead of
@@ -546,7 +562,10 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
 
     **Two measurement shapes this bar has to read honestly.** `fills` is the window's maker fills, summed over every
     `[PORTFOLIO]` summary the window holds (a mid-window restart is one window with several sessions; reading the last
-    session's count failed the UP 2026-12-18 window at 5 against the window's 926). And `synthesis` (from
+    session's count failed the UP 2026-12-18 window at 5 against the window's 926), against the floor for the window's
+    length: `window_hours` given -> `fill_bar_for_hours`, else the base 20 (the full-session floor). A short scheduled
+    sub-window (NES 00:01-06:00 = 6 h) therefore carries a 5-fill floor instead of failing 20 every night, while a
+    zero-trade or genuinely dry window still fails. And `synthesis` (from
     `standby_snapshot`) marks a window whose close is a scheduled boundary rather than a process end: a quantity that
     close does not stamp is an explicit N/A with its reason, never a silent pass, and a clause with a real failure
     evidenced (a printed rate-limited count over the bar, a printed capture <= 0) still fails. The two N/A classes are
@@ -566,6 +585,11 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
 
     synth = synthesis or {}
     tail_synth = bool(synth.get("synthesized"))
+    # The fill floor for this window's length (2026-12-19): the base 20 over 24 h, scaled for short scheduled
+    # sub-windows; the clause prints the value and the window length it came from.
+    bar_fills = BAR_FILLS if window_hours is None else fill_bar_for_hours(window_hours)
+    fills_note = ("window sum over the [PORTFOLIO] summaries" if window_hours is None
+                  else f"window sum over the [PORTFOLIO] summaries; {window_hours:.1f} h window bar, base 20/24h")
     orders = number("[VENUE]", "orders")
     refused = number("[VENUE]", "refused_by_adapter")
     # The window's maker fills: every `[PORTFOLIO]` summary in it, printed and synthesized. A mid-window restart is one
@@ -727,8 +751,8 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
          f"{'latched' if latch else ('missing' if cap_refused is None else f'{cap_refused:.0f}')} == 0 "
          "(the adapter's session/quantity caps; zero inside the session budget, a hit latches the seat)"),
         ("rate_limited", rate_pass, rate_shown),
-        ("fills", fills is not None and fills >= BAR_FILLS,
-         f"{'missing' if fills is None else f'{fills:.0f}'} >= {BAR_FILLS} (window sum over the [PORTFOLIO] summaries)"),
+        ("fills", fills is not None and fills >= bar_fills,
+         f"{'missing' if fills is None else f'{fills:.0f}'} >= {bar_fills} ({fills_note})"),
         ("capture", capture_na or (capture is not None and capture > 0.0), capture_shown),
         ("residual", (residual is not None and abs(residual) < 0.5 and reconciled)
          or (carry and position_recon_ok) or residual_carry_ok,
@@ -1655,10 +1679,11 @@ def main():
             continue
     units_per_contract = (abs(rec_units) / abs(contracts)) if (rec_units and contracts) else None
     carry = seat_close_out() is False
+    window_hours = (end_utc - start_utc).total_seconds() / 3600.0
     verdict = verdict_of(lines, units_per_contract=units_per_contract, carry=carry,
                          upl_usd=account.get("upl_usd"), continuous=(seat_shape() == "continuous"),
                          cap_units=seat_cap_units(), shared_account=account_is_shared(),
-                         funding_usd=account.get("funding_usd"), synthesis=synthesis)
+                         funding_usd=account.get("funding_usd"), synthesis=synthesis, window_hours=window_hours)
     # The row is built before the first compose: its numbers are the subject and the body's first section, so a mail
     # that says what the row says cannot be composed from anything else.
     row = ledger_row(start_utc, end_utc, (text or "").splitlines(), groups, environment, source=source)
@@ -2302,6 +2327,66 @@ def self_test():
     taker_only = [line.replace("maker_trade_count=25 taker_trade_count=0", "maker_trade_count=0 taker_trade_count=30")
                   for line in passing]
     assert verdict_of(taker_only).startswith("verdict FAIL (failed: fills)"), verdict_of(taker_only)
+    # **The fill floor scales with the window's length** (2026-12-19): a flat 20 failed NES 00:01-06:00 at 15 fills every
+    # night and mailed an [ALERT] for a healthy overnight session. max(3, ceil(20 * h / 24)): 24 h -> 20 (unchanged),
+    # 15 h -> 13, 6 h -> 5, 3 h -> 3; at the floor passes, one below fails; a zero-trade window still fails at every
+    # length; the seat schedules resolve to the same numbers.
+    assert fill_bar_for(datetime(2026, 12, 18, 0, 1, tzinfo=timezone.utc),
+                        datetime(2026, 12, 19, 0, 0, tzinfo=timezone.utc)) == 20
+    assert fill_bar_for(datetime(2026, 12, 18, 9, 0, tzinfo=timezone.utc),
+                        datetime(2026, 12, 19, 0, 0, tzinfo=timezone.utc)) == 13
+    assert fill_bar_for(datetime(2026, 12, 19, 0, 1, tzinfo=timezone.utc),
+                        datetime(2026, 12, 19, 6, 0, tzinfo=timezone.utc)) == 5
+    assert fill_bar_for(datetime(2026, 12, 19, 6, 0, tzinfo=timezone.utc),
+                        datetime(2026, 12, 19, 9, 0, tzinfo=timezone.utc)) == 3
+    assert fill_bar_for_hours(24) == 20 and fill_bar_for_hours(12) == 10 and fill_bar_for_hours(9) == 8
+    assert fill_bar_for_hours(1) == 3 and fill_bar_for_hours(0) == 3
+
+    def with_fills(count):
+        return [line for line in passing if "[PORTFOLIO]" not in line] + [
+            f"[PORTFOLIO] maker_trade_count={count} taker_trade_count=0"]
+
+    said = verdict_of(with_fills(15), window_hours=6.0)
+    assert said.startswith("verdict PASS"), said
+    assert "fills: 15 >= 5" in said and "6.0 h window bar, base 20/24h" in said, said
+    for count in (4, 0):
+        said = verdict_of(with_fills(count), window_hours=6.0)
+        assert said.startswith("verdict FAIL (failed: fills)"), said
+        assert f"fills: {count} >= 5" in said, said
+    said = verdict_of(with_fills(3), window_hours=3.0)
+    assert said.startswith("verdict PASS") and "fills: 3 >= 3" in said, said
+    for count in (2, 0):
+        said = verdict_of(with_fills(count), window_hours=3.0)
+        assert said.startswith("verdict FAIL (failed: fills)"), said
+        assert f"fills: {count} >= 3" in said, said
+    said = verdict_of(with_fills(48), window_hours=15.0)
+    assert said.startswith("verdict PASS") and "fills: 48 >= 13" in said, said
+    assert verdict_of(with_fills(12), window_hours=15.0).startswith("verdict FAIL (failed: fills)"), \
+        verdict_of(with_fills(12), window_hours=15.0)
+    said = verdict_of(with_fills(20), window_hours=24.0)
+    assert said.startswith("verdict PASS") and "fills: 20 >= 20" in said, said
+    assert verdict_of(with_fills(19), window_hours=24.0).startswith("verdict FAIL (failed: fills)"), \
+        verdict_of(with_fills(19), window_hours=24.0)
+    # The NES schedule's ACTIVE rows (00:01-06:00, 06:00-09:00, 09:00-24:00) resolve to 5 / 3 / 13, and UP's all-day
+    # 00:01-24:00 to 20: the floor is a property of the window the report names, not a seat special case.
+    saved_live_yaml = seat_live_yaml
+    try:
+        seat_live_yaml = lambda: ('schedule:\n'
+                                  '  boundary: "00:00-00:01 standby 0 0 3 0"\n'
+                                  '  night: "00:01-06:00 active 10000000 190000000 3 0"\n'
+                                  '  morning: "06:00-09:00 active 12500000 237500000 3 0"\n'
+                                  '  day: "09:00-24:00 active 10000000 190000000 3 0"\n')
+        sched = seat_schedule_windows()
+        for at, want in ((datetime(2026, 12, 19, 6, 3, tzinfo=timezone.utc), 5),
+                         (datetime(2026, 12, 19, 9, 3, tzinfo=timezone.utc), 3),
+                         (datetime(2026, 12, 19, 0, 3, tzinfo=timezone.utc), 13)):
+            assert fill_bar_for(*window_at(at, *sched)) == want, (at, fill_bar_for(*window_at(at, *sched)))
+        seat_live_yaml = lambda: ('schedule:\n'
+                                  '  boundary: "00:00-00:01 standby 0 0 3 0"\n'
+                                  '  day: "00:01-24:00 active 100000000 500000000 3 0"\n')
+        assert fill_bar_for(*window_at(datetime(2026, 12, 19, 0, 3, tzinfo=timezone.utc), *seat_schedule_windows())) == 20
+    finally:
+        seat_live_yaml = saved_live_yaml
     # The residual clause reads the reconciliation line when no wind-down ran: the engine stops at `--ws-seconds` on this host,
     # so `[WIND-DOWN]` is absent and the position it ended on is the `[RECON] at=end position` line.
     without_wind_down = [line for line in passing if "[WIND-DOWN]" not in line]
