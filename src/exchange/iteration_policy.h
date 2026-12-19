@@ -35,10 +35,11 @@ against the profile's expected numbers:
               estimator and sigma_ref are the Phase-1 lock (lead 15:26Z: keep RMS, sigma_ref 25.94, report both curves).
               I1's risk term keeps the 30 s EWMA sigma_short (bps/sqrt(s)) with sqrt(0.498).
               s = clip(sigma_ref / rv15, lo, hi); L_eff = min(L0, max(1, round(L0*s))) with L0 = inventory_limit
-              (cap); C_eff = min(C0, max(1, round(C0*s))) with C0 = skew comfort: the seat's skew_limit when it names
-              one, else min(inventory_limit, 50 contracts) (UP 50, DNA 50 of 147, NES 50; lead 15:50Z).  Rounded in
-              CONTRACTS (round half away from zero) then converted to engine units.  Only tightens: L_eff <= L0,
-              C_eff <= C0; the clip/order size is not scaled by I3; the hard layer is untouched.
+              (cap); C_eff = min(C0, max(1, round(C0*s))) with C0 = the seat's dyn-off skew comfort: skew_limit when
+              it names one, else inventory_limit (UP 50, NES 50, DNA 147; the 15:50Z "C0=50 for all" is superseded).
+              Rounded in CONTRACTS (round half away from zero) then converted to engine units.  Only tightens:
+              L_eff <= L0, C_eff <= C0 (at s >= 1 both are unchanged); the clip/order size is not scaled by I3; the
+              hard layer is untouched.
   * TargetNotional: contracts = round(TargetNotional / (P*ct_val)), clipped to [lot, min] (min_order_quantity) and to
               the lot grid; no upper clip unless the instrument names one.
 */
@@ -57,10 +58,6 @@ inline constexpr double kDynBudgetVolRefBps = 25.94;  // sigma_ref, bps/sqrt(min
 inline constexpr double kDynBudgetLo = 0.25;
 inline constexpr double kDynBudgetHi = 2.0;
 inline constexpr double kDefaultCaptureTicks = 3.0;  // draft anchor; measured 2.962 on 12-19
-// I3's C0 default when the seat names no `skew_limit`: the 50-contract comfort of the 10/50 reference (UP/DNA/NES all
-// use 50 ct as their I3 skew comfort; NES names it explicitly, UP's cap is 50, DNA's cap is 147 so its I3 comfort is
-// tightened from 147 to 50 ct when the dynamic budget is on).
-inline constexpr int64_t kDefaultComfortContracts = 50;
 
 struct PolicyConfig
 {

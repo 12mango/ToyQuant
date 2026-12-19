@@ -2032,14 +2032,13 @@ class L2MarketMakerBase : public Strategy
                                                                pol.dyn_budget_hi)
                               : 1.0;
             l0_ct = config_.risk.inventory_limit > 0 ? static_cast<double>(config_.risk.inventory_limit) / upc : 0.0;
-            // C0 = the I3 skew comfort: the seat's `skew_limit` when it names one (NES 50), otherwise the 50-contract
-            // reference comfort capped by the seat's own cap (UP 50, DNA 50 of 147), per the lead's 15:50Z
-            // adjudication; C_eff = min(C0, round(C0*s)).  With the budget on, z = q/C_eff; with it off, position_ratio
-            // keeps the seat's configured comfort (DNA 147 when skew_limit is absent).
-            if (config_.risk.skew_limit > 0)
-                c0_ct = static_cast<double>(config_.risk.skew_limit) / upc;
-            else
-                c0_ct = std::min(l0_ct, static_cast<double>(iteration::kDefaultComfortContracts));
+            // C0 = the seat's own dyn-off skew comfort (skew_limit when set, else the inventory cap: UP 50, NES 50,
+            // DNA 147), so the budget only ever TIGHTENS the comfort: at s >= 1 C_eff = C0 (unchanged), and below
+            // that C_eff = round(C0*s) (DNA at s=0.5 -> 74).  With the budget on z = q/C_eff; with it off,
+            // position_ratio keeps the same configured comfort.
+            c0_ct = (config_.risk.skew_limit > 0 ? static_cast<double>(config_.risk.skew_limit)
+                                                 : static_cast<double>(config_.risk.inventory_limit)) /
+                    upc;
             const int64_t l_eff = iteration::dyn_contracts(static_cast<int64_t>(std::llround(l0_ct)), it_s_);
             const int64_t c_eff = iteration::dyn_contracts(static_cast<int64_t>(std::llround(c0_ct)), it_s_);
             l_eff_ct = static_cast<double>(l_eff);

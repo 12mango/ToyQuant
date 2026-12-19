@@ -230,11 +230,18 @@ int main()
         assert(iteration::dyn_contracts(50, 2.0) == 50);  // hi=2.0 never loosens: min(L0) binds
         assert(iteration::dyn_contracts(50, 1.0) == 50);
         assert(iteration::dyn_contracts(2, 0.0) == 1);    // a zero scale still leaves one contract, not a dead lock
-        // DNA: L0 147, C0 50 -> 109/37 (s=0.742); 67/23 (s=0.453); 37/13 (s=0.25).
+        // DNA: L0 = C0 = 147 (no skew_limit: the dyn-off comfort is the inventory cap) -> 109/109 at s=0.742,
+        // 67/67 at s=0.453, 37/37 at s=0.25; unchanged at 147/147 for s >= 1; at s=0.5 -> 74 (73.5 rounds half up).
         const double s_mid = iteration::dyn_scale_from_rv15(34.95, 25.94, 0.25, 2.0);
         assert(iteration::dyn_contracts(147, s_mid) == 109);
-        assert(iteration::dyn_contracts(50, s_mid) == 37);
-        // NES: L0 19, C0 50 -> 14/37 at s=0.742; 9/23 at s=0.453; 5/13 at s=0.25.
+        assert(iteration::dyn_contracts(147, s_mid) == 109);
+        assert(iteration::dyn_contracts(147, 1.0) == 147);
+        assert(iteration::dyn_contracts(147, 1.206) == 147);  // s > 1: min(C0) binds, never loosens
+        assert(iteration::dyn_contracts(147, 0.5) == 74);
+        assert(iteration::dyn_contracts(147, iteration::dyn_scale_from_rv15(57.2, 25.94, 0.25, 2.0)) == 67);
+        assert(iteration::dyn_contracts(147, 0.25) == 37);
+        // UP: L0 = C0 = 50 -> 37/37 at s=0.742 (same as L_eff); NES keeps C0 = 50 with L0 = 19 (below).
+        // NES: L0 19, C0 50 (its skew_limit) -> 14/37 at s=0.742; 9/23 at s=0.453; 5/13 at s=0.25.
         const double s_hi = iteration::dyn_scale_from_rv15(57.2, 25.94, 0.25, 2.0);
         assert(iteration::dyn_contracts(19, s_mid) == 14);
         assert(iteration::dyn_contracts(19, s_hi) == 9);
