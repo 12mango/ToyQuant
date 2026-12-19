@@ -1151,6 +1151,24 @@ derives a scheduled seat's window from its schedule's ACTIVE rows (the same pair
 for NES names `09:00-24:00`; a windowed seat still takes the env pair. The `source` column is `journalctl` for a window
 whose sessions summarized themselves.
 
+**A PASS also says the row describes the UTC day, not a session that happened to end in it** (2026-12-19, after the UP
+12-13..12-17 re-derive). Two clauses carry that:
+- `session_started_before` -- the row's fills and net may come from the order record's rows for the window, or from a
+  session summary whose session began inside the window (`[START] step=venue-transport`, else the unit's `Started`
+  line, read from the journal up to 14 days back; a summary whose start is not found fails too). A summary printed
+  inside the window can belong to a session that began days earlier: UP's 12-15T06:25 summary is the 12-13T06:25
+  session's 48 h total (12,985 orders, 755 fills), and its 12-18T09:00 summary is the 12-15T06:25 session's 921 fills.
+  The numbers stay, marked session-attributed, and the row cannot PASS.
+- `coverage` -- a synthesized tail (`mixed`/`synthesized-standby`) must have an order-record slice covering it (the
+  record file began at or before the tail's start, within 120 s); when the record rotated past the window (UP 12-13,
+  12-14, 12-16, 12-17), the printed fills/net are not the whole window's and the row cannot PASS on them.
+When only those two clauses fail the verdict is `INCOMPLETE (failed: ...)` and the mail is an `[ALERT]` with
+`| INCOMPLETE (failed: ...)` in the subject and `状态: INCOMPLETE` plus a `归属/覆盖` audit line -- not a clean PASS,
+not an engine FAIL; the numbers and `source` stay as booked. A row that also fails the bar (e.g. `fills` missing) is
+`FAIL`. From 2026-12-19 onward UP's 00:01-24:00 row is record-sliced (no summary at the standby close, the record
+covering the window): `session_started_before: record-sliced`, `coverage: the order record covers the window`, PASS
+when the bar holds; a restart inside a day leaves the old session's printed summary in the row and reads INCOMPLETE.
+
 **The row carries the window's order path, so reading a window does not start with a journal paste.** Beside the fills,
 fees, net, residual and markout it already had, the row holds the numbers the journal itself prints --
 `submitted_orders`, `cancel_requests`, `post_only_cancels`, `rate_limited_orders`, `quote_count`, `price_refresh_count`,
@@ -1210,7 +1228,7 @@ menu; every action runs one SSH session and prints its result into the run's log
 | `diagnose` | what systemd knows about both units (load state, file path, unit-file state, stop timeout), what is on disk, the unit search path, the three timers' next fires, the host's clock, the flags the session will run with, and whether the manager can be written to | nothing |
 | `set-key` | the settings of `live.yaml` the instrument owns or the owner delegated (`engine.ws_seconds=10800`), one or a comma-separated list zipped with `value`; the tool's allowlist (**`AGENT_KEYS | OWNER_DELEGATED`**) refuses the seat and the endpoints by name -- the **size pair** (`engine.order_size`, `engine.inventory_limit`), the exposure cap (`engine.max_exposure_usd`) and, since the owner's rule of 2026-11-30, the brake (`engine.kill_switch_loss_usd`, whose value is *derived* as `beta_eq * E` and whose lower bound is measured by `tools/study/window_sigma.py`) are in the delegated set -- the file's lines are replaced with their comments kept, the write is atomic with one backup, and the flags are printed again. A key whose line is absent is refused unless `add` is set, because a new key is a decision | the next session's arguments |
 | `ledger` | the window series: with `--seat <s>`, that seat's `window_ledger-<s>.csv` (header, last twenty rows, line count). With no `--seat` on a templated host it names the per-seat files and prints each seat's header and last row; the plain `window_ledger.csv` is seat 1's retired file and is listed only as legacy (2026-12-19: a no-seat read answered with a 12-18 12:30Z row while UP/NES had written 09:00-24:00 rows) | nothing |
-| `report` | `daily_report.py --no-mail` for the window the `at` input names (empty = now): the mail printed, the ledger row written, nothing sent. A scheduled seat's window comes from its schedule's ACTIVE rows; a windowed seat's from its env pair. `--seat` also passes the seat's own `RELAY_INSTRUMENT`, so the context/funding cells are the seat's, not BTC-USDT-SWAP's (`okx_probe.INST`'s default; measured 2026-12-19: a backfill without it read BTC's 9.4B turnover and 0 funding bills for UP). The `fills` floor follows the window's length: base 20 for 24 h/15 h, `max(3, ceil(20 x h/24))` for shorter windows (6 h -> 5, 3 h -> 3; a zero-trade window still fails) | one ledger row |
+| `report` | `daily_report.py --no-mail` for the window the `at` input names (empty = now): the mail printed, the ledger row written, nothing sent. A scheduled seat's window comes from its schedule's ACTIVE rows; a windowed seat's from its env pair. `--seat` also passes the seat's own `RELAY_INSTRUMENT`, so the context/funding cells are the seat's, not BTC-USDT-SWAP's (`okx_probe.INST`'s default; measured 2026-12-19: a backfill without it read BTC's 9.4B turnover and 0 funding bills for UP). The `fills` floor follows the window's length: base 20 for 24 h/15 h, `max(3, ceil(20 x h/24))` for shorter windows (6 h -> 5, 3 h -> 3; a zero-trade window still fails). A row PASSes only when its fills/net are the window's order-record rows or a printed session summary whose session began inside the window (`session_started_before`), and a synthesized tail needs the record slice covering it (`coverage`); attribution/coverage-only failures read `INCOMPLETE` (mail `[ALERT]`, subject `| INCOMPLETE (failed: ...)`), never PASS; a restarted session printed mid-window keeps its numbers as session-attributed | one ledger row |
 | `orders` | the order record summarised where it lives, by `deploy/order_summary.py`: counts by kind and by cancel/reject reason, then the last `lines` rows -- the price beside its refusal | nothing |
 | `record` | the whole record for a window, row by row, in the recorder's own columns -- the fifteen the session writes plus `local_us` (the writer's epoch microseconds) and `mid` (the midpoint at that row) since 2026-11-30: `since`/`until` are ISO-8601 UTC and the tool converts them into the record's clock unit, measured from the file; `seat` chooses a seat's file. `bash tools/ops/dispatch_deploy.sh record --since ... --until ...` dispatches it, saves `out/runtime/record-*.csv` and prints `tools/live/record_stats.py`'s table in the same command | nothing |
 

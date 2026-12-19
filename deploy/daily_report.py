@@ -554,7 +554,8 @@ def last_heartbeat_position(lines):
 
 
 def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, continuous=False, cap_units=0.0,
-               shared_account=False, funding_usd=None, synthesis=None, window_hours=None):
+               shared_account=False, funding_usd=None, synthesis=None, window_hours=None,
+               window_start=None, window_end=None, session_starts=None):
     """The bar as one line: PASS or FAIL, the clause that decided it, and every clause's number beside its limit.
 
     A verdict nobody can trace is a verdict nobody reads, so a clause the journal did not carry prints `missing` instead of
@@ -565,7 +566,16 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
     session's count failed the UP 2026-12-18 window at 5 against the window's 926), against the floor for the window's
     length: `window_hours` given -> `fill_bar_for_hours`, else the base 20 (the full-session floor). A short scheduled
     sub-window (NES 00:01-06:00 = 6 h) therefore carries a 5-fill floor instead of failing 20 every night, while a
-    zero-trade or genuinely dry window still fails. And `synthesis` (from
+    zero-trade or genuinely dry window still fails.
+
+    **Attribution and coverage (2026-12-19).** Two clauses decide whether a PASS describes the UTC day at all:
+    `session_started_before` fails when the row's fills/net include a printed session summary whose session began
+    before the window (the summary was booked where it printed, not where its trades happened; `session_starts` is the
+    journal's start-time evidence, and a summary with no findable start also fails), unless the row's facts are the
+    order record's rows for the window (`synthesis` is whole/replace_printed with record facts); and `coverage` fails
+    when a synthesized tail has no order-record slice covering it (the record rotated past the window, so fills/net
+    are the printed sessions' only). When only those two clauses fail the head is `verdict INCOMPLETE (...)` -- not
+    PASS, not an engine FAIL; the numbers stay, marked session-attributed/partial. And `synthesis` (from
     `standby_snapshot`) marks a window whose close is a scheduled boundary rather than a process end: a quantity that
     close does not stamp is an explicit N/A with its reason, never a silent pass, and a clause with a real failure
     evidenced (a printed rate-limited count over the bar, a printed capture <= 0) still fails. The two N/A classes are
@@ -776,6 +786,49 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
          "of the venue's own order rejections"
          + (f" (excludes {collisions:.0f} restart collision(s))" if collisions else "")),
     ]
+    # Attribution and coverage (see the docstring): fills and net may come from the order record's rows for this
+    # window, or from printed session summaries whose sessions began inside the window. The clauses go last, after the
+    # registered bar's own, so every existing clause keeps its place and wording.
+    session_starts = session_starts or []
+    if tail_synth and (synth.get("whole") or synth.get("replace_printed")):
+        # No printed summary is booked (the record's rows for the window are the facts, or there are none to book).
+        session_ok = True
+        session_shown = ("record-sliced: the row's fills and net are order-record rows for the window"
+                         if synth.get("record") else "n/a (no printed session summary in the window)")
+    elif not session_starts:
+        session_ok = True
+        session_shown = "n/a (no printed session summary in the window)"
+    else:
+        before, unknown = [], []
+        for item in session_starts:
+            start = item.get("start")
+            if start is None:
+                unknown.append(item)
+            elif window_start is not None and start < window_start - timedelta(seconds=SESSION_BEFORE_TOL_S):
+                before.append(item)
+        session_ok = not before and not unknown
+        if session_ok:
+            starts = ", ".join(f"{item['start']:%Y-%m-%dT%H:%M:%SZ}" for item in session_starts)
+            session_shown = f"every printed session started inside the window ({starts})"
+        else:
+            parts = []
+            for item in before:
+                fills = f"{item['maker']:.0f} maker fills" if item.get("maker") is not None else "fills"
+                parts.append(f"session started {item['start']:%Y-%m-%dT%H:%M:%SZ}, before the window "
+                             f"{window_start:%Y-%m-%dT%H:%MZ} (the {item['summary']:%Y-%m-%dT%H:%M:%SZ} summary's "
+                             f"{fills} are session-attributed; numbers kept)")
+            for item in unknown:
+                parts.append(f"session start for the {item['summary']:%Y-%m-%dT%H:%M:%SZ} summary not found in the "
+                             "journal; cannot certify the session began inside the window")
+            session_shown = "; ".join(parts)
+    if not tail_synth:
+        coverage_ok = True
+        coverage_shown = "n/a (no synthesized tail; every session printed its own summary)"
+    else:
+        coverage_ok = bool(synth.get("coverage"))
+        coverage_shown = synth.get("coverage_note") or "no order-record slice for the synthesized tail"
+    clauses.append(("session_started_before", session_ok, session_shown))
+    clauses.append(("coverage", coverage_ok, coverage_shown))
     failed = [name for name, passed, _ in clauses if not passed]
     # A synthesized-standby window says so in its verdict, and names the clauses it could not stamp: a PASS here is not
     # a full-journal PASS, and a reader of the mail or the ledger row has to be able to see which is which.
@@ -788,6 +841,10 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
         head = "verdict SETTLED (the [SETTLE] cleared the wind-down's residual)" + suffix
     elif not failed:
         head = "verdict PASS" + suffix
+    elif all(name in ATTRIBUTION_CLAUSES for name in failed):
+        # Only the attribution/coverage clauses failed: the numbers are the row's evidence, but they do not describe the
+        # UTC day, so the row is INCOMPLETE rather than a clean PASS or an engine FAIL.
+        head = f"verdict INCOMPLETE (failed: {', '.join(failed)})" + suffix
     else:
         head = f"verdict FAIL (failed: {', '.join(failed)})" + suffix
     return f"{head} -- " + "; ".join(f"{name}: {shown}" for name, _, shown in clauses)
@@ -872,6 +929,18 @@ RECORD_DIR = Path("/var/lib/toyquant")
 RECORD_TAIL_GRACE_S = 10
 # How close to the window edge a `to=standby` transition must be to count as the window's scheduled close.
 STANDBY_EDGE_S = 10
+# **Session attribution and coverage** (2026-12-19, after the UP 12-13..12-17 re-derive). A row may PASS only when its
+# fills and net are order-record rows for the window, or a session summary whose session began inside the window. A
+# summary printed inside the window can belong to a session that began days earlier (UP's 12-15T06:25 summary is the
+# 12-13T06:25 session's 48 h total; its 12-18T09:00 summary is the 12-15T06:25 session's 921 fills): booking it as the
+# day's row is session attribution, not coverage, so the row keeps the numbers and fails `session_started_before`. A
+# synthesized tail with no order-record slice (the record rotated past the window, e.g. 12-13) cannot pass on the
+# printed sessions alone: it fails `coverage`. When only these two clauses fail the verdict is INCOMPLETE (not PASS,
+# and not an engine FAIL); a row that also fails the bar is FAIL.
+SESSION_BEFORE_TOL_S = 5      # a session that started within this many seconds before the window is the window's own
+SESSION_LOOKBACK_DAYS = 14    # how far back the journal is searched for the session's `[START]`
+COVER_GAP_S = 120             # the order record may start this soon after the stretch it must cover (session start)
+ATTRIBUTION_CLAUSES = ("session_started_before", "coverage")
 SCHEDULE_ROW = re.compile(r'^\s+[A-Za-z0-9_-]+:\s*"?(\d{1,2}:\d{2})-(\d{1,2}:\d{2})\s+(active|reduce_only|standby)\b')
 
 
@@ -1197,6 +1266,10 @@ def standby_snapshot(seat, start_utc, end_utc, lines, tick=None):
     record_hi = end_utc + (timedelta(seconds=RECORD_TAIL_GRACE_S) if standby_at_edge else timedelta(0))
     tick = seat_tick_size(seat) if tick is None else tick
     facts_window = record_facts(seat, start_utc, record_hi, tick=tick)
+    # The record file's first row, kept even when the file rotated past this window so a coverage note can name where
+    # the record starts ("the order record starts 2026-12-18T09:40:47Z, after the window").
+    record_starts = (facts_window["first_ts"]
+                     if (facts_window is not None and facts_window["first_ts"] is not None) else None)
     if (facts_window is not None and facts_window["first_ts"] is not None
             and facts_window["first_ts"] > int(record_hi.timestamp() * 1000)):
         # The record rotated past this window (a backfill of a session whose file is already archived): no rows is a
@@ -1205,18 +1278,49 @@ def standby_snapshot(seat, start_utc, end_utc, lines, tick=None):
     session_started_before = (facts_window is not None and facts_window["first_ts"] is not None
                               and facts_window["first_ts"] < int(start_utc.timestamp() * 1000) - 1000)
     replace_printed = bool(last_pnl is not None and session_started_before)
-    if last_pnl is None:
+    tail = None
+    if last_pnl is None or replace_printed:
         facts = facts_window
-    elif replace_printed:
-        facts = facts_window
+        cover_slice = facts_window
     else:
         tail = record_facts(seat, last_pnl + timedelta(milliseconds=1), record_hi, tick=tick)
         facts = tail if (tail is not None and tail["rows"] > 0) else None
+        cover_slice = tail
     whole = last_pnl is None
     tail_rows = bool(facts is not None and facts["rows"] > 0)
     tail_needed = replace_printed or standby_at_edge or tail_rows or (whole and window_ran(lines))
     if not tail_needed:
         return None
+    # **Coverage**: the stretch the synthesized facts must cover is the whole window (no printed summary, or the printed
+    # summary is replaced by the record) or the tail after the last printed summary. The record covers it when the record
+    # FILE began at or before that stretch's start (a record file is append-only within a session, so a file that began
+    # before the stretch holds every fill in it; a file rotated mid-stretch starts after it and does not). A file that
+    # began before the window but has no rows until later still covers a quiet start -- rows are events, not coverage.
+    if last_pnl is None or replace_printed:
+        need_from = start_utc
+        cover_what = "window"
+    else:
+        need_from = last_pnl
+        cover_what = "synthesized tail"
+    cover_first = (cover_slice.get("first_ts") if cover_slice is not None else None)
+    if cover_first is None:
+        cover_first = record_starts
+    coverage = bool(cover_first is not None
+                    and cover_first <= int(need_from.timestamp() * 1000) + COVER_GAP_S * 1000)
+    span = f"{need_from:%Y-%m-%dT%H:%M:%SZ}..{end_utc:%Y-%m-%dT%H:%MZ}"
+    if coverage:
+        coverage_note = (f"the order record covers the {cover_what} ({span}): record from "
+                         f"{datetime.fromtimestamp(cover_first / 1000, tz=timezone.utc):%Y-%m-%dT%H:%M:%SZ}")
+    elif cover_first is None:
+        coverage_note = (f"no order-record slice for the {cover_what} ({span}): the record is missing; "
+                         + ("fills/net are the printed session's only" if cover_what == "synthesized tail"
+                            else "fills/net are missing"))
+    else:
+        coverage_note = (f"the order record starts "
+                         f"{datetime.fromtimestamp(cover_first / 1000, tz=timezone.utc):%Y-%m-%dT%H:%M:%SZ}, after the "
+                         f"{cover_what} ({span}); it does not cover the {cover_what}; "
+                         + ("fills/net are the printed session's only" if cover_what == "synthesized tail"
+                            else "fills/net are missing"))
     kept = lines
     if replace_printed:
         kept = [line for line in lines if not any(tag in line for tag in
@@ -1279,7 +1383,74 @@ def standby_snapshot(seat, start_utc, end_utc, lines, tick=None):
         "heartbeat": hb,
         "flat": flat,
         "wind_down": wind_down,
+        "coverage": coverage,
+        "coverage_note": coverage_note,
+        "tail_from": last_pnl,
+        "record_starts": record_starts,
     }
+
+
+def session_start_of(summary_stamp, lookback_days=SESSION_LOOKBACK_DAYS):
+    """The instant the session that printed `summary_stamp` began, from the unit's own journal, or None.
+
+    Evidence: the engine's `[START] step=venue-transport` line (the process start), else the unit's `Started
+    toyquant-live...` line, nearest before the summary. The scan goes `lookback_days` back, because a session can run
+    for days before a mid-day restart prints its summary (UP 12-13T06:25 -> 12-15T06:25 was 2.0 days). None when the
+    journal holds no start before the summary: the report then cannot certify that the session began inside the window
+    and fails `session_started_before` rather than assuming it.
+    """
+    since = summary_stamp - timedelta(days=lookback_days)
+    text = run(["journalctl", "-u", UNIT, "--since", f"@{int(since.timestamp())}",
+                "--until", f"@{int(summary_stamp.timestamp())}", "--utc", "--no-pager", "-q"])
+    if not text:
+        return None
+    engine, units = [], []
+    for line in text.splitlines():
+        stamp = journal_stamp(line, summary_stamp)
+        if stamp is None or stamp > summary_stamp:
+            continue
+        if "[START] step=venue-transport" in line:
+            engine.append(stamp)
+        elif "Started toyquant-live" in line:
+            units.append(stamp)
+    stamps = engine or units
+    return max(stamps) if stamps else None
+
+
+def summary_session_starts(lines, end_utc, start_of=None):
+    """For each printed session summary in the window: when its session began, and how many maker fills it carries.
+
+    A summary printed inside the window is booked in this window's row even when its session began days earlier; the
+    caller needs the start to decide whether the row's fills and net are the UTC day's. A summary is a `[PNL]` or
+    `[PORTFOLIO]` line (legacy runs without `[PNL]` still carry the portfolio); the maker count is the last
+    `[PORTFOLIO]` at or before its stamp, so the verdict can name the fills that are session-attributed. `start_of` is
+    injectable for the self-test; the default reads the unit's journal.
+    """
+    start_of = start_of or session_start_of
+    stamps = set()
+    for line in lines:
+        if "[PNL]" in line or "[PORTFOLIO]" in line:
+            stamp = journal_stamp(line, end_utc)
+            if stamp is not None:
+                stamps.add(stamp)
+    out = []
+    for summary in sorted(stamps):
+        maker = None
+        for line in lines:
+            if "[PORTFOLIO]" not in line:
+                continue
+            stamp = journal_stamp(line, end_utc)
+            if stamp is None or stamp > summary:
+                continue
+            count = field_of(line, "maker_trade_count")
+            if count in ("", None):
+                continue
+            try:
+                maker = float(count)
+            except ValueError:
+                continue
+        out.append({"summary": summary, "start": start_of(summary), "maker": maker})
+    return out
 
 
 def session_facts(start_utc, end_utc, text=None):
@@ -1494,12 +1665,17 @@ def compose(groups, host=None, row=None, position_units=None, units_per_contract
     skip = sessions == 0.0
     # A SETTLED window is not an alert: the [SETTLE] cleared the wind-down's residual, so the non-zero residual is
     # information, not a failure (owner's 2026-12-11 ruling).
-    dirty = verdict == "FAIL" or (verdict == "PASS" and residual not in ("", "0", "0.0"))
+    # INCOMPLETE (attribution/coverage only, 2026-12-19) is not a clean PASS: it mails as an alert with the failed
+    # clauses in the subject, but it is not an engine FAIL either (the numbers stay; the body says 状态: INCOMPLETE).
+    incomplete = verdict == "INCOMPLETE"
+    dirty = verdict in ("FAIL", "INCOMPLETE") or (verdict == "PASS" and residual not in ("", "0", "0.0"))
     mode = "SKIP" if skip and not dirty else ("ALERT" if dirty else "LIVE")
     subject = (f"[{mode}][{seat_label()}] {day} | " + (
         f"0.00 U (SKIP: L4 {turnover / 1e3:.0f}k < {floor / 1e3:.0f}k)" if mode == "SKIP" and turnover and floor
         else f"{_signed(net)} U" + (f" ({bps:+.1f} bps)" if bps is not None else "")))
-    if dirty:
+    if incomplete:
+        subject += " | INCOMPLETE" + (f" (failed: {failed})" if failed else "")
+    elif dirty:
         if residual:
             slot = f"残余:{residual}张"
         elif position_contracts is not None:
@@ -1551,6 +1727,9 @@ def compose(groups, host=None, row=None, position_units=None, units_per_contract
     if source in ("synthesized-standby", "mixed") or "[source=" in verdict_detail:
         lines.append(f"  [x] 数据来源:  {source or 'synthesized'} -- 收盘是定时边界(无进程结束摘要); 成交/盈亏/执行由订单记录重算, "
                      "适配器上限与残余由边界心跳/[WIND-DOWN]/平仓证据重建; 未落盘的子句在 verdict 中标为 n/a (非全日志 PASS)")
+    if incomplete:
+        lines.append("  [x] 归属/覆盖:  INCOMPLETE -- 成交/净盈亏数字保留, 但未通过 session_started_before/coverage; "
+                     "原因见 verdict 行 (会话跨窗口或合成尾部无订单记录切片)")
     lines.append(f"  [x] 席位/构建: {seat_label()} | {host or socket.gethostname()} | commit {commit or 'n/a'}")
     lines.append("")
     return subject, "\n".join(lines)
@@ -1649,9 +1828,15 @@ def main():
     synthesis = None
     if args.seat and window_ran(lines):
         synthesis = standby_snapshot(args.seat, start_utc, end_utc, lines)
-        if synthesis is not None:
-            lines = list(synthesis["kept"]) + list(synthesis["lines"])
-            text = "\n".join(lines)
+    # The session-start evidence for the printed summaries (read from the unit's journal before the synthesized lines
+    # join the text): a summary printed mid-window can belong to a session that began before the window, which is not
+    # the UTC day's row. Record-sliced rows (whole or replace_printed) do not need it.
+    session_starts = []
+    if synthesis is None or not (synthesis.get("whole") or synthesis.get("replace_printed")):
+        session_starts = summary_session_starts(lines, end_utc)
+    if synthesis is not None:
+        lines = list(synthesis["kept"]) + list(synthesis["lines"])
+        text = "\n".join(lines)
     source = synthesis["source"] if synthesis is not None else "journalctl"
     # The instrument's own context, read once: the ledger row and the mail's group are the same three numbers.
     environment = context_facts(start_utc)
@@ -1683,12 +1868,14 @@ def main():
     verdict = verdict_of(lines, units_per_contract=units_per_contract, carry=carry,
                          upl_usd=account.get("upl_usd"), continuous=(seat_shape() == "continuous"),
                          cap_units=seat_cap_units(), shared_account=account_is_shared(),
-                         funding_usd=account.get("funding_usd"), synthesis=synthesis, window_hours=window_hours)
+                         funding_usd=account.get("funding_usd"), synthesis=synthesis, window_hours=window_hours,
+                         window_start=start_utc, window_end=end_utc, session_starts=session_starts)
     # The row is built before the first compose: its numbers are the subject and the body's first section, so a mail
     # that says what the row says cannot be composed from anything else.
     row = ledger_row(start_utc, end_utc, (text or "").splitlines(), groups, environment, source=source)
     row["verdict"] = ("SETTLED" if verdict.startswith("verdict SETTLED")
-                      else "PASS" if verdict.startswith("verdict PASS") else "FAIL")
+                      else "PASS" if verdict.startswith("verdict PASS")
+                      else "INCOMPLETE" if verdict.startswith("verdict INCOMPLETE") else "FAIL")
     row["verdict_detail"] = verdict.split(" -- ")[0]
     if not row.get("residual_units") and rec_units is not None:
         # The [WIND-DOWN] line is absent on a `close_out: false` seat (no settle runs): the residual is the position
@@ -1835,6 +2022,8 @@ def self_test():
         nes_start, nes_end = datetime(2026, 12, 18, 9, 0, tzinfo=timezone.utc), datetime(2026, 12, 19, 0, 0, tzinfo=timezone.utc)
         base = int(nes_start.timestamp() * 1000) + 44 * 60 * 1000
         rec = ["seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,liquidity_role,fee,mid"]
+        # A row from one minute before the window: the record file covers the window from its open (coverage clause).
+        rec.append(f"0,report,0,NES-USDT-SWAP,B,0.0640,10000000,{_ms(2026, 12, 18, 8, 59)},trade,none,maker,0.0001,0.0640")
         seq = 0
         for i in range(24):
             seq += 1
@@ -1931,19 +2120,21 @@ def self_test():
         assert not any("[PORTFOLIO]" in line for line in snap_none["lines"]), snap_none["lines"]
         said_none = verdict_of(snap_none["kept"] + snap_none["lines"], continuous=True, shared_account=True,
                                synthesis=snap_none)
-        assert said_none.startswith("verdict FAIL (failed: fills)"), said_none
+        assert said_none.startswith("verdict FAIL (failed: fills, coverage)"), said_none
         assert "fills: missing" in said_none and "n/a: rate_limited, capture" in said_none, said_none
+        assert "coverage: no order-record slice for the window" in said_none, said_none
         # With no heartbeat either, the adapter-cap clause has nothing to vouch for it: it prints `missing` and fails.
         bare = [line for line in nes_lines if "[HEARTBEAT]" not in line]
         snap_bare = standby_snapshot("nes", nes_start, nes_end, bare, tick=0.0001)
         said_bare = verdict_of(snap_bare["kept"] + snap_bare["lines"], continuous=True, shared_account=True,
                                synthesis=snap_bare)
-        assert said_bare.startswith("verdict FAIL (failed: adapter_cap_refused, fills)"), said_bare
+        assert said_bare.startswith("verdict FAIL (failed: adapter_cap_refused, fills, coverage)"), said_bare
         assert "adapter_cap_refused: missing" in said_bare, said_bare
         # A zero-trade session: the record has an order but no fill, and the window must FAIL fills (0 >= 20), not skip.
         Path(empty_tmp, "live-nes_orders.csv").write_text(
             "seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,liquidity_role,fee,mid\n"
-            f"0,order,1,NES-USDT-SWAP,B,0.0641,10000000,{_ms(2026, 12, 18, 23, 0)},,,,,\n")
+            f"0,order,1,NES-USDT-SWAP,B,0.0641,10000000,{_ms(2026, 12, 18, 8, 59)},,,,,\n"
+            f"1,order,2,NES-USDT-SWAP,B,0.0641,10000000,{_ms(2026, 12, 18, 23, 0)},,,,,\n")
         snap_zero = standby_snapshot("nes", nes_start, nes_end, nes_lines, tick=0.0001)
         assert snap_zero is not None and snap_zero["maker_fills"] == 0, snap_zero
         said_zero = verdict_of(snap_zero["kept"] + snap_zero["lines"], continuous=True, shared_account=True,
@@ -1977,9 +2168,9 @@ def self_test():
     with tempfile.TemporaryDirectory() as up_tmp:
         tail_rec = ["seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,liquidity_role,fee,mid"]
         for i in range(5):
-            tail_rec.append(f"{i},report,{i + 1},UP-USDT-SWAP,B,0.05,10000000,{_ms(2026, 12, 18, 10 + i)},trade,none,maker,0.001,0.0501")
+            tail_rec.append(f"{i},report,{i + 1},UP-USDT-SWAP,B,0.05,10000000,{_ms(2026, 12, 18, 9, 41 + i)},trade,none,maker,0.001,0.0501")
         tail_rec.append(f"5,report,9,UP-USDT-SWAP,S,0.049,10000000,{_ms(2026, 12, 19, 0, 0, 1)},trade,none,taker,0.001,0.0491")
-        tail_rec.append(f"6,order,10,UP-USDT-SWAP,B,0.05,10000000,{_ms(2026, 12, 18, 10)},,,,,")
+        tail_rec.append(f"6,order,10,UP-USDT-SWAP,B,0.05,10000000,{_ms(2026, 12, 18, 9, 41)},,,,,")
         Path(up_tmp, "live-up_orders.csv").write_text("\n".join(tail_rec) + "\n")
         RECORD_DIR = Path(up_tmp)
         snap_up = standby_snapshot("up", up_start, up_end, up_lines, tick=0.0001)
@@ -2031,6 +2222,117 @@ def self_test():
         assert slice_row["source"] == "mixed" and slice_row["maker_trades"] == "6", slice_row
         assert slice_row["submitted_orders"] == "0" and slice_row["net_pnl_usd"] == "0", slice_row
         RECORD_DIR = Path("/var/lib/toyquant")
+
+    # --- attribution and coverage (2026-12-19): a session that began before the window, and a tail with no record ---
+    # The 12-18-like fixture above: the 09:00:15 summary is the 12-15T06:25 session's 8 fills (session-attributed);
+    # the 09:40:41 summary started inside the window. The numbers stay, the row is INCOMPLETE, the clause names the start.
+    second = {"summary": datetime(2026, 12, 18, 9, 40, 41, tzinfo=timezone.utc),
+              "start": datetime(2026, 12, 18, 9, 40, 20, tzinfo=timezone.utc), "maker": 7.0}
+    first = {"summary": datetime(2026, 12, 18, 9, 0, 15, tzinfo=timezone.utc),
+             "start": datetime(2026, 12, 15, 6, 25, 33, tzinfo=timezone.utc), "maker": 8.0}
+    said_pre = verdict_of(up_report, continuous=True, shared_account=True, synthesis=snap_up,
+                          window_start=up_start, window_end=up_end, session_starts=[first, second])
+    assert said_pre.startswith("verdict INCOMPLETE (failed: session_started_before)"), said_pre
+    assert "session started 2026-12-15T06:25:33Z, before the window 2026-12-18T00:01Z" in said_pre, said_pre
+    assert "8 maker fills are session-attributed; numbers kept" in said_pre, said_pre
+    assert "fills: 20 >= 20" in said_pre and "coverage: the order record covers the synthesized tail" in said_pre, said_pre
+    in_first = dict(first, start=datetime(2026, 12, 18, 9, 0, 12, tzinfo=timezone.utc))
+    said_in = verdict_of(up_report, continuous=True, shared_account=True, synthesis=snap_up,
+                         window_start=up_start, window_end=up_end, session_starts=[in_first, second])
+    assert said_in.startswith("verdict PASS"), said_in
+    assert "every printed session started inside the window" in said_in, said_in
+    # A session that opened within the tolerance of the window belongs to it; ten seconds before does not.
+    near = [dict(first, start=datetime(2026, 12, 18, 0, 0, 58, tzinfo=timezone.utc)), second]
+    assert verdict_of(up_report, continuous=True, shared_account=True, synthesis=snap_up,
+                      window_start=up_start, window_end=up_end, session_starts=near).startswith("verdict PASS")
+    early = [dict(first, start=datetime(2026, 12, 18, 0, 0, 50, tzinfo=timezone.utc)), second]
+    assert verdict_of(up_report, continuous=True, shared_account=True, synthesis=snap_up,
+                      window_start=up_start, window_end=up_end,
+                      session_starts=early).startswith("verdict INCOMPLETE (failed: session_started_before)")
+    # The INCOMPLETE mail: an alert with the failed clauses in the subject and the reason in the audit, not a clean LIVE.
+    inc_row = dict(up_row, verdict="INCOMPLETE", verdict_detail=said_pre.split(" -- ")[0])
+    inc_subject, inc_body = compose({"session": {"trades": "[PORTFOLIO] maker_trade_count=8",
+                                                  "pnl": "[PNL] net_pnl_usd=0.50"},
+                                     "window": {"clocks": "UTC 00:01-00:00"}, "account": {}, "host": {"commit": "abc1234"}},
+                                    host="toyquant-test", row=inc_row)
+    assert inc_subject.startswith("[ALERT][UP] 2026-12-18") and "INCOMPLETE (failed: session_started_before)" in inc_subject, inc_subject
+    assert "状态: INCOMPLETE" in inc_body and "归属/覆盖" in inc_body, inc_body
+
+    # A mixed row whose tail has no record slice (12-13): printed summary + synthesized tail, record rotated past the
+    # window. It cannot pass on the printed fills alone -- coverage fails; a pre-window session also fails attribution.
+    mixed_start, mixed_end = datetime(2026, 12, 13, 0, 1, tzinfo=timezone.utc), datetime(2026, 12, 14, 0, 0, tzinfo=timezone.utc)
+    mixed_lines = [
+        "Dec 13 06:24:49 toyquant-test bash[916061]: [WIND-DOWN] symbol=UP-USDT-SWAP position=110000000 closed=110000000 residual=0 total_bps=8.94",
+        "Dec 13 06:24:49 toyquant-test bash[916061]: [EXECUTION] submitted_orders=3806 cancel_requests=3684 trade_reports=139 captured_edge_per_unit_ticks=2.8",
+        "Dec 13 06:24:49 toyquant-test bash[916061]: [PORTFOLIO] maker_trade_count=137 taker_trade_count=2 fees_paid=0.35",
+        "Dec 13 06:24:49 toyquant-test bash[916061]: [PNL] gross_pnl_usd=0.64 net_pnl_usd=0.29",
+        "Dec 13 06:24:49 toyquant-test bash[916061]: [RISK] rate_limited_orders=0",
+        "Dec 13 06:24:49 toyquant-test bash[916061]: [VENUE] orders=3806 refused_by_adapter=0 write_failures=0 venue_rejected=0",
+        "Dec 13 06:24:49 toyquant-test bash[916061]: [RECON] at=end position venue_units=0 ledger_units=0 position_break=0 status=ok",
+        "Dec 14 00:00:00 toyquant-test bash[943705]: [REGIME_TRANSITION] ts=1797206400000 from=active to=standby clip=0 cap=0 spread_ticks=3 skew_bps=0 position_units=260000000 mid=0.1101 mtm_usd=-4.4 basis_usd=0",
+        "Dec 14 00:00:00 toyquant-test bash[943705]: [WIND-DOWN] symbol=UP-USDT-SWAP position=260000000 closed=260000000 residual=0 total_bps=5.0",
+        "Dec 14 00:00:00 toyquant-test bash[943705]: [REGIME_TRANSITION] ts=1797206399702 from=standby to=active clip=100000000 cap=500000000 spread_ticks=3 skew_bps=0 position_units=0 mid=0.1101 mtm_usd=0 basis_usd=0",
+        "Dec 14 00:00:25 toyquant-test bash[943705]: [HEARTBEAT] state=standby quote_age_ms=25667 risk_pause=2500 position=0 fills=110 regime=standby refused_by_adapter=0 refused_delta=0 risk_paused=0 kill_switch=0 orders_sent=4027 max_orders=200000",
+    ]
+    with tempfile.TemporaryDirectory() as mixed_tmp:
+        # the current record starts on 12-18: rotated past the 12-13 window
+        Path(mixed_tmp, "live-up_orders.csv").write_text(
+            "seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,liquidity_role,fee,mid\n"
+            f"0,report,1,UP-USDT-SWAP,B,0.05,10000000,{_ms(2026, 12, 18, 9, 40, 47)},trade,none,maker,0.001,0.0501\n")
+        RECORD_DIR = Path(mixed_tmp)
+        snap_mixed = standby_snapshot("up", mixed_start, mixed_end, mixed_lines, tick=0.0001)
+        assert snap_mixed is not None and snap_mixed["source"] == "mixed" and snap_mixed["record"] is None, snap_mixed
+        assert snap_mixed["coverage"] is False and "after the synthesized tail" in snap_mixed["coverage_note"], snap_mixed
+        mixed_report = snap_mixed["kept"] + snap_mixed["lines"]
+        pre13 = [{"summary": datetime(2026, 12, 13, 6, 24, 49, tzinfo=timezone.utc),
+                  "start": datetime(2026, 12, 12, 6, 24, 50, tzinfo=timezone.utc), "maker": 137.0}]
+        said_mixed = verdict_of(mixed_report, continuous=True, shared_account=True, synthesis=snap_mixed,
+                                window_start=mixed_start, window_end=mixed_end, session_starts=pre13)
+        assert said_mixed.startswith("verdict INCOMPLETE (failed: session_started_before, coverage)"), said_mixed
+        assert "137 maker fills are session-attributed" in said_mixed, said_mixed
+        assert "the order record starts 2026-12-18T09:40:47Z, after the synthesized tail" in said_mixed, said_mixed
+        # A session that began inside the window: only the missing record slice fails.
+        in13 = [dict(pre13[0], start=datetime(2026, 12, 13, 0, 1, 10, tzinfo=timezone.utc))]
+        said_cov = verdict_of(mixed_report, continuous=True, shared_account=True, synthesis=snap_mixed,
+                              window_start=mixed_start, window_end=mixed_end, session_starts=in13)
+        assert said_cov.startswith("verdict INCOMPLETE (failed: coverage)"), said_cov
+        # A summary whose start the journal cannot find is not certified as inside the window.
+        unknown = [{"summary": pre13[0]["summary"], "start": None, "maker": 137.0}]
+        said_unknown = verdict_of(mixed_report, continuous=True, shared_account=True, synthesis=snap_mixed,
+                                  window_start=mixed_start, window_end=mixed_end, session_starts=unknown)
+        assert "session start for the 2026-12-13T06:24:49Z summary not found in the journal" in said_unknown, said_unknown
+
+        # A clean record-sliced whole window (12-19 onward): no printed summary, the record covers the window -> PASS.
+        Path(mixed_tmp, "live-nes_orders.csv").write_text("\n".join(rec) + "\n")
+        snap_clean = standby_snapshot("nes", nes_start, nes_end, nes_lines, tick=0.0001)
+        assert snap_clean is not None and snap_clean["coverage"] is True, snap_clean
+        said_clean = verdict_of(snap_clean["kept"] + snap_clean["lines"], continuous=True, shared_account=True,
+                                synthesis=snap_clean, window_start=nes_start, window_end=nes_end, session_starts=[])
+        assert said_clean.startswith("verdict PASS"), said_clean
+        assert "session_started_before: record-sliced" in said_clean, said_clean
+        assert "coverage: the order record covers the window" in said_clean, said_clean
+        RECORD_DIR = Path("/var/lib/toyquant")
+
+    # The session-start evidence itself: the last [START] step=venue-transport before the summary (else the unit's
+    # Started line); a summary with no start in the journal returns None (the clause then cannot certify it).
+    saved_run = run
+    try:
+        globals()["run"] = lambda command, timeout=25: (
+            "Dec 15 06:25:33 toyquant-test bash[986846]: [START] step=venue-transport endpoint=127.0.0.1:8766\n"
+            "Dec 15 06:25:37 toyquant-test systemd[1]: Started toyquant-live@up.service - ToyQuant live session.\n"
+            "Dec 18 09:00:15 toyquant-test bash[986846]: [PNL] net_pnl_usd=0.5\n")
+        assert session_start_of(datetime(2026, 12, 18, 9, 0, 15, tzinfo=timezone.utc)) == datetime(2026, 12, 15, 6, 25, 33, tzinfo=timezone.utc)
+        globals()["run"] = lambda command, timeout=25: "Dec 15 06:25:37 toyquant-test systemd[1]: Started toyquant-live@up.service\n"
+        assert session_start_of(datetime(2026, 12, 18, 9, 0, 15, tzinfo=timezone.utc)) == datetime(2026, 12, 15, 6, 25, 37, tzinfo=timezone.utc)
+        globals()["run"] = lambda command, timeout=25: ""
+        assert session_start_of(datetime(2026, 12, 18, 9, 0, 15, tzinfo=timezone.utc)) is None
+    finally:
+        globals()["run"] = saved_run
+    # summary_session_starts pairs each printed summary with its session start and its maker fills.
+    pairs = summary_session_starts(up_lines, up_end, start_of=lambda stamp: datetime(2026, 12, 15, 6, 25, 33, tzinfo=timezone.utc)
+                                   if stamp.minute == 0 else datetime(2026, 12, 18, 9, 40, 20, tzinfo=timezone.utc))
+    assert [(p["maker"], p["start"].hour) for p in pairs] == [(8.0, 6), (7.0, 9)], pairs
+    assert len(pairs) == 2 and pairs[0]["summary"] == datetime(2026, 12, 18, 9, 0, 15, tzinfo=timezone.utc), pairs
 
     # --- a normal timer-seat close summarized itself: the snapshot stays out of the way ---
     with tempfile.TemporaryDirectory() as normal_tmp:
