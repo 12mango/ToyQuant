@@ -135,6 +135,65 @@ double ShadowState::edge_bps_for(const std::string& symbol, exchange::Side side,
 }
 
 // ---------------------------------------------------------------------------------------------------------
+// Read-only accessors for the iteration policy (I1/I2/I3, default off)
+// ---------------------------------------------------------------------------------------------------------
+bool ShadowState::has_sigma_short(const std::string& symbol) const
+{
+    return sigma_short_bps(symbol) > 0.0;
+}
+
+double ShadowState::sigma_short_bps(const std::string& symbol) const
+{
+    const auto found = l1_.find(symbol);
+    if (found == l1_.end() || found->second.n_returns < shadow_model::kSigmaShortWarmup) return 0.0;
+    return std::sqrt(found->second.var_short);
+}
+
+double ShadowState::rv15_bps_min(const std::string& symbol) const
+{
+    const auto found = l1_.find(symbol);
+    if (found == l1_.end() || static_cast<int>(found->second.rv_sq.size()) < shadow_model::kRv15WindowS) return 0.0;
+    return std::sqrt(found->second.rv_sumsq / static_cast<double>(shadow_model::kRv15WindowS)) * std::sqrt(60.0);
+}
+
+double ShadowState::mid_price(const std::string& symbol) const
+{
+    const auto found = l1_.find(symbol);
+    return found != l1_.end() && found->second.has_mid ? found->second.mid : 0.0;
+}
+
+double ShadowState::queue_ahead_contracts(const std::string& symbol, Side side, double price) const
+{
+    const auto found = books_.find(symbol);
+    if (found == books_.end() || !found->second.seen || price <= 0.0) return 0.0;
+    const exchange::Side feed = side == Side::Buy ? exchange::Side::Buy : exchange::Side::Sell;
+    double displayed_units = displayed(found->second, feed, price);
+    double own_units = own_at_level(symbol, feed, price);
+    if (displayed_units <= 0.0 && own_units <= 0.0 && tick_size_ > 0.0)
+    {
+        // Nearest-level fallback: a quote rounded to a tick grid can land between the book's displayed levels at
+        // that instant; the queue the policy logs is then the nearest level within two ticks (the E[AS] floor makes
+        // the diagnostic only, but a blind q=0 would be a wrong diagnostic).
+        for (int step = 1; step <= 2 && displayed_units <= 0.0; ++step)
+        {
+            for (const double shift : {-static_cast<double>(step) * tick_size_, static_cast<double>(step) * tick_size_})
+            {
+                const double candidate = price + shift;
+                if (candidate <= 0.0) continue;
+                const double d = displayed(found->second, feed, candidate);
+                if (d > 0.0)
+                {
+                    displayed_units = d;
+                    own_units = own_at_level(symbol, feed, candidate);
+                    break;
+                }
+            }
+        }
+    }
+    return clamp_nonneg(displayed_units - own_units) / units_per_contract_;
+}
+
+// ---------------------------------------------------------------------------------------------------------
 // Feed hooks
 // ---------------------------------------------------------------------------------------------------------
 void ShadowState::on_l2_depth(const std::string& symbol, const ExternalLevel* bids, std::size_t bid_count,
@@ -235,6 +294,20 @@ void ShadowState::on_l2_depth(const std::string& symbol, const ExternalLevel* bi
         l1.var_short += alpha_s * (r * r - l1.var_short);
         l1.var_long += alpha_l * (r * r - l1.var_long);
         ++l1.n_returns;
+        // I3's rv15: a gap of dt seconds contributes dt one-second slots of r^2/dt, so the window is 900 s of
+        // 1 s returns; the ring is evicted oldest-first.
+        const int slots = static_cast<int>(std::min<double>(dt, static_cast<double>(shadow_model::kRv15WindowS)));
+        const double per_slot = (r * r) / std::max(1.0, dt);
+        for (int k = 0; k < slots; ++k)
+        {
+            l1.rv_sq.push_back(per_slot);
+            l1.rv_sumsq += per_slot;
+        }
+        while (static_cast<int>(l1.rv_sq.size()) > shadow_model::kRv15WindowS)
+        {
+            l1.rv_sumsq -= l1.rv_sq.front();
+            l1.rv_sq.pop_front();
+        }
         l1.boundary_mid = mid;
         l1.last_sec = sec;
     }

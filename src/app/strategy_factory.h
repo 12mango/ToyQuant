@@ -53,6 +53,17 @@ struct StrategyFactoryConfig
     // The same distance in basis points of the reference price, from --quote-distance-bps; the strategy turns it into
     // `max(2, round(bps / tick_bps))` ticks. 0 leaves the tick-count form.
     double base_spread_bps = 0.0;
+    // The Phase-0 I1/I2/I3 policy (default off; okx-iteration-plan-2026-12-19.md): the target-notional size, the
+    // delta0 half-spread, the L5 per-fill EV guard and its margin/capture, and the vol-scaled cap/comfort budget.
+    double target_notional_usd = 0.0;
+    bool delta0_spread = false;
+    bool l5_guard = false;
+    double l5_margin_bps = 0.0;
+    double l5_capture_ticks = 3.0;
+    bool dyn_budget = false;
+    double dyn_budget_vol_ref_bps = 25.94;
+    double dyn_budget_lo = 0.25;
+    double dyn_budget_hi = 2.0;
     // The adding side stops at this fraction of the inventory cap, from --onesided-inventory-frac. 0 quotes both sides.
     double onesided_inventory_frac = 0.0;
     // The high-price short-inventory cap, from --high-price-short-cap=price:frac: while the reference price is above

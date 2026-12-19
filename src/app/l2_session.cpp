@@ -77,11 +77,16 @@ L2Session::L2Session(const AppConfig& cfg, const InstrumentSpec& instrument, Log
       feed_profiler_(split_profiler_ ? &feed_stage_profiler_ : profiler_)
 {
     if (cfg_.log_queue_book) book_queue_ = std::make_unique<BookQueueState>();
-    if (cfg_.log_shadow_state)
+    // The shadow state is built for the V1 log columns and/or the default-off I1/I2/I3 policy, which reads its L1
+    // sigma/rv15 and the displayed queue.  The order record's shape follows `--log-shadow-state` alone: the recorder
+    // receives the pointer only when that flag is on, so a policy-only run keeps the 19- or 24-column record.
+    if (cfg_.log_shadow_state || cfg_.target_notional_usd > 0.0 || cfg_.delta0_spread || cfg_.l5_guard ||
+        cfg_.dyn_budget)
         shadow_state_ = std::make_unique<ShadowState>(
             cfg_.live_orders, instrument_.tick_size,
             instrument_.contract_size * static_cast<double>(instrument_.quantity_scale),
             ShadowState::Allocation::ProRata);
+    strategy_.set_shadow_state(shadow_state_.get());
     // Phase 5a S3: the live identity comes from the unit's environment; a replay has no seat and no lock.
     seat_ = live_seat();
     state_dir_ = live_state_dir();
@@ -146,7 +151,8 @@ void L2Session::build_order_path()
     // asked and what the venue itself answered. Outside the gateway it would record a retry as an order the venue
     // never received, and outside the broker it would miss the refusals the broker invents. Off unless asked for,
     // which is what every recorded run in the documents is.
-    venue = recorder_.wrap_orders(*venue, book_queue_.get(), shadow_state_.get());
+    venue = recorder_.wrap_orders(*venue, book_queue_.get(),
+                                  cfg_.log_shadow_state ? shadow_state_.get() : nullptr);
     // The gateway is the client's side of the order path, so it sits outside the broker: what it absorbs,
     // times out or re-sends is decided before the broker or the venue sees anything. With every knob at
     // zero it forwards every call and every report, and the run is the run without it.

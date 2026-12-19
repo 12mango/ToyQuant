@@ -4,6 +4,7 @@
 #include "strategy/maker/regime_mode.h"
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <deque>
 #include <unordered_map>
 #include <unordered_set>
@@ -12,6 +13,8 @@
 
 #include "common/clock_units.h"
 #include "exchange/execution_report.h"
+#include "exchange/iteration_policy.h"
+#include "exchange/shadow_state.h"
 #include "strategy/strategy.h"
 
 // The root of the L2 family. It holds the whole quoting engine -- the fair-price signal, the quote
@@ -227,6 +230,13 @@ struct L2MarketMakerBaseConfig
         // third of a tick and for a micro E-mini is half of one.
         double fee_per_unit{0.0};
         double multiplier{1.0};
+        // The I1 target-notional size and the I3 budget round in contracts: the engine units in one contract, the
+        // venue lot in contracts and the contract's own size (OKX ctVal in tokens, 10 for UP/DNA/NES, 100 for OL; a
+        // share-like instrument leaves 1). USD notional of one contract = price * contract_size * multiplier; the
+        // multiplier is the futures' USD-per-price-point field and is 1 on the OKX contracts.
+        double units_per_contract{1.0};
+        uint64_t lot_size{1};
+        double contract_size{1.0};
     };
 
     // The signal block: which reference price the quote is built on, and the flow guards around it.
@@ -331,6 +341,8 @@ struct L2MarketMakerBaseConfig
     QuoteConfig quote{};
     SignalConfig signal{};
     CountersConfig counters{};
+    // The default-off I1/I2/I3 policy (--target-notional-usd, --delta0-spread, --l5-*, --dyn-budget).
+    iteration::PolicyConfig policy{};
 };
 
 // The L2 market maker. Strategies that add behaviour to it derive from it rather than holding one:
@@ -933,10 +945,18 @@ class L2MarketMakerBase : public Strategy
     // (the seat's own shape), which is the difference between shedding at two contracts and making a market.
     double position_ratio() const
     {
-        const int64_t limit = config_.risk.skew_limit > 0 ? config_.risk.skew_limit : config_.risk.inventory_limit;
+        // The skew's comfort: `skew_limit` when it is set (the decoupled cap/comfort form), else the cap. With the
+        // default-off dynamic budget on, the comfort is the scaled C_eff (the same formula for every coin), while the
+        // hard-cap gates read L_eff; both only tighten and both equal the configured values when the budget is off.
+        const int64_t limit = eff_comfort_ > 0
+                                  ? eff_comfort_
+                                  : (config_.risk.skew_limit > 0 ? config_.risk.skew_limit : config_.risk.inventory_limit);
         if (limit <= 0) return 0.0;
         return std::clamp(static_cast<double>(position_) / static_cast<double>(limit), -1.0, 1.0);
     }
+
+    // The cap the quote gates read: L_eff with the dynamic budget on, the configured inventory limit otherwise.
+    int64_t risk_limit() const { return eff_limit_ > 0 ? eff_limit_ : config_.risk.inventory_limit; }
 
     // Whether the resting quotes must be pulled before new ones go out, and which of the two reasons
     // it was. This is the whole risk decision of the maker: a quote that is never refreshed is a free
@@ -1005,7 +1025,12 @@ class L2MarketMakerBase : public Strategy
     {
         if (fair_price <= 0.0) fair_price = (top.bid_price + top.ask_price) / 2.0;
         double half_width = config_.quote.base_spread;
-        if (config_.quote.base_spread_bps > 0.0 && config_.quote.tick_size > 0.0 && fair_price > 0.0)
+        if (config_.policy.delta0_spread && policy_half_width_ > 0.0 && config_.quote.tick_size > 0.0)
+        {
+            // I1: the continuous delta0 rounded to the tick grid at the last step (the half-width is that tick count).
+            half_width = policy_half_width_ * config_.quote.tick_size;
+        }
+        else if (config_.quote.base_spread_bps > 0.0 && config_.quote.tick_size > 0.0 && fair_price > 0.0)
         {
             const double tick_bps = config_.quote.tick_size / fair_price * 1e4;
             half_width = std::max(2.0, std::round(config_.quote.base_spread_bps / tick_bps)) * config_.quote.tick_size;
@@ -1056,9 +1081,9 @@ class L2MarketMakerBase : public Strategy
         // that many ticks further from the fair -- the next knife is caught at a better price without touching the
         // reducing side. Off at zero, so every recorded run keeps its geometry.
         if (config_.risk.entry_widen_ticks > 0.0 && config_.quote.tick_size > 0.0 && position_ != 0 &&
-            config_.risk.inventory_limit > 0 &&
+            risk_limit() > 0 &&
             static_cast<double>(std::abs(position_)) >=
-                config_.risk.entry_widen_frac * static_cast<double>(config_.risk.inventory_limit))
+                config_.risk.entry_widen_frac * static_cast<double>(risk_limit()))
         {
             const double widen = config_.risk.entry_widen_ticks * config_.quote.tick_size;
             if (position_ > 0)
@@ -1176,7 +1201,7 @@ class L2MarketMakerBase : public Strategy
         // book stays outside the touch and bid < ask (the valid check below).
         if (config_.risk.close_floor_ticks > 0.0 && config_.quote.tick_size > 0.0 && position_ != 0)
         {
-            const double limit = static_cast<double>(config_.risk.inventory_limit);
+            const double limit = static_cast<double>(risk_limit());
             const bool gate = config_.risk.close_floor_frac <= 0.0 ||
                               (limit > 0.0 && static_cast<double>(std::abs(position_)) / limit >=
                                                  config_.risk.close_floor_frac);
@@ -1284,6 +1309,8 @@ class L2MarketMakerBase : public Strategy
 
     // The session's loss-latch hand-down: the reduce-only mode with its own clock (the moment it was armed and the
     // last reduction), so the timeout arm can tell how long the position has been stuck.
+    void set_shadow_state(const ShadowState* shadow) override { shadow_ = shadow; }
+
     void set_kill_mode(KillMode mode) override
     {
         if (mode == KillMode::ReduceOnly && kill_mode_ != KillMode::ReduceOnly)
@@ -1377,10 +1404,21 @@ class L2MarketMakerBase : public Strategy
     {
         std::vector<StrategyOrder> orders;
         if (top.bid_price <= 0.0 || top.ask_price <= 0.0 || top.bid_price >= top.ask_price ||
-            config_.quote.order_size == 0 || config_.quote.tick_size <= 0.0)
+            (config_.quote.order_size == 0 && !(config_.policy.target_notional_usd > 0.0)) ||
+            config_.quote.tick_size <= 0.0)
         {
             cancel_pending_ = !open_orders_.empty();
             return orders;
+        }
+
+        // I1/I2/I3 (default off): this view's policy values and log lines; sets L_eff/C_eff and whether the L5 guard
+        // is silent.  Runs on every active view, before any early return, so the silent state and its cancels apply
+        // even when the resting quotes are held.
+        update_iteration(symbol, top, fair_price);
+        if (config_.policy.l5_guard && l5_silent_)
+        {
+            if (position_ >= 0 && has_working_order(Side::Buy)) request_cancel_side(Side::Buy);
+            if (position_ <= 0 && has_working_order(Side::Sell)) request_cancel_side(Side::Sell);
         }
 
         // B2 dwell state: updated on every active view before any early return, so the timer measures observed
@@ -1423,10 +1461,10 @@ class L2MarketMakerBase : public Strategy
             bleed_band_units = config_.risk.flatten_band_units;
         }
         else if (config_.risk.state_routed_exit && !config_.risk.state_routed_no_taker &&
-                 config_.risk.inventory_limit > 0 && drift_state_active())
+                 risk_limit() > 0 && drift_state_active())
         {
             const int64_t band = static_cast<int64_t>(
-                std::floor(config_.risk.exit_state_frac * static_cast<double>(config_.risk.inventory_limit)));
+                std::floor(config_.risk.exit_state_frac * static_cast<double>(risk_limit())));
             if (band > 0 && std::abs(position_) > band)
                 bleed_band_units = band;
         }
@@ -1446,6 +1484,7 @@ class L2MarketMakerBase : public Strategy
             quote_age_ = 0;
             queue_activity_ = 0;
             queue_hold_count_ = 0;
+            maybe_log_iteration(true);
             return orders;
         }
 
@@ -1499,16 +1538,21 @@ class L2MarketMakerBase : public Strategy
                 queue_activity_ = 0;
                 queue_hold_count_ = 0;
                 ++config_.counters.reduce_only_exit_orders;
+                maybe_log_iteration(true);
             }
             return orders;
         }
         if (fair_price <= 0.0) fair_price = (top.bid_price + top.ask_price) / 2.0;
 
         const double inventory_ratio = position_ratio();
-        uint64_t buy_quantity = config_.quote.order_size;
-        uint64_t sell_quantity = config_.quote.order_size;
-        if (position_ >= config_.risk.inventory_limit) buy_quantity = 0;
-        if (position_ <= -config_.risk.inventory_limit) sell_quantity = 0;
+        // The base quantity is the view's clip: the target-notional size when I1 names one, else the configured order
+        // size.  I3 never scales the clip (only the cap and the skew comfort); a clip above a tightened L_eff is
+        // capped at L_eff in update_iteration.
+        const uint64_t base_size = eff_clip_ > 0 ? eff_clip_ : config_.quote.order_size;
+        uint64_t buy_quantity = base_size;
+        uint64_t sell_quantity = base_size;
+        if (position_ >= risk_limit()) buy_quantity = 0;
+        if (position_ <= -risk_limit()) sell_quantity = 0;
         // The B5 imbalance guard's quote gate (--obi-cancel-threshold): a bid-heavy touch is an ask a buyer would
         // lift, an ask-heavy touch is a bid a seller would hit, so the at-risk side is not quoted at all while the
         // top-1 imbalance is at or above X. The whole side goes quiet, adding and reducing quotes alike: B5 removes
@@ -1526,10 +1570,10 @@ class L2MarketMakerBase : public Strategy
         // The one-sided retreat: from a fraction of the cap the adding side stops opening, so the inventory is worked
         // down by the closing side alone instead of being carried into the mark. The hard cap above is this rule at
         // 1.0 and the fraction acts earlier; it is off at zero, which is what every recorded run asks for.
-        if (config_.risk.onesided_inventory_frac > 0.0 && config_.risk.inventory_limit > 0)
+        if (config_.risk.onesided_inventory_frac > 0.0 && risk_limit() > 0)
         {
             const double opening_at =
-                config_.risk.onesided_inventory_frac * static_cast<double>(config_.risk.inventory_limit);
+                config_.risk.onesided_inventory_frac * static_cast<double>(risk_limit());
             if (static_cast<double>(position_) >= opening_at)
                 buy_quantity = 0;
             else if (static_cast<double>(position_) <= -opening_at)
@@ -1544,11 +1588,11 @@ class L2MarketMakerBase : public Strategy
         // run unchanged. With --high-price-short-cap-dwell-ms=N (B2) the cap is also gated on the dwell state, so a
         // brief excursion above the threshold does not arm it.
         if (config_.risk.high_price_short_cap_frac > 0.0 && config_.risk.high_price_short_cap_price > 0.0 &&
-            config_.risk.inventory_limit > 0 && fair_price > config_.risk.high_price_short_cap_price &&
+            risk_limit() > 0 && fair_price > config_.risk.high_price_short_cap_price &&
             (config_.risk.high_price_short_cap_dwell_ms == 0 || high_price_short_cap_ready_))
         {
             const int64_t short_cap = static_cast<int64_t>(
-                config_.risk.high_price_short_cap_frac * static_cast<double>(config_.risk.inventory_limit));
+                config_.risk.high_price_short_cap_frac * static_cast<double>(risk_limit()));
             const int64_t room = short_cap + position_;
             if (room <= 0)
             {
@@ -1646,10 +1690,10 @@ class L2MarketMakerBase : public Strategy
         // fraction of its size, so the bounce inventory is kept instead of being sold into a not-yet-trending mark. It
         // is the last size rule; the minimum-size clamp below still applies. Zero leaves every recorded run unchanged.
         if (config_.risk.exit_size_frac > 0.0 && config_.risk.exit_size_frac < 1.0 && position_ != 0 &&
-            config_.risk.inventory_limit > 0)
+            risk_limit() > 0)
         {
             if (static_cast<double>(std::abs(position_)) >=
-                    config_.risk.exit_state_frac * static_cast<double>(config_.risk.inventory_limit) &&
+                    config_.risk.exit_state_frac * static_cast<double>(risk_limit()) &&
                 episode_adverse_ticks() < config_.risk.exit_state_ticks && !protective_retreat_active())
             {
                 auto& quantity = position_ > 0 ? sell_quantity : buy_quantity;
@@ -1665,6 +1709,14 @@ class L2MarketMakerBase : public Strategy
                 buy_quantity = 0;
             else
                 sell_quantity = 0;
+        }
+        // I2 (default off): while the L5 guard is silent the quote is reduce-only: the side that would add to the
+        // carried position is not quoted (both sides when flat, which is the intended auto-silent dark state); the
+        // reducing side keeps quoting.  The add-side cancels were already requested above, before the hold branch.
+        if (config_.policy.l5_guard && l5_silent_)
+        {
+            if (position_ >= 0) buy_quantity = 0;
+            if (position_ <= 0) sell_quantity = 0;
         }
         // A scaled-down quote still has to be a size the venue accepts. Zero stays zero: that side is
         // deliberately paused, not shrunk.
@@ -1885,6 +1937,7 @@ class L2MarketMakerBase : public Strategy
             quote_age_ = 0;
             queue_activity_ = 0;
             queue_hold_count_ = 0;
+            maybe_log_iteration(true);
         }
         return orders;
     }
@@ -1895,7 +1948,239 @@ class L2MarketMakerBase : public Strategy
         uint64_t quantity;
     };
 
+    // ---------------------------------------------------------------------------------------------------------
+    // The default-off I1/I2/I3 policy (Phase 0, owner round 8).  Every value here is computed from the shadow L1
+    // state and this view; the arithmetic itself is `exchange/iteration_policy.h` so a unit test pins the same
+    // formula.  With no policy flag on this resets the effective values to the configured ones and logs nothing,
+    // so the off path is the old quoting path exactly.
+    // ---------------------------------------------------------------------------------------------------------
+    void update_iteration(const std::string& symbol, const TopOfBook& top, double fair_price)
+    {
+        const auto& pol = config_.policy;
+        it_logged_this_view_ = false;
+        const double ref_price = 0.5 * (top.bid_price + top.ask_price);
+        eff_limit_ = config_.risk.inventory_limit;
+        eff_comfort_ = config_.risk.skew_limit > 0 ? config_.risk.skew_limit : config_.risk.inventory_limit;
+        eff_clip_ = config_.quote.order_size;
+        dyn_active_ = false;
+        policy_half_width_ = 0.0;
+        if (!pol.any())
+        {
+            l5_silent_ = false;
+            return;
+        }
+        const bool was_silent = l5_silent_;
+        const double tb = iteration::tick_bps_at(config_.quote.tick_size, ref_price);
+        const double upc = config_.quote.units_per_contract > 0.0 ? config_.quote.units_per_contract : 1.0;
+        // USD notional of one contract = P * contract_size * multiplier: OKX contract_size is the ctVal in tokens
+        // (10 for UP/DNA/NES, 100 for OL) and multiplier is 1; the futures' multiplier is the USD-per-price-point one.
+        const double ct_val = (config_.quote.contract_size > 0.0 ? config_.quote.contract_size : 1.0) *
+                              (config_.quote.multiplier > 0.0 ? config_.quote.multiplier : 1.0);
+        const double sigma_short = shadow_ != nullptr ? shadow_->sigma_short_bps(symbol) : 0.0;
+        const bool sigma_warm = sigma_short > 0.0;
+        const double rv15 = shadow_ != nullptr ? shadow_->rv15_bps_min(symbol) : 0.0;
+        const bool rv15_warm = rv15 > 0.0;
+        // The would-be quote prices the diagnostic queue is read at: the configured half-width (or the bps form).
+        double base_ticks = config_.quote.tick_size > 0.0 ? config_.quote.base_spread / config_.quote.tick_size : 3.0;
+        if (config_.quote.base_spread_bps > 0.0 && config_.quote.tick_size > 0.0 && tb > 0.0)
+            base_ticks = std::max(2.0, std::round(config_.quote.base_spread_bps / tb));
+        if (!(base_ticks > 0.0)) base_ticks = 3.0;
+        const double half = base_ticks * config_.quote.tick_size;
+        // The diagnostic queue is read at the tick-grid quote prices the target arithmetic floors/ceils to (a mid can
+        // be a half-tick; an off-grid lookup would miss every level and log q=0).
+        const double tick = config_.quote.tick_size;
+        const double bid_px = tick > 0.0 ? std::floor((fair_price - half) / tick + 1e-9) * tick : fair_price - half;
+        const double ask_px = tick > 0.0 ? std::ceil((fair_price + half) / tick - 1e-9) * tick : fair_price + half;
+        const double q_bid = shadow_ != nullptr ? shadow_->queue_ahead_contracts(symbol, Side::Buy, bid_px) : 0.0;
+        const double q_ask = shadow_ != nullptr ? shadow_->queue_ahead_contracts(symbol, Side::Sell, ask_px) : 0.0;
+        const double q_ct = std::min(q_bid, q_ask);
+        const double as5 = iteration::as5_q_bps(q_ct);
+        const double eas = iteration::e_as_bps(tb, q_ct);
+
+        // I1 size: TargetNotional / (P * ct_val) in contracts -> engine units, clipped to the instrument's lot and
+        // minimum; the clip is not scaled by I3.
+        double c0_units = static_cast<double>(config_.quote.order_size);
+        if (pol.target_notional_usd > 0.0 && ref_price > 0.0 && config_.quote.tick_size > 0.0)
+        {
+            const int64_t min_ct = std::max<int64_t>(
+                1, static_cast<int64_t>(std::ceil(static_cast<double>(config_.quote.min_order_quantity) / upc)));
+            const int64_t lot = static_cast<int64_t>(std::max<uint64_t>(1, config_.quote.lot_size));
+            const int64_t target_ct =
+                iteration::target_notional_contracts(pol.target_notional_usd, ref_price, ct_val, min_ct, 0, lot);
+            if (target_ct > 0) c0_units = static_cast<double>(target_ct) * upc;
+        }
+        eff_clip_ = static_cast<uint64_t>(std::llround(std::max(0.0, c0_units)));
+
+        // I1 spread: delta0 from sigma_short (bps/sqrt(s), 30 s EWMA); until sigma is warm the configured spread stays.
+        it_delta0_bps_ = 0.0;
+        it_delta0_ticks_ = 0;
+        if (pol.delta0_spread && sigma_warm && tb > 0.0)
+        {
+            it_delta0_bps_ = iteration::delta0_bps(tb, sigma_short, q_ct);
+            it_delta0_ticks_ = iteration::delta0_ticks(tb, sigma_short, q_ct);
+            policy_half_width_ = static_cast<double>(it_delta0_ticks_);
+        }
+
+        // I3 budget: rv15 (bps/sqrt(min), trailing 15 min) drives s; L_eff tightens the cap, C_eff the skew comfort;
+        // the clip is untouched (capped at L_eff only if a tightened cap would fall below it).
+        it_s_ = 1.0;
+        double l0_ct = 0.0, l_eff_ct = 0.0, c0_ct = 0.0, c_eff_ct = 0.0;
+        if (pol.dyn_budget)
+        {
+            dyn_active_ = true;
+            it_s_ = rv15_warm ? iteration::dyn_scale_from_rv15(rv15, pol.dyn_budget_vol_ref_bps, pol.dyn_budget_lo,
+                                                               pol.dyn_budget_hi)
+                              : 1.0;
+            l0_ct = config_.risk.inventory_limit > 0 ? static_cast<double>(config_.risk.inventory_limit) / upc : 0.0;
+            // C0 = the I3 skew comfort: the seat's `skew_limit` when it names one (NES 50), otherwise the 50-contract
+            // reference comfort capped by the seat's own cap (UP 50, DNA 50 of 147), per the lead's 15:50Z
+            // adjudication; C_eff = min(C0, round(C0*s)).  With the budget on, z = q/C_eff; with it off, position_ratio
+            // keeps the seat's configured comfort (DNA 147 when skew_limit is absent).
+            if (config_.risk.skew_limit > 0)
+                c0_ct = static_cast<double>(config_.risk.skew_limit) / upc;
+            else
+                c0_ct = std::min(l0_ct, static_cast<double>(iteration::kDefaultComfortContracts));
+            const int64_t l_eff = iteration::dyn_contracts(static_cast<int64_t>(std::llround(l0_ct)), it_s_);
+            const int64_t c_eff = iteration::dyn_contracts(static_cast<int64_t>(std::llround(c0_ct)), it_s_);
+            l_eff_ct = static_cast<double>(l_eff);
+            c_eff_ct = static_cast<double>(c_eff);
+            if (l_eff > 0) eff_limit_ = static_cast<int64_t>(std::llround(l_eff_ct * upc));
+            if (c_eff > 0) eff_comfort_ = static_cast<int64_t>(std::llround(c_eff_ct * upc));
+            if (eff_limit_ > 0 && eff_clip_ > static_cast<uint64_t>(eff_limit_))
+                eff_clip_ = static_cast<uint64_t>(eff_limit_);
+        }
+
+        // I2: the per-view L5 EV and the silent state (margin 0: silent iff EV <= 0, restored at EV > 0).  When the
+        // silence lifts with quotes resting (the reducing side's), a full refresh lets the adding side return.
+        it_ev_ = iteration::l5_ev_bps(tb, pol.l5_capture_ticks, q_ct);
+        l5_silent_ = pol.l5_guard && iteration::l5_silent(it_ev_, pol.l5_margin_bps);
+        if (pol.l5_guard && was_silent && !l5_silent_ && !open_orders_.empty()) force_full_refresh_ = true;
+
+        it_price_ = ref_price;
+        it_tick_bps_ = tb;
+        it_q_bid_ = q_bid;
+        it_q_ask_ = q_ask;
+        it_q_ct_ = q_ct;
+        it_as5_ = as5;
+        it_eas_ = eas;
+        it_sigma_short_ = sigma_short;
+        it_rv15_ = rv15;
+        it_sigma_warm_ = sigma_warm;
+        it_rv15_warm_ = rv15_warm;
+        it_l0_ct_ = l0_ct;
+        it_leff_ct_ = l_eff_ct;
+        it_c0_ct_ = c0_ct;
+        it_ceff_ct_ = c_eff_ct;
+        it_base_ticks_ = base_ticks;
+        it_size_ct_ = upc > 0.0 ? static_cast<double>(eff_clip_) / upc : 0.0;
+        maybe_log_iteration(false);
+    }
+
+    // One line per decision, on placement or on change or at least once per 60 s of market time while the flags are
+    // on; idle unchanged views emit nothing.  The fields and units are the Phase-0 contract with feature-draft.
+    void maybe_log_iteration(bool placed)
+    {
+        const auto& pol = config_.policy;
+        if (!pol.any()) return;
+        const int silent_flag = l5_silent_ ? 1 : 0;
+        const bool changed = it_delta0_ticks_ != it_last_i1_ticks_ || silent_flag != it_last_silent_ ||
+                             it_leff_ct_ != it_last_leff_ || it_ceff_ct_ != it_last_ceff_ ||
+                             eff_clip_ != it_last_clip_;
+        const uint64_t ts = last_view_ts_;
+        const bool heartbeat = it_last_log_ts_ == 0 || (ts > 0 && ts >= it_last_log_ts_ + 60000);
+        if (!placed && !changed && !heartbeat) return;
+        if (placed && it_logged_this_view_) return;
+        it_logged_this_view_ = true;
+        it_last_log_ts_ = ts;
+        it_last_i1_ticks_ = it_delta0_ticks_;
+        it_last_silent_ = silent_flag;
+        it_last_leff_ = it_leff_ct_;
+        it_last_ceff_ = it_ceff_ct_;
+        it_last_clip_ = eff_clip_;
+        const double upc = config_.quote.units_per_contract > 0.0 ? config_.quote.units_per_contract : 1.0;
+        const double ct_val = (config_.quote.contract_size > 0.0 ? config_.quote.contract_size : 1.0) *
+                              (config_.quote.multiplier > 0.0 ? config_.quote.multiplier : 1.0);
+        const double pos_ct = upc > 0.0 ? static_cast<double>(position_) / upc : 0.0;
+        if (pol.delta0_spread || pol.target_notional_usd > 0.0)
+        {
+            std::fprintf(stdout,
+                         "[I1] ts=%llu price=%.6f tick_bps=%.4f sigma_short_bps=%.4f sigma_min_bps=%.4f sigma_warm=%d "
+                         "q_ct=%.2f q_bid_ct=%.2f q_ask_ct=%.2f as5_q_bps=%.3f e_as_bps=%.3f delta0_bps=%.3f "
+                         "delta0_ticks=%d base_spread_ticks=%.2f size_ct=%.2f size_units=%llu notional_usd=%.4f "
+                         "target_notional_usd=%.3f fallback=%d\n",
+                         static_cast<unsigned long long>(ts), it_price_, it_tick_bps_, it_sigma_short_,
+                         it_sigma_short_ * std::sqrt(60.0), it_sigma_warm_ ? 1 : 0, it_q_ct_, it_q_bid_, it_q_ask_,
+                         it_as5_, it_eas_, it_delta0_bps_, it_delta0_ticks_, it_base_ticks_, it_size_ct_,
+                         static_cast<unsigned long long>(eff_clip_), it_size_ct_ * it_price_ * ct_val,
+                         pol.target_notional_usd, (pol.delta0_spread && !it_sigma_warm_) ? 1 : 0);
+        }
+        if (pol.l5_guard)
+        {
+            int mask = 0;
+            if (l5_silent_)
+            {
+                if (position_ >= 0) mask |= 1;
+                if (position_ <= 0) mask |= 2;
+            }
+            std::fprintf(stdout,
+                         "[I2] ts=%llu price=%.6f tick_bps=%.4f q_ct=%.2f as5_q_bps=%.3f e_as_bps=%.3f "
+                         "capture_ticks=%.3f capture_bps=%.3f fee_bps=%.1f ev_bps=%.3f margin_bps=%.3f silent=%d "
+                         "position_ct=%.2f add_blocked=%d\n",
+                         static_cast<unsigned long long>(ts), it_price_, it_tick_bps_, it_q_ct_, it_as5_, it_eas_,
+                         pol.l5_capture_ticks, pol.l5_capture_ticks * it_tick_bps_, iteration::kFeeMakerBps, it_ev_,
+                         pol.l5_margin_bps, silent_flag, pos_ct, mask);
+        }
+        if (pol.dyn_budget)
+        {
+            std::fprintf(stdout,
+                         "[I3] ts=%llu price=%.6f rv15=%.4f sigma_short=%.4f sigma_ref=%.4f rv15_warm=%d s=%.4f "
+                         "L0_ct=%.2f L_eff_ct=%.2f C0_ct=%.2f C_eff_ct=%.2f clip_ct=%.2f position_ct=%.2f\n",
+                         static_cast<unsigned long long>(ts), it_price_, it_rv15_, it_sigma_short_,
+                         pol.dyn_budget_vol_ref_bps, it_rv15_warm_ ? 1 : 0, it_s_, it_l0_ct_, it_leff_ct_, it_c0_ct_,
+                         it_ceff_ct_, it_size_ct_, pos_ct);
+        }
+        std::fflush(stdout);
+    }
+
     L2MarketMakerBaseConfig config_;
+    // The shadow state the default-off I1/I2/I3 policy reads (null when no policy flag is on).
+    const ShadowState* shadow_{nullptr};
+    // The effective limits of the last view: equal to the configured values while the policy is off.
+    int64_t eff_limit_{0};
+    int64_t eff_comfort_{0};
+    uint64_t eff_clip_{0};
+    bool dyn_active_{false};
+    double policy_half_width_{0.0};
+    bool l5_silent_{false};
+    // The last policy decision, kept for the `[I1]/[I2]/[I3]` log lines.
+    double it_price_{0.0};
+    double it_tick_bps_{0.0};
+    double it_q_bid_{0.0};
+    double it_q_ask_{0.0};
+    double it_q_ct_{0.0};
+    double it_as5_{0.0};
+    double it_eas_{0.0};
+    double it_delta0_bps_{0.0};
+    int it_delta0_ticks_{0};
+    double it_base_ticks_{0.0};
+    double it_size_ct_{0.0};
+    double it_sigma_short_{0.0};
+    double it_rv15_{0.0};
+    bool it_sigma_warm_{false};
+    bool it_rv15_warm_{false};
+    double it_s_{1.0};
+    double it_l0_ct_{0.0};
+    double it_leff_ct_{0.0};
+    double it_c0_ct_{0.0};
+    double it_ceff_ct_{0.0};
+    double it_ev_{0.0};
+    uint64_t it_last_log_ts_{0};
+    int it_last_i1_ticks_{-1};
+    int it_last_silent_{-1};
+    double it_last_leff_{-1.0};
+    double it_last_ceff_{-1.0};
+    uint64_t it_last_clip_{0};
+    bool it_logged_this_view_{false};
     std::unordered_map<uint64_t, StrategyOrder> open_orders_;
     // What each working order was sent for, because `open_orders_` holds what is *left* and a venue recomputes the
     // remainder from the total: an amend built from the remaining quantity is declined once anything has filled.

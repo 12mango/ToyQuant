@@ -72,6 +72,7 @@ inline constexpr double kEwmaShortHalflifeS = 30.0;
 inline constexpr double kEwmaLongHalflifeS = 900.0;
 inline constexpr int kSigmaShortWarmup = 30;
 inline constexpr int kSigmaLongWarmup = 900;
+inline constexpr int kRv15WindowS = 900;  // trailing 15-min window of 1 s mid returns for the I3 budget scale
 }  // namespace shadow_model
 
 // One row's shadow cells.  `has_*` = false writes an empty cell (cannot answer), never a fabricated zero.
@@ -126,6 +127,18 @@ class ShadowState
 
     bool has_view(const std::string& symbol) const;
 
+    // Read-only inputs for the default-off I1/I2/I3 quote policy (`--delta0-spread`, `--dyn-budget`): the same L1
+    // sigma and L2 view the shadow columns use.  `sigma_short_bps` is in bps/sqrt(s) and 0 before warmup (30 one-second
+    // returns); `queue_ahead_contracts` is the displayed external queue at a candidate quote price, in contracts, never
+    // negative (0 with no view).  Nothing in the shadow's own columns or decisions changes because these are read.
+    bool has_sigma_short(const std::string& symbol) const;
+    double sigma_short_bps(const std::string& symbol) const;
+    // I3's sigma object: rv15 = sqrt(mean of squared 1 s mid log returns over the trailing 900 s) * 1e4 * sqrt(60),
+    // in bps/sqrt(min); 0 until the 900-slot warm-up is complete (15 min).
+    double rv15_bps_min(const std::string& symbol) const;
+    double mid_price(const std::string& symbol) const;
+    double queue_ahead_contracts(const std::string& symbol, Side side, double price) const;
+
    private:
     struct Book
     {
@@ -151,6 +164,10 @@ class ShadowState
         double var_short{0.0};
         double var_long{0.0};
         int n_returns{0};
+        // The trailing 15-min rv15 ring: one slot per elapsed second, each holding that second's squared 1 s log
+        // return (bps^2); a gap of dt seconds contributes dt slots of r^2/dt.  Sum kept for an O(1) rv15.
+        std::deque<double> rv_sq;
+        double rv_sumsq{0.0};
     };
     struct OrderState
     {

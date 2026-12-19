@@ -7,6 +7,7 @@
 #ifdef TOYQUANT_LEGACY_L1
 #include "lines/legacy/l1_market_maker.h"
 #endif
+#include "exchange/iteration_policy.h"
 #include "strategy/maker/active_l2_market_maker.h"
 #include "strategy/execution/execution_l2.h"
 #include "strategy/maker/legacy/inventory_aware_l2_market_maker.h"
@@ -43,6 +44,31 @@ L2MarketMakerBaseConfig make_flow_l2_config(uint64_t order_size, double tick_siz
         },
     };
 }
+
+namespace
+{
+// The I1/I2/I3 policy block and the contract conversion the target-notional and budget arithmetic need. Every field
+// is off/zero by default, so a run that names none of the flags keeps the old quoting path; the instrument's units per
+// contract (contract_size * quantity_scale) and lot are set for every L2 maker so the contract math is one place.
+void apply_iteration_policy(L2MarketMakerBaseConfig& base, const InstrumentSpec* instrument,
+                            const StrategyFactoryConfig& config)
+{
+    base.policy = iteration::PolicyConfig{
+        .delta0_spread = config.delta0_spread,
+        .target_notional_usd = config.target_notional_usd,
+        .l5_guard = config.l5_guard,
+        .l5_margin_bps = config.l5_margin_bps,
+        .l5_capture_ticks = config.l5_capture_ticks,
+        .dyn_budget = config.dyn_budget,
+        .dyn_budget_vol_ref_bps = config.dyn_budget_vol_ref_bps,
+        .dyn_budget_lo = config.dyn_budget_lo,
+        .dyn_budget_hi = config.dyn_budget_hi};
+    base.quote.units_per_contract =
+        instrument ? instrument->contract_size * static_cast<double>(instrument->quantity_scale) : 1.0;
+    base.quote.lot_size = instrument ? std::max<uint64_t>(1, instrument->lot_size) : 1;
+    base.quote.contract_size = instrument ? instrument->contract_size : 1.0;
+}
+}  // namespace
 
 ActiveL2MarketMakerConfig make_active_l2_config(const L2MarketMakerBaseConfig& base)
 {
@@ -173,6 +199,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         // The depth cap: a size the book can absorb, and its rungs.
         base_config.quote.max_depth_ratio = config.max_depth_ratio;
         if (config.depth_ladder_max > 0) base_config.quote.depth_ladder_max = config.depth_ladder_max;
+        apply_iteration_policy(base_config, instrument, config);
         return std::make_unique<InventoryAwareL2MarketMaker>(
             InventoryAwareL2MarketMakerConfig{.base = base_config,
                                                .inventory_limit = inventory_limit,
@@ -287,6 +314,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.as_skew_steady = config.as_skew_steady;
         base_config.risk.as_skew_vol_scale_ref = config.as_skew_vol_scale_ref;
         base_config.risk.as_skew_inward_round = config.as_skew_inward_round;
+        apply_iteration_policy(base_config, instrument, config);
         auto active_config = make_active_l2_config(base_config);
         active_config.depth_depletion_pct = config.depth_depletion_pct;
         active_config.depth_depletion_ticks = config.depth_depletion_ticks;
@@ -397,7 +425,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         // The flow strategies returned above through make_flow_l2_config, so the ternaries that used to
         // sit on these values could never take their flow branch. They are spelled out now, which is
         // also what makes the difference between the two configurations readable.
-        return std::make_unique<L2MarketMakerBase>(L2MarketMakerBaseConfig{
+        auto base_config = L2MarketMakerBaseConfig{
             .risk = {
                 .inventory_limit = inventory_limit,
                 .skew_limit = config.skew_limit,
@@ -425,7 +453,9 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
                 .single_sided_enter = one_sided ? 0.5 : 0.0,
                 .single_sided_exit = one_sided ? 0.2 : 0.0,
             },
-        });
+        };
+        apply_iteration_policy(base_config, instrument, config);
+        return std::make_unique<L2MarketMakerBase>(base_config);
     }
 #ifdef TOYQUANT_LEGACY_L1
     if (strategy_name == "l1")

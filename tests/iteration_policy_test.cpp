@@ -1,0 +1,481 @@
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "exchange/iteration_policy.h"
+#include "exchange/shadow_state.h"
+#include "orderbook/l2_market_view.h"
+#include "strategy/maker/l2_market_maker_base.h"
+
+// The Phase-0 iteration policy (I1/I2/I3, default off): the pure arithmetic against the pinned draft's numbers, the
+// shadow accessors the policy reads, and the strategy's actual quotes under each flag (size, delta0 half-width, L5
+// reduce-only silent, vol-scaled cap and skew comfort) plus the off path's equality.  It is a unit test of the
+// mechanism, not a replay: no fills or PnL are asserted.
+namespace
+{
+constexpr double kTick = 1e-4;
+constexpr uint64_t kContract = 10'000'000ULL;  // 1 UP contract = 1e7 engine units
+constexpr const char* kSym = "UP-USDT-SWAP";
+
+bool near(double a, double b, double eps = 1e-9)
+{
+    return std::abs(a - b) <= eps;
+}
+
+ExternalLevel lvl(double price, double contracts)
+{
+    return ExternalLevel{price, static_cast<uint64_t>(std::llround(contracts * static_cast<double>(kContract)))};
+}
+
+// A stable five-level book around a touch.
+void feed_depth(ShadowState& shadow, double bid_px, double ask_px, uint64_t ts_ms, double bid_ct = 50.0,
+                double ask_ct = 50.0)
+{
+    ExternalLevel bids[] = {lvl(bid_px, bid_ct), lvl(bid_px - kTick, 60.0), lvl(bid_px - 2 * kTick, 70.0),
+                            lvl(bid_px - 3 * kTick, 80.0), lvl(bid_px - 4 * kTick, 90.0)};
+    ExternalLevel asks[] = {lvl(ask_px, ask_ct), lvl(ask_px + kTick, 60.0), lvl(ask_px + 2 * kTick, 70.0),
+                            lvl(ask_px + 3 * kTick, 80.0), lvl(ask_px + 4 * kTick, 90.0)};
+    shadow.on_l2_depth(kSym, bids, 5, asks, 5, ts_ms);
+}
+
+// Warm the 30 s EWMA sigma_short: 31 one-second returns from a mid alternating between `lo` and `hi`.
+void warm_sigma(ShadowState& shadow, double lo, double hi, uint64_t start_ms = 1'000'000)
+{
+    for (int i = 0; i <= 34; ++i)
+    {
+        const double mid = (i % 2 == 0) ? (lo + kTick / 2.0) : (hi + kTick / 2.0);
+        feed_depth(shadow, mid - kTick / 2.0, mid + kTick / 2.0, start_ms + static_cast<uint64_t>(i) * 1000);
+    }
+}
+
+// Warm the 15-min rv15: `seconds` one-second returns (>= 901 gives the 900-slot window) from a mid alternating
+// between `lo` and `hi`.
+void warm_rv15(ShadowState& shadow, double lo, double hi, int seconds = 905, uint64_t start_ms = 3'000'000)
+{
+    for (int i = 0; i <= seconds; ++i)
+    {
+        const double mid = (i % 2 == 0) ? (lo + kTick / 2.0) : (hi + kTick / 2.0);
+        feed_depth(shadow, mid - kTick / 2.0, mid + kTick / 2.0, start_ms + static_cast<uint64_t>(i) * 1000,
+                   30.0, 30.0);
+    }
+}
+
+L2MarketView make_view(double bid, double ask, uint64_t ts, double bid_ct = 50.0, double ask_ct = 50.0)
+{
+    L2MarketView view;
+    view.symbol = SymbolName(kSym);
+    view.ts = ts;
+    view.local_ts = ts;
+    view.top.bid_price = bid;
+    view.top.ask_price = ask;
+    view.top.bid_size = static_cast<uint64_t>(std::llround(bid_ct * static_cast<double>(kContract)));
+    view.top.ask_size = static_cast<uint64_t>(std::llround(ask_ct * static_cast<double>(kContract)));
+    view.micro_price = 0.5 * (bid + ask);
+    for (std::size_t i = 0; i < L2MarketView::kSnapshotLevels; ++i)
+    {
+        view.bid_levels[i] = DepthLevelSnapshot{bid - static_cast<double>(i) * kTick,
+                                                std::max(0.0, bid_ct - static_cast<double>(i))};
+        view.ask_levels[i] = DepthLevelSnapshot{ask + static_cast<double>(i) * kTick,
+                                                std::max(0.0, ask_ct - static_cast<double>(i))};
+    }
+    view.bid_depth = view.top.bid_size;
+    view.ask_depth = view.top.ask_size;
+    view.bid_top5_depth = view.top.bid_size;
+    view.ask_top5_depth = view.top.ask_size;
+    view.depth_imbalance = 0.0;
+    return view;
+}
+
+// An OKX-like 10/50 UP maker config: tick 1e-4, 10 ct clip (1e8 units), 50 ct cap (5e8), 1 ct = 1e7 units,
+// contract_size 10 tokens, multiplier 1.  The signal is Baseline (fair = mid) so the quote geometry is the policy's.
+L2MarketMakerBaseConfig okx_config()
+{
+    L2MarketMakerBaseConfig c;
+    c.risk.inventory_limit = 500'000'000;
+    c.quote.order_size = 100'000'000;
+    c.quote.min_order_quantity = 10'000'000;
+    c.quote.base_spread = 3 * kTick;
+    c.quote.tick_size = kTick;
+    c.quote.units_per_contract = static_cast<double>(kContract);
+    c.quote.lot_size = 1;
+    c.quote.contract_size = 10.0;
+    c.quote.multiplier = 1.0;
+    c.quote.refresh_price_ticks = 1;
+    c.signal.signal_mode = L2SignalMode::Baseline;
+    c.signal.imbalance_shift = 0.0;
+    c.signal.trade_imbalance_shift = 0.0;
+    c.signal.flow_guard = false;
+    return c;
+}
+}  // namespace
+
+int main()
+{
+    // -------------------------------------------------------------------------------------------------
+    // 1. I1 pure arithmetic: tick_bps, E[AS], delta0, the tick rounding across the old bands and the
+    //    current tick.  Numbers from the pinned draft (okx-dimensionless-config-draft-2026-12-19.md §2.3).
+    // -------------------------------------------------------------------------------------------------
+    {
+        assert(near(iteration::tick_bps_at(1e-4, 0.04555), 21.9539, 1e-3));
+        assert(near(iteration::tick_bps_at(1e-4, 0.172), 5.8140, 1e-3));
+        // E[AS] = max(17.583, AS5(q), 2.4*tick): the 5 s floor is the asymptote, so q cannot lower it.
+        assert(near(iteration::e_as_bps(5.8, 0.0), 17.583, 1e-9));
+        assert(near(iteration::e_as_bps(5.8, 500.0), 17.583, 1e-9));
+        assert(near(iteration::e_as_bps(5.8, 2.0), 17.583, 1e-9));
+        assert(near(iteration::e_as_bps(21.74, 0.0), 2.4 * 21.74, 1e-9));
+        assert(near(iteration::e_as_bps(9.1, 0.0), 2.4 * 9.1, 1e-9));
+        assert(near(iteration::as5_q_bps(0.0), 17.583 - 7.745, 1e-9));
+        assert(iteration::as5_q_bps(0.0) < iteration::kAs5FloorBps);
+
+        // delta0 ticks across the 31-day old bands (E[AS] floor), with the band sigma_short from the draft table.
+        assert(iteration::delta0_ticks(4.20, 3.42) == 5);
+        assert(iteration::delta0_ticks(4.70, 3.16) == 5);
+        assert(iteration::delta0_ticks(5.23, 3.48) == 4);
+        assert(iteration::delta0_ticks(5.92, 4.57) == 4);
+        assert(iteration::delta0_ticks(7.22, 3.64) == 3);
+        assert(iteration::delta0_ticks(9.10, 2.93) == 3);
+        // Old 5.8 bps tick (price 0.172): delta0 = 2 + 17.583 + 4.57*sqrt(0.498) = 22.81 bps = 3.93 -> 4 ticks.
+        assert(near(iteration::delta0_bps(5.8, 4.57), 22.81, 0.01));
+        assert(iteration::delta0_ticks(5.8, 4.57) == 4);
+        // Current tick 21.74 (0.046): all-in AS binds; order-time sigma 5.62 -> 2.67 ticks -> 3; clock 3.62 -> 2.61 -> 3.
+        assert(near(iteration::delta0_bps(21.74, 5.62), 58.14, 0.02));
+        assert(iteration::delta0_ticks(21.74, 5.62) == 3);
+        assert(iteration::delta0_ticks(21.74, 3.62) == 3);
+        // Rounding: nearest tick, ties up, min 1 tick.
+        assert(iteration::delta0_ticks(5.595142857, 0.0) == 4);  // 19.583 / 5.5951 = 3.5 exactly -> 4
+        assert(iteration::delta0_ticks(5.61, 0.0) == 3);         // 3.49 -> 3
+        assert(iteration::delta0_ticks(0.0, 3.0) == 1);          // no tick -> min 1
+    }
+
+    // -------------------------------------------------------------------------------------------------
+    // 2. I2 pure arithmetic: L5 EV, silent boundary and the auto-silent price line.
+    // -------------------------------------------------------------------------------------------------
+    {
+        // Old bands at capture 3.0: -6.98 / -5.49 / -3.89 / -1.82 / +2.06 / +3.46 bps.
+        assert(near(iteration::l5_ev_bps(4.20, 3.0), -6.983, 0.01));
+        assert(near(iteration::l5_ev_bps(4.70, 3.0), -5.483, 0.01));
+        assert(near(iteration::l5_ev_bps(5.23, 3.0), -3.893, 0.01));
+        assert(near(iteration::l5_ev_bps(5.92, 3.0), -1.823, 0.01));
+        assert(near(iteration::l5_ev_bps(7.22, 3.0), 2.077, 0.01));
+        assert(near(iteration::l5_ev_bps(9.10, 3.0), 3.457, 0.01));
+        // Current tick 21.74: +11.04 bps.
+        assert(near(iteration::l5_ev_bps(21.74, 3.0), 11.037, 0.01));
+        // EV = 0 at tick (2 + 17.583)/3 = 6.5277 -> UP price 0.1532.  Silent below (higher price), active above.
+        const double boundary_tick = (2.0 + 17.583) / 3.0;
+        assert(near(iteration::l5_ev_bps(boundary_tick, 3.0), 0.0, 1e-9));
+        assert(iteration::l5_silent(iteration::l5_ev_bps(1.0 / 0.1532 - 1e-4, 3.0), 0.0));  // tick 6.528 -> -0.001
+        assert(!iteration::l5_silent(iteration::l5_ev_bps(1.0 / 0.1528, 3.0), 0.0));
+        // UP at 0.153 is just above the boundary (EV +0.02, active); 0.154 is silent.  DNA at 0.178
+        // (capture 3.483), NES at 0.156 (capture 3.058), OL at 0.152 (capture 2.97).
+        assert(!iteration::l5_silent(iteration::l5_ev_bps(1.0 / 0.153, 3.0), 0.0));
+        assert(iteration::l5_silent(iteration::l5_ev_bps(1.0 / 0.154, 3.0), 0.0));
+        assert(iteration::l5_silent(iteration::l5_ev_bps(1.0 / 0.178, 3.483), 0.0));
+        assert(!iteration::l5_silent(iteration::l5_ev_bps(1.0 / 0.175, 3.483), 0.0));
+        assert(!iteration::l5_silent(iteration::l5_ev_bps(1.0 / 0.156, 3.058), 0.0));
+        assert(iteration::l5_silent(iteration::l5_ev_bps(1.0 / 0.157, 3.058), 0.0));
+        assert(iteration::l5_silent(iteration::l5_ev_bps(1.0 / 0.152, 2.97), 0.0));
+        assert(!iteration::l5_silent(iteration::l5_ev_bps(1.0 / 0.1515, 2.97), 0.0));
+        // Margin: silent while EV <= margin; default 0 puts the edge on the silent side; a positive margin widens it.
+        assert(iteration::l5_silent(0.0, 0.0));
+        assert(!iteration::l5_silent(0.001, 0.0));
+        assert(iteration::l5_silent(2.0, 2.0));
+        assert(!iteration::l5_silent(2.001, 2.0));
+    }
+
+    // -------------------------------------------------------------------------------------------------
+    // 3. I1 TargetNotional: round(TargetNotional / (P * ctVal)) contracts, clipped to lot/min/max.
+    // -------------------------------------------------------------------------------------------------
+    {
+        // 4.555 USD at 10 tokens/ct: 10 ct at 0.0456, 5 at 0.091, 20 at 0.0228; the old band prices 2/2/2/3/3/4.
+        assert(iteration::target_notional_contracts(4.555, 0.0456, 10.0, 1, 0, 1) == 10);
+        assert(iteration::target_notional_contracts(4.555, 0.091, 10.0, 1, 0, 1) == 5);
+        assert(iteration::target_notional_contracts(4.555, 0.0228, 10.0, 1, 0, 1) == 20);
+        assert(iteration::target_notional_contracts(4.555, 0.144, 10.0, 1, 0, 1) == 3);
+        assert(iteration::target_notional_contracts(4.555, 0.238, 10.0, 1, 0, 1) == 2);
+        assert(iteration::target_notional_contracts(4.555, 0.213, 10.0, 1, 0, 1) == 2);
+        assert(iteration::target_notional_contracts(4.555, 0.191, 10.0, 1, 0, 1) == 2);
+        assert(iteration::target_notional_contracts(4.555, 0.169, 10.0, 1, 0, 1) == 3);
+        assert(iteration::target_notional_contracts(4.555, 0.139, 10.0, 1, 0, 1) == 3);
+        assert(iteration::target_notional_contracts(4.555, 0.110, 10.0, 1, 0, 1) == 4);
+        // Clip to the minimum, the maximum and the lot grid; a zero/negative notional is off.
+        assert(iteration::target_notional_contracts(4.555, 1.0, 10.0, 1, 0, 1) == 1);
+        assert(iteration::target_notional_contracts(4.555, 1.0, 10.0, 3, 0, 1) == 3);
+        assert(iteration::target_notional_contracts(4.555, 0.0456, 10.0, 1, 5, 1) == 5);
+        assert(iteration::target_notional_contracts(4.555, 0.0456, 10.0, 1, 0, 4) == 8);  // 10 rounded down to the lot
+        assert(iteration::target_notional_contracts(0.0, 0.0456, 10.0, 1, 0, 1) == 0);
+        assert(iteration::target_notional_contracts(4.555, 0.0, 10.0, 1, 0, 1) == 0);
+        // 1 contract = 10 tokens: the same $4.555 at 0.0456 is 10 ct, never 100 (the ctVal vs multiplier unit bug).
+        assert(iteration::target_notional_contracts(4.555, 0.04555, 10.0, 1, 0, 1) == 10);
+    }
+
+    // -------------------------------------------------------------------------------------------------
+    // 4. I3 pure arithmetic: s, L_eff/C_eff rounding, bounds, only-tightens and the no-deadlock guards.
+    // -------------------------------------------------------------------------------------------------
+    {
+        assert(near(iteration::dyn_scale_from_rv15(25.94, 25.94, 0.25, 2.0), 1.0, 1e-12));
+        assert(near(iteration::dyn_scale_from_rv15(34.95, 25.94, 0.25, 2.0), 0.74220, 1e-4));
+        assert(near(iteration::dyn_scale_from_rv15(57.2, 25.94, 0.25, 2.0), 0.45350, 1e-4));
+        assert(near(iteration::dyn_scale_from_rv15(15.0, 25.94, 0.25, 2.0), 1.72933, 1e-4));
+        assert(near(iteration::dyn_scale_from_rv15(103.76, 25.94, 0.25, 2.0), 0.25, 1e-3));  // floor binds
+        assert(near(iteration::dyn_scale_from_rv15(200.0, 25.94, 0.25, 2.0), 0.25, 1e-12));  // never below the floor
+        assert(near(iteration::dyn_scale_from_rv15(0.0, 25.94, 0.25, 2.0), 1.0, 1e-12));     // warm-up: no change
+        // L_eff contracts: 50 * s -> 50 / 37 / 23 / 13; never above L0; never below 1.
+        assert(iteration::dyn_contracts(50, iteration::dyn_scale_from_rv15(25.94, 25.94, 0.25, 2.0)) == 50);
+        assert(iteration::dyn_contracts(50, iteration::dyn_scale_from_rv15(34.95, 25.94, 0.25, 2.0)) == 37);
+        assert(iteration::dyn_contracts(50, iteration::dyn_scale_from_rv15(57.2, 25.94, 0.25, 2.0)) == 23);
+        assert(iteration::dyn_contracts(50, iteration::dyn_scale_from_rv15(103.76, 25.94, 0.25, 2.0)) == 13);
+        assert(iteration::dyn_contracts(50, 2.0) == 50);  // hi=2.0 never loosens: min(L0) binds
+        assert(iteration::dyn_contracts(50, 1.0) == 50);
+        assert(iteration::dyn_contracts(2, 0.0) == 1);    // a zero scale still leaves one contract, not a dead lock
+        // DNA: L0 147, C0 50 -> 109/37 (s=0.742); 67/23 (s=0.453); 37/13 (s=0.25).
+        const double s_mid = iteration::dyn_scale_from_rv15(34.95, 25.94, 0.25, 2.0);
+        assert(iteration::dyn_contracts(147, s_mid) == 109);
+        assert(iteration::dyn_contracts(50, s_mid) == 37);
+        // NES: L0 19, C0 50 -> 14/37 at s=0.742; 9/23 at s=0.453; 5/13 at s=0.25.
+        const double s_hi = iteration::dyn_scale_from_rv15(57.2, 25.94, 0.25, 2.0);
+        assert(iteration::dyn_contracts(19, s_mid) == 14);
+        assert(iteration::dyn_contracts(19, s_hi) == 9);
+        assert(iteration::dyn_contracts(19, 0.25) == 5);
+        assert(iteration::dyn_contracts(50, s_hi) == 23);
+        // Monotone: a higher rv15 never raises L_eff (no boundary jump against the vol direction).
+        int prev = 1000;
+        for (double rv = 5.0; rv <= 200.0; rv += 0.5)
+        {
+            const int leff = static_cast<int>(iteration::dyn_contracts(50, iteration::dyn_scale_from_rv15(rv, 25.94, 0.25, 2.0)));
+            assert(leff <= prev);
+            assert(leff >= 13 && leff <= 50);
+            prev = leff;
+        }
+    }
+
+    // -------------------------------------------------------------------------------------------------
+    // 5. ShadowState accessors the policy reads: sigma_short, rv15 (15-min warm-up), mid and the queue at a
+    //    tick-grid quote price (with the nearest-level fallback).
+    // -------------------------------------------------------------------------------------------------
+    {
+        ShadowState shadow(false, kTick, static_cast<double>(kContract));
+        assert(!shadow.has_sigma_short(kSym));
+        assert(shadow.sigma_short_bps(kSym) == 0.0);
+        assert(shadow.rv15_bps_min(kSym) == 0.0);
+        // 1 s mid returns of about +/-2.1 bps: rv15 is warmed only after 900 one-second slots (15 min).
+        for (int i = 0; i <= 905; ++i)
+        {
+            const double mid = (i % 2 == 0) ? 0.04775 : 0.04765;
+            feed_depth(shadow, mid - kTick / 2.0, mid + kTick / 2.0, 5'000'000 + static_cast<uint64_t>(i) * 1000,
+                       20.0, 15.0);
+            if (i == 899) assert(shadow.rv15_bps_min(kSym) == 0.0);  // 900 calls = 899 slots: still warming
+        }
+        // One tick at 0.0477 is 21 bps: the 1 s returns are log(0.04765/0.04775)*1e4 = -20.96 bps, so sigma_short
+        // is about 21 bps/sqrt(s) and rv15 = 20.96*sqrt(60) = 162.4 bps/sqrt(min) once the 900-slot window is full.
+        assert(shadow.has_sigma_short(kSym));
+        assert(shadow.sigma_short_bps(kSym) > 18.0 && shadow.sigma_short_bps(kSym) < 23.0);
+        assert(shadow.rv15_bps_min(kSym) > 150.0 && shadow.rv15_bps_min(kSym) < 175.0);
+        assert(near(shadow.mid_price(kSym), 0.04765, 0.001));
+        // q at a grid price: the displayed external queue in contracts; at an off-grid price the nearest level within
+        // two ticks is used, so the diagnostic is not blind to a half-tick fair.  One more book at 0.0477/0.0478.
+        feed_depth(shadow, 0.0477, 0.0478, 6'000'000, 20.0, 15.0);
+        assert(near(shadow.mid_price(kSym), 0.04775, 1e-9));
+        assert(near(shadow.queue_ahead_contracts(kSym, Side::Buy, 0.0477), 20.0, 1e-9));
+        assert(near(shadow.queue_ahead_contracts(kSym, Side::Sell, 0.0478), 15.0, 1e-9));
+        assert(near(shadow.queue_ahead_contracts(kSym, Side::Buy, 0.0478), 20.0, 1e-9));  // fallback: -1 tick level
+        assert(shadow.queue_ahead_contracts("OTHER", Side::Buy, 0.0477) == 0.0);
+    }
+
+    // -------------------------------------------------------------------------------------------------
+    // 6. The strategy's actual quotes.
+    // -------------------------------------------------------------------------------------------------
+    {
+        // 6a. Off path: policy all off gives the same orders as the default configuration.
+        {
+            L2MarketMakerBaseConfig a = okx_config();
+            L2MarketMakerBaseConfig b = okx_config();
+            L2MarketMakerBase plain(a);
+            L2MarketMakerBase policy_off(b);
+            const auto view = make_view(0.0455, 0.0456, 6'000'000);
+            const auto oa = plain.on_l2_market_view(view);
+            const auto ob = policy_off.on_l2_market_view(view);
+            assert(oa.size() == 2 && ob.size() == 2);
+            for (std::size_t i = 0; i < oa.size(); ++i)
+            {
+                assert(oa[i].side == ob[i].side);
+                assert(near(oa[i].price, ob[i].price));
+                assert(oa[i].quantity == ob[i].quantity);
+            }
+        }
+
+        // 6b. I1 TargetNotional size: 4.555 USD -> 10 ct at 0.04555, 3 ct at 0.144, 20 ct at 0.0228; clip untouched.
+        {
+            L2MarketMakerBaseConfig c = okx_config();
+            c.policy.target_notional_usd = 4.555;
+            L2MarketMakerBase s(c);
+            {
+                const auto orders = s.on_l2_market_view(make_view(0.0455, 0.0456, 6'000'000));
+                assert(orders.size() == 2);
+                assert(orders[0].quantity == 10 * kContract);
+                assert(orders[1].quantity == 10 * kContract);
+            }
+            {
+                const auto orders = s.on_l2_market_view(make_view(0.1439, 0.1441, 6'001'000));
+                assert(orders.size() == 2);
+                assert(orders[0].quantity == 3 * kContract);
+            }
+            {
+                const auto orders = s.on_l2_market_view(make_view(0.0227, 0.0229, 6'002'000));
+                assert(orders.size() == 2);
+                assert(orders[0].quantity == 20 * kContract);
+            }
+        }
+
+        // 6c. I1 delta0-spread: current tick 21.9 -> 3 ticks; old tick 5.8 -> 4 ticks.  The shadow's own sigma supplies
+        // the risk term; the base spread in the config (1 tick here) is replaced only when the flag is on.
+        {
+            ShadowState shadow(false, kTick, static_cast<double>(kContract));
+            warm_sigma(shadow, 0.0477, 0.0476);
+            L2MarketMakerBaseConfig c = okx_config();
+            c.quote.base_spread = kTick;  // 1 tick, so the policy's 3 ticks are visibly the policy's
+            c.policy.delta0_spread = true;
+            L2MarketMakerBase s(c);
+            s.set_shadow_state(&shadow);
+            const auto view = make_view(0.0477, 0.0478, 6'000'000);
+            const double mid = 0.5 * (view.top.bid_price + view.top.ask_price);
+            const double tick_bps = iteration::tick_bps_at(kTick, mid);
+            const int expected_ticks = iteration::delta0_ticks(tick_bps, shadow.sigma_short_bps(kSym));
+            assert(expected_ticks == 3);
+            const auto orders = s.on_l2_market_view(view);
+            assert(orders.size() == 2);
+            const double bid_px = std::floor((mid - expected_ticks * kTick) / kTick + 1e-9) * kTick;
+            const double ask_px = std::ceil((mid + expected_ticks * kTick) / kTick - 1e-9) * kTick;
+            assert(near(orders[0].price, bid_px, 1e-9));
+            assert(near(orders[1].price, ask_px, 1e-9));
+
+            // The old 5.8 bps tick: floor AS binds and the same formula asks for 4 ticks (the old fixed 3 was tight).
+            ShadowState old_shadow(false, kTick, static_cast<double>(kContract));
+            warm_sigma(old_shadow, 0.1719, 0.1718, 2'000'000);
+            L2MarketMakerBase old_s(c);
+            old_s.set_shadow_state(&old_shadow);
+            const auto old_view = make_view(0.1719, 0.1720, 6'000'000);
+            const double old_mid = 0.5 * (old_view.top.bid_price + old_view.top.ask_price);
+            const double old_tick_bps = iteration::tick_bps_at(kTick, old_mid);
+            const int old_expected = iteration::delta0_ticks(old_tick_bps, old_shadow.sigma_short_bps(kSym));
+            assert(old_expected == 4);
+            const auto old_orders = old_s.on_l2_market_view(old_view);
+            assert(old_orders.size() == 2);
+            const double old_bid = std::floor((old_mid - old_expected * kTick) / kTick + 1e-9) * kTick;
+            const double old_ask = std::ceil((old_mid + old_expected * kTick) / kTick - 1e-9) * kTick;
+            assert(near(old_orders[0].price, old_bid, 1e-9));
+            assert(near(old_orders[1].price, old_ask, 1e-9));
+        }
+
+        // 6d. I2 L5 guard: at 0.20 (EV -4.58) the adding side is silent; the reducing side keeps quoting; flat is
+        // fully dark; at 0.04 (EV +13) both sides quote again; add-side resting quotes are cancelled.
+        {
+            L2MarketMakerBaseConfig c = okx_config();
+            c.policy.l5_guard = true;
+            L2MarketMakerBase s(c);
+            const auto high = make_view(0.1999, 0.2001, 7'000'000);
+            const auto low = make_view(0.0399, 0.0401, 7'001'000);
+
+            // Flat and silent: no quotes at all (add_blocked=3, the intended auto-silent dark state).
+            assert(s.on_l2_market_view(high).empty());
+
+            // Long 10 ct: the buy (adding) side is silent, the sell (reducing) side quotes.
+            s.sync_position(10 * static_cast<int64_t>(kContract));
+            auto long_orders = s.on_l2_market_view(high);
+            assert(long_orders.size() == 1);
+            assert(long_orders[0].side == Side::Sell);
+
+            // Short 10 ct: the sell adds and is silent; the buy reduces and quotes.
+            s.sync_position(-10 * static_cast<int64_t>(kContract));
+            auto short_orders = s.on_l2_market_view(high);
+            assert(short_orders.size() == 1);
+            assert(short_orders[0].side == Side::Buy);
+
+            // Active price: both sides quote again once the silent state lifts (flat here, after the previous views
+            // were silent on the adding side).
+            s.sync_position(0);
+            auto active_orders = s.on_l2_market_view(low);
+            assert(active_orders.size() == 2);
+
+            // A resting add-side quote is cancelled on the view the guard turns silent.
+            uint64_t id = 100;
+            for (auto& order : active_orders) order.order_id = id++;
+            for (const auto& order : active_orders) s.on_order_submitted(order);
+            const auto silent_view = s.on_l2_market_view(make_view(0.1999, 0.2001, 7'002'000));
+            const auto cancels = s.cancel_requests();
+            assert(cancels.size() == 2);
+            assert(silent_view.empty());
+        }
+    }
+
+    // -------------------------------------------------------------------------------------------------
+    // 7. I3 at the strategy: the cap tightens (L_eff), the skew comfort tightens (C_eff = z's denominator), the clip
+    //    does not move, and the low-vol side leaves the 10/50 geometry alone.
+    // -------------------------------------------------------------------------------------------------
+    {
+        // A high-vol shadow: 1 s returns of ~23 bps -> rv15 ~ 180 bps/sqrt(min) -> s = 0.25 -> L_eff 13, C_eff 13.
+        ShadowState high_vol(false, kTick, static_cast<double>(kContract));
+        warm_rv15(high_vol, 0.1719, 0.1723);
+        assert(high_vol.rv15_bps_min(kSym) > 150.0);
+
+        L2MarketMakerBaseConfig base_c = okx_config();
+        L2MarketMakerBaseConfig dyn_c = okx_config();
+        dyn_c.policy.dyn_budget = true;
+        L2MarketMakerBase base_s(base_c);
+        L2MarketMakerBase dyn_s(dyn_c);
+        dyn_s.set_shadow_state(&high_vol);
+        const auto view = make_view(0.1719, 0.1720, 8'000'000);
+        const double mid = 0.5 * (view.top.bid_price + view.top.ask_price);
+
+        // Flat: both sides quote and the clip is still 10 ct (I3 does not scale the order size).
+        const auto flat_dyn = dyn_s.on_l2_market_view(view);
+        assert(flat_dyn.size() == 2);
+        assert(flat_dyn[0].quantity == 10 * kContract);
+        assert(flat_dyn[1].quantity == 10 * kContract);
+
+        // 20 ct: above L_eff 13 -> the buy (adding) side stops; the reducing sell keeps its 10 ct clip.  The skew
+        // comfort is C_eff = 13, so z = 20/13 -> clamped 1 and the sell sits at the touch (0.1720); the bid target
+        // moves to fair - 2*base_spread.  Without the budget, 20 < 50: both sides quote and z = 20/50 = 0.4.
+        dyn_s.sync_position(20 * static_cast<int64_t>(kContract));
+        base_s.sync_position(20 * static_cast<int64_t>(kContract));
+        const auto dyn_orders = dyn_s.on_l2_market_view(view);
+        const auto base_orders = base_s.on_l2_market_view(view);
+        assert(dyn_orders.size() == 1);
+        assert(dyn_orders[0].side == Side::Sell);
+        assert(dyn_orders[0].quantity == 10 * kContract);
+        assert(near(dyn_orders[0].price, 0.1720, 1e-9));
+        assert(base_orders.size() == 2);
+        const double base_bid = std::floor((mid - 3 * kTick * (1.0 + 20.0 / 50.0)) / kTick + 1e-9) * kTick;
+        const double base_ask = std::ceil((mid + 3 * kTick * (1.0 - 20.0 / 50.0)) / kTick - 1e-9) * kTick;
+        assert(near(base_orders[0].price, base_bid, 1e-9));
+        assert(near(base_orders[1].price, base_ask, 1e-9));
+
+        // 12 ct: below L_eff 13 -> the buy is allowed again; z = 12/13 -> the bid sits closer than at z=1.
+        dyn_s.sync_position(12 * static_cast<int64_t>(kContract));
+        const auto allowed = dyn_s.on_l2_market_view(view);
+        assert(allowed.size() == 2);
+        const double bid_12 = std::floor((mid - 3 * kTick * (1.0 + 12.0 / 13.0)) / kTick + 1e-9) * kTick;
+        assert(near(allowed[0].price, bid_12, 1e-9));
+
+        // Low-vol shadow: one-tick 1 s returns at 0.38 are 2.63 bps -> rv15 = 20.4 < 25.94 -> s = 1.27 -> L_eff = C_eff
+        // = 50 (min(L0) binds): the 10/50 geometry is unchanged; at 49 ct the buy still quotes (49 < 50), at 60 ct it
+        // stops (60 >= 50).  The old price 0.172 cannot show this on a 1-tick grid (5.8 bps returns -> rv15 45).
+        ShadowState low_vol(false, kTick, static_cast<double>(kContract));
+        warm_rv15(low_vol, 0.3799, 0.3800);
+        assert(low_vol.rv15_bps_min(kSym) > 18.0 && low_vol.rv15_bps_min(kSym) < 22.0);
+        L2MarketMakerBase low_s(dyn_c);
+        low_s.set_shadow_state(&low_vol);
+        const auto low_view = make_view(0.3799, 0.3800, 8'001'000);
+        low_s.sync_position(49 * static_cast<int64_t>(kContract));
+        const auto low_49 = low_s.on_l2_market_view(low_view);
+        assert(low_49.size() == 2);
+        low_s.sync_position(60 * static_cast<int64_t>(kContract));
+        const auto low_60 = low_s.on_l2_market_view(low_view);
+        assert(low_60.size() == 1);
+        assert(low_60[0].side == Side::Sell);
+    }
+
+    return 0;
+}

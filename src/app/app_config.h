@@ -163,6 +163,19 @@ struct AppConfig
     double base_spread_bps = 0.0;
     // From --onesided-inventory-frac: the adding side stops at this share of the inventory cap. 0 quotes both sides.
     double onesided_inventory_frac = 0.0;
+    // I1/I2/I3 (Phase 0, default off; okx-iteration-plan-2026-12-19.md): the dimensionless size and half-spread
+    // (--target-notional-usd, --delta0-spread), the L5 per-fill EV and reduce-only silent (--l5-guard,
+    // --l5-margin-bps, --l5-capture-ticks), and the vol-scaled cap and skew comfort (--dyn-budget,
+    // --dyn-budget-vol-ref-bps, --dyn-budget-lo, --dyn-budget-hi). Off by default; no profile carries them.
+    double target_notional_usd = 0.0;
+    bool delta0_spread = false;
+    bool l5_guard = false;
+    double l5_margin_bps = 0.0;
+    double l5_capture_ticks = 3.0;
+    bool dyn_budget = false;
+    double dyn_budget_vol_ref_bps = 25.94;
+    double dyn_budget_lo = 0.25;
+    double dyn_budget_hi = 2.0;
     // From --high-price-short-cap=price:frac: while the reference price is strictly above `price`, the sell side may
     // not take the position below -frac * inventory_limit. Both 0 (the default) leave every recorded run unchanged;
     // replay-only, so the live-key schema does not carry them.

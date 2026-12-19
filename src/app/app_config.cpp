@@ -294,8 +294,19 @@ void print_usage(const char* executable)
                      "from the engine's jump gate (--state-routed-no-taker drops the bleed leg); "
                      "L further passive layers one tick behind the first; --quote-distance-bps=D sets the half width "
                      "in basis points of the reference price -- max(2, round(D / tick_bps)) ticks, the same "
-                     "economic distance on every instrument -- and --onesided-inventory-frac=F stops the adding "
-                     "side at F of the inventory cap, --high-price-short-cap=PRICE:FRAC caps the sell side at -FRAC of "
+                     "economic distance on every instrument; the Phase-0 iteration policy (default off, no profile "
+                     "carries it): --target-notional-usd=USD sizes a quote as round(USD/(P x ctVal)) contracts "
+                     "clipped to lot/min, and --delta0-spread sets the half-width to max(1, round(delta0/tick_bps)) "
+                     "ticks with delta0 = 2 bps + max(17.583, AS5(q), 2.4*tick_bps) + c*sigma_short*sqrt(0.498) bps; "
+                     "--l5-guard makes a quote reduce-only silent while the L5 per-fill EV = capture_ticks*tick_bps "
+                     "- 2 - max(17.583, AS5(q), 2.4*tick_bps) is at or below --l5-margin-bps (default 0; "
+                     "--l5-capture-ticks default 3.0); --dyn-budget scales the cap L_eff = min(L0, round(L0*s)) and the "
+                     "skew comfort C_eff = min(C0, round(C0*s)) by s = clip(sigma_ref/rv15, --dyn-budget-lo, "
+                     "--dyn-budget-hi), rv15 the trailing 15-min 1 s-return sigma in bps/sqrt(min), sigma_ref "
+                     "--dyn-budget-vol-ref-bps (default 25.94); every one of them is off by default and none changes a "
+                     "recorded run, and the I1/I2/I3 decisions are logged as [I1]/[I2]/[I3] lines; "
+                     "--onesided-inventory-frac=F stops the adding side at F of the inventory cap, "
+                     "--high-price-short-cap=PRICE:FRAC caps the sell side at -FRAC of "
                      "the inventory limit while the reference price is strictly above PRICE (a binary high-probability "
                      "tail; replay-only; --high-price-short-cap-dwell-ms=N turns the cap on only after the price has "
                      "stayed strictly above PRICE for N ms, 0 = instantaneous), and --throttle-adverse-bps=X cuts the "
@@ -2315,6 +2326,21 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         // `--record-orders` wrote, and the run is the session that wrote it. Two refusals follow from that -- a live
         // venue would be a second venue, and recording the replay would write a second file of the same session --
         // and a missing file is an error naming the path rather than a run that quotes nothing at all.
+        if (cfg.target_notional_usd > 0.0 || cfg.delta0_spread || cfg.l5_guard || cfg.dyn_budget)
+        {
+            const bool l2_maker = cfg.strategy_name == "l2" || cfg.strategy_name == "passive_l2" ||
+                                  cfg.strategy_name == "l2_baseline" || cfg.strategy_name == "l2_depth" ||
+                                  cfg.strategy_name == "l2_micro" || cfg.strategy_name == "l2_flow" ||
+                                  cfg.strategy_name == "flow_aware_l2" || cfg.strategy_name == "l2_onesided" ||
+                                  cfg.strategy_name == "inventory_aware_l2" || cfg.strategy_name == "active_l2" ||
+                                  cfg.strategy_name == "adaptive_l2";
+            if (!l2_maker)
+            {
+                error = "--target-notional-usd/--delta0-spread/--l5-guard/--dyn-budget act on the l2 maker's quotes: "
+                        "use an l2 maker strategy (--strategy=active_l2, or another l2 maker)";
+                return false;
+            }
+        }
         if (!cfg.order_replay_path.empty())
         {
             if (!is_l2_family)
@@ -2326,6 +2352,13 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             {
                 error = "--replay-orders and --live-orders are two venues: a replay answers from a file and a live "
                         "leg from a socket";
+                return false;
+            }
+            if (cfg.target_notional_usd > 0.0 || cfg.delta0_spread || cfg.l5_guard || cfg.dyn_budget)
+            {
+                error = "--replay-orders replays the recorded orders, so the I1/I2/I3 quote policy flags "
+                        "(--target-notional-usd/--delta0-spread/--l5-guard/--dyn-budget) have nothing to act on: "
+                        "run a normal l2_replay with --record-orders instead";
                 return false;
             }
             if (!cfg.order_log_path.empty())

@@ -18,6 +18,7 @@ namespace toyquant::calib
 {
 class CalibOracle;
 }
+class ShadowState;
 
 struct StrategyOrder
 {
@@ -187,6 +188,11 @@ class Strategy
     // The session hands the reduce-only kill mode down when its loss latch trips (the mode is cleared when the latch
     // expires); a strategy that cannot shed a position leaves it as the no-op it is.
     virtual void set_kill_mode(KillMode mode) { (void)mode; }
+
+    // The engine's shadow state, for the default-off I1/I2/I3 policy only: the strategy reads sigma_short (I1), rv15
+    // (I3) and the displayed queue at a candidate quote (diagnostic). It is null when no policy flag is on and when
+    // the session has no shadow state; a strategy that does not read it leaves this as the no-op it is.
+    virtual void set_shadow_state(const ShadowState* shadow) { (void)shadow; }
 
     // The engine's fair value at the last view (the regime transition's basis line marks the position against it);
     // 0.0 for a strategy that carries no fair price.

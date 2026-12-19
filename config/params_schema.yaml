@@ -150,6 +150,21 @@ params:
     authority: OWNER_ONLY
     unit: bps
     evidence_ref: "ROADMAP 2026-11-30 close calibration"
+  engine.delta0_spread:
+    name: engine.delta0_spread
+    type: boolean
+    default: false  # app_config.h: delta0_spread = false
+    range: {values: [true, false]}  # the flag's presence: it is a switch, not an argument
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--delta0-spread"
+    cpp_field: delta0_spread
+    quadrant: physical
+    kind: independent
+    authority: OWNER_ONLY
+    unit: switch
+    evidence_ref: "okx-dimensionless-config-draft-2026-12-19.md §2.3; okx-iteration-plan-2026-12-19.md I1"
   engine.depth_depletion_pct:
     name: engine.depth_depletion_pct
     type: number
@@ -210,6 +225,66 @@ params:
     authority: AGENT_TUNABLE
     unit: count
     evidence_ref: none
+  engine.dyn_budget:
+    name: engine.dyn_budget
+    type: boolean
+    default: false  # app_config.h: dyn_budget = false
+    range: {values: [true, false]}  # the flag's presence: it is a switch, not an argument
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--dyn-budget"
+    cpp_field: dyn_budget
+    quadrant: physical
+    kind: independent
+    authority: OWNER_ONLY
+    unit: switch
+    evidence_ref: "okx-dimensionless-config-draft-2026-12-19.md §2.2; okx-iteration-plan-2026-12-19.md I3"
+  engine.dyn_budget_hi:
+    name: engine.dyn_budget_hi
+    type: number
+    default: 2.0  # app_config.h: dyn_budget_hi = 2.0
+    range: {min: 1, max: 10}  # app_config.cpp: "--dyn-budget-hi must be a ratio in [1, 10]"
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--dyn-budget-hi"
+    cpp_field: dyn_budget_hi
+    quadrant: boundary
+    kind: independent
+    authority: OWNER_ONLY
+    unit: ratio
+    evidence_ref: "okx-iteration-plan-2026-12-19.md I3 (hi=2.0 never loosens; min(L0) binds)"
+  engine.dyn_budget_lo:
+    name: engine.dyn_budget_lo
+    type: number
+    default: 0.25  # app_config.h: dyn_budget_lo = 0.25
+    range: {min: 0.05, max: 1}  # app_config.cpp: "--dyn-budget-lo must be a ratio in [0.05, 1]"
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--dyn-budget-lo"
+    cpp_field: dyn_budget_lo
+    quadrant: boundary
+    kind: independent
+    authority: OWNER_ONLY
+    unit: ratio
+    evidence_ref: "okx-iteration-plan-2026-12-19.md I3 (lead settlement 15:26Z)"
+  engine.dyn_budget_vol_ref_bps:
+    name: engine.dyn_budget_vol_ref_bps
+    type: number
+    default: 25.94  # app_config.h: dyn_budget_vol_ref_bps = 25.94
+    range: {max: 500, exclusive_min: 0}  # app_config.cpp: "--dyn-budget-vol-ref-bps must be a positive sigma in bps/sqrt(min), up to 500"
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--dyn-budget-vol-ref-bps"
+    cpp_field: dyn_budget_vol_ref_bps
+    quadrant: physical
+    kind: independent
+    authority: OWNER_ONLY
+    unit: "bps/sqrt(min)"
+    evidence_ref: "okx-physical-feature-profile-2026-12-19.md §2 (rv15 p50 25.94); Phase-1 sigma lock"
   engine.edge_cover_ticks:
     name: engine.edge_cover_ticks
     type: number
@@ -421,6 +496,51 @@ params:
     authority: AGENT_TUNABLE
     unit: switch
     evidence_ref: "the 2026-12-10 12-03/12-04 frozen-book attribution (kill latched, the opening side kept quoting)"
+  engine.l5_capture_ticks:
+    name: engine.l5_capture_ticks
+    type: number
+    default: 3.0  # app_config.h: l5_capture_ticks = 3.0
+    range: {max: 10, exclusive_min: 0}  # app_config.cpp: "--l5-capture-ticks must be a positive number of ticks, up to 10"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--l5-capture-ticks"
+    cpp_field: l5_capture_ticks
+    quadrant: physical
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: ticks
+    evidence_ref: "okx-dimensionless-config-draft-2026-12-19.md §2.5 (capture 3.0); measured 2.962 on 12-19"
+  engine.l5_guard:
+    name: engine.l5_guard
+    type: boolean
+    default: false  # app_config.h: l5_guard = false
+    range: {values: [true, false]}  # the flag's presence: it is a switch, not an argument
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--l5-guard"
+    cpp_field: l5_guard
+    quadrant: physical
+    kind: independent
+    authority: OWNER_ONLY
+    unit: switch
+    evidence_ref: "okx-dimensionless-config-draft-2026-12-19.md §2.5; okx-iteration-plan-2026-12-19.md I2"
+  engine.l5_margin_bps:
+    name: engine.l5_margin_bps
+    type: number
+    default: 0.0  # app_config.h: l5_margin_bps = 0.0
+    range: {min: 0}  # app_config.cpp: "--l5-margin-bps must be a non-negative number of basis points"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--l5-margin-bps"
+    cpp_field: l5_margin_bps
+    quadrant: physical
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: bps
+    evidence_ref: "okx-dimensionless-config-draft-2026-12-19.md §2.5 (margin 0; sensitivity 2)"
   engine.layer_step_bps:
     name: engine.layer_step_bps
     type: number
@@ -937,6 +1057,21 @@ params:
     authority: OWNER_ONLY
     unit: instrument_id
     evidence_ref: deploy/seats
+  engine.target_notional_usd:
+    name: engine.target_notional_usd
+    type: number
+    default: 0.0  # app_config.h: target_notional_usd = 0.0
+    range: {min: 0}  # app_config.cpp: "--target-notional-usd must be a non-negative USD notional"
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--target-notional-usd"
+    cpp_field: target_notional_usd
+    quadrant: physical
+    kind: independent
+    authority: OWNER_ONLY
+    unit: usd
+    evidence_ref: "okx-dimensionless-config-draft-2026-12-19.md §0/§2.1; okx-iteration-plan-2026-12-19.md I1"
   engine.wind_down_adverse_bps:
     name: engine.wind_down_adverse_bps
     type: number
