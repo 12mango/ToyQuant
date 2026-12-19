@@ -1964,6 +1964,10 @@ class L2MarketMakerBase : public Strategy
         eff_clip_ = config_.quote.order_size;
         dyn_active_ = false;
         policy_half_width_ = 0.0;
+        it_i3_active_ = true;
+        it_keep_skew_ = false;
+        it_inv_frac_ = 0.0;
+        it_q_over_l0_ = 0.0;
         if (!pol.any())
         {
             l5_silent_ = false;
@@ -2028,9 +2032,6 @@ class L2MarketMakerBase : public Strategy
         if (pol.dyn_budget)
         {
             dyn_active_ = true;
-            it_s_ = rv15_warm ? iteration::dyn_scale_from_rv15(rv15, pol.dyn_budget_vol_ref_bps, pol.dyn_budget_lo,
-                                                               pol.dyn_budget_hi)
-                              : 1.0;
             l0_ct = config_.risk.inventory_limit > 0 ? static_cast<double>(config_.risk.inventory_limit) / upc : 0.0;
             // C0 = the seat's own dyn-off skew comfort (skew_limit when set, else the inventory cap: UP 50, NES 50,
             // DNA 147), so the budget only ever TIGHTENS the comfort: at s >= 1 C_eff = C0 (unchanged), and below
@@ -2039,8 +2040,35 @@ class L2MarketMakerBase : public Strategy
             c0_ct = (config_.risk.skew_limit > 0 ? static_cast<double>(config_.risk.skew_limit)
                                                  : static_cast<double>(config_.risk.inventory_limit)) /
                     upc;
+            // Line-C condition arms (replay-only; defaults = the always-on behaviour).  `activate=inventory`:
+            // active only when rv15 > sigma_ref AND |position|/L0 >= inv_frac, else s = 1 (L_eff = L0,
+            // C_eff = C0).  `keep_skew_at_l0`: the skew denominator stays at the configured comfort (C_eff = C0; for
+            // UP z = q/50 = q/L0) while only L_eff scales.  q is the signed position in contracts, L0 the cap.
+            const double q_over_l0 = config_.risk.inventory_limit > 0
+                                         ? static_cast<double>(position_) /
+                                               static_cast<double>(config_.risk.inventory_limit)
+                                         : 0.0;
+            it_inv_frac_ = pol.dyn_budget_activate_inv_frac;
+            it_q_over_l0_ = q_over_l0;
+            it_keep_skew_ = pol.dyn_budget_keep_skew_at_l0;
+            bool active = true;
+            if (pol.dyn_budget_activate_inventory)
+            {
+                const bool vol_ok = rv15_warm && rv15 > pol.dyn_budget_vol_ref_bps;
+                const bool deep_ok =
+                    config_.risk.inventory_limit > 0 &&
+                    std::abs(static_cast<double>(position_)) >=
+                        pol.dyn_budget_activate_inv_frac * static_cast<double>(config_.risk.inventory_limit);
+                active = vol_ok && deep_ok;
+            }
+            it_i3_active_ = active;
+            it_s_ = active && rv15_warm ? iteration::dyn_scale_from_rv15(rv15, pol.dyn_budget_vol_ref_bps,
+                                                                         pol.dyn_budget_lo, pol.dyn_budget_hi)
+                                        : 1.0;
             const int64_t l_eff = iteration::dyn_contracts(static_cast<int64_t>(std::llround(l0_ct)), it_s_);
-            const int64_t c_eff = iteration::dyn_contracts(static_cast<int64_t>(std::llround(c0_ct)), it_s_);
+            const int64_t c_eff = pol.dyn_budget_keep_skew_at_l0
+                                      ? static_cast<int64_t>(std::llround(c0_ct))
+                                      : iteration::dyn_contracts(static_cast<int64_t>(std::llround(c0_ct)), it_s_);
             l_eff_ct = static_cast<double>(l_eff);
             c_eff_ct = static_cast<double>(c_eff);
             if (l_eff > 0) eff_limit_ = static_cast<int64_t>(std::llround(l_eff_ct * upc));
@@ -2133,10 +2161,12 @@ class L2MarketMakerBase : public Strategy
         {
             std::fprintf(stdout,
                          "[I3] ts=%llu price=%.6f rv15=%.4f sigma_short=%.4f sigma_ref=%.4f rv15_warm=%d s=%.4f "
-                         "L0_ct=%.2f L_eff_ct=%.2f C0_ct=%.2f C_eff_ct=%.2f clip_ct=%.2f position_ct=%.2f\n",
+                         "L0_ct=%.2f L_eff_ct=%.2f C0_ct=%.2f C_eff_ct=%.2f clip_ct=%.2f position_ct=%.2f active=%d "
+                         "keep_skew=%d inv_frac=%.2f q_over_l0=%.4f\n",
                          static_cast<unsigned long long>(ts), it_price_, it_rv15_, it_sigma_short_,
                          pol.dyn_budget_vol_ref_bps, it_rv15_warm_ ? 1 : 0, it_s_, it_l0_ct_, it_leff_ct_, it_c0_ct_,
-                         it_ceff_ct_, it_size_ct_, pos_ct);
+                         it_ceff_ct_, it_size_ct_, pos_ct, it_i3_active_ ? 1 : 0, it_keep_skew_ ? 1 : 0,
+                         it_inv_frac_, it_q_over_l0_);
         }
         std::fflush(stdout);
     }
@@ -2173,6 +2203,11 @@ class L2MarketMakerBase : public Strategy
     double it_c0_ct_{0.0};
     double it_ceff_ct_{0.0};
     double it_ev_{0.0};
+    // Line-C (I3 condition arms) diagnostics, logged in [I3].
+    bool it_i3_active_{true};
+    bool it_keep_skew_{false};
+    double it_inv_frac_{0.0};
+    double it_q_over_l0_{0.0};
     uint64_t it_last_log_ts_{0};
     int it_last_i1_ticks_{-1};
     int it_last_silent_{-1};

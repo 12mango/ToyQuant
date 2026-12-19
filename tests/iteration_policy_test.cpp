@@ -2,9 +2,12 @@
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <fstream>
 #include <string>
 #include <vector>
 
+#include "app/app_config.h"
 #include "exchange/iteration_policy.h"
 #include "exchange/shadow_state.h"
 #include "orderbook/l2_market_view.h"
@@ -482,6 +485,184 @@ int main()
         const auto low_60 = low_s.on_l2_market_view(low_view);
         assert(low_60.size() == 1);
         assert(low_60[0].side == Side::Sell);
+    }
+
+
+    // -------------------------------------------------------------------------------------------------
+    // 8. Line-C condition-change arms (owner round 10; replay-only, defaults = the always-on I3 behaviour).
+    //    activate=inventory: s applies only when rv15 > sigma_ref AND |position|/L0 >= inv_frac, else s=1
+    //    (L_eff=L0, C_eff=C0); keep-skew-at-L0: C_eff=C0 (z = q/50 for UP) while only L_eff scales.
+    // -------------------------------------------------------------------------------------------------
+    {
+        // Defaults are the always-on behaviour: no activation gate, 0.5 fraction, no keep-skew.
+        {
+            const iteration::PolicyConfig defaults;
+            assert(!defaults.dyn_budget_activate_inventory);
+            assert(near(defaults.dyn_budget_activate_inv_frac, 0.5));
+            assert(!defaults.dyn_budget_keep_skew_at_l0);
+        }
+        // The high-vol shadow: 1 s returns ~23 bps -> rv15 ~180 > 25.94, s = 0.25 -> L_eff 13, C_eff 13.
+        ShadowState high_vol(false, kTick, static_cast<double>(kContract));
+        warm_rv15(high_vol, 0.1719, 0.1723);
+        assert(high_vol.rv15_bps_min(kSym) > 150.0);
+        const auto view = make_view(0.1719, 0.1720, 9'000'000);
+        const double mid = 0.5 * (view.top.bid_price + view.top.ask_price);
+
+        // 8a. activate=inventory at the 0.5 boundary of L0 = 50 ct (25 ct).
+        L2MarketMakerBaseConfig gate_c = okx_config();
+        gate_c.policy.dyn_budget = true;
+        gate_c.policy.dyn_budget_activate_inventory = true;  // inv_frac default 0.5
+        {
+            L2MarketMakerBase s(gate_c);
+            s.set_shadow_state(&high_vol);
+            // 24 ct (|q|/L0 = 0.48 < 0.5): inactive -> s=1 -> L_eff = C_eff = 50; buy allowed, z = 24/50 = 0.48.
+            s.sync_position(24 * static_cast<int64_t>(kContract));
+            const auto inactive = s.on_l2_market_view(view);
+            assert(inactive.size() == 2);
+            const double bid_24 = std::floor((mid - 3 * kTick * (1.0 + 24.0 / 50.0)) / kTick + 1e-9) * kTick;
+            const double ask_24 = std::ceil((mid + 3 * kTick * (1.0 - 24.0 / 50.0)) / kTick - 1e-9) * kTick;
+            assert(near(inactive[0].price, bid_24, 1e-9));
+            assert(near(inactive[1].price, ask_24, 1e-9));
+            assert(inactive[0].quantity == 10 * kContract);  // clip untouched
+        }
+        {
+            L2MarketMakerBase s(gate_c);
+            s.set_shadow_state(&high_vol);
+            // 25 ct (|q|/L0 = 0.50, the boundary is >=): active -> s=0.25 -> L_eff 13 -> the buy stops; C_eff 13 ->
+            // z = 25/13 -> 1, the reducing sell sits at the touch with the 10 ct clip.
+            s.sync_position(25 * static_cast<int64_t>(kContract));
+            const auto active = s.on_l2_market_view(view);
+            assert(active.size() == 1);
+            assert(active[0].side == Side::Sell);
+            assert(near(active[0].price, 0.1720, 1e-9));
+            assert(active[0].quantity == 10 * kContract);
+            // 30 ct: still active; the buy stays blocked.
+            s.sync_position(30 * static_cast<int64_t>(kContract));
+            const auto active30 = s.on_l2_market_view(view);
+            assert(active30.size() == 1 && active30[0].side == Side::Sell);
+            // -25 ct: active on the short side; the sell (adding) stops, the buy (reducing) sits at the touch.
+            s.sync_position(-25 * static_cast<int64_t>(kContract));
+            const auto short_active = s.on_l2_market_view(view);
+            assert(short_active.size() == 1);
+            assert(short_active[0].side == Side::Buy);
+            assert(near(short_active[0].price, 0.1719, 1e-9));
+        }
+        // 8b. inv_frac = 0.8: the boundary is 40 ct; 35 ct stays inactive (buy allowed), 40 ct activates.
+        {
+            L2MarketMakerBaseConfig c = gate_c;
+            c.policy.dyn_budget_activate_inv_frac = 0.8;
+            L2MarketMakerBase s(c);
+            s.set_shadow_state(&high_vol);
+            s.sync_position(35 * static_cast<int64_t>(kContract));
+            const auto at_35 = s.on_l2_market_view(view);
+            assert(at_35.size() == 2);
+            s.sync_position(40 * static_cast<int64_t>(kContract));
+            const auto at_40 = s.on_l2_market_view(view);
+            assert(at_40.size() == 1 && at_40[0].side == Side::Sell);
+        }
+        // 8c. The rv15 side of the gate: a low-vol shadow (rv15 20.4 <= 25.94) never activates, even at 49 ct.
+        {
+            ShadowState low_vol(false, kTick, static_cast<double>(kContract));
+            warm_rv15(low_vol, 0.3799, 0.3800);
+            assert(low_vol.rv15_bps_min(kSym) > 18.0 && low_vol.rv15_bps_min(kSym) < 22.0);
+            L2MarketMakerBase s(gate_c);
+            s.set_shadow_state(&low_vol);
+            const auto low_view = make_view(0.3799, 0.3800, 9'001'000);
+            s.sync_position(49 * static_cast<int64_t>(kContract));
+            const auto low_49 = s.on_l2_market_view(low_view);
+            assert(low_49.size() == 2);  // inactive: L_eff 50, 49 < 50 -> the buy still quotes
+        }
+        // 8d. keep-skew-at-L0 (activate=always): only L_eff scales; C_eff = C0 = 50, so z = q/50 at 20 ct -> 0.4 and
+        // the reducing sell sits at 0.1722 (vs 0.1720 with the scaled comfort C_eff = 13); at 12 ct the bid is 0.1715
+        // (z=0.24) vs 0.1713 (z=12/13); the clip stays 10 ct and the buy is still capped at L_eff 13 (20 > 13).
+        {
+            L2MarketMakerBaseConfig keep_c = okx_config();
+            keep_c.policy.dyn_budget = true;
+            keep_c.policy.dyn_budget_keep_skew_at_l0 = true;
+            L2MarketMakerBase keep_s(keep_c);
+            keep_s.set_shadow_state(&high_vol);
+            keep_s.sync_position(20 * static_cast<int64_t>(kContract));
+            const auto keep_20 = keep_s.on_l2_market_view(view);
+            assert(keep_20.size() == 1);
+            assert(keep_20[0].side == Side::Sell);
+            assert(near(keep_20[0].price, 0.1722, 1e-9));
+            assert(keep_20[0].quantity == 10 * kContract);
+            keep_s.sync_position(12 * static_cast<int64_t>(kContract));
+            const auto keep_12 = keep_s.on_l2_market_view(view);
+            assert(keep_12.size() == 2);
+            const double keep_bid_12 = std::floor((mid - 3 * kTick * (1.0 + 12.0 / 50.0)) / kTick + 1e-9) * kTick;
+            assert(near(keep_12[0].price, keep_bid_12, 1e-9));
+            // The default (scaled comfort) at the same positions, for the price contrast.
+            L2MarketMakerBaseConfig scale_c = okx_config();
+            scale_c.policy.dyn_budget = true;
+            L2MarketMakerBase scale_s(scale_c);
+            scale_s.set_shadow_state(&high_vol);
+            scale_s.sync_position(20 * static_cast<int64_t>(kContract));
+            const auto scale_20 = scale_s.on_l2_market_view(view);
+            assert(scale_20.size() == 1 && scale_20[0].side == Side::Sell);
+            assert(near(scale_20[0].price, 0.1720, 1e-9));
+            scale_s.sync_position(12 * static_cast<int64_t>(kContract));
+            const auto scale_12 = scale_s.on_l2_market_view(view);
+            assert(scale_12.size() == 2);
+            const double scale_bid_12 = std::floor((mid - 3 * kTick * (1.0 + 12.0 / 13.0)) / kTick + 1e-9) * kTick;
+            assert(near(scale_12[0].price, scale_bid_12, 1e-9));
+            assert(keep_bid_12 != scale_bid_12);
+        }
+    }
+
+
+    // -------------------------------------------------------------------------------------------------
+    // 9. The flag parser for the Line-C arms (replay-only): canonical lowercase `--dyn-budget-keep-skew-at-l0`, the
+    //    capitalised `-L0` alias, `--dyn-budget-activate=always|inventory`, the fraction range, and the refusals
+    //    (need --dyn-budget; a fraction with activate=always).
+    // -------------------------------------------------------------------------------------------------
+    {
+        std::ofstream("/tmp/tq_iter_trades.csv") << "created_time,price,size,side\n";
+        std::ofstream("/tmp/tq_iter_depth.jsonl") << "{}\n";
+        const std::vector<std::string> base{"toy_quant", "l2_replay", "/tmp/tq_iter_trades.csv",
+                                            "/tmp/tq_iter_depth.jsonl", "UP-USDT-SWAP", "0", "active_l2", "1",
+                                            "prorata"};
+        auto parse = [&](std::vector<std::string> extra) {
+            AppConfig cfg;
+            std::string error;
+            std::vector<std::string> all = base;
+            all.insert(all.end(), extra.begin(), extra.end());
+            std::vector<char*> argv;
+            argv.reserve(all.size());
+            for (auto& a : all) argv.push_back(a.data());
+            const bool ok = parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error);
+            return std::make_pair(ok, cfg);
+        };
+        {
+            const auto r = parse({"--dyn-budget", "--dyn-budget-keep-skew-at-l0"});
+            assert(r.first && r.second.dyn_budget_keep_skew_at_l0);
+        }
+        {
+            const auto r = parse({"--dyn-budget", "--dyn-budget-keep-skew-at-L0"});  // alias
+            assert(r.first && r.second.dyn_budget_keep_skew_at_l0);
+        }
+        {
+            const auto r = parse({"--dyn-budget", "--dyn-budget-activate=inventory",
+                                  "--dyn-budget-activate-inv-frac=0.8"});
+            assert(r.first && r.second.dyn_budget_activate == "inventory" &&
+                   near(r.second.dyn_budget_activate_inv_frac, 0.8));
+        }
+        {
+            const auto r = parse({"--dyn-budget", "--dyn-budget-keep-skew-at-l0",
+                                  "--dyn-budget-activate=inventory"});
+            assert(r.first && r.second.dyn_budget_keep_skew_at_l0 && r.second.dyn_budget_activate == "inventory");
+        }
+        // Defaults: always-on, 0.5, keep-skew off, and no condition flag needs naming --dyn-budget when absent.
+        {
+            const auto r = parse({"--dyn-budget"});
+            assert(r.first && r.second.dyn_budget_activate == "always" &&
+                   near(r.second.dyn_budget_activate_inv_frac, 0.5) && !r.second.dyn_budget_keep_skew_at_l0);
+        }
+        assert(!parse({"--dyn-budget-activate=inventory"}).first);                     // needs --dyn-budget
+        assert(!parse({"--dyn-budget", "--dyn-budget-activate=maybe"}).first);         // always|inventory
+        assert(!parse({"--dyn-budget", "--dyn-budget-activate=inventory",
+                       "--dyn-budget-activate-inv-frac=1.5"}).first);                  // 0..1
+        assert(!parse({"--dyn-budget", "--dyn-budget-activate-inv-frac=0.8"}).first);  // needs activate=inventory
     }
 
     return 0;

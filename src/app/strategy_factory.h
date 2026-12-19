@@ -64,6 +64,11 @@ struct StrategyFactoryConfig
     double dyn_budget_vol_ref_bps = 25.94;
     double dyn_budget_lo = 0.25;
     double dyn_budget_hi = 2.0;
+    // Line-C condition-change arms (replay-only; defaults = the always-on I3 behaviour): the inventory activation gate
+    // and the keep-skew-at-comfort arm.
+    bool dyn_budget_activate_inventory = false;
+    double dyn_budget_activate_inv_frac = 0.5;
+    bool dyn_budget_keep_skew_at_l0 = false;
     // The adding side stops at this fraction of the inventory cap, from --onesided-inventory-frac. 0 quotes both sides.
     double onesided_inventory_frac = 0.0;
     // The high-price short-inventory cap, from --high-price-short-cap=price:frac: while the reference price is above

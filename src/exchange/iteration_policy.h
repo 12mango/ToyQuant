@@ -70,6 +70,13 @@ struct PolicyConfig
     double dyn_budget_vol_ref_bps{kDynBudgetVolRefBps};
     double dyn_budget_lo{kDynBudgetLo};
     double dyn_budget_hi{kDynBudgetHi};
+    // Line-C condition-change arms (owner round 10; replay-only; default = the always-on behaviour above):
+    // `--dyn-budget-activate=inventory` gates the tightening on rv15 > sigma_ref AND |position|/L0 >= inv_frac;
+    // `--dyn-budget-keep-skew-at-L0` keeps the skew denominator at the configured comfort (C_eff = C0) while only
+    // L_eff scales.  Both are inert unless --dyn-budget is on.
+    bool dyn_budget_activate_inventory{false};
+    double dyn_budget_activate_inv_frac{0.5};
+    bool dyn_budget_keep_skew_at_l0{false};
 
     [[nodiscard]] bool any() const
     {

@@ -62,7 +62,10 @@ void apply_iteration_policy(L2MarketMakerBaseConfig& base, const InstrumentSpec*
         .dyn_budget = config.dyn_budget,
         .dyn_budget_vol_ref_bps = config.dyn_budget_vol_ref_bps,
         .dyn_budget_lo = config.dyn_budget_lo,
-        .dyn_budget_hi = config.dyn_budget_hi};
+        .dyn_budget_hi = config.dyn_budget_hi,
+        .dyn_budget_activate_inventory = config.dyn_budget_activate_inventory,
+        .dyn_budget_activate_inv_frac = config.dyn_budget_activate_inv_frac,
+        .dyn_budget_keep_skew_at_l0 = config.dyn_budget_keep_skew_at_l0};
     base.quote.units_per_contract =
         instrument ? instrument->contract_size * static_cast<double>(instrument->quantity_scale) : 1.0;
     base.quote.lot_size = instrument ? std::max<uint64_t>(1, instrument->lot_size) : 1;

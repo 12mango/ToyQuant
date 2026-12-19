@@ -131,6 +131,9 @@ constexpr std::string_view kCloseFloorFracPrefix = "--close-floor-frac=";
 // B2 dwell gate.
 constexpr std::string_view kHighPriceShortCapPrefix = "--high-price-short-cap=";
 constexpr std::string_view kHighPriceShortCapDwellMsPrefix = "--high-price-short-cap-dwell-ms=";
+// Line-C I3 condition arms (replay-only, owner round 10): the inventory activation gate and the keep-skew arm.
+constexpr std::string_view kDynBudgetActivatePrefix = "--dyn-budget-activate=";
+constexpr std::string_view kDynBudgetActivateInvFracPrefix = "--dyn-budget-activate-inv-frac=";
 // The deep-band instruments: the exit-size reduction and the entry-side widening.
 constexpr std::string_view kExitSizeFracPrefix = "--exit-size-frac=";
 constexpr std::string_view kExitStateTicksPrefix = "--exit-state-ticks=";
@@ -304,7 +307,13 @@ void print_usage(const char* executable)
                      "skew comfort C_eff = min(C0, round(C0*s)) by s = clip(sigma_ref/rv15, --dyn-budget-lo, "
                      "--dyn-budget-hi), rv15 the trailing 15-min 1 s-return sigma in bps/sqrt(min), sigma_ref "
                      "--dyn-budget-vol-ref-bps (default 25.94); every one of them is off by default and none changes a "
-                     "recorded run, and the I1/I2/I3 decisions are logged as [I1]/[I2]/[I3] lines; "
+                     "recorded run, and the I1/I2/I3 decisions are logged as [I1]/[I2]/[I3] lines; the Line-C "
+                     "condition arms are replay-only and default to the always-on behaviour: "
+                     "--dyn-budget-activate=inventory tightens only when rv15 > sigma_ref and |position|/inventory_limit "
+                     ">= --dyn-budget-activate-inv-frac (default 0.5; 0 to 1), else s=1 with L_eff=L0 and C_eff=C0, and "
+                     "--dyn-budget-keep-skew-at-l0 (the capitalised --dyn-budget-keep-skew-at-L0 is accepted as an alias) "
+                     "keeps the skew denominator at the configured comfort (C_eff=C0, UP z=q/50) while only L_eff "
+                     "scales; "
                      "--onesided-inventory-frac=F stops the adding side at F of the inventory cap, "
                      "--high-price-short-cap=PRICE:FRAC caps the sell side at -FRAC of "
                      "the inventory limit while the reference price is strictly above PRICE (a binary high-probability "
@@ -1614,6 +1623,33 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             {
                 cfg.state_routed_no_taker = true;
             }
+            else if (flag.compare(0, kDynBudgetActivatePrefix.size(), kDynBudgetActivatePrefix) == 0)
+            {
+                const std::string value = flag.substr(kDynBudgetActivatePrefix.size());
+                if (value != "always" && value != "inventory")
+                {
+                    error = "--dyn-budget-activate is always or inventory";
+                    return false;
+                }
+                cfg.dyn_budget_activate = value;
+            }
+            else if (flag.compare(0, kDynBudgetActivateInvFracPrefix.size(), kDynBudgetActivateInvFracPrefix) == 0)
+            {
+                double frac = 0.0;
+                std::istringstream stream(std::string(flag.substr(kDynBudgetActivateInvFracPrefix.size())));
+                if (!(stream >> frac) || !(frac >= 0.0) || !(frac <= 1.0))
+                {
+                    error = "--dyn-budget-activate-inv-frac is a share of the inventory cap, zero to one";
+                    return false;
+                }
+                cfg.dyn_budget_activate_inv_frac = frac;
+            }
+            else if (flag == "--dyn-budget-keep-skew-at-l0" || flag == "--dyn-budget-keep-skew-at-L0")
+            {
+                // The canonical spelling is lowercase; the capitalised `-L0` is accepted as an alias so the spelling
+                // the owner/prediction wrote in the Line-C brief does not fail on the replay allowlist.
+                cfg.dyn_budget_keep_skew_at_l0 = true;
+            }
             else if (flag == "--ml-toxicity-per-view")
             {
                 cfg.ml_toxicity_per_view = true;
@@ -2490,6 +2526,33 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         {
             error = "--state-routed-no-taker is the state machine's ablation; it needs --state-routed-exit";
             return false;
+        }
+        // Line-C I3 condition arms (owner round 10): replay-only, inert without --dyn-budget, and not live keys.
+        {
+            const bool condition_arm = cfg.dyn_budget_activate != "always" || cfg.dyn_budget_keep_skew_at_l0 ||
+                                       cfg.dyn_budget_activate_inv_frac != 0.5;
+            if (condition_arm)
+            {
+                if (!cfg.dyn_budget)
+                {
+                    error = "--dyn-budget-activate/--dyn-budget-activate-inv-frac/--dyn-budget-keep-skew-at-l0 "
+                            "change the I3 condition and need --dyn-budget";
+                    return false;
+                }
+                if (cfg.mode != AppMode::L2Replay || cfg.live_orders)
+                {
+                    error = "--dyn-budget-activate/--dyn-budget-activate-inv-frac/--dyn-budget-keep-skew-at-l0 are "
+                            "replay-only: the I3 condition changes are the replay arm's, and a live key does not "
+                            "carry them";
+                    return false;
+                }
+                if (cfg.dyn_budget_activate != "inventory" && cfg.dyn_budget_activate_inv_frac != 0.5)
+                {
+                    error = "--dyn-budget-activate-inv-frac is the inventory gate's threshold and needs "
+                            "--dyn-budget-activate=inventory";
+                    return false;
+                }
+            }
         }
         if (!cfg.paper_broker &&
             (cfg.broker_reject_every > 0 || cfg.broker_partial_every > 0 || cfg.broker_drop_every > 0 ||

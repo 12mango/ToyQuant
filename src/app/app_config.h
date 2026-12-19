@@ -176,6 +176,13 @@ struct AppConfig
     double dyn_budget_vol_ref_bps = 25.94;
     double dyn_budget_lo = 0.25;
     double dyn_budget_hi = 2.0;
+    // Line-C condition-change arms (replay-only; owner round 10; defaults = the always-on I3 behaviour):
+    // `--dyn-budget-activate=always|inventory` gates the tightening on rv15 > sigma_ref and
+    // |position|/inventory_limit >= --dyn-budget-activate-inv-frac; `--dyn-budget-keep-skew-at-L0` keeps the skew
+    // denominator at the configured comfort while only L_eff scales.  Not live keys: a replay arm only.
+    std::string dyn_budget_activate = "always";
+    double dyn_budget_activate_inv_frac = 0.5;
+    bool dyn_budget_keep_skew_at_l0 = false;
     // From --high-price-short-cap=price:frac: while the reference price is strictly above `price`, the sell side may
     // not take the position below -frac * inventory_limit. Both 0 (the default) leave every recorded run unchanged;
     // replay-only, so the live-key schema does not carry them.
