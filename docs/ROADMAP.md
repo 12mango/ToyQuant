@@ -214,6 +214,19 @@ verdict prints the floor it used (`fills 15 >= 5 (window sum over the [PORTFOLIO
 fills semantics (maker fills summed over the window's `[PORTFOLIO]` summaries, taker fills excluded), the synthesis
 and `n/a` rules and every other clause are unchanged.
 
+**Amended 2026-12-19 (session attribution and coverage).** A printed session summary is booked in the window where it
+printed, which is not the UTC day when the session ran across days: the 12-15T06:25 summary is the 12-13T06:25
+session's 48 h total (12,985 orders, 755 fills), UP 12-18's 09:00 summary is the 12-15T06:25 session's 921 fills, and
+the 12-13T06:24 summary belongs to a session already running at 12-13T00:00. PASS now also requires
+`session_started_before` (fills and net from order-record rows for the window, or from a summary whose session began
+inside it; the start read from `[START] step=venue-transport`/`Started`, looked back 14 days) and `coverage` (a
+synthesized tail's order-record slice covers it; a record rotated past the window fails it). When only those two fail
+the verdict is `INCOMPLETE` (mail `[ALERT]` with `| INCOMPLETE (failed: ...)`; numbers kept and marked
+session-attributed), not PASS and not a bar FAIL. Measured 2026-12-19 re-deriving UP 12-13..12-18: 12-13 INCOMPLETE
+(session_started_before, coverage), 12-14/16/17 FAIL (fills, coverage), 12-15 INCOMPLETE (48 h session), 12-18
+INCOMPLETE (921-fill session started 12-15T06:25); the earlier PASSes on 12-13, 12-15 and 12-18 are superseded as
+session-attribution artefacts, and 12-19 onward is record-sliced and clean.
+
 **Read on 2026-11-28, and its one failing clause was an instrument defect.** The window answered the card: refusals 0.0%,
 **34 fills** against 12, capture +2.662 ticks, markout +1.221, residual 0 with `[RECON] at=end ok` -- four of the five
 clauses met -- while `rate_limited` read 11,086. That last number was not the strategy's: the risk bucket's clock divided a
