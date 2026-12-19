@@ -223,3 +223,6 @@
 | 2026-12-17 | Change log | **A high-price short-inventory cap for the binary maker, and the B1 pre-registration it serves.** | 1328 |
 | 2026-12-17 | Change log | **A causal dwell state for the high-price short cap, and the B2 pre-registration it serves.** | 1329 |
 | 2026-12-18 | Change log | **An exhausted adapter session order cap is a latch and an alarm, not a refusal loop.** | 1330 |
+| 2026-12-19 | Change log | **The OKX microstructure rebuild stops at its observation base: three pre-registered mechanisms are killed on the old-data** | 1332 |
+| 2026-12-19 | Change log | **The report's fills floor scales with the window's length, and a session-attributed or record-less row is INCOMPLETE (not** | 1333 |
+| 2026-12-19 | Change log | **Polymarket Route B closes on its Phase A tension: the cold-start wide spread is price impact, not maker rent, and reward** | 1334 |
