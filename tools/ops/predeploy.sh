@@ -112,6 +112,7 @@ else
   check "check_config self-test"      bash tools/gate/check_config.sh --self-test
   check "gate_patrol self-test"       python3 deploy/gate_patrol.py --self-test
   check "seat_inventory self-test"    bash deploy/seat_inventory.sh --self-test
+  check "workspace timers self-test"   bash deploy/local/install_workspace_timers.sh --self-test
 fi
 # The two checks whose failure this file exists for: measured 2026-11-27, a new tool without a `docs/TOOLS.md` row passed
 # every local check and failed the deploy's verify job instead, one runner and one round trip later.

@@ -13,8 +13,9 @@
 # missing segment and the window experiment. The previous 12:30-15:30 span was the window only and could not be a
 # signal source.
 #
-#   bash deploy/local/install_workspace_timers.sh           # write the units, reload, enable and start them
-#   bash deploy/local/install_workspace_timers.sh --check   # print the units, change nothing
+#   bash deploy/local/install_workspace_timers.sh             # write the units, reload, enable and start them
+#   bash deploy/local/install_workspace_timers.sh --check     # print the units, change nothing
+#   bash deploy/local/install_workspace_timers.sh --self-test # assert both capture timeouts outlive their --max-seconds
 #
 # The unit files are generated from this checkout's own paths, so the repository carries no machine path and two
 # workspaces get the same shape. `%` is doubled in the timer's date format: systemd reads a lone `%` as its own
@@ -28,9 +29,21 @@ DATA_ROOT=${DATA_ROOT:-$ROOT/data}
 CHECK=0
 [ "${1:-}" = "--check" ] && CHECK=1
 
+# **A capture oneshot's `TimeoutStartSec` must outlive its `--max-seconds`.** systemd kills a oneshot at
+# TimeoutStartSec and records `Failed with result 'timeout'`: the DNA capture (66,600 s = 18.5 h, through the
+# 15:00-18:00 window) was killed at 16:40 UTC daily because its unit carried UP's 60,000 s timeout (measured
+# 2026-12-19: the 12-18 file ends 16:39:44Z, missing its last 1h50m). The two constants below are paired with their
+# record lengths, and `--self-test` asserts each timeout is strictly larger than its max-seconds.
+UP_MAX_SECONDS=55800        # 00:00-15:30 UTC (15.5 h)
+UP_TIMEOUT_SECONDS=60000    # + 70 min connect/flush margin
+DNA_MAX_SECONDS=66600       # 00:00-18:30 UTC (18.5 h, through the 15:00-18:00 window)
+DNA_TIMEOUT_SECONDS=72000   # + 90 min connect/flush margin
+
 newlisting=$UNIT_DIR/toyquant-newlisting.service
 capture_service=$UNIT_DIR/toyquant-upcapture.service
 capture_timer=$UNIT_DIR/toyquant-upcapture.timer
+dnacapture_service=$UNIT_DIR/toyquant-dnacapture.service
+dnacapture_timer=$UNIT_DIR/toyquant-dnacapture.timer
 depthfetch_service=$UNIT_DIR/toyquant-depthfetch.service
 depthfetch_timer=$UNIT_DIR/toyquant-depthfetch.timer
 polymarket_service=$UNIT_DIR/toyquant-polymarket.service
@@ -69,9 +82,9 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 WorkingDirectory=$ROOT
-ExecStart=/bin/bash -lc 'cd "$ROOT" && exec "$PYTHON" tools/live/venue_relay.py --instrument UP-USDT-SWAP --record "$DATA_ROOT/v2/crypto/livecapture/UP-USDT-SWAP_\$(date -u +%%Y%%m%%d)" --listen "" --contract-size 10 --tick-size 0.0001 --lot-size 1 --max-seconds 55800'
-# The oneshot must outlive the record: 55800 s of capture plus connect/flush time.
-TimeoutStartSec=60000
+ExecStart=/bin/bash -lc 'cd "$ROOT" && exec "$PYTHON" tools/live/venue_relay.py --instrument UP-USDT-SWAP --record "$DATA_ROOT/v2/crypto/livecapture/UP-USDT-SWAP_\$(date -u +%%Y%%m%%d)" --listen "" --contract-size 10 --tick-size 0.0001 --lot-size 1 --max-seconds $UP_MAX_SECONDS'
+# The oneshot must outlive the record: $UP_MAX_SECONDS s of capture plus connect/flush time.
+TimeoutStartSec=$UP_TIMEOUT_SECONDS
 UNIT
 }
 
@@ -79,6 +92,37 @@ render_capture_timer() {
   cat <<UNIT
 [Unit]
 Description=UP data capture at 00:00 UTC daily (pre-window signal + window)
+
+[Timer]
+OnCalendar=*-*-* 00:00:00 UTC
+Persistent=false
+
+[Install]
+WantedBy=timers.target
+UNIT
+}
+
+render_dnacapture_service() {
+  cat <<UNIT
+[Unit]
+Description=ToyQuant DNA data capture (00:00-18:30 UTC; forward book and tapes)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=$ROOT
+ExecStart=/bin/bash -lc 'cd "$ROOT" && exec "$PYTHON" tools/live/venue_relay.py --instrument DNA-USDT-SWAP --record "$DATA_ROOT/v2/crypto/livecapture/DNA-USDT-SWAP_\$(date -u +%%Y%%m%%d)" --listen "" --contract-size 10 --tick-size 0.0001 --lot-size 1 --max-seconds $DNA_MAX_SECONDS'
+# The oneshot must outlive the record: $DNA_MAX_SECONDS s of capture plus connect/flush time; UP's 60,000 s timeout
+# killed this 66,600 s record at 16:40 UTC daily until 2026-12-19.
+TimeoutStartSec=$DNA_TIMEOUT_SECONDS
+UNIT
+}
+
+render_dnacapture_timer() {
+  cat <<UNIT
+[Unit]
+Description=DNA data capture at 00:00 UTC daily
 
 [Timer]
 OnCalendar=*-*-* 00:00:00 UTC
@@ -146,10 +190,36 @@ WantedBy=default.target
 UNIT
 }
 
+self_test() {
+  local failed=0 unit max tout label
+  for pair in "UP:$UP_MAX_SECONDS:$UP_TIMEOUT_SECONDS:$(render_capture_service)" \
+              "DNA:$DNA_MAX_SECONDS:$DNA_TIMEOUT_SECONDS:$(render_dnacapture_service)"; do
+    label=${pair%%:*}; rest=${pair#*:}
+    max=${rest%%:*}; rest=${rest#*:}; tout=${rest%%:*}; unit=${rest#*:}
+    if [ "$tout" -le "$max" ]; then
+      echo "self-test: $label TimeoutStartSec ($tout) does not outlive --max-seconds ($max)" >&2; failed=1
+    fi
+    # The rendered unit is what systemd reads: parse both numbers back out of it rather than trusting the constants.
+    rendered_max=$(printf '%s\n' "$unit" | sed -n 's/.*--max-seconds \([0-9][0-9]*\).*/\1/p' | head -1)
+    rendered_tout=$(printf '%s\n' "$unit" | sed -n 's/^TimeoutStartSec=\([0-9][0-9]*\).*/\1/p' | head -1)
+    if [ "$rendered_max" != "$max" ] || [ "$rendered_tout" != "$tout" ] || [ "${rendered_tout:-0}" -le "${rendered_max:-0}" ]; then
+      echo "self-test: the rendered $label unit reads --max-seconds ${rendered_max:-missing} / TimeoutStartSec ${rendered_tout:-missing}" >&2
+      failed=1
+    fi
+  done
+  [ "$failed" = 0 ] || return 1
+  echo "install_workspace_timers self-test OK (UP $UP_MAX_SECONDS s < $UP_TIMEOUT_SECONDS s; DNA $DNA_MAX_SECONDS s < $DNA_TIMEOUT_SECONDS s, parsed from the rendered units)"
+  return 0
+}
+
+if [ "${1:-}" = "--self-test" ]; then self_test; exit $?; fi
+
 if [ "$CHECK" = 1 ]; then
   echo "# $newlisting"; render_newlisting
   echo "# $capture_service"; render_capture_service
   echo "# $capture_timer"; render_capture_timer
+  echo "# $dnacapture_service"; render_dnacapture_service
+  echo "# $dnacapture_timer"; render_dnacapture_timer
   echo "# $depthfetch_service"; render_depthfetch_service
   echo "# $depthfetch_timer"; render_depthfetch_timer
   if [ -f "$polymarket_script" ]; then echo "# $polymarket_service"; render_polymarket_service
@@ -161,21 +231,27 @@ mkdir -p "$UNIT_DIR"
 render_newlisting > "$newlisting"
 render_capture_service > "$capture_service"
 render_capture_timer > "$capture_timer"
+render_dnacapture_service > "$dnacapture_service"
+render_dnacapture_timer > "$dnacapture_timer"
 render_depthfetch_service > "$depthfetch_service"
 render_depthfetch_timer > "$depthfetch_timer"
 if [ -f "$polymarket_script" ]; then render_polymarket_service > "$polymarket_service"; fi
 systemctl --user daemon-reload
 systemctl --user enable --now toyquant-newlisting.service
 systemctl --user enable --now toyquant-upcapture.timer
+systemctl --user enable --now toyquant-dnacapture.timer
 systemctl --user enable --now toyquant-depthfetch.timer
 if [ -f "$polymarket_script" ]; then systemctl --user enable --now toyquant-polymarket.service; fi
 # `enable --now` on a timer that is already active keeps its old in-memory schedule: measured 2026-12-05, a rewritten
 # 00:00 UTC timer read `NEXT -` until it was restarted. A restart of the *timer* does not touch the capture already
 # running, which is what makes re-running this installer safe during the window.
 systemctl --user restart toyquant-upcapture.timer
+# The DNA capture timer is restarted for the same reason; the running capture is untouched (a timer restart does not
+# stop the service it triggered).
+systemctl --user restart toyquant-dnacapture.timer
 # The same keep-the-old-schedule rule applies to the fetch timer.
 systemctl --user restart toyquant-depthfetch.timer
-echo "install_workspace_timers: wrote $newlisting, $capture_service, $capture_timer, $depthfetch_service, $depthfetch_timer; enabled"
+echo "install_workspace_timers: wrote $newlisting, $capture_service, $capture_timer, $dnacapture_service, $dnacapture_timer, $depthfetch_service, $depthfetch_timer; enabled"
 if [ -f "$polymarket_script" ]; then
   echo "install_workspace_timers: wrote $polymarket_service (research lane present); enabled"
   systemctl --user --no-pager status toyquant-newlisting.service toyquant-upcapture.timer toyquant-depthfetch.timer toyquant-polymarket.service 2>&1 | grep -E "^●|Active:|NEXT" || true

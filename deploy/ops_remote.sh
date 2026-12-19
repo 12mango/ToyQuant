@@ -596,8 +596,18 @@ PYSCAN
     # A seat's report reads that seat's journal and writes that seat's file: `--seat` is the one flag that carries
     # both, so a dispatch cannot mail one seat's numbers under another's name.
     SEAT_ARGS=""
+    SEAT_ENV=""
     if [ -n "${SEAT:-}" ]; then
       SEAT_ARGS="--seat $SEAT"
+      # **The seat's own instrument, as report_seats.sh already passes it.** Without it the venue context and the
+      # funding-bill read default to `okx_probe.INST`'s BTC-USDT-SWAP: measured 2026-12-19 on the 12-18 re-derive,
+      # UP's row read 9.4B turnover (= BTC's) instead of 1.5M and funding 0 instead of its 4 bills, and NES read BTC's
+      # cells too. `RELAY_INSTRUMENT` is the seat env's own name; the live yaml's symbol is the fallback.
+      seat_inst=$(sudo sed -n 's/^RELAY_INSTRUMENT=//p' "/etc/toyquant/live-$SEAT.env" 2>/dev/null | tail -1)
+      if [ -z "$seat_inst" ]; then
+        seat_inst=$(sudo sed -n 's/^[[:space:]]*symbol:[[:space:]]*//p' "/etc/toyquant/live-$SEAT.yaml" 2>/dev/null | head -1)
+      fi
+      if [ -n "$seat_inst" ]; then SEAT_ENV="env INST_ID= RELAY_INSTRUMENT=$seat_inst"; fi
       # The seat's own hours: `daily_report.py`'s default is seat 1's 12:30-15:30, so a NES report without these names
       # the wrong window (measured 2026-12-01, the first NES close: the row for 01:30-04:30 was never written because
       # the report was aimed at seat 1's clock). The env file is the one the bootstrap turns into the drop-ins.
@@ -614,9 +624,9 @@ PYSCAN
       fi
     fi
     if [ -n "${AT:-}" ]; then
-      sudo -u toyquant /usr/bin/python3 /opt/toyquant/deploy/daily_report.py --no-mail --at "$AT" $SEAT_ARGS
+      sudo -u toyquant $SEAT_ENV /usr/bin/python3 /opt/toyquant/deploy/daily_report.py --no-mail --at "$AT" $SEAT_ARGS
     else
-      sudo -u toyquant /usr/bin/python3 /opt/toyquant/deploy/daily_report.py --no-mail $SEAT_ARGS
+      sudo -u toyquant $SEAT_ENV /usr/bin/python3 /opt/toyquant/deploy/daily_report.py --no-mail $SEAT_ARGS
     fi
     ;;
   ledger)
