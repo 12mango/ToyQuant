@@ -26,7 +26,9 @@
 #                                                 # dispatch `--ops ledger`, wait, and save the series into
 #                                                 # `$TQ_OUT_DIR/runtime/window_ledger[-NAME].csv` (default
 #                                                 # `out/runtime/`), then print it -- the window's numbers reaching this
-#                                                 # tree without a journal pasted by hand
+#                                                 # tree without a journal pasted by hand. On a templated host, name the
+#                                                 # seat: a no-seat read prints each seat's last row and this verb refuses
+#                                                 # to merge them into one series
 #   tools/ops/dispatch_deploy.sh record [--seat NAME] 2026-11-29T13:30:00Z 2026-11-29T15:30:00Z
 #                                                 # dispatch `--ops record`, save the window's rows under the same
 #                                                 # root's `runtime/record-*.csv` and print the reader's table
@@ -508,6 +510,15 @@ cmd_window() {
   if [ -z "$html" ]; then read -r _ _ html <<<"$(run_state "$id")"; fi
   echo "run $id: ${html:-}"
   fetch_job_log "$id" || return 1
+  # A templated host writes one series per seat and `--ops ledger` with no `--seat` prints each seat's last row rather
+  # than one CSV table; `--from-log` would have to pick one header and key rows by window start, which merges seats
+  # (NES and UP share a 00:01 start on some rows). Refuse and name the seats instead of saving a merged file.
+  if [ -z "$seat" ] && grep -q '^ledger: no --seat; this host writes one series per seat' /tmp/tq/joblog.txt; then
+    echo "dispatch_deploy: window: this host writes one series per seat; re-run with --seat <name>:" >&2
+    echo "  $0 window --seat up      # saves out/runtime/window_ledger-up.csv" >&2
+    grep -E '^(-- seat|ledger:)' /tmp/tq/joblog.txt | head -12 >&2 || true
+    return 1
+  fi
   # `--from-log` refuses a log with no CSV in it rather than writing an empty file: a pull that reports success over
   # nothing is the failure this whole path exists to prevent.
   python3 "$ROOT/tools/ops/window_ledger.py" --from-log /tmp/tq/joblog.txt --save "$save" \

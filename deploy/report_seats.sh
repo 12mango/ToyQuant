@@ -43,7 +43,18 @@ seat_instrument() {
   fi
   printf '%s' "$value"
 }
-if unit_loaded toyquant-live.service; then
+# **Seat 1's plain unit is retired once the fold rendered `@up`.** Its fragment can still be loaded (the retired pair's
+# files are not deleted), so `unit_loaded` alone is not evidence that seat 1 still trades: a default `daily_report.py`
+# run then read the retired plain journal with seat 1's env and printed a misleading `UP skipped (its last close
+# 15:30Z ...)` on every fire alongside the per-seat runs (2026-12-19 00:09 journal). The seats loop below reports UP.
+plain_retired() {
+  [ -f "$ETC_DIR/live-up.yaml" ] || return 1
+  [ -f "$ETC_DIR/seats" ] || return 1
+  sed -e 's/#.*//' -e 's/[[:space:]]//g' "$ETC_DIR/seats" | grep -v '^$' | grep -qx 'up'
+}
+if plain_retired; then
+  echo "report: seat 1's plain unit is retired (folded into @up); the seats loop reports UP"
+elif unit_loaded toyquant-live.service; then
   seat1=$(seat_instrument "")
   if [ -n "$seat1" ]; then
     env INST_ID= RELAY_INSTRUMENT="$seat1" "$python3" "$here/daily_report.py" "$@" || status=$?

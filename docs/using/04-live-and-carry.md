@@ -1203,7 +1203,7 @@ menu; every action runs one SSH session and prints its result into the run's log
 | `preflight` | the deploy's six checks on their own (binary, config, `[Mode]` as the service user, credentials, file modes, both sockets), starting the relay for the socket check and **not** the engine | starts the relay |
 | `diagnose` | what systemd knows about both units (load state, file path, unit-file state, stop timeout), what is on disk, the unit search path, the three timers' next fires, the host's clock, the flags the session will run with, and whether the manager can be written to | nothing |
 | `set-key` | the settings of `live.yaml` the instrument owns or the owner delegated (`engine.ws_seconds=10800`), one or a comma-separated list zipped with `value`; the tool's allowlist (**`AGENT_KEYS | OWNER_DELEGATED`**) refuses the seat and the endpoints by name -- the **size pair** (`engine.order_size`, `engine.inventory_limit`), the exposure cap (`engine.max_exposure_usd`) and, since the owner's rule of 2026-11-30, the brake (`engine.kill_switch_loss_usd`, whose value is *derived* as `beta_eq * E` and whose lower bound is measured by `tools/study/window_sigma.py`) are in the delegated set -- the file's lines are replaced with their comments kept, the write is atomic with one backup, and the flags are printed again. A key whose line is absent is refused unless `add` is set, because a new key is a decision | the next session's arguments |
-| `ledger` | the window series `daily_report.py` appends to `/opt/toyquant/data/runtime/window_ledger.csv`: the header, the last twenty rows and the line count, or a sentence when the file does not exist yet | nothing |
+| `ledger` | the window series: with `--seat <s>`, that seat's `window_ledger-<s>.csv` (header, last twenty rows, line count). With no `--seat` on a templated host it names the per-seat files and prints each seat's header and last row; the plain `window_ledger.csv` is seat 1's retired file and is listed only as legacy (2026-12-19: a no-seat read answered with a 12-18 12:30Z row while UP/NES had written 09:00-24:00 rows) | nothing |
 | `report` | `daily_report.py --no-mail` for the window the `at` input names (empty = now): the mail printed, the ledger row written, nothing sent. A scheduled seat's window comes from its schedule's ACTIVE rows; a windowed seat's from its env pair | one ledger row |
 | `orders` | the order record summarised where it lives, by `deploy/order_summary.py`: counts by kind and by cancel/reject reason, then the last `lines` rows -- the price beside its refusal | nothing |
 | `record` | the whole record for a window, row by row, in the recorder's own columns -- the fifteen the session writes plus `local_us` (the writer's epoch microseconds) and `mid` (the midpoint at that row) since 2026-11-30: `since`/`until` are ISO-8601 UTC and the tool converts them into the record's clock unit, measured from the file; `seat` chooses a seat's file. `bash tools/ops/dispatch_deploy.sh record --since ... --until ...` dispatches it, saves `out/runtime/record-*.csv` and prints `tools/live/record_stats.py`'s table in the same command | nothing |
@@ -1211,6 +1211,15 @@ menu; every action runs one SSH session and prints its result into the run's log
 > `stop` and `flatten` are deliberately two actions. A stop that also flattened would close a position an operator was
 > holding on purpose; a flatten that did not stop the session would be undone by the next quote. A stale or rounded size
 > is why `flatten` sends `reduceOnly`, which caps the order at the position instead of opening the opposite one.
+
+**Two readings an inventory now makes that it used to miss.** The venue-vs-runtime-ledger position row of `--ops seats`
+was reading `case unavailable` for every seat because `okx_probe spec` emits the venue's quoted `"ctVal": "10"` and the
+parser expected an unquoted number (fixed 2026-12-19; the comparison now runs for each **active** seat -- an inactive
+seat's runtime state is the last session's, not a live position -- and a mismatch says `status=break` and warns, since the
+ledger side is the last heartbeat's). The same read prints each active seat's session-cap usage (`cap N/M wire orders
+(pct%)`), and the GUARD's journal carries a `cap:` line at **80%** of the budget: the adapter's session cap latches the
+seat off for the rest of the process with no reset, so the warning is the advance notice before the latch (owner decision
+2026-12-19: a warning only, no cap or sizing change).
 
 **The unit's stop window outlasts the engine's own cancel sweep, and the check is a rule rather than a habit.** The engine
 gives up cancelling at `deadline_ms` (10 s, `src/lines/session_shutdown.h`) and its unit waits **25**; the relay's own

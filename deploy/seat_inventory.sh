@@ -36,7 +36,9 @@ SEAT_READY=${SEAT_READY:-$REPO_DIR/deploy/seat_ready.py}
 
 # One venue GET with a 15 s timeout and up to three attempts, the failure reason printed rather than swallowed. The spec
 # GET read an empty ctVal for all three seats on 2026-12-10 (the probe's stderr was suppressed and there was no retry),
-# so the live-position row said '?' three times; this makes the next occurrence answer with its reason.
+# so the live-position row said '?' three times; this makes the next occurrence answer with its reason. The 2026-12-19
+# recurrence was not a probe failure at all: `okx_probe spec` emits the quoted `"ctVal": "10"` and the sed expected an
+# unquoted number (fixed in the live-position section below; the self-test pins the quoted form).
 probe_get() {
   local attempt out err
   err=$(mktemp)
@@ -300,7 +302,88 @@ PY
   esac
   rm -rf "$scratch2"
   rm -rf "$scratch"
-  echo "seat_inventory self-test OK (clean pair status $status, missing file status $status2, --facts reads the seat's own instrument, the equity refusal at 2.2x and its pass at 1.1x)"
+  # The live position check: `okx_probe spec` emits the venue's quoted `"ctVal": "10"`; the old sed read '?' and the
+  # whole comparison silently printed `position unavailable` for every seat (2026-12-19). A stub probe answers
+  # equity/spec/position, a stub systemctl names up/nes active and dna inactive: up and nes must print the venue vs
+  # ledger comparison, dna must be skipped (its runtime state is the last session's), and a near-cap seat warns.
+  scratch4=$(mktemp -d)
+  printf 'engine:\n  symbol: UP-USDT-SWAP\n  max_exposure_usd: 120\n' > "$scratch4/live-up.yaml"
+  printf 'RELAY_MARKET_LISTEN=127.0.0.1:8765\nRELAY_ORDER_LISTEN=127.0.0.1:8766\nRELAY_INSTRUMENT=UP-USDT-SWAP\n' > "$scratch4/live-up.env"
+  printf 'engine:\n  symbol: NES-USDT-SWAP\n  max_exposure_usd: 100\n' > "$scratch4/live-nes.yaml"
+  printf 'RELAY_MARKET_LISTEN=127.0.0.1:8767\nRELAY_ORDER_LISTEN=127.0.0.1:8768\nRELAY_INSTRUMENT=NES-USDT-SWAP\n' > "$scratch4/live-nes.env"
+  printf 'engine:\n  symbol: DNA-USDT-SWAP\n  max_exposure_usd: 60\n' > "$scratch4/live-dna.yaml"
+  printf 'RELAY_MARKET_LISTEN=127.0.0.1:8775\nRELAY_ORDER_LISTEN=127.0.0.1:8776\nRELAY_INSTRUMENT=DNA-USDT-SWAP\n' > "$scratch4/live-dna.env"
+  printf 'up\nnes\ndna\n' > "$scratch4/seats"
+  printf 'RELAY_ORDER_VENUE=wss://ws.okx.com:8443/ws/v5/private\n' > "$scratch4/live.env"
+  printf 'max_total_ceiling_usd: 750\nmax_ceiling_to_equity: 1.5\n' > "$scratch4/account_policy.yaml"
+  make_ready_stub "$scratch4"
+  mkdir -p "$scratch4/runtime"
+  printf '{"pid": 999999999, "position_units": 10000000, "orders_sent": 5000, "max_orders": 200000}\n' > "$scratch4/runtime/runtime-up.json"
+  printf '{"pid": 999999998, "position_units": -20000000, "orders_sent": 170000, "max_orders": 200000}\n' > "$scratch4/runtime/runtime-nes.json"
+  printf '{"pid": 999999997, "position_units": 150000000, "orders_sent": 543, "max_orders": 3000}\n' > "$scratch4/runtime/runtime-dna.json"
+  cat > "$scratch4/probe.py" <<'PY'
+#!/usr/bin/env python3
+import os, sys
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+inst = sys.argv[2] if len(sys.argv) > 2 else os.environ.get("INST_ID", "")
+if cmd == "equity":
+    print('{"cmd": "equity", "eq": "1000"}')
+elif cmd == "spec":
+    print('{"cmd": "spec", "ctVal": "10", "ctValCcy": "X", "instId": "%s", "instIdCode": 1, "lotSz": 1.0, '
+          '"minSz": 1.0, "tickSz": 0.0001, "tickText": "0.0001"}' % inst)
+elif cmd == "position":
+    if inst == "UP-USDT-SWAP":
+        print('{"cmd": "position", "instId": "UP-USDT-SWAP", "rows": [{"pos": "1"}]}')
+    elif inst == "NES-USDT-SWAP":
+        print('{"cmd": "position", "instId": "NES-USDT-SWAP", "rows": [{"pos": "-2"}]}')
+    else:
+        print('{"cmd": "position", "instId": "%s", "rows": []}' % inst)
+PY
+  cat > "$scratch4/systemctl" <<'PY'
+#!/usr/bin/env python3
+import sys
+args = sys.argv[1:]
+text = " ".join(args)
+if text.startswith("show -p ActiveState --value "):
+    print("active" if args[-1] in ("toyquant-live@up", "toyquant-live@nes") else "inactive")
+elif text.startswith("show -p NRestarts --value "):
+    print("0")
+elif text.startswith("show toyquant-report.service"):
+    print("ActiveState=inactive Result=success ExecMainStatus=0 NRestarts=0")
+PY
+  chmod +x "$scratch4/systemctl"
+  ETC_DIR=$scratch4 RUNTIME_DIR=$scratch4/runtime SEAT_READY=$scratch4/seat_ready.py POLICY=$scratch4/account_policy.yaml \
+    SYSTEMCTL=$scratch4/systemctl JOURNALCTL=/bin/echo RUNUSER=env PROBE=$scratch4/probe.py \
+    bash "$0" > "$scratch4/out.txt" 2> "$scratch4/err.txt"
+  for needle in \
+    "seat up: venue +1 contract(s) = +10000000 units, ledger +10000000 units, position_break=+0 status=ok" \
+    "seat nes: venue -2 contract(s) = -20000000 units, ledger -20000000 units, position_break=+0 status=ok" \
+    "seat dna: skipped (unit inactive; runtime state is the last session's, not a live position)" \
+    "seat up: cap 5000/200000 wire orders (2.5%" \
+    "seat nes: cap 170000/200000 wire orders (85.0%"; do
+    if ! grep -qF "$needle" "$scratch4/out.txt"; then
+      echo "self-test: missing live-position needle '$needle'" >&2; cat "$scratch4/out.txt" >&2; rm -rf "$scratch4"; return 1
+    fi
+  done
+  if ! grep -q "session cap at 85.0% (170000/200000)" "$scratch4/err.txt"; then
+    echo "self-test: the 80% cap warning did not fire" >&2; cat "$scratch4/err.txt" >&2; rm -rf "$scratch4"; return 1
+  fi
+  if grep -q "cap at 2.5%" "$scratch4/err.txt"; then
+    echo "self-test: a 2.5% cap warned" >&2; cat "$scratch4/err.txt" >&2; rm -rf "$scratch4"; return 1
+  fi
+  # A live break is named on stderr as a warning (not a failure): the ledger side is the last heartbeat's.
+  printf '{"pid": 999999998, "position_units": 0, "orders_sent": 5000, "max_orders": 200000}\n' > "$scratch4/runtime/runtime-nes.json"
+  ETC_DIR=$scratch4 RUNTIME_DIR=$scratch4/runtime SEAT_READY=$scratch4/seat_ready.py POLICY=$scratch4/account_policy.yaml \
+    SYSTEMCTL=$scratch4/systemctl JOURNALCTL=/bin/echo RUNUSER=env PROBE=$scratch4/probe.py \
+    bash "$0" > "$scratch4/out2.txt" 2> "$scratch4/err2.txt"
+  if ! grep -q "seat nes: live position break (venue -20000000 units vs ledger 0)" "$scratch4/err2.txt"; then
+    echo "self-test: a live position break was not warned" >&2; cat "$scratch4/err2.txt" >&2; rm -rf "$scratch4"; return 1
+  fi
+  if ! grep -qF "position_break=-20000000 status=break" "$scratch4/out2.txt"; then
+    echo "self-test: a live position break did not print status=break" >&2; cat "$scratch4/out2.txt" >&2; rm -rf "$scratch4"; return 1
+  fi
+  rm -rf "$scratch4"
+  echo "seat_inventory self-test OK (clean pair status $status, missing file status $status2, --facts reads the seat's own instrument, the equity refusal at 2.2x and its pass at 1.1x, the quoted-ctVal live position, inactive-seat skip and the 80% cap warning)"
   return 0
 }
 
@@ -426,6 +509,14 @@ for seat in $(seats_list); do
   envfile="$ETC_DIR/live-$seat.env"
   instrument=$(yaml_number "$cfg" symbol)
   [ -n "$instrument" ] || instrument=$(env_value "$envfile" RELAY_INSTRUMENT)
+  live_state=$("$SYSTEMCTL" show -p ActiveState --value "toyquant-live@$seat" 2>/dev/null || true)
+  if [ "$live_state" != "active" ]; then
+    # The runtime state is written at the last heartbeat and there is no post-wind-down snapshot: an inactive seat's
+    # `position_units` is the last session's, not a live position (2026-12-19: DNA's 18:00 close left 150M units in the
+    # file beside a flat venue). Comparing it would read as a break every night the seat is asleep.
+    echo "seat $seat: skipped (unit ${live_state:-unknown}; runtime state is the last session's, not a live position)"
+    continue
+  fi
   if [ ! -f "$runtime" ] || [ -z "$instrument" ]; then
     echo "seat $seat: no runtime state or instrument"
     continue
@@ -437,8 +528,12 @@ except Exception:
     print("")' "$runtime" 2>/dev/null)
   venue_contracts=$(INST_ID="$instrument" probe_get position \
                     | sed -n 's/.*"pos": *"\(-\{0,1\}[0-9.]*\)".*/\1/p' | head -1)
+  # `okx_probe spec` emits the venue's JSON with the string `"ctVal": "10"` (plus a plain `ctVal 10` line after it):
+  # the old pattern expected an unquoted number, so it read '?' for all three seats and the live-position row silently
+  # became `position unavailable` (2026-12-19; the comment above blamed the probe). The optional quote accepts both
+  # spellings, so a numeric ctVal from another venue would still read.
   ct_val=$(probe_get spec "$instrument" \
-           | sed -n 's/.*"ctVal": *\([0-9.eE+-]*\).*/\1/p' | head -1)
+           | sed -n 's/.*"ctVal": *"\{0,1\}\([0-9.eE+-]*\)"\{0,1\}.*/\1/p' | head -1)
   if [ -z "$ledger_units" ] || [ -z "$venue_contracts" ] || [ -z "$ct_val" ]; then
     echo "seat $seat: position unavailable (ledger '${ledger_units:-?}' venue '${venue_contracts:-?}' ctVal '${ct_val:-?}')"
     continue
@@ -447,6 +542,34 @@ except Exception:
   printf '%s %s %s %s\n' "$seat" "$venue_contracts" "$ledger_units" "$ct_val" | awk '{v = $2 * $4 * 1e6; b = v - $3;
     printf "seat %s: venue %+.0f contract(s) = %+.0f units, ledger %+.0f units, position_break=%+.0f status=%s\n",
            $1, $2, v, $3, b, (b == 0 ? "ok" : "break")}'
+  # A break is a warning, not a failure: the ledger side is the last heartbeat's runtime state, so a fill that arrived
+  # since that beat reads as a break until the next one. A break that persists across two reads is the finding; a
+  # `status=ok` is the normal read.
+  venue_units=$(printf '%s %s\n' "$venue_contracts" "$ct_val" | awk '{printf "%.0f", $1 * $2 * 1e6}')
+  ledger_int=$(printf '%s\n' "$ledger_units" | awk '{printf "%.0f", $1}')
+  if [ "$venue_units" != "$ledger_int" ]; then
+    warn "seat $seat: live position break (venue ${venue_units} units vs ledger ${ledger_int}); runtime state is the last heartbeat's -- re-read before acting"
+  fi
+  # Cap headroom: the adapter's session cap latches the seat off for the rest of the process (no reset), so show the
+  # wire-order budget used and warn at 80% -- a warning before the latch, not a failure and not a cap change.
+  cap_line=$(python3 -c 'import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+    print(int(d.get("orders_sent", 0) or 0), int(d.get("max_orders", 0) or 0))
+except Exception:
+    print("")' "$runtime" 2>/dev/null)
+  read -r sent cap <<< "$cap_line" || true
+  case "${sent:-}${cap:-}" in
+    ''|*[!0-9]*) ;;
+    *)
+      if [ "$cap" -gt 0 ]; then
+        pct=$(awk -v s="$sent" -v c="$cap" 'BEGIN { printf "%.1f", 100.0 * s / c }')
+        echo "seat $seat: cap $sent/$cap wire orders ($pct% of the session budget; a hit latches the seat for this process)"
+        if awk -v s="$sent" -v c="$cap" 'BEGIN { exit !(s >= 0.8 * c) }'; then
+          warn "seat $seat: session cap at $pct% ($sent/$cap); the latch is terminal for this process -- raise the cap and restart at a boundary, or gain a reset"
+        fi
+      fi ;;
+  esac
 done
 
 # **The question a launch actually asks.** The table above says what the host carries; this says whether each seat

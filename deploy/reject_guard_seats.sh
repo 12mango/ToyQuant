@@ -167,6 +167,35 @@ stall_one() {  # stall_one <seat> <unit>: 0 quiet, 1 alarm -- the seat is schedu
   return "$status"
 }
 
+cap_pass() {  # cap_pass: warn when an active seat has spent at least 80% of its session order budget
+  # The adapter's session cap latches the seat off for the rest of the process and there is no reset (`5d0720c`): at
+  # 80% of the budget the journal gets a line before the latch, so the operator can raise the cap and restart at a
+  # boundary. Owner decision 2026-12-19: a warning, not a cap change and not a mailed alarm -- the guard keeps no state
+  # (the unit is `ProtectSystem=strict` and read-only by design), so a mail would repeat every cooldown for days.
+  local seat runtime stats sent cap pct
+  if [ -f "$seats_file" ]; then
+    for seat in $(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$seats_file" | grep -v '^$' || true); do
+      seat_live "toyquant-live@$seat" || continue
+      runtime="$record_dir/runtime-${seat}.json"
+      [ -f "$runtime" ] || continue
+      stats=$("$python3" -c 'import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+    print(int(d.get("orders_sent", 0) or 0), int(d.get("max_orders", 0) or 0))
+except Exception:
+    print("")' "$runtime" 2>/dev/null) || stats=""
+      read -r sent cap <<< "$stats" || true
+      case "${sent:-}${cap:-}" in ''|*[!0-9]*) continue ;; esac
+      [ "$cap" -gt 0 ] || continue
+      pct=$(awk -v s="$sent" -v c="$cap" 'BEGIN { printf "%.1f", 100.0 * s / c }')
+      if awk -v s="$sent" -v c="$cap" 'BEGIN { exit !(s >= 0.8 * c) }'; then
+        echo "cap: $seat orders_sent=$sent/$cap (${pct}% of the session budget) -- the adapter cap latch is terminal for this process; raise the cap and restart at a boundary" >&2
+      fi
+    done
+  fi
+  return 0
+}
+
 stall_pass() {  # stall_pass: every seat the host runs, one alarm each
   local status=0 seat
   if [ -f "$seats_file" ]; then
@@ -342,8 +371,24 @@ self_test() {
     echo "reject_guard_seats self-test: a refusal delta under a risk pause alarmed (rc=$rc): $out" >&2
     rm -rf "$tmp"; return 1
   fi
+  # The 80% cap-usage warning: a warn line at 160,000/200,000 on an active seat, nothing below it, and never a failure
+  # of the pass (the cap-latch alarm stays reject_guard.py's ADAPTER_CAP once latched).
+  seat_live() { case "$1" in toyquant-live@x) return 0 ;; *) return 1 ;; esac; }
+  write_record "$tmp/live-x_orders.csv" 5 0
+  printf '{"regime":"active","halted":false,"adapter_cap":false,"orders_sent":160000,"max_orders":200000,"refused_by_adapter":0,"refused_delta":0,"risk_paused":false,"kill_switch":false,"position_units":0}\n' \
+    > "$tmp/runtime-x.json"
+  out=$(cap_pass 2>&1); rc=$?
+  if [ "$rc" != 0 ] || ! grep -q 'cap: x orders_sent=160000/200000 (80.0% of the session budget)' <<< "$out"; then
+    echo "reject_guard_seats self-test: the 80% cap warning did not fire (rc=$rc): $out" >&2; rm -rf "$tmp"; return 1
+  fi
+  printf '{"regime":"active","halted":false,"adapter_cap":false,"orders_sent":159999,"max_orders":200000,"refused_by_adapter":0,"refused_delta":0,"risk_paused":false,"kill_switch":false,"position_units":0}\n' \
+    > "$tmp/runtime-x.json"
+  out=$(cap_pass 2>&1); rc=$?
+  if [ "$rc" != 0 ] || grep -q 'cap: x' <<< "$out"; then
+    echo "reject_guard_seats self-test: a 79.9995% cap warned (rc=$rc): $out" >&2; rm -rf "$tmp"; return 1
+  fi
   rm -rf "$tmp"
-  echo "reject_guard_seats self-test OK (an alarm names its seat and exits 1; a quiet pass exits 0; a missing record is named, not alarmed; a stalled/dark seat alarms and a matching one stays quiet; a window-start race waits for the grace; an operator hold quiets an inactive seat but not an active one; an adapter-cap latch alarms an active seat while a risk pause, a standby beat and an inactive seat stay quiet; a refusal storm is refusing, not blocked)"
+  echo "reject_guard_seats self-test OK (an alarm names its seat and exits 1; a quiet pass exits 0; a missing record is named, not alarmed; a stalled/dark seat alarms and a matching one stays quiet; a window-start race waits for the grace; an operator hold quiets an inactive seat but not an active one; an adapter-cap latch alarms an active seat while a risk pause, a standby beat and an inactive seat stay quiet; a refusal storm is refusing, not blocked; an 80% session-cap usage warns without failing the pass)"
   return 0
 }
 
@@ -355,5 +400,6 @@ guard_status=0
 run_pass || guard_status=1
 stall_status=0
 stall_pass || stall_status=1
+cap_pass
 if [ "$guard_status" != 0 ] || [ "$stall_status" != 0 ]; then exit 1; fi
 exit 0

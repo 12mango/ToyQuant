@@ -623,6 +623,34 @@ PYSCAN
     # The window series, read from the host rather than remembered. `daily_report.py` appends one row per closed
     # window after it mails, so this is the only place the series exists between deploys; an empty cell is a
     # line the journal did not carry, never a zero, which is why the header travels with the rows.
+    #
+    # **A templated host's series are per seat, and the plain `window_ledger.csv` is seat 1's retired file.** With no
+    # `--seat`, reading that file alone answered with a stale legacy row while the live seats' rows sat in
+    # `window_ledger-<seat>.csv` (measured 2026-12-19: the last row read 2026-12-18T12:30Z FAIL, nine hours after UP/NES
+    # wrote theirs). With no `--seat`, name the per-seat files and print each seat's header and last row; `--seat <s>`
+    # reads one series. The legacy file is still listed, labelled legacy, and never presented as a live seat's series.
+    if [ -z "${SEAT:-}" ]; then
+      live_seats=$(sudo sed -e 's/#.*//' -e 's/[[:space:]]//g' /etc/toyquant/seats 2>/dev/null | grep -v '^$' || true)
+      if [ -n "$live_seats" ] && sudo ls /opt/toyquant/data/runtime/window_ledger-*.csv >/dev/null 2>&1; then
+        echo "ledger: no --seat; this host writes one series per seat (window_ledger-<seat>.csv)."
+        echo "ledger: pass --seat <name> for one series; showing the header and last row of each seat's series:"
+        for s in $live_seats; do
+          f="/opt/toyquant/data/runtime/window_ledger-$s.csv"
+          if sudo test -f "$f"; then
+            echo "-- seat $s ($f, $(sudo wc -l < "$f") line(s) with the header)"
+            sudo head -1 "$f"
+            sudo tail -n 1 "$f"
+          else
+            echo "-- seat $s: no $f yet"
+          fi
+        done
+        if sudo test -f /opt/toyquant/data/runtime/window_ledger.csv; then
+          echo "-- legacy shared file /opt/toyquant/data/runtime/window_ledger.csv (seat 1, retired here; not a live seat's series)"
+          sudo tail -n 1 /opt/toyquant/data/runtime/window_ledger.csv
+        fi
+        exit 0
+      fi
+    fi
     LEDGER=/opt/toyquant/data/runtime/window_ledger.csv
     if [ -n "${SEAT:-}" ]; then LEDGER="/opt/toyquant/data/runtime/window_ledger-$SEAT.csv"; fi
     if ! sudo test -f "$LEDGER"; then
