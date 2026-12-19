@@ -448,7 +448,10 @@ ShadowValues ShadowState::on_submission(const exchange::Order& order, uint64_t n
                 v.ev_keep_bps = old.ev_keep_bps;
                 v.ev_new_bps = ev_new;
                 v.eps_bps = old.eps_bps;
-                v.decision = (ev_new - old.ev_keep_bps > old.eps_bps) ? "REPLACE" : "KEEP";
+                // The hurdle's rule is "act if EV_keep < 0 or EV_new - EV_keep > eps": a re-place whose old quote
+                // has a negative EV is replaced even when the new quote is not better than the old one, because the
+                // hurdle never keeps a negative-EV quote.  KEEP therefore requires the old EV_keep >= 0.
+                v.decision = (old.ev_keep_bps < 0.0 || ev_new - old.ev_keep_bps > old.eps_bps) ? "REPLACE" : "KEEP";
             }
         }
         last_cancelled_.erase(found);

@@ -198,7 +198,11 @@ int main()
 
         // Deep: 4.5 ticks behind the mid (edge ~94 bps); the queue ahead is the displayed 60 contracts.
         auto deep = make_order(11, 0.0473, 10.0, base + 300);
-        state.on_submission(deep, 8000400);
+        const ShadowValues deep_sub = state.on_submission(deep, 8000400);
+        // Re-placing a negative-EV old quote (the shallow one just cancelled) is REPLACE: the hurdle would not keep it.
+        assert(deep_sub.has_ev);
+        assert(deep_sub.ev_keep_bps < 0.0);
+        assert(deep_sub.decision == "REPLACE");
         state.on_report(report_of(deep, ExecType::Resting, deep.qty, base + 400), 8000500);
         const ShadowValues cancel_deep = state.on_cancel_request(11, 8000600);
         assert(cancel_deep.has_ev);
@@ -217,6 +221,23 @@ int main()
         assert(repl.ev_keep_bps > 0.0);
         assert(repl.ev_new_bps < repl.ev_keep_bps);
         state.on_report(report_of(shallow2, ExecType::Resting, shallow2.qty, base + 700), 8000900);
+
+        // A re-place of a negative-EV old quote logs REPLACE even when the new quote is worse: the hurdle's rule is
+        // "act if EV_keep < 0 or EV_new - EV_keep > eps", so a negative old EV is never KEEP.  The replacement here
+        // is a (crossing) buy at 0.0478 with a lower edge and almost no queue, so ev_new < ev_keep < 0: the old
+        // formula would have logged KEEP (ev_new - ev_keep <= eps), the fixed one logs REPLACE.
+        const ShadowValues cancel_shallow2 = state.on_cancel_request(12, 8001000);
+        assert(cancel_shallow2.has_ev);
+        assert(cancel_shallow2.ev_keep_bps < 0.0);
+        assert(cancel_shallow2.decision == "CANCEL");
+        state.on_report(report_of(shallow2, ExecType::Cancelled, shallow2.qty, base + 800), 8001100);
+        auto worse = make_order(13, 0.0478, 10.0, base + 900);
+        const ShadowValues worse_sub = state.on_submission(worse, 8001200);
+        assert(worse_sub.has_ev);
+        assert(worse_sub.ev_keep_bps < 0.0);
+        assert(worse_sub.ev_new_bps < worse_sub.ev_keep_bps);
+        assert(worse_sub.decision == "REPLACE");
+        state.on_report(report_of(worse, ExecType::Resting, worse.qty, base + 1000), 8001300);
     }
 
     // -------------------------------------------------------------------------------------------------
