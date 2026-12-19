@@ -2299,6 +2299,18 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             error = "--log-book-queue adds the book-side queue columns to the order record; it needs --record-orders";
             return false;
         }
+        // The V1 shadow columns append after the book-side five; a shadow shape without the book shape would be a
+        // third header with no cells to follow, and the reader's 36-column contract is the pair.
+        if (cfg.log_shadow_state && cfg.order_log_path.empty())
+        {
+            error = "--log-shadow-state adds the V1 shadow columns to the order record; it needs --record-orders";
+            return false;
+        }
+        if (cfg.log_shadow_state && !cfg.log_queue_book)
+        {
+            error = "--log-shadow-state appends after the five book-side queue columns; it needs --log-book-queue";
+            return false;
+        }
         // A recorded order leg replayed as the venue. It is the other half of the same opt-in: the file is what
         // `--record-orders` wrote, and the run is the session that wrote it. Two refusals follow from that -- a live
         // venue would be a second venue, and recording the replay would write a second file of the same session --

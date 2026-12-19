@@ -20,6 +20,7 @@ struct AppConfig;
 struct InstrumentSpec;
 class BookQueueState;
 class CloseOutController;
+class ShadowState;
 class Heartbeat;
 class IMatchingEngine;
 class L2OrderBook;
@@ -177,6 +178,10 @@ class L2Session
     // own L2 views and trades, read only by the order recorder. Null when the switch is off, which is every run
     // that did not ask for the columns.
     std::unique_ptr<BookQueueState> book_queue_;
+    // The V1 observation/shadow state behind `--log-shadow-state`: the queue tracker, the L1 state and the EV/cancel
+    // shadow. Created only when the switch is on, fed by the pipeline, read only by the order recorder; null when
+    // off, so no hook runs and the record keeps its 19/24-column shape.
+    std::unique_ptr<ShadowState> shadow_state_;
     std::unique_ptr<RecordedVenue> recorded_venue_;
     std::unique_ptr<PaperBroker> broker_;
     std::unique_ptr<OrderGateway> gateway_;

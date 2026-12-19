@@ -466,6 +466,21 @@ params:
     authority: AGENT_TUNABLE
     unit: switch
     evidence_ref: "G0 calibration 2026-12-19 §5 (log-only queue fields)"
+  engine.log_shadow_state:
+    name: engine.log_shadow_state
+    type: boolean
+    default: false  # app_config.h: log_shadow_state = false
+    range: {values: [true, false]}  # the flag's presence: it is a switch, not an argument
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--log-shadow-state"
+    cpp_field: log_shadow_state
+    quadrant: physical
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: switch
+    evidence_ref: "V1 observation/shadow layer 2026-12-19 (okx-v1-shadow-2026-12-19.md §3.3, §6)"
   engine.markout_cover:
     name: engine.markout_cover
     type: boolean

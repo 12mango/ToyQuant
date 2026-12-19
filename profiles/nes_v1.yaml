@@ -38,6 +38,7 @@ engine:
   # ws length would end the 24/7 session in the middle of a scheduled ACTIVE row. `live_config.py` refuses the pair.
   record_orders: /var/lib/toyquant/live-nes
   log_queue_book: true  # log-only book-side queue columns in the order record (G0 2026-12-19 §5); no strategy/matching change
+  log_shadow_state: true  # log-only V1 shadow columns in the order record (okx-v1-shadow-2026-12-19); no strategy/matching change
   live_orders: true
   starting_cash: venue
 link:

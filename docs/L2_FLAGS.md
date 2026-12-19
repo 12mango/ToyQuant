@@ -79,7 +79,7 @@ watch a position build names both: `--order-size=10 --inventory-limit=100`.
 | the reduce-only exit | `--reduce-only-exit` | inside the wind-down the closing side becomes a taker at the touch, for what is carried and never more: it flattens instead of walking, never opens the other side and never flips, and `--close-out` stays the fallback for a partial fill. Off by default, so every recorded wind-down row stands. **Measured 2026-12-01** on the seat's 28 days at `01:30-04:30`, `(19,70)`, clip 1, 100 ms, the L4-open 26: the exit leaves a median position of **1 contract against 3** and costs **+3.07 bps on the settle line, -0.40 net bps and +0.0065 USD a day** against the passive wind-down -- cheaper than the recorded market close (10 contracts **-7.67 bps**, 50 **-11.55** at 04:30) but not free |
 | the handover a replay cannot fill | `--settle-residual`, `--settle-taker-bps`, `--settle-slippage-ticks` | prices the leftover position against the far touch plus N ticks with a taker fee and prints `[SETTLE]` **beside** `[PNL]`; needs one book, and off by default leaves every recorded line where it was |
 | session | `--snapshot-out`, `--snapshot-in` | **`l2_replay` only**: a session is written and resumed against a replay's own clock, and `ws` refuses both -- a live session reconciles against the venue instead (`[RECON]`). See below: the account comes back, the strategy's own state does not |
-| order leg | `--record-orders`, `--log-book-queue`, `--replay-orders` | see below: one file per venue, the reader that replays it, the clock it replays on, and the opt-in book-side queue columns |
+| order leg | `--record-orders`, `--log-book-queue`, `--log-shadow-state`, `--replay-orders` | see below: one file per venue, the reader that replays it, the clock it replays on, and the opt-in book-side queue and V1 shadow columns |
 | live order leg | `--live-orders`, `--venue-endpoint`, `--venue-max-orders`, `--venue-orders-per-second` | see below: the venue becomes the relay's order channel; the first three are required together and only `l2_replay` and `ws` take them, and the rate is optional beside the session cap |
 | signals | `--trend-params`, `--trend-entry` | `--trend-params` is the non-market-making line's EWMA cross and its exits, and `--inventory-limit` doubles as the size of a full signal; `--trend-entry=side=own` prices its clip on our own side of the book so it rests and pays the maker rate, and `max_age=VIEWS` cancels an entry nobody hit |
 | threads and pacing | `--feed-thread`, `--ring-capacity`, `--profile-stages`, `--live-pacing` | see below: the first three report the hand-off; pacing replays against the wall clock and reports `[LIVE]` |
@@ -201,6 +201,42 @@ depth. **Off, the header and every row are byte for byte what they were before t
 changes; the reader accepts either header and ignores the five fields when it replays a recording. The G0 calibration
 (2026-12-19 §5) asked for this field set because the live record's `queue_ahead` was empty and the engine's BBO model
 understated the book-side queue; the columns close that measurement gap without a strategy flag or a decision change.
+
+**The V1 shadow columns are opt-in, write-only and append after the book-side five.** `--log-shadow-state` (a switch,
+off by default, live key `engine.log_shadow_state`, AGENT_TUNABLE) needs `--record-orders` **and** `--log-book-queue`
+and appends twelve columns on every row, computed by `ShadowState` (`src/exchange/shadow_state.{h,cpp}`) from the same
+L2 views and public trades plus the order recorder's own events. Nothing in the strategy, the matcher or the accounting
+reads them; **off, the 19- and 24-column records are byte for byte what they were**, and the reader accepts 19-, 24- or
+36-column files (a replay ignores the shadow cells). The columns are the observation layer of
+`private/docs/research/okx-v1-shadow-2026-12-19.md`; the live profiles switch it on (log-only, no size/cap/strategy
+change), and the first live rows carrying them are the next session start after the deploy and `--ops set-key`:
+NES 00:00Z, UP 00:01Z, DNA 06:00Z.
+
+| column | unit | written on | meaning |
+|---|---|---|---|
+| `queue_ahead_tracked` | engine units | every row | external queue ahead of this order at our price/side: displayed depth minus our own resting at the level on the live feed (a replay ladder carries no synthetic orders, so own is not subtracted there), public trades consume from the front and displayed decreases not explained by trades are removed pro-rata; entry = the value at ACK |
+| `queue_share_tracked` | ratio | every row | own resting at the level / (own resting + `queue_ahead_tracked`), six decimals |
+| `level_depth_tracked` | engine units | every row | displayed size at our price and side |
+| `sweep_tracked` | engine units | every row | public volume that hit our side at our price since submission; on a fill row, the part of the fill the public feed has not counted at that millisecond is added (the same fallback as `sweep_book`) |
+| `order_age_tracked` | ms | every row | submission to this row (the writer's local clock) |
+| `fv_shadow_bps` | bps | every row | FV shift from mid = microprice deviation + beta*OFI_L5(250 ms); the own-OFI drift beta is **0** in this commit (its 250 ms predictive coefficient is ~0 and sign-unstable across 12-19/12-18; C1's standalone-signal closure stands), so the cell is the Stoikov microprice deviation |
+| `sigma_short_shadow_bps` | bps/sqrt(s) | every row | dual-scale sigma: EWMA of 1 s mid log-returns, halflife 30 s, warm after 30 returns; empty until warm |
+| `delta_bps_shadow` | bps | every row | delta0 = fee_maker (2) + max(AS5(q), 2.4 ticks * tick_bps) + c*sigma_short*sqrt(0.498), c = 1: the drift term anchors on the p50 250 ms ack RTT, the risk term on the p90 498 ms; empty until sigma is warm |
+| `ev_keep_shadow_bps` | bps | cancel-request rows; a re-place submission row | EV of keeping the order: P(fill in 5 s | tracked queue, prior-5 s same-level flow, clip) * (edge - AS_per_fill), AS_per_fill = max(5 s AS(q), 2.4 ticks * tick_bps) + 2 bps fee; the logistic is fitted on the 11-day OKX record (holdout AUC 0.643, Brier skill +0.6%) |
+| `ev_new_shadow_bps` | bps | same rows | EV of the same-price tail at a cancel request, or of the replacing order at a re-place submission |
+| `eps_shadow_bps` | bps | same rows | the hurdle's epsilon = queue value forgone (EV_keep - EV_same_price_tail) + swap cost (value of fills forgone during the p50 250 ms cancel ack gap) |
+| `shadow_decision` | token | same rows | `KEEP`, `CANCEL` or `REPLACE`: what the EV hurdle would have done; the old action is the row kind (a cancel row is the old engine cancelling; a submission within 60 s of a same-side cancel on the next placement batch is the old engine re-placing). Empty elsewhere |
+
+The EV cells are written only where a decision can be evaluated: at a cancel request (old action = cancel), and at a
+submission that re-places a same-side order from the next placement batch after a cancel (old action = replace); other
+rows leave them empty. A sample of the decision mix on the live 12-19 leg (2,623 cancels) is in the V1 report: 74.8%
+KEEP / 13.2% REPLACE / 12.0% CANCEL; the 315 CANCEL decisions all had negative EV_keep and none would have filled
+within 5 s, while the KEEP counterfactuals filled only 2/1,961 times, which is why the shadow is **measurement-only**
+until V1 rows measure the live at-fill queue and fill level. The live 10/50 fill rate is 7.4x below the 20/100
+model's absolute P (ranking AUC 0.62); no EV flag acts, and an acting hurdle would have to re-anchor P to the live
+level first. **A fill row's at-fill queue is pre-sweep** (a live fill report leads the public print by median 394 ms),
+and nothing here reads a depth-consumption drift: the W2 250 ms linear depth coefficient is ~0 and the state is a
+p90-window tail candidate, not a mean drift.
 
 **It was not a silent observer, and the defect behind that is fixed.** Measured 2026-11-25, the same day and the same
 eight-hour window of `UP-USDT-SWAP` with the same frozen configuration: **123 fills and net -12.22 bps without the flag,
@@ -335,6 +371,7 @@ The live schema's keys, their units and who may change them. `python3 tools/gate
 | engine.layer_step_bps | bps | AGENT_TUNABLE |
 | engine.live_orders | switch | SYSTEM |
 | engine.log_queue_book | switch | AGENT_TUNABLE |
+| engine.log_shadow_state | switch | AGENT_TUNABLE |
 | engine.markout_cover | switch | AGENT_TUNABLE |
 | engine.max_depth_ratio | ratio | AGENT_TUNABLE |
 | engine.max_exposure_usd | usd | OWNER_ONLY |

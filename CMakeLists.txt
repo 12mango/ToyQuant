@@ -72,6 +72,7 @@ set(CORE_SOURCES
     src/common/symbol.cpp
     src/exchange/book_queue.cpp
     src/exchange/matching_engine.cpp
+    src/exchange/shadow_state.cpp
     src/market/l2_replay_feed.cpp
     src/market/line_reader.cpp
     src/market/market_data_validator.cpp
@@ -328,6 +329,7 @@ add_toy_test(tcp_venue_transport_test)
 add_toy_test(relay_order_channel_test)
 add_toy_test(order_recorder_test)
 add_toy_test(book_queue_test)
+add_toy_test(shadow_state_test)
 add_toy_test(venue_auth_test)
 add_toy_test(venue_order_translator_test)
 add_toy_test(venue_order_session_test)

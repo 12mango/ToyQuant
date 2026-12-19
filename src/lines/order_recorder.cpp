@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "exchange/book_queue.h"
+#include "exchange/shadow_state.h"
 #include "market/market_event_recorder.h"
 
 namespace
@@ -29,6 +30,16 @@ constexpr std::string_view kHeaderExtended =
     "owner,tif,local_us,mid,clip,queue_ahead,queue_ahead_book,queue_share_book,level_depth_book,sweep_book,"
     "order_age_book";
 constexpr std::size_t kColumnsExtended = 24;
+// The V1 shadow shape: the 24 columns plus the twelve observation/shadow cells of `--log-shadow-state`.  The
+// reader accepts 19, 24 or 36 columns; a replay ignores the shadow cells, and the 19/24-column bytes are what
+// they were before the switch existed.
+constexpr std::string_view kHeaderShadow =
+    "seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,reject_reason,liquidity_role,fee,"
+    "owner,tif,local_us,mid,clip,queue_ahead,queue_ahead_book,queue_share_book,level_depth_book,sweep_book,"
+    "order_age_book,queue_ahead_tracked,queue_share_tracked,level_depth_tracked,sweep_tracked,"
+    "order_age_tracked,fv_shadow_bps,sigma_short_shadow_bps,delta_bps_shadow,ev_keep_shadow_bps,"
+    "ev_new_shadow_bps,eps_shadow_bps,shadow_decision";
+constexpr std::size_t kColumnsShadow = 36;
 
 // The writing process's own clock in microseconds since the Unix epoch. It is the only column two kinds can be
 // subtracted across: `ts` is the session's clock (an event time on a submission, the venue frame's market time on a
@@ -342,8 +353,38 @@ void parse_extended_fields(const std::string& path, std::size_t number, const st
         fail(path, number, "the book order age '" + std::string(fields[23]) + "' is not a number");
 }
 
+// The twelve shadow cells: numeric cells parse as decimals (engine units for the quantities, bps for the rest;
+// empty = cannot answer and reads as zero), and the decision token is one of the four the writer emits.
+void parse_shadow_fields(const std::string& path, std::size_t number, const std::vector<std::string_view>& fields,
+                         OrderLogRow& row)
+{
+    row.shadow_columns = true;
+    auto number_double = [&](std::size_t index, double& out, const char* what) {
+        if (!fields[index].empty() && !parse_price(fields[index], out))
+            fail(path, number, std::string("the shadow ") + what + " '" + std::string(fields[index]) +
+                                  "' is not a number");
+    };
+    number_double(24, row.queue_ahead_tracked, "queue ahead");
+    number_double(25, row.queue_share_tracked, "queue share");
+    if (!fields[25].empty() && (row.queue_share_tracked < 0.0 || row.queue_share_tracked > 1.0))
+        fail(path, number, "the shadow queue share '" + std::string(fields[25]) + "' is not between 0 and 1");
+    number_double(26, row.level_depth_tracked, "level depth");
+    number_double(27, row.sweep_tracked, "sweep");
+    number_double(28, row.order_age_tracked, "order age");
+    number_double(29, row.fv_shadow_bps, "fv");
+    number_double(30, row.sigma_short_shadow_bps, "sigma");
+    number_double(31, row.delta_bps_shadow, "delta");
+    number_double(32, row.ev_keep_shadow_bps, "ev keep");
+    number_double(33, row.ev_new_shadow_bps, "ev new");
+    number_double(34, row.eps_shadow_bps, "eps");
+    row.shadow_decision = std::string(fields[35]);
+    if (!row.shadow_decision.empty() && row.shadow_decision != "KEEP" && row.shadow_decision != "CANCEL" &&
+        row.shadow_decision != "REPLACE")
+        fail(path, number, "the shadow decision '" + row.shadow_decision + "' is not one of KEEP, CANCEL, REPLACE");
+}
+
 OrderLogRow parse_row(const std::string& path, std::size_t number, const std::string& line,
-                      uint64_t expected_sequence, std::size_t columns, bool extended)
+                      uint64_t expected_sequence, std::size_t columns, bool extended, bool shadow)
 {
     const std::vector<std::string_view> fields = split_fields(line);
     if (fields.size() != columns)
@@ -397,6 +438,7 @@ OrderLogRow parse_row(const std::string& path, std::size_t number, const std::st
                          std::to_string(index + 1) + " is '" + std::string(fields[index]) + "'");
         }
         if (extended) parse_extended_fields(path, number, fields, row);
+        if (shadow) parse_shadow_fields(path, number, fields, row);
         return row;
     }
     row.symbol = std::string(fields[3]);
@@ -419,6 +461,7 @@ OrderLogRow parse_row(const std::string& path, std::size_t number, const std::st
                          std::string(fields[index]) + "' on a " + std::string(fields[1]) + " row");
         }
         if (extended) parse_extended_fields(path, number, fields, row);
+        if (shadow) parse_shadow_fields(path, number, fields, row);
         return row;
     }
     // A report carries no time in force, so the column is empty there; a token in it still has to be a real one,
@@ -447,10 +490,14 @@ std::string OrderLogSummary::to_log_string() const
            " reports=" + std::to_string(reports);
 }
 
-OrderRecorder::OrderRecorder(std::string prefix, const BookQueueState* book_queue)
-    : prefix_(std::move(prefix)), book_queue_(book_queue)
+OrderRecorder::OrderRecorder(std::string prefix, const BookQueueState* book_queue, ShadowState* shadow_state)
+    : prefix_(std::move(prefix)), book_queue_(book_queue), shadow_state_(shadow_state)
 {
     if (prefix_.empty()) throw std::invalid_argument("an order log needs a file prefix");
+    // The shadow columns append after the book-side five; a shadow shape without the book shape would be a third
+    // header with no book cells to sit beside, and the schema/flag refuses that pairing before it gets here.
+    if (shadow_state_ != nullptr && book_queue_ == nullptr)
+        throw std::invalid_argument("--log-shadow-state needs --log-book-queue; the shadow columns follow the book-side five");
     path_ = prefix_ + "_orders.csv";
     // The prefix is usually out/... or a scratch directory, and the second is normally empty: a recorder
     // that failed on a missing directory would be asking for housekeeping on a file it creates itself.
@@ -466,7 +513,7 @@ OrderRecorder::OrderRecorder(std::string prefix, const BookQueueState* book_queu
     // feed answered, killed at the unit's deadline, or refused at start -- reads as a record that holds nothing, rather
     // than as a file whose columns are `[]`. Measured 2026-11-30: the NES seat's record was 0 bytes and the reader could
     // only say "somebody else's file", when the true answer was that the session had done thirty-odd things and lost them.
-    out_ << (book_queue_ != nullptr ? kHeaderExtended : kHeader) << '\n';
+    out_ << (shadow_state_ != nullptr ? kHeaderShadow : (book_queue_ != nullptr ? kHeaderExtended : kHeader)) << '\n';
     out_.flush();
 }
 
@@ -593,12 +640,37 @@ OrderRecorder::QueueText OrderRecorder::queue_for_report(const ExecutionReport& 
     return out;
 }
 
+OrderRecorder::ShadowText OrderRecorder::shadow_text(const ShadowValues& values) const
+{
+    ShadowText out;
+    if (values.has_queue)
+    {
+        out.ahead = price_text(values.queue_ahead);
+        out.share = price_text(values.queue_share);
+        out.depth = price_text(values.level_depth);
+        out.sweep = price_text(values.sweep);
+        out.age = price_text(values.age_ms);
+    }
+    if (values.has_fv) out.fv = price_text(values.fv_bps);
+    if (values.has_sigma) out.sigma = price_text(values.sigma_short_bps);
+    if (values.has_delta) out.delta = price_text(values.delta_bps);
+    if (values.has_ev)
+    {
+        out.ev_keep = price_text(values.ev_keep_bps);
+        out.ev_new = price_text(values.ev_new_bps);
+        out.eps = price_text(values.eps_bps);
+        out.decision = values.decision;
+    }
+    return out;
+}
+
 void OrderRecorder::record_submission(const exchange::Order& order)
 {
     require_writable(order.symbol, "symbol");
     require_writable(order.owner, "owner");
     const uint64_t now = local_now_us();
     const QueueText queue = queue_for_submission(order, now);
+    const ShadowText shadow = shadow_state_ != nullptr ? shadow_text(shadow_state_->on_submission(order, now)) : ShadowText{};
     std::string row = join_fields(unsigned_text(sequence_), std::string(kind_token(OrderLogKind::Submission)),
                                   unsigned_text(order.id), order.symbol, side_token(order.side),
                                   price_text(order.price), unsigned_text(order.qty), unsigned_text(order.ts),
@@ -607,6 +679,9 @@ void OrderRecorder::record_submission(const exchange::Order& order)
                                   mid_text(last_mid_), unsigned_text(order.clip), std::string{});
     if (book_queue_ != nullptr)
         row += "," + join_fields(queue.ahead, queue.share, queue.depth, queue.sweep, queue.age);
+    if (shadow_state_ != nullptr)
+        row += "," + join_fields(shadow.ahead, shadow.share, shadow.depth, shadow.sweep, shadow.age, shadow.fv,
+                                 shadow.sigma, shadow.delta, shadow.ev_keep, shadow.ev_new, shadow.eps, shadow.decision);
     write_row(std::move(row));
     const uint64_t sweep_base = book_queue_ != nullptr
                                     ? book_queue_->trade_counter(order.symbol, book_side(order.side), order.price)
@@ -628,6 +703,7 @@ void OrderRecorder::record_cancel(uint64_t order_id)
     if (what != nullptr) require_writable(what->symbol, "symbol");
     const uint64_t now = local_now_us();
     const QueueText queue = queue_for_cancel(order_id, now);
+    const ShadowText shadow = shadow_state_ != nullptr ? shadow_text(shadow_state_->on_cancel_request(order_id, now)) : ShadowText{};
     std::string row = join_fields(unsigned_text(sequence_), std::string(kind_token(OrderLogKind::Cancel)),
                                   unsigned_text(order_id), what != nullptr ? what->symbol : std::string{},
                                   what != nullptr ? side_token(what->side) : std::string{},
@@ -641,6 +717,9 @@ void OrderRecorder::record_cancel(uint64_t order_id)
                                   what != nullptr ? unsigned_text(what->clip) : std::string{}, std::string{});
     if (book_queue_ != nullptr)
         row += "," + join_fields(queue.ahead, queue.share, queue.depth, queue.sweep, queue.age);
+    if (shadow_state_ != nullptr)
+        row += "," + join_fields(shadow.ahead, shadow.share, shadow.depth, shadow.sweep, shadow.age, shadow.fv,
+                                 shadow.sigma, shadow.delta, shadow.ev_keep, shadow.ev_new, shadow.eps, shadow.decision);
     write_row(std::move(row));
     ++summary_.cancels;
 }
@@ -651,6 +730,7 @@ void OrderRecorder::record_report(const ExecutionReport& report)
     require_writable(report.owner, "owner");
     const uint64_t now = local_now_us();
     const QueueText queue = queue_for_report(report, now);
+    const ShadowText shadow = shadow_state_ != nullptr ? shadow_text(shadow_state_->on_report(report, now)) : ShadowText{};
     last_ts_ = report.ts;
     std::string row = join_fields(unsigned_text(sequence_), std::string(kind_token(OrderLogKind::Report)),
                                   unsigned_text(report.order_id), report.symbol, side_token(report.side),
@@ -665,6 +745,9 @@ void OrderRecorder::record_report(const ExecutionReport& report)
                                   unsigned_text(report.clip), unsigned_text(report.queue_ahead));
     if (book_queue_ != nullptr)
         row += "," + join_fields(queue.ahead, queue.share, queue.depth, queue.sweep, queue.age);
+    if (shadow_state_ != nullptr)
+        row += "," + join_fields(shadow.ahead, shadow.share, shadow.depth, shadow.sweep, shadow.age, shadow.fv,
+                                 shadow.sigma, shadow.delta, shadow.ev_keep, shadow.ev_new, shadow.eps, shadow.decision);
     write_row(std::move(row));
     const auto found = submitted_.find(report.order_id);
     if (found != submitted_.end())
@@ -719,6 +802,7 @@ std::vector<OrderLogRow> read_order_log(const std::string& path)
     std::size_t number = 0;
     bool header = false;
     bool extended = false;
+    bool shadow = false;
     while (std::getline(input, line))
     {
         ++number;
@@ -728,10 +812,17 @@ std::vector<OrderLogRow> read_order_log(const std::string& path)
             if (line == kHeader)
             {
                 extended = false;
+                shadow = false;
             }
             else if (line == kHeaderExtended)
             {
                 extended = true;
+                shadow = false;
+            }
+            else if (line == kHeaderShadow)
+            {
+                extended = true;
+                shadow = true;
             }
             else
             {
@@ -741,7 +832,8 @@ std::vector<OrderLogRow> read_order_log(const std::string& path)
             continue;
         }
         if (line.empty()) fail(path, number, "the row is empty, so a row is missing rather than blank");
-        rows.push_back(parse_row(path, number, line, rows.size(), extended ? kColumnsExtended : kColumns, extended));
+        const std::size_t columns = shadow ? kColumnsShadow : (extended ? kColumnsExtended : kColumns);
+        rows.push_back(parse_row(path, number, line, rows.size(), columns, extended, shadow));
     }
     if (!header) fail(path, number == 0 ? 1 : number, "the file is empty: it has no header and no rows");
     return rows;

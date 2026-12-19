@@ -10,6 +10,7 @@
 #include "common/clock_units.h"
 #include "exchange/execution_report.h"
 #include "exchange/book_queue.h"
+#include "exchange/shadow_state.h"
 #include "orderbook/l2_market_view.h"
 
 namespace
@@ -160,6 +161,7 @@ void Pipeline::handle_event(const MarketTrade& trade)
         return;
     }
     if (book_queue_ != nullptr) book_queue_->on_trade(trade);
+    if (shadow_state_ != nullptr) shadow_state_->on_trade(trade);
     strategy_.on_market_trade(trade, &quote);
     engine_.process_market_trade(trade);
 }
@@ -168,6 +170,7 @@ void Pipeline::handle_event(const BboQuote& quote)
 {
     latest_quotes_[quote.symbol.id()] = quote;
     if (book_queue_ != nullptr) book_queue_->on_bbo(quote);
+    if (shadow_state_ != nullptr) shadow_state_->on_bbo(quote);
     engine_.process_bbo(quote);
     // A quote is already a top of book, and this used to prove it by writing the quote into an
     // `OrderBook` and reading it straight back out. What that round trip added was one test,
@@ -241,6 +244,8 @@ void Pipeline::process_l2_market_view(const L2MarketView& view)
         }
         if (book_queue_ != nullptr)
             book_queue_->on_l2_depth(view.symbol.str(), bids.data(), bid_count, asks.data(), ask_count);
+        if (shadow_state_ != nullptr)
+            shadow_state_->on_l2_depth(view.symbol.str(), bids.data(), bid_count, asks.data(), ask_count, view.ts);
         engine_.process_l2_depth(quote, bids.data(), bid_count, asks.data(), ask_count);
         profiler_end(Stage::Engine);
 
@@ -306,6 +311,7 @@ void Pipeline::process_l2_market_trade(const MarketTrade& trade)
                                           (at_least_a_tick_away ? 0 : 1));
     }
     if (book_queue_ != nullptr) book_queue_->on_trade(trade);
+    if (shadow_state_ != nullptr) shadow_state_->on_trade(trade);
     strategy_.on_market_trade(trade);
     engine_.process_market_trade(trade);
     ledger_.trace_sample("trade", trade.ts, engine_);

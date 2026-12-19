@@ -427,9 +427,9 @@ HELP_PARAGRAPHS = {
         ),
     ),
     'order leg': (
-        ('engine.record_orders', 'engine.log_queue_book'),
+        ('engine.record_orders', 'engine.log_queue_book', 'engine.log_shadow_state'),
         (
-            '   order leg: --record-orders=PREFIX writes <prefix>_orders.csv -- every submission, cancel and execution report of the session, in order -- which `RecordedVenue` replays as the venue; without it nothing is written and no number moves. --log-book-queue appends five write-only book-side queue columns (queue_ahead_book, queue_share_book, level_depth_book, sweep_book, order_age_book) to every row, computed from the engine\'s own L2 view and our resting orders; it needs --record-orders, is off by default so the record and every replay are unchanged, and nothing in the strategy reads it\n'
+            '   order leg: --record-orders=PREFIX writes <prefix>_orders.csv -- every submission, cancel and execution report of the session, in order -- which `RecordedVenue` replays as the venue; without it nothing is written and no number moves. --log-book-queue appends five write-only book-side queue columns (queue_ahead_book, queue_share_book, level_depth_book, sweep_book, order_age_book) to every row, computed from the engine\'s own L2 view and our resting orders; it needs --record-orders, is off by default so the record and every replay are unchanged, and nothing in the strategy reads it. --log-shadow-state appends twelve more write-only V1 observation columns -- the queue tracker (queue_ahead_tracked, queue_share_tracked, level_depth_tracked, sweep_tracked, order_age_tracked), the L1 shadow (fv_shadow_bps, sigma_short_shadow_bps, delta_bps_shadow) and the EV/cancel shadow (ev_keep_shadow_bps, ev_new_shadow_bps, eps_shadow_bps, shadow_decision) -- after those five; it needs --record-orders and --log-book-queue, is off by default (the 19- and 24-column records are byte-identical), nothing in the strategy, matcher or accounting reads it, and the reader accepts 19-, 24- or 36-column files\n'
         ),
     ),
     'live order leg': (

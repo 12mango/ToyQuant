@@ -32,6 +32,7 @@ inline uint64_t live_order_id_seed(int64_t epoch_ms)
 }
 
 class BookQueueState;
+class ShadowState;
 
 class Pipeline
 {
@@ -402,6 +403,10 @@ class Pipeline
     // book-side queue columns (`--log-book-queue`). Null, the default, is every run that did not ask for the columns:
     // no hook is called and no number in the run moves. It is a writer's input, never a strategy input.
     void set_book_queue(BookQueueState* state) { book_queue_ = state; }
+    // The V1 observation/shadow state (`--log-shadow-state`), fed the same L2 views and trades as the book-side
+    // queue observer, plus the order-lifecycle hooks the recording engine calls. Null, the default, is every run
+    // that did not ask for the shadow columns: no hook is called and no number in the run moves.
+    void set_shadow_state(ShadowState* state) { shadow_state_ = state; }
 
     void set_trace_order(uint64_t order_id)
     {
@@ -466,6 +471,7 @@ class Pipeline
     bool kill_switch_reduce_only_{false};
     IMatchingEngine& engine_;
     BookQueueState* book_queue_{nullptr};
+    ShadowState* shadow_state_{nullptr};
     Portfolio& portfolio_;
     double tick_size_;
     // Keyed by the interned symbol id rather than by the name: this map is written once per event, and hashing a

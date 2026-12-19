@@ -224,6 +224,13 @@
     "quadrant": "physical",
     "unit": "switch"
   },
+  "engine.log_shadow_state": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "V1 observation/shadow layer 2026-12-19 (okx-v1-shadow-2026-12-19.md §3.3, §6)",
+    "kind": "independent",
+    "quadrant": "physical",
+    "unit": "switch"
+  },
   "engine.markout_cover": {
     "authority": "AGENT_TUNABLE",
     "evidence_ref": "RETROSPECTIVE adverse-selection gate",

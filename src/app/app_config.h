@@ -398,6 +398,11 @@ struct AppConfig
     // view and our tracked resting orders. Off by default, so the record's bytes and every replay are unchanged; it
     // needs `--record-orders` (it has no file otherwise) and nothing in the strategy, matcher or accounting reads it.
     bool log_queue_book = false;
+    // `--log-shadow-state`: append the twelve write-only V1 shadow columns (queue tracker, L1 FV/sigma/delta, EV
+    // keep/new/eps/decision) after the book-side five, computed from the same L2/trade feed plus the order recorder's
+    // events. Off by default; needs `--record-orders` and `--log-book-queue`; nothing in the strategy, matcher or
+    // accounting reads it; the 19- and 24-column records are byte-identical when it is off.
+    bool log_shadow_state = false;
     // Phase 5a (S5): where the live session writes its runtime state JSON (`--runtime-json=`), so the health check can
     // compare the engine's regime and parameters against the schedule at an instant. Empty is a run that writes none.
     std::string runtime_json_path;

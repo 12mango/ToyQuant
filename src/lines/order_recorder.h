@@ -11,6 +11,8 @@
 #include "exchange/order.h"
 
 class BookQueueState;
+class ShadowState;
+struct ShadowValues;
 
 /*
 -------------------------------------------
@@ -98,7 +100,8 @@ class OrderRecorder
     // turns on the five book-side queue columns (the `--log-book-queue` switch): the writer then reads that
     // state at every submission, report and cancel, and the header carries the five extra names. Null, the
     // default, writes the legacy shape byte for byte.
-    explicit OrderRecorder(std::string prefix, const BookQueueState* book_queue = nullptr);
+    explicit OrderRecorder(std::string prefix, const BookQueueState* book_queue = nullptr,
+                           ShadowState* shadow_state = nullptr);
 
     // The three things a venue leg contains. Each is one row, and the order they are called in is the
     // order the file keeps, so a replay reads the session the way it happened.
@@ -169,6 +172,25 @@ class OrderRecorder
         std::string sweep;
         std::string age;
     };
+    // The twelve opt-in V1 shadow columns (`--log-shadow-state`), appended after the five book-side columns:
+    // tracker queue/own-share/level/sweep/age, L1 FV/sigma/delta, and the EV/cancel shadow (keep/new/eps/decision).
+    // Empty where the state cannot answer.
+    struct ShadowText
+    {
+        std::string ahead;
+        std::string share;
+        std::string depth;
+        std::string sweep;
+        std::string age;
+        std::string fv;
+        std::string sigma;
+        std::string delta;
+        std::string ev_keep;
+        std::string ev_new;
+        std::string eps;
+        std::string decision;
+    };
+    ShadowText shadow_text(const ShadowValues& values) const;
     static int64_t price_key(double price);
     QueueText queue_for_submission(const exchange::Order& order, uint64_t now);
     QueueText queue_for_cancel(uint64_t order_id, uint64_t now);
@@ -184,6 +206,7 @@ class OrderRecorder
     // Zero until a two-sided quote has been seen: the column then reads empty, which is a fact and not a price.
     double last_mid_{0.0};
     const BookQueueState* book_queue_{nullptr};
+    ShadowState* shadow_state_{nullptr};
     std::unordered_map<uint64_t, Submitted> submitted_;
     std::unordered_map<LevelKey, uint64_t, LevelKeyHash> own_resting_;
     OrderLogSummary summary_;
@@ -227,6 +250,21 @@ struct OrderLogRow
     uint64_t level_depth_book{0};
     uint64_t sweep_book{0};
     uint64_t order_age_book{0};
+    // The optional V1 shadow columns; `shadow_columns` says which shape the file was. Empty cells read as zero /
+    // no decision. `*_tracked` are engine units (same convention as `qty` / `*_book`), the bps columns are bps.
+    bool shadow_columns{false};
+    double queue_ahead_tracked{0.0};
+    double queue_share_tracked{0.0};
+    double level_depth_tracked{0.0};
+    double sweep_tracked{0.0};
+    double order_age_tracked{0.0};
+    double fv_shadow_bps{0.0};
+    double sigma_short_shadow_bps{0.0};
+    double delta_bps_shadow{0.0};
+    double ev_keep_shadow_bps{0.0};
+    double ev_new_shadow_bps{0.0};
+    double eps_shadow_bps{0.0};
+    std::string shadow_decision;
 };
 
 // Reads a recording. Throws std::runtime_error naming the file and the line for a row that cannot be
