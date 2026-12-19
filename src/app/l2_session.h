@@ -18,6 +18,7 @@
 
 struct AppConfig;
 struct InstrumentSpec;
+class BookQueueState;
 class CloseOutController;
 class Heartbeat;
 class IMatchingEngine;
@@ -172,6 +173,10 @@ class L2Session
 
     // The order leg, above the raw engine. The recorded venue is a replay source; the broker, the order recorder
     // and the gateway are decorators shared by both paths.
+    // The book-side queue observer behind `--log-book-queue`: created when the switch is on, fed by the pipeline's
+    // own L2 views and trades, read only by the order recorder. Null when the switch is off, which is every run
+    // that did not ask for the columns.
+    std::unique_ptr<BookQueueState> book_queue_;
     std::unique_ptr<RecordedVenue> recorded_venue_;
     std::unique_ptr<PaperBroker> broker_;
     std::unique_ptr<OrderGateway> gateway_;

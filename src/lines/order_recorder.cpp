@@ -1,7 +1,9 @@
 #include "lines/order_recorder.h"
 
+#include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
@@ -9,14 +11,24 @@
 #include <utility>
 #include <vector>
 
+#include "exchange/book_queue.h"
 #include "market/market_event_recorder.h"
 
 namespace
 {
+// The legacy shape: the nineteen columns every recording before the queue columns had. With `--log-book-queue` off
+// this header and every row are what `--record-orders` wrote before the switch existed, byte for byte.
 constexpr std::string_view kHeader =
     "seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,reject_reason,liquidity_role,fee,"
     "owner,tif,local_us,mid,clip,queue_ahead";
 constexpr std::size_t kColumns = 19;
+// The opt-in shape: the same nineteen columns followed by the five book-side queue columns. The reader accepts both
+// and a replay of either is the same sequence of reports.
+constexpr std::string_view kHeaderExtended =
+    "seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,reject_reason,liquidity_role,fee,"
+    "owner,tif,local_us,mid,clip,queue_ahead,queue_ahead_book,queue_share_book,level_depth_book,sweep_book,"
+    "order_age_book";
+constexpr std::size_t kColumnsExtended = 24;
 
 // The writing process's own clock in microseconds since the Unix epoch. It is the only column two kinds can be
 // subtracted across: `ts` is the session's clock (an event time on a submission, the venue frame's market time on a
@@ -34,6 +46,13 @@ std::string unsigned_text(uint64_t value)
     return std::to_string(value);
 }
 
+// The order leg's side and the market feed's side are two enums in this tree (`exchange::Side` has no Unknown);
+// `BookQueueState` speaks the feed's, so the bridge lives in one place.
+Side book_side(exchange::Side side)
+{
+    return side == exchange::Side::Buy ? Side::Buy : Side::Sell;
+}
+
 // The shortest decimal that parses back to the same double, which is the rule the market recorder writes
 // prices by: a recording loses nothing to formatting, and there is no second definition of a price in the
 // tree that a reader has to be told about.
@@ -43,6 +62,23 @@ std::string price_text(double value)
     const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
     if (result.ec != std::errc{}) throw std::runtime_error("a price could not be written to the order log");
     return std::string(buffer, result.ptr);
+}
+
+// A ratio column is a diagnostic, not a price: six decimal places is finer than any share difference this record is
+// read for and keeps a row short. A price keeps its shortest round-trip spelling, because a price is an input.
+std::string ratio_text(double ratio)
+{
+    char buffer[32];
+    if (!(ratio >= 0.0)) ratio = 0.0;  // a zero/zero level is an undefined share; write it as zero, never nan
+    const auto result = std::to_chars(buffer, buffer + sizeof(buffer), ratio, std::chars_format::fixed, 6);
+    if (result.ec != std::errc{}) throw std::runtime_error("a queue share could not be written to the order log");
+    return std::string(buffer, result.ptr);
+}
+
+std::string share_text(uint64_t own, uint64_t ahead)
+{
+    const uint64_t total = own + ahead;
+    return ratio_text(total == 0 ? 0.0 : static_cast<double>(own) / static_cast<double>(total));
 }
 
 // Empty rather than zero when no two-sided quote has been seen: the column is a fact about the book, and a zero
@@ -288,14 +324,32 @@ std::vector<std::string_view> split_fields(std::string_view line)
     return fields;
 }
 
+void parse_extended_fields(const std::string& path, std::size_t number, const std::vector<std::string_view>& fields,
+                           OrderLogRow& row)
+{
+    row.book_queue_columns = true;
+    if (!fields[19].empty() && !parse_unsigned(fields[19], row.queue_ahead_book))
+        fail(path, number, "the book queue ahead '" + std::string(fields[19]) + "' is not a number");
+    if (!fields[20].empty() && !parse_price(fields[20], row.queue_share_book))
+        fail(path, number, "the book queue share '" + std::string(fields[20]) + "' is not a number");
+    if (!fields[20].empty() && (row.queue_share_book < 0.0 || row.queue_share_book > 1.0))
+        fail(path, number, "the book queue share '" + std::string(fields[20]) + "' is not between 0 and 1");
+    if (!fields[21].empty() && !parse_unsigned(fields[21], row.level_depth_book))
+        fail(path, number, "the book level depth '" + std::string(fields[21]) + "' is not a number");
+    if (!fields[22].empty() && !parse_unsigned(fields[22], row.sweep_book))
+        fail(path, number, "the book sweep '" + std::string(fields[22]) + "' is not a number");
+    if (!fields[23].empty() && !parse_unsigned(fields[23], row.order_age_book))
+        fail(path, number, "the book order age '" + std::string(fields[23]) + "' is not a number");
+}
+
 OrderLogRow parse_row(const std::string& path, std::size_t number, const std::string& line,
-                      uint64_t expected_sequence)
+                      uint64_t expected_sequence, std::size_t columns, bool extended)
 {
     const std::vector<std::string_view> fields = split_fields(line);
-    if (fields.size() != kColumns)
+    if (fields.size() != columns)
         fail(path, number,
              "the row has " + std::to_string(fields.size()) + " columns and the header declares " +
-                 std::to_string(kColumns));
+                 std::to_string(columns));
 
     OrderLogRow row;
     row.line = number;
@@ -342,6 +396,7 @@ OrderLogRow parse_row(const std::string& path, std::size_t number, const std::st
                      "a cancel row with no symbol carries nothing else, and column " +
                          std::to_string(index + 1) + " is '" + std::string(fields[index]) + "'");
         }
+        if (extended) parse_extended_fields(path, number, fields, row);
         return row;
     }
     row.symbol = std::string(fields[3]);
@@ -363,6 +418,7 @@ OrderLogRow parse_row(const std::string& path, std::size_t number, const std::st
                      "column " + std::to_string(index + 1) + " belongs to a report and is '" +
                          std::string(fields[index]) + "' on a " + std::string(fields[1]) + " row");
         }
+        if (extended) parse_extended_fields(path, number, fields, row);
         return row;
     }
     // A report carries no time in force, so the column is empty there; a token in it still has to be a real one,
@@ -380,6 +436,7 @@ OrderLogRow parse_row(const std::string& path, std::size_t number, const std::st
         fail(path, number, "'" + std::string(fields[10]) + "' is not a reject reason");
     if (!role_of(fields[11], row.liquidity_role))
         fail(path, number, "'" + std::string(fields[11]) + "' is not a liquidity role");
+    if (extended) parse_extended_fields(path, number, fields, row);
     return row;
 }
 }  // namespace
@@ -390,7 +447,8 @@ std::string OrderLogSummary::to_log_string() const
            " reports=" + std::to_string(reports);
 }
 
-OrderRecorder::OrderRecorder(std::string prefix) : prefix_(std::move(prefix))
+OrderRecorder::OrderRecorder(std::string prefix, const BookQueueState* book_queue)
+    : prefix_(std::move(prefix)), book_queue_(book_queue)
 {
     if (prefix_.empty()) throw std::invalid_argument("an order log needs a file prefix");
     path_ = prefix_ + "_orders.csv";
@@ -408,7 +466,7 @@ OrderRecorder::OrderRecorder(std::string prefix) : prefix_(std::move(prefix))
     // feed answered, killed at the unit's deadline, or refused at start -- reads as a record that holds nothing, rather
     // than as a file whose columns are `[]`. Measured 2026-11-30: the NES seat's record was 0 bytes and the reader could
     // only say "somebody else's file", when the true answer was that the session had done thirty-odd things and lost them.
-    out_ << kHeader << '\n';
+    out_ << (book_queue_ != nullptr ? kHeaderExtended : kHeader) << '\n';
     out_.flush();
 }
 
@@ -435,18 +493,127 @@ void OrderRecorder::write_row(std::string row)
     out_.flush();
 }
 
+int64_t OrderRecorder::price_key(double price)
+{
+    return static_cast<int64_t>(std::llround(price * 1e9));
+}
+
+uint64_t OrderRecorder::own_resting_at(const Submitted& submitted) const
+{
+    const auto found = own_resting_.find(LevelKey{submitted.symbol, submitted.side, price_key(submitted.price)});
+    return found == own_resting_.end() ? 0 : found->second;
+}
+
+void OrderRecorder::remove_own(const Submitted& submitted, uint64_t quantity)
+{
+    if (quantity == 0) return;
+    const LevelKey key{submitted.symbol, submitted.side, price_key(submitted.price)};
+    const auto found = own_resting_.find(key);
+    if (found == own_resting_.end()) return;
+    found->second = found->second > quantity ? found->second - quantity : 0;
+    if (found->second == 0) own_resting_.erase(found);
+}
+
+// The five columns for one row (sizes in engine units, the row's own qty units), computed before the row's own event is applied so a fill reports the queue it
+// arrived into and a cancel reports the queue it withdrew from. Empty cells mean the state cannot answer: no L2
+// view yet for this symbol, or an order this recorder never saw.
+OrderRecorder::QueueText OrderRecorder::queue_for_submission(const exchange::Order& order, uint64_t now)
+{
+    QueueText out;
+    if (book_queue_ == nullptr || !book_queue_->has_view(order.symbol)) return out;
+    uint64_t displayed = 0;
+    if (!book_queue_->displayed(order.symbol, book_side(order.side), order.price, displayed)) return out;
+    const Submitted probe{order.symbol, order.side, order.price};
+    const uint64_t own_before = own_resting_at(probe);
+    const uint64_t ahead = displayed > own_before ? displayed - own_before : 0;
+    // The order is not displayed yet at its submission: our size at the level is the new order plus any of ours
+    // already there, and the external displayed size is what is in front of it.
+    const uint64_t own_size = own_before + order.qty;
+    out.ahead = unsigned_text(ahead);
+    out.share = share_text(own_size, ahead);
+    out.depth = unsigned_text(displayed);
+    out.sweep = "0";
+    out.age = "0";
+    (void)now;
+    return out;
+}
+
+OrderRecorder::QueueText OrderRecorder::queue_for_cancel(uint64_t order_id, uint64_t now)
+{
+    QueueText out;
+    const auto found = submitted_.find(order_id);
+    if (book_queue_ == nullptr || found == submitted_.end()) return out;
+    const Submitted& submitted = found->second;
+    const uint64_t own = own_resting_at(submitted);
+    uint64_t displayed = 0;
+    const bool view = book_queue_->displayed(submitted.symbol, book_side(submitted.side), submitted.price, displayed);
+    if (!view) return out;
+    const uint64_t ahead = displayed > own ? displayed - own : 0;
+    out.ahead = unsigned_text(ahead);
+    out.share = share_text(own, ahead);
+    out.depth = unsigned_text(displayed);
+    const uint64_t swept = book_queue_->trade_counter(submitted.symbol, book_side(submitted.side), submitted.price);
+    out.sweep = unsigned_text(swept > submitted.sweep_base ? swept - submitted.sweep_base : 0);
+    out.age = unsigned_text(now >= submitted.submitted_local_us ? (now - submitted.submitted_local_us) / 1000 : 0);
+    return out;
+}
+
+OrderRecorder::QueueText OrderRecorder::queue_for_report(const ExecutionReport& report, uint64_t now)
+{
+    QueueText out;
+    const auto found = submitted_.find(report.order_id);
+    if (book_queue_ == nullptr || found == submitted_.end()) return out;
+    const Submitted& submitted = found->second;
+    uint64_t displayed = 0;
+    if (!book_queue_->displayed(submitted.symbol, book_side(submitted.side), submitted.price, displayed)) return out;
+    const uint64_t own_all = own_resting_at(submitted);
+    // A rejected order never rested, so our size at the level excludes it; every other report is about an order
+    // that is ours at the level, so our size includes its remaining before the event.
+    const bool never_rested = report.exec_type == ExecType::Rejected;
+    const uint64_t own_at_level = never_rested ? (own_all > submitted.remaining ? own_all - submitted.remaining : 0)
+                                               : own_all;
+    const uint64_t ahead = displayed > own_at_level ? displayed - own_at_level : 0;
+    out.ahead = unsigned_text(ahead);
+    out.share = share_text(own_at_level, ahead);
+    out.depth = unsigned_text(displayed);
+    const uint64_t swept = book_queue_->trade_counter(submitted.symbol, book_side(submitted.side), submitted.price);
+    uint64_t sweep = swept > submitted.sweep_base ? swept - submitted.sweep_base : 0;
+    if ((report.exec_type == ExecType::Trade || report.exec_type == ExecType::PartialFill) &&
+        report.quantity > 0)
+    {
+        // The venue's report is itself the record of at least this much volume printed at our price in the fill
+        // millisecond; add only what the observed trade feed has not already counted for this millisecond, so the
+        // fill's own print is in sweep_book without being counted twice when the feed arrived first.
+        const uint64_t same_ms = book_queue_->same_ms_volume(submitted.symbol, book_side(submitted.side),
+                                                             submitted.price, report.ts);
+        if (same_ms < report.quantity) sweep += report.quantity - same_ms;
+    }
+    out.sweep = unsigned_text(sweep);
+    out.age = unsigned_text(now >= submitted.submitted_local_us ? (now - submitted.submitted_local_us) / 1000 : 0);
+    return out;
+}
+
 void OrderRecorder::record_submission(const exchange::Order& order)
 {
     require_writable(order.symbol, "symbol");
     require_writable(order.owner, "owner");
-    write_row(join_fields(unsigned_text(sequence_), std::string(kind_token(OrderLogKind::Submission)),
-                          unsigned_text(order.id), order.symbol, side_token(order.side),
-                          price_text(order.price), unsigned_text(order.qty), unsigned_text(order.ts),
-                          std::string{}, std::string{}, std::string{}, std::string{}, std::string{},
-                          order.owner, tif_token(order.time_in_force), unsigned_text(local_now_us()),
-                          mid_text(last_mid_), unsigned_text(order.clip), std::string{}));
+    const uint64_t now = local_now_us();
+    const QueueText queue = queue_for_submission(order, now);
+    std::string row = join_fields(unsigned_text(sequence_), std::string(kind_token(OrderLogKind::Submission)),
+                                  unsigned_text(order.id), order.symbol, side_token(order.side),
+                                  price_text(order.price), unsigned_text(order.qty), unsigned_text(order.ts),
+                                  std::string{}, std::string{}, std::string{}, std::string{}, std::string{},
+                                  order.owner, tif_token(order.time_in_force), unsigned_text(now),
+                                  mid_text(last_mid_), unsigned_text(order.clip), std::string{});
+    if (book_queue_ != nullptr)
+        row += "," + join_fields(queue.ahead, queue.share, queue.depth, queue.sweep, queue.age);
+    write_row(std::move(row));
+    const uint64_t sweep_base = book_queue_ != nullptr
+                                    ? book_queue_->trade_counter(order.symbol, book_side(order.side), order.price)
+                                    : 0;
     submitted_[order.id] = Submitted{order.symbol, order.side, order.price, order.qty, order.owner,
-                                     order.time_in_force, order.clip};
+                                     order.time_in_force, order.clip, order.qty, now, sweep_base};
+    own_resting_[LevelKey{order.symbol, order.side, price_key(order.price)}] += order.qty;
     last_ts_ = order.ts;
     ++summary_.submissions;
 }
@@ -459,17 +626,22 @@ void OrderRecorder::record_cancel(uint64_t order_id)
     const auto found = submitted_.find(order_id);
     const Submitted* what = found == submitted_.end() ? nullptr : &found->second;
     if (what != nullptr) require_writable(what->symbol, "symbol");
-    write_row(join_fields(unsigned_text(sequence_), std::string(kind_token(OrderLogKind::Cancel)),
-                          unsigned_text(order_id), what != nullptr ? what->symbol : std::string{},
-                          what != nullptr ? side_token(what->side) : std::string{},
-                          what != nullptr ? price_text(what->price) : std::string("0"),
-                          what != nullptr ? unsigned_text(what->qty) : std::string("0"),
-                          unsigned_text(last_ts_), std::string{}, std::string{}, std::string{},
-                          std::string{}, std::string{},
-                          what != nullptr ? what->owner : std::string{},
-                          what != nullptr ? tif_token(what->time_in_force) : std::string{},
-                          unsigned_text(local_now_us()), mid_text(last_mid_),
-                          what != nullptr ? unsigned_text(what->clip) : std::string{}, std::string{}));
+    const uint64_t now = local_now_us();
+    const QueueText queue = queue_for_cancel(order_id, now);
+    std::string row = join_fields(unsigned_text(sequence_), std::string(kind_token(OrderLogKind::Cancel)),
+                                  unsigned_text(order_id), what != nullptr ? what->symbol : std::string{},
+                                  what != nullptr ? side_token(what->side) : std::string{},
+                                  what != nullptr ? price_text(what->price) : std::string("0"),
+                                  what != nullptr ? unsigned_text(what->qty) : std::string("0"),
+                                  unsigned_text(last_ts_), std::string{}, std::string{}, std::string{},
+                                  std::string{}, std::string{},
+                                  what != nullptr ? what->owner : std::string{},
+                                  what != nullptr ? tif_token(what->time_in_force) : std::string{},
+                                  unsigned_text(now), mid_text(last_mid_),
+                                  what != nullptr ? unsigned_text(what->clip) : std::string{}, std::string{});
+    if (book_queue_ != nullptr)
+        row += "," + join_fields(queue.ahead, queue.share, queue.depth, queue.sweep, queue.age);
+    write_row(std::move(row));
     ++summary_.cancels;
 }
 
@@ -477,18 +649,50 @@ void OrderRecorder::record_report(const ExecutionReport& report)
 {
     require_writable(report.symbol, "symbol");
     require_writable(report.owner, "owner");
+    const uint64_t now = local_now_us();
+    const QueueText queue = queue_for_report(report, now);
     last_ts_ = report.ts;
-    write_row(join_fields(unsigned_text(sequence_), std::string(kind_token(OrderLogKind::Report)),
-                          unsigned_text(report.order_id), report.symbol, side_token(report.side),
-                          price_text(report.price), unsigned_text(report.quantity),
-                          unsigned_text(report.ts), exec_type_token(report.exec_type),
-                          cancel_reason_name(report.cancel_reason),
-                          report.reject_detail.empty()
-                              ? std::string(reject_reason_name(report.reject_reason))
-                              : std::string(reject_reason_name(report.reject_reason)) + ":" + report.reject_detail,
-                          role_token(report.liquidity_role), price_text(report.fee), report.owner,
-                          std::string{}, unsigned_text(local_now_us()), mid_text(last_mid_),
-                          unsigned_text(report.clip), unsigned_text(report.queue_ahead)));
+    std::string row = join_fields(unsigned_text(sequence_), std::string(kind_token(OrderLogKind::Report)),
+                                  unsigned_text(report.order_id), report.symbol, side_token(report.side),
+                                  price_text(report.price), unsigned_text(report.quantity),
+                                  unsigned_text(report.ts), exec_type_token(report.exec_type),
+                                  cancel_reason_name(report.cancel_reason),
+                                  report.reject_detail.empty()
+                                      ? std::string(reject_reason_name(report.reject_reason))
+                                      : std::string(reject_reason_name(report.reject_reason)) + ":" + report.reject_detail,
+                                  role_token(report.liquidity_role), price_text(report.fee), report.owner,
+                                  std::string{}, unsigned_text(now), mid_text(last_mid_),
+                                  unsigned_text(report.clip), unsigned_text(report.queue_ahead));
+    if (book_queue_ != nullptr)
+        row += "," + join_fields(queue.ahead, queue.share, queue.depth, queue.sweep, queue.age);
+    write_row(std::move(row));
+    const auto found = submitted_.find(report.order_id);
+    if (found != submitted_.end())
+    {
+        Submitted& submitted = found->second;
+        switch (report.exec_type)
+        {
+            case ExecType::Trade:
+            case ExecType::PartialFill:
+            {
+                const uint64_t filled = std::min(submitted.remaining, report.quantity);
+                submitted.remaining -= filled;
+                remove_own(submitted, filled);
+                break;
+            }
+            case ExecType::Filled:
+            case ExecType::Cancelled:
+            case ExecType::Rejected:
+            {
+                const uint64_t gone = submitted.remaining;
+                submitted.remaining = 0;
+                remove_own(submitted, gone);
+                break;
+            }
+            case ExecType::Resting:
+                break;
+        }
+    }
     ++summary_.reports;
 }
 
@@ -514,18 +718,30 @@ std::vector<OrderLogRow> read_order_log(const std::string& path)
     std::string line;
     std::size_t number = 0;
     bool header = false;
+    bool extended = false;
     while (std::getline(input, line))
     {
         ++number;
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (!header)
         {
-            if (line != kHeader) fail(path, number, "the first line is not the order log's header");
+            if (line == kHeader)
+            {
+                extended = false;
+            }
+            else if (line == kHeaderExtended)
+            {
+                extended = true;
+            }
+            else
+            {
+                fail(path, number, "the first line is not the order log's header");
+            }
             header = true;
             continue;
         }
         if (line.empty()) fail(path, number, "the row is empty, so a row is missing rather than blank");
-        rows.push_back(parse_row(path, number, line, rows.size()));
+        rows.push_back(parse_row(path, number, line, rows.size(), extended ? kColumnsExtended : kColumns, extended));
     }
     if (!header) fail(path, number == 0 ? 1 : number, "the file is empty: it has no header and no rows");
     return rows;

@@ -10,6 +10,8 @@
 #include "exchange/execution_report.h"
 #include "exchange/order.h"
 
+class BookQueueState;
+
 /*
 -------------------------------------------
  OrderRecorder
@@ -58,6 +60,22 @@ A value the format cannot carry is refused rather than written approximately: a 
 the comma the file splits on, a price that does not round-trip through the shortest decimal, or a report
 whose type is not one of the six. The reader refuses the same things from the other side, naming the file
 and the line, because a recording with a hole in it replays to a session that never happened.
+
+**The book-side queue columns are opt-in and write-only.** With `--log-book-queue` (off by default) five
+columns are appended after `queue_ahead`: `queue_ahead_book` (size ahead at our price and side), `queue_share_book`
+(our resting size at the level / that size + `queue_ahead_book`, six decimal places), `level_depth_book` (the displayed size at our
+price), `sweep_book` (public volume that hit our side at our price since the order was submitted; at a fill row
+the fill's own quantity is included even when the venue's trade feed has not delivered it yet) and
+`order_age_book` (milliseconds from the submission row's local clock to this row, 0 on the submission). `queue_ahead_book`,
+`level_depth_book` and `sweep_book` are in the engine's raw units -- the same units as `qty` and `queue_ahead` on the
+same row, one contract being 1e7 units on UP/DNA/NES and 1e8 on OL -- and are not converted to contracts; the share
+and the age are a ratio and milliseconds. They are
+computed from `BookQueueState`, the engine's own L2 view plus our tracked resting orders, and nothing in the
+strategy, the matcher or the accounting reads them. With the flag off the header and every row are byte for byte
+what they were before the columns existed, so a replay is unchanged; the reader accepts a recording of either
+shape and ignores the extra fields when it replays it. A field the view cannot answer is written empty (no L2
+view yet for the symbol, a cancel of an order this recorder never saw, no trade seen for the fill-ms fallback),
+never a fabricated zero: the reader reads an empty cell as zero, the same rule `mid` already follows.
 */
 
 // One line per row, so `wc -l` and this line have to agree: submissions + cancels + reports rows after the
@@ -76,8 +94,11 @@ class OrderRecorder
    public:
     // The recording is `<prefix>_orders.csv`. An empty prefix is an error rather than a file called
     // `_orders.csv`, and the directory is created if it is missing, for the same reason the market
-    // recorder creates its own: a recording is written next to what it describes.
-    explicit OrderRecorder(std::string prefix);
+    // recorder creates its own: a recording is written next to what it describes. A non-null `book_queue`
+    // turns on the five book-side queue columns (the `--log-book-queue` switch): the writer then reads that
+    // state at every submission, report and cancel, and the header carries the five extra names. Null, the
+    // default, writes the legacy shape byte for byte.
+    explicit OrderRecorder(std::string prefix, const BookQueueState* book_queue = nullptr);
 
     // The three things a venue leg contains. Each is one row, and the order they are called in is the
     // order the file keeps, so a replay reads the session the way it happened.
@@ -101,7 +122,9 @@ class OrderRecorder
 
     // What a submission said, kept by id so a cancel can name what it cancelled. The map is the recorder's, not the
     // venue's: a cancel arrives with an id only, and the row a window is read from has to say symbol, side, price and
-    // quantity or the window cannot count it.
+    // quantity or the window cannot count it. `remaining` is tracked from the reports so the queue columns know our
+    // own resting size at the level; `submitted_local_us` and `sweep_base` are the two baselines the age and sweep
+    // are measured from.
     struct Submitted
     {
         std::string symbol;
@@ -111,7 +134,47 @@ class OrderRecorder
         std::string owner;
         TimeInForce time_in_force{TimeInForce::Gtc};
         uint64_t clip{1};
+        uint64_t remaining{0};
+        uint64_t submitted_local_us{0};
+        uint64_t sweep_base{0};
     };
+    struct LevelKey
+    {
+        std::string symbol;
+        exchange::Side side{exchange::Side::Buy};
+        int64_t price{0};
+        bool operator==(const LevelKey& other) const
+        {
+            return side == other.side && price == other.price && symbol == other.symbol;
+        }
+    };
+    struct LevelKeyHash
+    {
+        std::size_t operator()(const LevelKey& key) const
+        {
+            std::size_t hash = std::hash<std::string>{}(key.symbol);
+            hash ^= std::hash<int>{}(static_cast<int>(key.side)) + 0x9e3779b9u + (hash << 6) + (hash >> 2);
+            hash ^= std::hash<int64_t>{}(key.price) + 0x9e3779b9u + (hash << 6) + (hash >> 2);
+            return hash;
+        }
+    };
+    // The five optional columns as the writer emits them: empty where the state cannot answer. One helper per row
+    // kind so the submission, the report and the cancel agree on the formula; see the header comment above for
+    // what each one is.
+    struct QueueText
+    {
+        std::string ahead;
+        std::string share;
+        std::string depth;
+        std::string sweep;
+        std::string age;
+    };
+    static int64_t price_key(double price);
+    QueueText queue_for_submission(const exchange::Order& order, uint64_t now);
+    QueueText queue_for_cancel(uint64_t order_id, uint64_t now);
+    QueueText queue_for_report(const ExecutionReport& report, uint64_t now);
+    uint64_t own_resting_at(const Submitted& submitted) const;
+    void remove_own(const Submitted& submitted, uint64_t quantity);
 
     std::string prefix_;
     std::string path_;
@@ -120,7 +183,9 @@ class OrderRecorder
     uint64_t last_ts_{0};
     // Zero until a two-sided quote has been seen: the column then reads empty, which is a fact and not a price.
     double last_mid_{0.0};
+    const BookQueueState* book_queue_{nullptr};
     std::unordered_map<uint64_t, Submitted> submitted_;
+    std::unordered_map<LevelKey, uint64_t, LevelKeyHash> own_resting_;
     OrderLogSummary summary_;
 };
 
@@ -154,6 +219,14 @@ struct OrderLogRow
     // none). Different units on purpose: `ts` is the session's clock, this one is the file's.
     uint64_t local_us{0};
     double mid{0.0};
+    // The optional book-side queue columns; zero when the recording is the legacy nineteen-column shape or a
+    // row left the cell empty. `book_queue_columns` says which shape the file was.
+    bool book_queue_columns{false};
+    uint64_t queue_ahead_book{0};
+    double queue_share_book{0.0};
+    uint64_t level_depth_book{0};
+    uint64_t sweep_book{0};
+    uint64_t order_age_book{0};
 };
 
 // Reads a recording. Throws std::runtime_error naming the file and the line for a row that cannot be

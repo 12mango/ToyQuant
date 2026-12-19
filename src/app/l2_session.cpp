@@ -37,6 +37,7 @@
 #include "lines/recorded_venue.h"
 #include "lines/reconciliation.h"
 #include "market/funding_rate.h"
+#include "exchange/book_queue.h"
 #include "market/threaded_l2_replay.h"
 #include "orderbook/l2_orderbook.h"
 #include "strategy/strategy.h"
@@ -74,6 +75,7 @@ L2Session::L2Session(const AppConfig& cfg, const InstrumentSpec& instrument, Log
       split_profiler_(profiler_ != nullptr && cfg.feed_thread),
       feed_profiler_(split_profiler_ ? &feed_stage_profiler_ : profiler_)
 {
+    if (cfg_.log_queue_book) book_queue_ = std::make_unique<BookQueueState>();
     // Phase 5a S3: the live identity comes from the unit's environment; a replay has no seat and no lock.
     seat_ = live_seat();
     state_dir_ = live_state_dir();
@@ -138,7 +140,7 @@ void L2Session::build_order_path()
     // asked and what the venue itself answered. Outside the gateway it would record a retry as an order the venue
     // never received, and outside the broker it would miss the refusals the broker invents. Off unless asked for,
     // which is what every recorded run in the documents is.
-    venue = recorder_.wrap_orders(*venue);
+    venue = recorder_.wrap_orders(*venue, book_queue_.get());
     // The gateway is the client's side of the order path, so it sits outside the broker: what it absorbs,
     // times out or re-sends is decided before the broker or the venue sees anything. With every knob at
     // zero it forwards every call and every report, and the run is the run without it.
@@ -230,6 +232,9 @@ void L2Session::build_pipeline()
 {
     pipeline_ = std::make_unique<Pipeline>(orders_out_, trades_out_, strategy_, *venue_, *portfolio_,
                                            instrument_.tick_size);
+    // The order record's book-side queue columns, when the run asked for them: the pipeline forwards its own L2
+    // views and market trades to the observer the recorder reads. Off, the pointer is null and no hook costs anything.
+    pipeline_->set_book_queue(book_queue_.get());
 }
 
 Pipeline& L2Session::pipeline()

@@ -37,6 +37,7 @@ engine:
   close_out_cross_bps: 20
   ws_seconds: 21600
   record_orders: /var/lib/toyquant/live
+  log_queue_book: true  # log-only book-side queue columns in the order record (G0 2026-12-19 §5); no strategy/matching change
   live_orders: true
   starting_cash: venue
 link:

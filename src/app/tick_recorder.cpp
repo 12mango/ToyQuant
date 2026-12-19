@@ -11,11 +11,11 @@ TickRecorder::TickRecorder(const AppConfig& cfg) : cfg_(cfg) {}
 
 TickRecorder::~TickRecorder() = default;
 
-IMatchingEngine* TickRecorder::wrap_orders(IMatchingEngine& venue)
+IMatchingEngine* TickRecorder::wrap_orders(IMatchingEngine& venue, const BookQueueState* book_queue)
 {
     if (!cfg_.order_log_path.empty())
     {
-        order_log_ = std::make_unique<RecordingEngine>(venue, to_abs_path(cfg_.order_log_path));
+        order_log_ = std::make_unique<RecordingEngine>(venue, to_abs_path(cfg_.order_log_path), book_queue);
         return order_log_.get();
     }
     return &venue;

@@ -79,7 +79,7 @@ watch a position build names both: `--order-size=10 --inventory-limit=100`.
 | the reduce-only exit | `--reduce-only-exit` | inside the wind-down the closing side becomes a taker at the touch, for what is carried and never more: it flattens instead of walking, never opens the other side and never flips, and `--close-out` stays the fallback for a partial fill. Off by default, so every recorded wind-down row stands. **Measured 2026-12-01** on the seat's 28 days at `01:30-04:30`, `(19,70)`, clip 1, 100 ms, the L4-open 26: the exit leaves a median position of **1 contract against 3** and costs **+3.07 bps on the settle line, -0.40 net bps and +0.0065 USD a day** against the passive wind-down -- cheaper than the recorded market close (10 contracts **-7.67 bps**, 50 **-11.55** at 04:30) but not free |
 | the handover a replay cannot fill | `--settle-residual`, `--settle-taker-bps`, `--settle-slippage-ticks` | prices the leftover position against the far touch plus N ticks with a taker fee and prints `[SETTLE]` **beside** `[PNL]`; needs one book, and off by default leaves every recorded line where it was |
 | session | `--snapshot-out`, `--snapshot-in` | **`l2_replay` only**: a session is written and resumed against a replay's own clock, and `ws` refuses both -- a live session reconciles against the venue instead (`[RECON]`). See below: the account comes back, the strategy's own state does not |
-| order leg | `--record-orders`, `--replay-orders` | see below: one file per venue, the reader that replays it, and the clock it replays on |
+| order leg | `--record-orders`, `--log-book-queue`, `--replay-orders` | see below: one file per venue, the reader that replays it, the clock it replays on, and the opt-in book-side queue columns |
 | live order leg | `--live-orders`, `--venue-endpoint`, `--venue-max-orders`, `--venue-orders-per-second` | see below: the venue becomes the relay's order channel; the first three are required together and only `l2_replay` and `ws` take them, and the rate is optional beside the session cap |
 | signals | `--trend-params`, `--trend-entry` | `--trend-params` is the non-market-making line's EWMA cross and its exits, and `--inventory-limit` doubles as the size of a full signal; `--trend-entry=side=own` prices its clip on our own side of the book so it rests and pays the maker rate, and `max_age=VIEWS` cancels an entry nobody hit |
 | threads and pacing | `--feed-thread`, `--ring-capacity`, `--profile-stages`, `--live-pacing` | see below: the first three report the hand-off; pacing replays against the wall clock and reports `[LIVE]` |
@@ -162,6 +162,45 @@ execution report, in the order they happened, with every field a report carries 
 decimal that parses back to the same double. It is off unless named, which is what every recorded run is, and
 `[ORDER-LOG]` prints its path and its three counts so a reader can check the row count against them. A field the format
 cannot carry -- a symbol holding a comma -- is refused rather than escaped.
+
+**The book-side queue columns are opt-in and write-only.** `--log-book-queue` (a switch, off by default, live key
+`engine.log_queue_book`) needs `--record-orders` and appends five columns after `queue_ahead`, on every row: the
+submission, each report (resting, fill, cancel acknowledgement, refusal) and each cancel request. They are computed
+from the engine's own L2 view at the order's price and side (`BookQueueState`), the same top-ten ladder the strategy
+sees, plus the recorder's own tracked resting orders -- never from a strategy state, and nothing in the strategy,
+matcher or accounting reads them. **Units:** the three sizes (`queue_ahead_book`, `level_depth_book`, `sweep_book`) are
+in the engine's raw units, the same units as `qty` and `queue_ahead` on the same row -- one contract is 1e7 units on
+UP/DNA/NES (contract_size 10 x quantity_scale 1e6) and 1e8 on OL -- and are not converted to contracts, so a size of
+11,790,000,000 is 1,179 contracts; `queue_share_book` is a ratio and `order_age_book` is milliseconds. The formulas:
+
+| column | meaning |
+|---|---|
+| `queue_ahead_book` | displayed size (engine units) at our price and side in the latest L2 view, minus our own tracked resting size at that level (an upper bound on the external size ahead: the displayed level also holds orders behind us; `0` when the view has already dropped our own order) |
+| `queue_share_book` | our resting size at the level / (that size + `queue_ahead_book`) = our size / level depth once the level includes it, written to six decimal places; empty when no view has been seen |
+| `level_depth_book` | the displayed size (engine units) at our price and side in the latest view; `0` when the view shows no level there (a price outside the ten visible levels reads zero, which is what the view showed) |
+| `sweep_book` | cumulative public volume (engine units) that hit our side at our price since the submission (a sell print hits bids, a buy print hits asks, an unknown aggressor is counted on both); on a fill row the fill's own quantity is added only for the part the observed trade feed has not already counted at that millisecond |
+| `order_age_book` | milliseconds from the submission row's `local_us` to this row's `local_us` (`0` on the submission; empty for a cancel of an order this recorder never saw) |
+
+At the submission the queue is the displayed depth before the order arrives, our size is the new order plus any of ours
+already at the level; at a fill, cancel request or cancel acknowledgement, our size is our tracked resting size at the
+level including the order before the event. In a **replay** the ladder is the recorded session's book and does not
+contain this run's own simulated orders, so the own-size subtraction is right for the live feed (the venue's
+aggregated book shows our resting orders) and **understates `queue_ahead_book` (and overstates the share) in a replay**;
+the columns are aimed at the live record and a replay's values are diagnostic.
+
+**The sweep's alignment rule.** `sweep_book` is anchored on the public trade feed's own millisecond, while a fill
+row is written when the venue's report arrives; the G0 calibration measured the live fill timestamp leading the public
+capture print by a median **394 ms**, so at the report row the observed trade feed usually does not yet hold the fill's
+own print. The fill row then writes observed-since-submission **plus the fill's quantity** (never less than its own
+print); a public print that arrives later in another millisecond is counted in the observed cumulative from that point,
+so a later cancel row can count the fill print in addition to the fill row's fallback -- overstated by at most the fill
+quantity -- and the fill row is the better estimate of the fill's immediate sweep. External volume printed in the
+fill's neighbourhood but delivered after the report is counted on later rows, not on the fill row. A cell the state cannot answer is written empty and read as zero (the same
+rule `mid` follows); an L2 view that has not arrived yet leaves the book-side cells empty rather than inventing a zero
+depth. **Off, the header and every row are byte for byte what they were before the columns existed** and no replay
+changes; the reader accepts either header and ignores the five fields when it replays a recording. The G0 calibration
+(2026-12-19 §5) asked for this field set because the live record's `queue_ahead` was empty and the engine's BBO model
+understated the book-side queue; the columns close that measurement gap without a strategy flag or a decision change.
 
 **It was not a silent observer, and the defect behind that is fixed.** Measured 2026-11-25, the same day and the same
 eight-hour window of `UP-USDT-SWAP` with the same frozen configuration: **123 fills and net -12.22 bps without the flag,
@@ -295,6 +334,7 @@ The live schema's keys, their units and who may change them. `python3 tools/gate
 | engine.kill_switch_loss_usd | usd | OWNER_ONLY |
 | engine.layer_step_bps | bps | AGENT_TUNABLE |
 | engine.live_orders | switch | SYSTEM |
+| engine.log_queue_book | switch | AGENT_TUNABLE |
 | engine.markout_cover | switch | AGENT_TUNABLE |
 | engine.max_depth_ratio | ratio | AGENT_TUNABLE |
 | engine.max_exposure_usd | usd | OWNER_ONLY |

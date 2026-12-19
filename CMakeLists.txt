@@ -70,6 +70,7 @@ set(CORE_SOURCES
     src/calib/calib_model.cpp
     src/calib/calib_oracle.cpp
     src/common/symbol.cpp
+    src/exchange/book_queue.cpp
     src/exchange/matching_engine.cpp
     src/market/l2_replay_feed.cpp
     src/market/line_reader.cpp
@@ -326,6 +327,7 @@ add_toy_test(live_venue_test)
 add_toy_test(tcp_venue_transport_test)
 add_toy_test(relay_order_channel_test)
 add_toy_test(order_recorder_test)
+add_toy_test(book_queue_test)
 add_toy_test(venue_auth_test)
 add_toy_test(venue_order_translator_test)
 add_toy_test(venue_order_session_test)

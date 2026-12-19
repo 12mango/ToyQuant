@@ -54,6 +54,7 @@ engine:
   close_out_cross_bps: 20
   # no ws_seconds: the schedule is the clock (the 24/7 session ends only on SIGTERM).
   record_orders: /var/lib/toyquant/live
+  log_queue_book: true  # log-only book-side queue columns in the order record (G0 2026-12-19 §5); no strategy/matching change
 # environment: constant on this host, not a strategy decision
   live_orders: true
   starting_cash: venue

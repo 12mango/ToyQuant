@@ -427,9 +427,9 @@ HELP_PARAGRAPHS = {
         ),
     ),
     'order leg': (
-        ('engine.record_orders',),
+        ('engine.record_orders', 'engine.log_queue_book'),
         (
-            '   order leg: --record-orders=PREFIX writes <prefix>_orders.csv -- every submission, cancel and execution report of the session, in order -- which `RecordedVenue` replays as the venue; without it nothing is written and no number moves\n'
+            '   order leg: --record-orders=PREFIX writes <prefix>_orders.csv -- every submission, cancel and execution report of the session, in order -- which `RecordedVenue` replays as the venue; without it nothing is written and no number moves. --log-book-queue appends five write-only book-side queue columns (queue_ahead_book, queue_share_book, level_depth_book, sweep_book, order_age_book) to every row, computed from the engine\'s own L2 view and our resting orders; it needs --record-orders, is off by default so the record and every replay are unchanged, and nothing in the strategy reads it\n'
         ),
     ),
     'live order leg': (

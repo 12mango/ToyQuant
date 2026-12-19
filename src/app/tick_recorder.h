@@ -4,6 +4,7 @@
 
 #include "common/market_event.h"
 
+class BookQueueState;
 class Logger;
 class IMatchingEngine;
 class MarketEventRecorder;
@@ -24,8 +25,9 @@ class TickRecorder
 
     // Wraps the venue with the order recorder when the run asked for one, and returns the engine the caller
     // must use from here on. The order log sits innermost of the decorators: it records what the venue itself
-    // was asked and answered, not what the broker or the gateway made of it.
-    IMatchingEngine* wrap_orders(IMatchingEngine& venue);
+    // was asked and answered, not what the broker or the gateway made of it. A non-null `book_queue` (the
+    // `--log-book-queue` switch) adds the five book-side queue columns; null leaves the record's shape unchanged.
+    IMatchingEngine* wrap_orders(IMatchingEngine& venue, const BookQueueState* book_queue = nullptr);
 
     // Opens the market recording. The files are created at the point the run reaches them rather than when
     // `TickRecorder` is constructed, so a replay that fails before its feed exists writes no recording.

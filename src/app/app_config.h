@@ -393,6 +393,11 @@ struct AppConfig
     // <prefix>_orders.csv. Empty, the default, turns it off, which is what every recorded run has. A file written
     // this way is what `RecordedVenue` replays as the venue, which is how a session is checked rather than trusted.
     std::string order_log_path;
+    // `--log-book-queue`: append five write-only book-side queue columns (queue_ahead_book, queue_share_book,
+    // level_depth_book, sweep_book, order_age_book) to the order record's rows, computed from the engine's own L2
+    // view and our tracked resting orders. Off by default, so the record's bytes and every replay are unchanged; it
+    // needs `--record-orders` (it has no file otherwise) and nothing in the strategy, matcher or accounting reads it.
+    bool log_queue_book = false;
     // Phase 5a (S5): where the live session writes its runtime state JSON (`--runtime-json=`), so the health check can
     // compare the engine's regime and parameters against the schedule at an instant. Empty is a run that writes none.
     std::string runtime_json_path;

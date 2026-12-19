@@ -12,6 +12,8 @@
 #include "exchange/order.h"
 #include "lines/order_recorder.h"
 
+class BookQueueState;
+
 // The two halves of the order leg's recording, and the pair is the whole reason it exists: a session that
 // cannot be replayed cannot be checked, and every other claim in this repository is checked by re-running
 // something (ADR 0005, decision 5).
@@ -32,8 +34,9 @@ class RecordingEngine : public IMatchingEngine
 {
    public:
     // The recording is `<prefix>_orders.csv`. A prefix that cannot be opened throws, because a run that
-    // believed it was recording and was not is the failure this class exists to prevent.
-    RecordingEngine(IMatchingEngine& venue, std::string prefix);
+    // believed it was recording and was not is the failure this class exists to prevent. A non-null `book_queue`
+    // turns on the five book-side queue columns (`--log-book-queue`); null writes the legacy shape.
+    RecordingEngine(IMatchingEngine& venue, std::string prefix, const BookQueueState* book_queue = nullptr);
 
     void send_order(const exchange::Order& order) override;
     void cancel_order(uint64_t order_id) override;

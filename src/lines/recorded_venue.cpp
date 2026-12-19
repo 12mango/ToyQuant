@@ -19,8 +19,8 @@ std::string RecordedVenueCounters::to_log_string() const
            " pending=" + std::to_string(reports_pending) + " flushed=" + std::to_string(flushed_at_end);
 }
 
-RecordingEngine::RecordingEngine(IMatchingEngine& venue, std::string prefix)
-    : venue_(venue), recorder_(std::move(prefix))
+RecordingEngine::RecordingEngine(IMatchingEngine& venue, std::string prefix, const BookQueueState* book_queue)
+    : venue_(venue), recorder_(std::move(prefix), book_queue)
 {
     // The venue's reports are tapped at the source, so what the file holds is what the venue said rather than
     // what a layer above this one chose to pass on. The callback the pipeline installs afterwards is called

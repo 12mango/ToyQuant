@@ -37,6 +37,7 @@ engine:
   # Phase 5a (owner 2026-12-07 step 1): no `ws_seconds` -- the schedule block below is the window mechanism now, and a
   # ws length would end the 24/7 session in the middle of a scheduled ACTIVE row. `live_config.py` refuses the pair.
   record_orders: /var/lib/toyquant/live-nes
+  log_queue_book: true  # log-only book-side queue columns in the order record (G0 2026-12-19 §5); no strategy/matching change
   live_orders: true
   starting_cash: venue
 link:

@@ -2292,6 +2292,13 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 return false;
             }
         }
+        // The book-side queue columns are written into the order record; without one there is no row to carry them,
+        // and a switch that silently wrote nothing would be a run whose flag said one thing and did another.
+        if (cfg.log_queue_book && cfg.order_log_path.empty())
+        {
+            error = "--log-book-queue adds the book-side queue columns to the order record; it needs --record-orders";
+            return false;
+        }
         // A recorded order leg replayed as the venue. It is the other half of the same opt-in: the file is what
         // `--record-orders` wrote, and the run is the session that wrote it. Two refusals follow from that -- a live
         // venue would be a second venue, and recording the replay would write a second file of the same session --

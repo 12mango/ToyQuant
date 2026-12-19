@@ -36,6 +36,10 @@ engine:
   # makes that path the session's own; without a record a two-hour window leaves one summary line at the close and no way to
   # ask what its submission-to-acknowledgement distribution, its refusal reasons or its per-fill edge were (Tier 1 #8).
   record_orders: /var/lib/toyquant/live
+  # `log_queue_book: true` appends five write-only book-side queue columns (queue_ahead_book, queue_share_book,
+  # level_depth_book, sweep_book, order_age_book) to every order-record row, computed from the engine's own L2 view
+  # and our tracked resting orders. Off by default; it needs `record_orders`, changes no quoting or matching, and the
+  # live seats' profiles switch it on (the G0 calibration's log-only queue proposal).
   # The window's own end, in **UTC minutes of the day** (`15:30` is 930), because the engine's clock is the market's and
   # every recorded window is named that way: 13:30-15:30 UTC is 21:30-23:30 in Hong Kong and 22:30-00:30 in Tokyo, so a
   # host-local or operator-local reading of this number would close the session at the wrong hour.

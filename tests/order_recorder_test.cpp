@@ -5,6 +5,8 @@
 // rather than a gap nobody notices.
 
 #include <cassert>
+#include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <stdexcept>
 #include <string>
@@ -12,6 +14,7 @@
 #include <vector>
 
 #include "exchange/matching_engine.h"
+#include "exchange/book_queue.h"
 #include "lines/order_recorder.h"
 #include "lines/recorded_venue.h"
 #include "support/test_support.h"
@@ -467,6 +470,180 @@ int main()
         recorder.record_cancel(900);
         assert(lines_of(alive_file).size() == 3);
     }
+
+    // The opt-in book-side queue columns (`--log-book-queue`). The writer is fed a state directly here -- the
+    // pipeline's own hook is pinned in `book_queue_test` -- so the arithmetic below is the formula, not a replay's
+    // luck: the same five legacy columns, then the five trailing names, empty where the state cannot answer.
+    {
+        const std::string qprefix = (root / "queue").string();
+        const std::string qpath = qprefix + "_orders.csv";
+        BookQueueState state;
+        const ExternalLevel bids[] = {ExternalLevel{.price = 0.0477, .quantity = 1000},
+                                      ExternalLevel{.price = 0.0476, .quantity = 500}};
+        const ExternalLevel asks[] = {ExternalLevel{.price = 0.0478, .quantity = 800},
+                                      ExternalLevel{.price = 0.0479, .quantity = 300}};
+        state.on_l2_depth("UP-USDT-SWAP", bids, 2, asks, 2);
+        std::vector<ExecutionReport> queue_reports;
+        {
+            ScriptedVenue venue;
+            RecordingEngine engine(venue, qprefix, &state);
+            engine.set_report_callback(
+                [&queue_reports](const ExecutionReport& report) { queue_reports.push_back(report); });
+            BboQuote quote{};
+            quote.bid_price = 0.0477;
+            quote.ask_price = 0.0478;
+            engine.process_bbo(quote);
+            engine.send_order(make_order(7, exchange::Side::Buy, 0.0477, 100, 100, "UP-USDT-SWAP"));
+            // The public trade arrives after the fill, and the book the cancel lands against is updated.
+            state.on_trade(MarketTrade{105, "UP-USDT-SWAP", 0.0477, 300, Side::Sell, 0, "okx"});
+            const ExternalLevel bid2[] = {ExternalLevel{.price = 0.0477, .quantity = 700},
+                                          ExternalLevel{.price = 0.0476, .quantity = 500}};
+            state.on_l2_depth("UP-USDT-SWAP", bid2, 2, asks, 2);
+            engine.cancel_order(7);
+            engine.recorder().flush();
+        }
+        const std::vector<std::string> qrows = lines_of(qpath);
+        assert(qrows.size() == 6);
+        assert(qrows[0] ==
+               "seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,reject_reason,liquidity_role,"
+               "fee,owner,tif,local_us,mid,clip,queue_ahead,queue_ahead_book,queue_share_book,level_depth_book,"
+               "sweep_book,order_age_book");
+        // Submission: displayed 1000 at the 0.0477 bid, no own resting yet; own = 100, ahead = 1000, share = 100/1100.
+        assert(qrows[1].rfind("0,order,7,UP-USDT-SWAP,B,0.0477,100,100,,,,,,,gtc,", 0) == 0);
+        // The five queue columns are the row's tail: ahead, share, depth, sweep, age.
+        assert(qrows[1].ends_with("1000,0.090909,1000,0,0"));
+        // Resting ack and trade: own 100 at the level, ahead 900, share 100/1000, depth 1000. The trade's own print was
+        // not yet in the trade feed, so the fill row carries the fallback 50 in sweep.
+        assert(qrows[2].rfind("1,report,7,UP-USDT-SWAP,B,0.0477,100,100,resting,none,none,unknown,0,,", 0) == 0);
+        assert(qrows[3].rfind("2,report,7,UP-USDT-SWAP,B,0.0477,50,105,trade,none,none,maker,-0.04,,", 0) == 0);
+        // Cancel request and cancel acknowledgement: own remaining 50, displayed 700, ahead 650, share 50/700,
+        // sweep 300 from the public print that hit our side at 0.0477 since the submission.
+        assert(qrows[4].rfind("3,cancel,7,UP-USDT-SWAP,B,0.0477,100,105,,,,,,,gtc,", 0) == 0);
+        // The scripted cancel acknowledgement carries no symbol of its own; the recorder still knows the order the id
+        // names, which is where its queue fields come from.
+        assert(qrows[5].rfind("4,report,7,,B,0,0,110,cancelled,user,none,unknown,0,,", 0) == 0);
+        // Read back: the five fields carry the numbers above, every row says which shape it is, and the age is a
+        // non-negative millisecond count that never decreases.
+        const std::vector<OrderLogRow> parsed = read_order_log(qpath);
+        assert(parsed.size() == 5);
+        for (const OrderLogRow& row : parsed) assert(row.book_queue_columns);
+        assert(parsed[0].queue_ahead_book == 1000 && parsed[0].level_depth_book == 1000);
+        assert(parsed[0].sweep_book == 0 && parsed[0].order_age_book == 0);
+        assert(std::abs(parsed[0].queue_share_book - 100.0 / 1100.0) < 1e-6);
+        assert(parsed[1].queue_ahead_book == 900 && parsed[1].level_depth_book == 1000);
+        assert(std::abs(parsed[1].queue_share_book - 0.1) < 1e-9 && parsed[1].sweep_book == 0);
+        assert(parsed[2].queue_ahead_book == 900 && parsed[2].sweep_book == 50);
+        assert(parsed[3].queue_ahead_book == 650 && parsed[3].level_depth_book == 700 && parsed[3].sweep_book == 300);
+        assert(std::abs(parsed[3].queue_share_book - 50.0 / 700.0) < 1e-6);
+        assert(parsed[4].queue_ahead_book == 650 && parsed[4].sweep_book == 300);
+        assert(parsed[1].order_age_book <= parsed[2].order_age_book);
+        assert(parsed[2].order_age_book <= parsed[3].order_age_book);
+        // The reader replays the extended recording to the same reports, on the recorded clock: the five extra fields
+        // are a writer's measurement and the venue's answer is unchanged.
+        {
+            RecordedVenue replay(qpath);
+            std::vector<ExecutionReport> replayed;
+            replay.set_report_callback([&replayed](const ExecutionReport& report) { replayed.push_back(report); });
+            replay.send_order(make_order(7, exchange::Side::Buy, 0.0477, 100, 100, "UP-USDT-SWAP"));
+            replay.advance_to(101);
+            assert(replayed.size() == 1 && replayed[0].exec_type == ExecType::Resting);
+            replay.advance_to(106);
+            assert(replayed.size() == 2 && replayed[1].exec_type == ExecType::Trade);
+            replay.cancel_order(7);
+            replay.advance_to(111);
+            assert(replayed.size() == 3 && replayed[2].exec_type == ExecType::Cancelled);
+            assert(replayed.size() == queue_reports.size());
+            for (std::size_t index = 0; index < replayed.size(); ++index)
+                assert(same_report(replayed[index], queue_reports[index]));
+        }
+        // The legacy recording of the first block still reads as the legacy shape.
+        assert(!read_order_log(log_path).front().book_queue_columns);
+        assert(read_order_log(log_path).front().queue_ahead_book == 0);
+    }
+
+    // Our own resting orders at the level are subtracted from the displayed depth: a second order at the same price
+    // sees the first one in our size, not ahead of us, and its share is our size / level depth.
+    {
+        const std::string two = (root / "queue_two").string();
+        BookQueueState state;
+        const ExternalLevel bids[] = {ExternalLevel{.price = 0.0477, .quantity = 1000}};
+        const ExternalLevel asks[] = {ExternalLevel{.price = 0.0478, .quantity = 800}};
+        state.on_l2_depth("UP-USDT-SWAP", bids, 1, asks, 1);
+        OrderRecorder recorder(two, &state);
+        recorder.record_submission(make_order(1, exchange::Side::Buy, 0.0477, 100, 100, "UP-USDT-SWAP"));
+        recorder.record_submission(make_order(2, exchange::Side::Buy, 0.0477, 200, 101, "UP-USDT-SWAP"));
+        recorder.flush();
+        const std::vector<OrderLogRow> rows = read_order_log(two + "_orders.csv");
+        assert(rows.size() == 2);
+        assert(rows[0].queue_ahead_book == 1000 && rows[0].level_depth_book == 1000);
+        assert(std::abs(rows[0].queue_share_book - 100.0 / 1100.0) < 1e-6);
+        assert(rows[1].queue_ahead_book == 900 && rows[1].level_depth_book == 1000);
+        assert(std::abs(rows[1].queue_share_book - 0.25) < 1e-9);
+    }
+
+    // No L2 view yet: the five cells are empty, never a fabricated zero, and the row still reads as the extended
+    // shape. A cancel of an order this recorder never saw is empty for the same reason (its fields are empty).
+    {
+        const std::string noview = (root / "queue_noview").string();
+        BookQueueState state;
+        OrderRecorder recorder(noview, &state);
+        recorder.record_submission(make_order(3, exchange::Side::Buy, 0.0477, 10, 100, "UP-USDT-SWAP"));
+        recorder.record_cancel(999);
+        recorder.flush();
+        const std::vector<std::string> rows = lines_of(noview + "_orders.csv");
+        assert(rows.size() == 3);
+        assert(rows[1].substr(rows[1].size() - 6) == ",,,,,,");
+        assert(rows[2].substr(rows[2].size() - 6) == ",,,,,,");
+        const std::vector<OrderLogRow> parsed = read_order_log(noview + "_orders.csv");
+        assert(parsed.size() == 2 && parsed[0].book_queue_columns && parsed[1].book_queue_columns);
+        assert(parsed[0].queue_ahead_book == 0 && parsed[0].level_depth_book == 0 && parsed[0].order_age_book == 0);
+        assert(parsed[1].queue_ahead_book == 0 && parsed[1].order_age_book == 0);
+    }
+
+    // A malformed extended cell is refused naming the file and the line, like every other refusal in the pair.
+    {
+        const std::string bad = (root / "queue_bad").string() + "_orders.csv";
+        {
+            std::ofstream out(bad);
+            out << "seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,reject_reason,"
+                   "liquidity_role,fee,owner,tif,local_us,mid,clip,queue_ahead,queue_ahead_book,queue_share_book,"
+                   "level_depth_book,sweep_book,order_age_book\n"
+                << "0,order,7,UP-USDT-SWAP,B,0.0477,100,100,,,,,,,gtc,1700000000000001,0.04775,1,,1000,1.5,"
+                   "1000,0,0\n";
+        }
+        bool refused = false;
+        try
+        {
+            read_order_log(bad);
+        }
+        catch (const std::runtime_error& error)
+        {
+            refused = names(error.what(), bad, 2) &&
+                      std::string(error.what()).find("between 0 and 1") != std::string::npos;
+        }
+        assert(refused);
+        // A row of the legacy width in an extended file is a missing column, not a row to guess at.
+        const std::string short_row = (root / "queue_short").string() + "_orders.csv";
+        {
+            std::ofstream out(short_row);
+            out << "seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,reject_reason,"
+                   "liquidity_role,fee,owner,tif,local_us,mid,clip,queue_ahead,queue_ahead_book,queue_share_book,"
+                   "level_depth_book,sweep_book,order_age_book\n"
+                << "0,order,7,UP-USDT-SWAP,B,0.0477,100,100,,,,,,,gtc,1700000000000001,0.04775,1,,"
+                << "1000,0.1,1000,0\n";
+        }
+        bool short_refused = false;
+        try
+        {
+            read_order_log(short_row);
+        }
+        catch (const std::runtime_error& error)
+        {
+            short_refused = names(error.what(), short_row, 2);
+        }
+        assert(short_refused);
+    }
+
 
     return 0;
 }

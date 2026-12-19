@@ -31,6 +31,8 @@ inline uint64_t live_order_id_seed(int64_t epoch_ms)
     return epoch_ms > 0 ? static_cast<uint64_t>(epoch_ms) : 1;
 }
 
+class BookQueueState;
+
 class Pipeline
 {
    public:
@@ -396,6 +398,11 @@ class Pipeline
     // total into a sequence: the strategy's intent, the queue the order joined behind, every change in
     // that queue, and the fill or the cancel that ended it. It is the only view this project offers of a
     // mechanism rather than of its sum, and it is what makes the queue model legible instead of asserted.
+    // The optional observer that receives this pipeline's L2 views and market trades for the order record's
+    // book-side queue columns (`--log-book-queue`). Null, the default, is every run that did not ask for the columns:
+    // no hook is called and no number in the run moves. It is a writer's input, never a strategy input.
+    void set_book_queue(BookQueueState* state) { book_queue_ = state; }
+
     void set_trace_order(uint64_t order_id)
     {
         ledger_.set_trace_order(order_id);
@@ -458,6 +465,7 @@ class Pipeline
     // The loss latch's reduce-only mode (set once at construction time by the application).
     bool kill_switch_reduce_only_{false};
     IMatchingEngine& engine_;
+    BookQueueState* book_queue_{nullptr};
     Portfolio& portfolio_;
     double tick_size_;
     // Keyed by the interned symbol id rather than by the name: this map is written once per event, and hashing a

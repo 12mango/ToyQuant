@@ -217,6 +217,13 @@
     "quadrant": "physical",
     "unit": "switch"
   },
+  "engine.log_queue_book": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "G0 calibration 2026-12-19 §5 (log-only queue fields)",
+    "kind": "independent",
+    "quadrant": "physical",
+    "unit": "switch"
+  },
   "engine.markout_cover": {
     "authority": "AGENT_TUNABLE",
     "evidence_ref": "RETROSPECTIVE adverse-selection gate",
