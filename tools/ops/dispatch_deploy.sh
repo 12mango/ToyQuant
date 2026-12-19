@@ -513,10 +513,15 @@ cmd_window() {
   # A templated host writes one series per seat and `--ops ledger` with no `--seat` prints each seat's last row rather
   # than one CSV table; `--from-log` would have to pick one header and key rows by window start, which merges seats
   # (NES and UP share a 00:01 start on some rows). Refuse and name the seats instead of saving a merged file.
-  if [ -z "$seat" ] && grep -q '^ledger: no --seat; this host writes one series per seat' /tmp/tq/joblog.txt; then
+  # The job log keeps the runner's timestamp prefix on each line (`2026-…Z ledger: no --seat; …`), so the marker is matched
+  # anywhere in the line, not anchored: an anchored grep missed it and `window_ledger.py --from-log` then parsed the
+  # mixed per-seat blocks and died on the legacy row's column shift (2026-12-19 05:33Z). The seats are named the same
+  # way, stripped of the prefix.
+  if [ -z "$seat" ] && grep -q 'ledger: no --seat; this host writes one series per seat' /tmp/tq/joblog.txt; then
     echo "dispatch_deploy: window: this host writes one series per seat; re-run with --seat <name>:" >&2
     echo "  $0 window --seat up      # saves out/runtime/window_ledger-up.csv" >&2
-    grep -E '^(-- seat|ledger:)' /tmp/tq/joblog.txt | head -12 >&2 || true
+    grep -E -- '-- seat |legacy shared file|ledger: no --seat' /tmp/tq/joblog.txt \
+      | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z //' | head -12 >&2 || true
     return 1
   fi
   # `--from-log` refuses a log with no CSV in it rather than writing an empty file: a pull that reports success over
