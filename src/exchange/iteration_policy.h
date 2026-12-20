@@ -63,6 +63,12 @@ struct PolicyConfig
 {
     bool delta0_spread{false};
     double target_notional_usd{0.0};
+    // Owner P0 (2026-12-20): `--target-own-share=S` sizes each side at the target own share of the level,
+    // clip = S/(1-S) * queue_ahead, per side, clamped by the global `--max-order-notional-usd` ceiling; 0 = off
+    // (the target-notional / fixed-clip path).  Both inert unless set; a normal replay or live session evaluates
+    // them, a recorded-leg --replay-orders run refuses them like the other I1/I2/I3 flags.
+    double target_own_share{0.0};
+    double max_order_notional_usd{0.0};
     bool l5_guard{false};
     double l5_margin_bps{0.0};
     double l5_capture_ticks{kDefaultCaptureTicks};
@@ -80,7 +86,7 @@ struct PolicyConfig
 
     [[nodiscard]] bool any() const
     {
-        return delta0_spread || target_notional_usd > 0.0 || l5_guard || dyn_budget;
+        return delta0_spread || target_notional_usd > 0.0 || target_own_share > 0.0 || l5_guard || dyn_budget;
     }
 };
 
@@ -139,6 +145,52 @@ inline int64_t dyn_contracts(int64_t base_contracts, double s)
     if (base_contracts <= 0) return base_contracts;
     const int64_t rounded = static_cast<int64_t>(std::llround(static_cast<double>(base_contracts) * s));
     return std::min(base_contracts, std::max<int64_t>(1, rounded));
+}
+
+// I1 (owner P0, 2026-12-20): target own share of the price level at one side.
+//   own_share = clip / (queue_ahead + clip)  =>  clip = S/(1-S) * queue_ahead.
+// `queue_ahead_contracts` is the displayed external queue at the side's quote price (contracts).  The raw clip is
+// rounded to the nearest lot, clamped to [min_contracts, ceiling_contracts] where
+//   ceiling_contracts = floor(max_notional_usd / (price * ct_val));
+// `ceiling_bound` is set when the ceiling clipped the clip.  When qa <= 0 (an empty level: own share is 1 for any
+// clip, so the target is not defined) the configured clip `fallback_contracts` is used, clamped by the ceiling,
+// and `fallback` is set.  If the ceiling is below the venue minimum (or the lot-floored ceiling is), the side is not
+// quoted (0) rather than breaching the ceiling.  The function does not read the position or the cap: the caller's
+// hard-cap gate and any I3 cap apply afterwards, exactly as for the fixed clip.
+inline int64_t own_share_contracts(double target_share, double queue_ahead_contracts, int64_t fallback_contracts,
+                                   int64_t lot_contracts, int64_t min_contracts, double max_notional_usd,
+                                   double price, double ct_val, bool* ceiling_bound = nullptr,
+                                   bool* fallback = nullptr)
+{
+    if (ceiling_bound) *ceiling_bound = false;
+    if (fallback) *fallback = false;
+    const int64_t lot = std::max<int64_t>(1, lot_contracts);
+    const int64_t min_ct = std::max<int64_t>(1, min_contracts);
+    const double cap_usd = std::max(0.0, max_notional_usd);
+    if (cap_usd > 0.0 && !(price > 0.0) && !(ct_val > 0.0)) return 0;
+    const int64_t ceiling_ct = (cap_usd > 0.0 && price > 0.0 && ct_val > 0.0)
+                                   ? static_cast<int64_t>(std::floor(cap_usd / (price * ct_val) + 1e-9))
+                                   : 0;
+    if (cap_usd > 0.0 && ceiling_ct < min_ct) return 0;  // the ceiling cannot fund even the venue minimum
+    int64_t ct = 0;
+    if (!(target_share > 0.0) || !(queue_ahead_contracts > 0.0) || target_share >= 1.0)
+    {
+        ct = fallback_contracts > 0 ? fallback_contracts : min_ct;
+        if (fallback) *fallback = true;
+    }
+    else
+    {
+        const double raw = target_share / (1.0 - target_share) * queue_ahead_contracts;
+        ct = static_cast<int64_t>(std::llround(raw / static_cast<double>(lot))) * lot;
+    }
+    ct = std::max(ct, min_ct);
+    if (cap_usd > 0.0 && ct > ceiling_ct)
+    {
+        ct = (ceiling_ct / lot) * lot;
+        if (ceiling_bound) *ceiling_bound = true;
+        if (ct < min_ct) return 0;
+    }
+    return std::max<int64_t>(0, ct);
 }
 
 // I1: TargetNotional / P / ct_val in contracts, rounded to the lot grid and clipped to [min, max] (0 = no upper clip).

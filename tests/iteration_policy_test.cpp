@@ -214,6 +214,56 @@ int main()
         assert(iteration::target_notional_contracts(4.555, 0.04555, 10.0, 1, 0, 1) == 10);
     }
 
+    // 3b. Owner P0 (2026-12-20) I1 target own share: clip = S/(1-S)*q per side, lot rounding, the global per-order
+    // USD ceiling, the q=0 fallback and the ceiling-below-minimum refusal.
+    {
+        bool bound = false, fb = false;
+        // 0.84% at the live 36-col anchor: q 1180 -> 10 ct; q 1977 -> 17; q 1341 -> 11; q 1208 -> 10.
+        assert(iteration::own_share_contracts(0.0084, 1180.0, 10, 1, 1, 50.0, 0.0450, 10.0, &bound, &fb) == 10);
+        assert(!bound && !fb);
+        assert(iteration::own_share_contracts(0.0084, 1977.0, 10, 1, 1, 50.0, 0.0450, 10.0) == 17);
+        assert(iteration::own_share_contracts(0.0084, 1341.0, 10, 1, 1, 50.0, 0.0450, 10.0) == 11);
+        assert(iteration::own_share_contracts(0.0084, 1208.0, 10, 1, 1, 50.0, 0.0450, 10.0) == 10);
+        // 2%: 1341 -> 27, 1208 -> 25, 1977 -> 40.  5%: 1341 -> 71, 1208 -> 64.  10%: 1341 -> 149, 1208 -> 134.
+        assert(iteration::own_share_contracts(0.02, 1341.0, 10, 1, 1, 50.0, 0.0450, 10.0) == 27);
+        assert(iteration::own_share_contracts(0.02, 1208.0, 10, 1, 1, 50.0, 0.0450, 10.0) == 25);
+        assert(iteration::own_share_contracts(0.02, 1977.0, 10, 1, 1, 50.0, 0.0450, 10.0) == 40);
+        assert(iteration::own_share_contracts(0.05, 1341.0, 10, 1, 1, 50.0, 0.0450, 10.0) == 71);
+        assert(iteration::own_share_contracts(0.05, 1208.0, 10, 1, 1, 50.0, 0.0450, 10.0) == 64);
+        assert(iteration::own_share_contracts(0.10, 1208.0, 10, 1, 1, 100.0, 0.0450, 10.0) == 134);
+        // The $50 ceiling at 0.045 / ctVal 10 -> 111 ct; the ask at 0.0459 -> 108; the $25 ceiling -> 55.
+        bound = false;
+        assert(iteration::own_share_contracts(0.10, 1341.0, 10, 1, 1, 50.0, 0.0450, 10.0, &bound) == 111);
+        assert(bound);
+        bound = false;
+        assert(iteration::own_share_contracts(0.10, 1977.0, 10, 1, 1, 50.0, 0.0459, 10.0, &bound) == 108);
+        assert(bound);
+        bound = false;
+        assert(iteration::own_share_contracts(0.10, 1341.0, 10, 1, 1, 25.0, 0.0450, 10.0, &bound) == 55);
+        assert(bound);
+        // q = 0: fallback to the configured clip (10 ct), clamped by the ceiling ($2 -> 4 ct; $0.5 -> 1 ct);
+        // a ceiling below the venue minimum returns 0 (no quote rather than a ceiling breach).
+        fb = false; bound = false;
+        assert(iteration::own_share_contracts(0.0084, 0.0, 10, 1, 1, 50.0, 0.0450, 10.0, &bound, &fb) == 10);
+        assert(fb && !bound);
+        assert(iteration::own_share_contracts(0.0084, 0.0, 10, 1, 1, 2.0, 0.0450, 10.0) == 4);
+        assert(iteration::own_share_contracts(0.0084, 0.0, 10, 1, 1, 0.5, 0.0450, 10.0) == 1);
+        fb = false; bound = false;
+        assert(iteration::own_share_contracts(0.10, 0.0, 10, 1, 1, 2.0, 0.0450, 10.0, &bound, &fb) == 4);
+        assert(fb && bound);
+        assert(iteration::own_share_contracts(0.0084, 0.0, 10, 1, 1, 0.01, 0.0450, 10.0) == 0);
+        // Small qa clamps to the venue minimum (1 ct); the lot rounds the raw clip (lot 2, lot 10).
+        assert(iteration::own_share_contracts(0.0084, 5.0, 10, 1, 1, 50.0, 0.0450, 10.0) == 1);
+        assert(iteration::own_share_contracts(0.02, 80.0, 10, 2, 1, 50.0, 0.0450, 10.0) == 2);
+        assert(iteration::own_share_contracts(0.02, 180.0, 10, 2, 1, 50.0, 0.0450, 10.0) == 4);
+        assert(iteration::own_share_contracts(0.10, 80.0, 10, 10, 1, 50.0, 0.0450, 10.0) == 10);
+        // A share that is not set or not a share (<1): fallback path (the strategy only calls with a valid share).
+        fb = false;
+        assert(iteration::own_share_contracts(0.0, 1180.0, 10, 1, 1, 50.0, 0.0450, 10.0, nullptr, &fb) == 10);
+        assert(fb);
+        assert(iteration::own_share_contracts(1.0, 1180.0, 10, 1, 1, 50.0, 0.0450, 10.0) == 10);
+    }
+
     // -------------------------------------------------------------------------------------------------
     // 4. I3 pure arithmetic: s, L_eff/C_eff rounding, bounds, only-tightens and the no-deadlock guards.
     // -------------------------------------------------------------------------------------------------
@@ -377,6 +427,92 @@ int main()
             const double old_ask = std::ceil((old_mid + old_expected * kTick) / kTick - 1e-9) * kTick;
             assert(near(old_orders[0].price, old_bid, 1e-9));
             assert(near(old_orders[1].price, old_ask, 1e-9));
+        }
+
+        // 6c2. Owner P0 I1 target own share: per-side clips from q_bid/q_ask at the unskewed base levels (the touch
+        // 0.0455/0.0456 -> bid 0.0452, ask 0.0459), the global USD ceiling, and the q=0 fallback.
+        {
+            // Level queues: 80 ct at the bid price, 30 ct at the ask price.
+            ShadowState shadow(false, kTick, static_cast<double>(kContract));
+            ExternalLevel bids[] = {lvl(0.0455, 50.0), lvl(0.0454, 60.0), lvl(0.0453, 70.0), lvl(0.0452, 80.0),
+                                    lvl(0.0451, 90.0)};
+            ExternalLevel asks[] = {lvl(0.0456, 50.0), lvl(0.0457, 30.0), lvl(0.0458, 30.0), lvl(0.0459, 30.0),
+                                    lvl(0.0460, 30.0)};
+            shadow.on_l2_depth(kSym, bids, 5, asks, 5, 6'000'000);
+            const auto view = make_view(0.0455, 0.0456, 6'000'000);
+            auto find_side = [](const std::vector<StrategyOrder>& orders, Side side) -> const StrategyOrder* {
+                for (const auto& o : orders)
+                    if (o.side == side) return &o;
+                return nullptr;
+            };
+
+            // 2%: bid 1.63 -> 2 ct; ask 0.61 -> 1 ct (per-side, not one shared clip).
+            {
+                L2MarketMakerBaseConfig c = okx_config();
+                c.policy.target_own_share = 0.02;
+                c.policy.max_order_notional_usd = 50.0;
+                L2MarketMakerBase s(c);
+                s.set_shadow_state(&shadow);
+                const auto orders = s.on_l2_market_view(view);
+                assert(orders.size() == 2);
+                const StrategyOrder* b = find_side(orders, Side::Buy);
+                const StrategyOrder* a = find_side(orders, Side::Sell);
+                assert(b != nullptr && a != nullptr);
+                assert(b->quantity == 2 * kContract);
+                assert(a->quantity == 1 * kContract);
+                assert(near(b->price, 0.0452, 1e-9));
+                assert(near(a->price, 0.0459, 1e-9));
+            }
+            // 0.84% at the same levels: 0.68 -> 1 ct and 0.25 -> 1 ct (the venue minimum floor).
+            {
+                L2MarketMakerBaseConfig c = okx_config();
+                c.policy.target_own_share = 0.0084;
+                c.policy.max_order_notional_usd = 50.0;
+                L2MarketMakerBase s(c);
+                s.set_shadow_state(&shadow);
+                const auto orders = s.on_l2_market_view(view);
+                assert(orders.size() == 2);
+                assert(find_side(orders, Side::Buy)->quantity == 1 * kContract);
+                assert(find_side(orders, Side::Sell)->quantity == 1 * kContract);
+            }
+            // 10% with a $1.50 ceiling: bid 8.89 -> 9 ct, ask 3.33 -> 3 ct, both clipped to the ceiling 3 ct.
+            {
+                L2MarketMakerBaseConfig c = okx_config();
+                c.policy.target_own_share = 0.10;
+                c.policy.max_order_notional_usd = 1.5;
+                L2MarketMakerBase s(c);
+                s.set_shadow_state(&shadow);
+                const auto orders = s.on_l2_market_view(view);
+                assert(orders.size() == 2);
+                assert(find_side(orders, Side::Buy)->quantity == 3 * kContract);
+                assert(find_side(orders, Side::Sell)->quantity == 3 * kContract);
+            }
+            // q = 0 at both levels (a one-level book three ticks away): fallback to the configured 10 ct clip.
+            {
+                ShadowState empty_shadow(false, kTick, static_cast<double>(kContract));
+                ExternalLevel b0[] = {lvl(0.0455, 50.0)};
+                ExternalLevel a0[] = {lvl(0.0456, 50.0)};
+                empty_shadow.on_l2_depth(kSym, b0, 1, a0, 1, 6'000'000);
+                L2MarketMakerBaseConfig c = okx_config();
+                c.policy.target_own_share = 0.10;
+                c.policy.max_order_notional_usd = 50.0;
+                L2MarketMakerBase s(c);
+                s.set_shadow_state(&empty_shadow);
+                const auto orders = s.on_l2_market_view(view);
+                assert(orders.size() == 2);
+                assert(find_side(orders, Side::Buy)->quantity == 10 * kContract);
+                assert(find_side(orders, Side::Sell)->quantity == 10 * kContract);
+            }
+            // Off path with the shadow attached: the fixed 10 ct clip (the flag changes nothing when unset).
+            {
+                L2MarketMakerBaseConfig c = okx_config();
+                L2MarketMakerBase s(c);
+                s.set_shadow_state(&shadow);
+                const auto orders = s.on_l2_market_view(view);
+                assert(orders.size() == 2);
+                assert(find_side(orders, Side::Buy)->quantity == 10 * kContract);
+                assert(find_side(orders, Side::Sell)->quantity == 10 * kContract);
+            }
         }
 
         // 6d. I2 L5 guard: at 0.20 (EV -4.58) the adding side is silent; the reducing side keeps quoting; flat is

@@ -662,6 +662,21 @@ params:
     authority: AGENT_TUNABLE
     unit: seconds
     evidence_ref: "RETROSPECTIVE carry is the 10x term"
+  engine.max_order_notional_usd:
+    name: engine.max_order_notional_usd
+    type: number
+    default: 0.0  # app_config.h: max_order_notional_usd = 0.0
+    range: {min: 0}  # app_config.cpp: "--max-order-notional-usd is the --target-own-share ceiling and needs --target-own-share"
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--max-order-notional-usd"
+    cpp_field: max_order_notional_usd
+    quadrant: physical
+    kind: independent
+    authority: OWNER_ONLY
+    unit: usd
+    evidence_ref: "okx-p0-hardcode-removal-prereg-2026-12-20.md §1; okx-iteration-plan-2026-12-19.md §12 (P0)"
   engine.max_orders_per_second:
     name: engine.max_orders_per_second
     type: number
@@ -1072,6 +1087,21 @@ params:
     authority: OWNER_ONLY
     unit: usd
     evidence_ref: "okx-dimensionless-config-draft-2026-12-19.md §0/§2.1; okx-iteration-plan-2026-12-19.md I1"
+  engine.target_own_share:
+    name: engine.target_own_share
+    type: number
+    default: 0.0  # app_config.h: target_own_share = 0.0
+    range: {min: 0, max: 1}  # app_config.cpp: "--target-own-share is a fraction of the level below 1 (0.0084 = 0.84%)"
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--target-own-share"
+    cpp_field: target_own_share
+    quadrant: physical
+    kind: independent
+    authority: OWNER_ONLY
+    unit: fraction
+    evidence_ref: "okx-p0-hardcode-removal-prereg-2026-12-20.md §1; okx-iteration-plan-2026-12-19.md §12 (P0)"
   engine.wind_down_adverse_bps:
     name: engine.wind_down_adverse_bps
     type: number

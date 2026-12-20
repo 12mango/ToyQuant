@@ -299,7 +299,12 @@ void print_usage(const char* executable)
                      "in basis points of the reference price -- max(2, round(D / tick_bps)) ticks, the same "
                      "economic distance on every instrument; the Phase-0 iteration policy (default off, no profile "
                      "carries it): --target-notional-usd=USD sizes a quote as round(USD/(P x ctVal)) contracts "
-                     "clipped to lot/min, and --delta0-spread sets the half-width to max(1, round(delta0/tick_bps)) "
+                     "clipped to lot/min, and --target-own-share=S (owner P0, 2026-12-20; default 0 = off) sizes each "
+                     "side at the target own share of the price level, clip = S/(1-S) * q with q the displayed queue "
+                     "ahead at the unskewed base quote price in contracts, rounded to the lot and clamped to the "
+                     "global per-order USD ceiling --max-order-notional-usd=USD (required > 0 with it); a q of 0 "
+                     "falls back to the configured clip clamped by the ceiling; it is mutually exclusive with "
+                     "--target-notional-usd and the hard cap and I3 still apply, and --delta0-spread sets the half-width to max(1, round(delta0/tick_bps)) "
                      "ticks with delta0 = 2 bps + max(17.583, AS5(q), 2.4*tick_bps) + c*sigma_short*sqrt(0.498) bps; "
                      "--l5-guard makes a quote reduce-only silent while the L5 per-fill EV = capture_ticks*tick_bps "
                      "- 2 - max(17.583, AS5(q), 2.4*tick_bps) is at or below --l5-margin-bps (default 0; "
@@ -2362,7 +2367,8 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         // `--record-orders` wrote, and the run is the session that wrote it. Two refusals follow from that -- a live
         // venue would be a second venue, and recording the replay would write a second file of the same session --
         // and a missing file is an error naming the path rather than a run that quotes nothing at all.
-        if (cfg.target_notional_usd > 0.0 || cfg.delta0_spread || cfg.l5_guard || cfg.dyn_budget)
+        if (cfg.target_notional_usd > 0.0 || cfg.target_own_share > 0.0 || cfg.max_order_notional_usd > 0.0 ||
+            cfg.delta0_spread || cfg.l5_guard || cfg.dyn_budget)
         {
             const bool l2_maker = cfg.strategy_name == "l2" || cfg.strategy_name == "passive_l2" ||
                                   cfg.strategy_name == "l2_baseline" || cfg.strategy_name == "l2_depth" ||
@@ -2390,10 +2396,12 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                         "leg from a socket";
                 return false;
             }
-            if (cfg.target_notional_usd > 0.0 || cfg.delta0_spread || cfg.l5_guard || cfg.dyn_budget)
+            if (cfg.target_notional_usd > 0.0 || cfg.target_own_share > 0.0 || cfg.max_order_notional_usd > 0.0 ||
+                cfg.delta0_spread || cfg.l5_guard || cfg.dyn_budget)
             {
                 error = "--replay-orders replays the recorded orders, so the I1/I2/I3 quote policy flags "
-                        "(--target-notional-usd/--delta0-spread/--l5-guard/--dyn-budget) have nothing to act on: "
+                        "(--target-notional-usd/--target-own-share/--max-order-notional-usd/--delta0-spread/"
+                        "--l5-guard/--dyn-budget) have nothing to act on: "
                         "run a normal l2_replay with --record-orders instead";
                 return false;
             }
@@ -2552,6 +2560,32 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                             "--dyn-budget-activate=inventory";
                     return false;
                 }
+            }
+        }
+        // Owner P0 (2026-12-20): target own-share sizing and its global per-order USD ceiling.  The two are one
+        // size mode: the ceiling is mandatory (a share without a cap on the clip is unbounded), the mode is
+        // exclusive with the fixed/target-notional size, and a share of 1 (or more) is not a share of the level.
+        if (cfg.target_own_share > 0.0 || cfg.max_order_notional_usd > 0.0)
+        {
+            if (cfg.target_own_share >= 1.0)
+            {
+                error = "--target-own-share is a fraction of the level below 1 (0.0084 = 0.84%)";
+                return false;
+            }
+            if (cfg.target_own_share > 0.0 && cfg.target_notional_usd > 0.0)
+            {
+                error = "--target-own-share and --target-notional-usd are two size modes: name one";
+                return false;
+            }
+            if (cfg.target_own_share > 0.0 && !(cfg.max_order_notional_usd > 0.0))
+            {
+                error = "--target-own-share needs --max-order-notional-usd=USD > 0: the global per-order USD ceiling";
+                return false;
+            }
+            if (cfg.max_order_notional_usd > 0.0 && !(cfg.target_own_share > 0.0))
+            {
+                error = "--max-order-notional-usd is the --target-own-share ceiling and needs --target-own-share";
+                return false;
             }
         }
         if (!cfg.paper_broker &&
