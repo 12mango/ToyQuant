@@ -285,6 +285,41 @@ int main()
         assert(iteration::sample_median({100.0, 20.0, 30.0, 40.0, 50.0}) == 40.0);
     }
 
+    // 3c. Owner P1 room-lock helper (2026-12-20 fix): room = limit - |position| - same-side working/pending, split
+    // across the orders the view sends per adding side (1 primary + extra layers).  Covers the working set netting
+    // (pending/resting/second layer), partial fills, a cancel releasing room, and the near-cap room.
+    {
+        const int64_t L = 690'000'000;  // 69 ct in engine units
+        // Flat, no working: 69 ct at one order/side; 34 ct at two (1 primary + 1 extra layer).
+        assert(iteration::adding_room_contracts(L, 0, 0, 10'000'000.0, 1) == 69);
+        assert(iteration::adding_room_contracts(L, 0, 0, 10'000'000.0, 2) == 34);
+        // Pending/resting nets out: 35 ct working leaves 34 (one order) / 17 (two orders); a resting second layer
+        // (35 + 34 = 69 working) leaves 0.
+        assert(iteration::adding_room_contracts(L, 0, 350'000'000, 10'000'000.0, 1) == 34);
+        assert(iteration::adding_room_contracts(L, 0, 350'000'000, 10'000'000.0, 2) == 17);
+        assert(iteration::adding_room_contracts(L, 0, 690'000'000, 10'000'000.0, 2) == 0);
+        // Partial fill: pos 20 ct, working 15 ct (the remainder of a 35-ct order) -> room 34 (one) / 17 (two);
+        // pos 20 with the second layer still working (49 ct) -> 0.
+        assert(iteration::adding_room_contracts(L, 200'000'000, 150'000'000, 10'000'000.0, 1) == 34);
+        assert(iteration::adding_room_contracts(L, 200'000'000, 150'000'000, 10'000'000.0, 2) == 17);
+        assert(iteration::adding_room_contracts(L, 200'000'000, 490'000'000, 10'000'000.0, 1) == 0);
+        // Cancel releases room: working 0, pos 20 -> 49 (one) / 24 (two).
+        assert(iteration::adding_room_contracts(L, 200'000'000, 0, 10'000'000.0, 1) == 49);
+        assert(iteration::adding_room_contracts(L, 200'000'000, 0, 10'000'000.0, 2) == 24);
+        // Near cap: pos 60 -> 9 (one) / 4 (two); pos 60 with 9 ct working -> 0; pos 68 at two orders -> 0.
+        assert(iteration::adding_room_contracts(L, 600'000'000, 0, 10'000'000.0, 1) == 9);
+        assert(iteration::adding_room_contracts(L, 600'000'000, 0, 10'000'000.0, 2) == 4);
+        assert(iteration::adding_room_contracts(L, 600'000'000, 90'000'000, 10'000'000.0, 1) == 0);
+        assert(iteration::adding_room_contracts(L, 680'000'000, 0, 10'000'000.0, 2) == 0);
+        // 20-ct cap: pos 19.5 -> 0; pos 17 -> 3 (one) / 1 (two); a zero limit, upc or order count leaves 0.
+        assert(iteration::adding_room_contracts(200'000'000, 195'000'000, 0, 10'000'000.0, 1) == 0);
+        assert(iteration::adding_room_contracts(200'000'000, 170'000'000, 0, 10'000'000.0, 1) == 3);
+        assert(iteration::adding_room_contracts(200'000'000, 170'000'000, 0, 10'000'000.0, 2) == 1);
+        assert(iteration::adding_room_contracts(0, 0, 0, 10'000'000.0, 1) == 0);
+        assert(iteration::adding_room_contracts(L, 0, 0, 0.0, 1) == 0);
+        assert(iteration::adding_room_contracts(L, 0, 0, 10'000'000.0, 0) == 0);
+    }
+
     // -------------------------------------------------------------------------------------------------
     // 4. I3 pure arithmetic: s, L_eff/C_eff rounding, bounds, only-tightens and the no-deadlock guards.
     // -------------------------------------------------------------------------------------------------
@@ -475,7 +510,7 @@ int main()
                 return c;
             };
             // 3 views 31 s apart: the q_med estimator warms on the third (>=3 samples and >= W/2 = 30 s).
-            const uint64_t t0 = 6'000'000, t1 = 6'031'000, t2 = 6'062'000;
+            const uint64_t t1 = 6'031'000, t2 = 6'062'000;
 
             // (a) S_MAX*q_med binds: target 8 USD -> 18 ct; 4% of 80 ct = 3 ct (bid) and 4% of 30 ct = 1 ct (ask).
             {
@@ -625,6 +660,116 @@ int main()
                 assert(o_big.size() == 2);
                 assert(find_side(o_big, Side::Buy)->quantity == 18 * kContract);
                 assert(find_side(o_big, Side::Sell)->quantity == 18 * kContract);
+            }
+
+            // (h) Room lock at the strategy (owner P1 fix): the room is split across the orders the view sends per
+            // adding side (1 primary + extra_layers), so the total new add cannot cross L0; the helper (3c) pins the
+            // working-set netting, partial fills and cancel release.  Here the real sequence: new quotes are only sent
+            // when the working set is empty, so the layer split and the reduce side's exemption are what the orders
+            // show; a partial fill and cancels drive the next room.
+            {
+                ShadowState sh(false, kTick, static_cast<double>(kContract));
+                deep_book(sh, 6'000'000, 1000.0, 1000.0);
+                L2MarketMakerBaseConfig c = p1_config(16.0, 0.04);
+                c.risk.inventory_limit = 69 * static_cast<int64_t>(kContract);
+                c.quote.extra_layers = 1;  // c10's shape: 1 primary + 1 extra layer each side
+                L2MarketMakerBase s(c);
+                s.set_shadow_state(&sh);
+                auto view = [&](uint64_t ts) { return make_view(0.0455, 0.0456, ts); };
+                auto submit = [&](const StrategyOrder& o, uint64_t id) {
+                    StrategyOrder copy = o;
+                    copy.order_id = id;
+                    s.on_order_submitted(copy);
+                };
+                auto fill = [&](uint64_t id, Side side, double ct, uint64_t ts) {
+                    s.on_order_update(ExecutionReport{
+                        .order_id = id, .side = side == Side::Buy ? exchange::Side::Buy : exchange::Side::Sell,
+                        .exec_type = ExecType::Trade, .symbol = kSym, .price = 0.04555,
+                        .quantity = static_cast<uint64_t>(std::llround(ct * static_cast<double>(kContract))), .ts = ts,
+                        .owner = "MarketMaker"});
+                };
+                auto cancel = [&](uint64_t id, Side side, uint64_t ts) {
+                    s.on_order_update(ExecutionReport{
+                        .order_id = id, .side = side == Side::Buy ? exchange::Side::Buy : exchange::Side::Sell,
+                        .exec_type = ExecType::Cancelled, .symbol = kSym, .price = 0.04555, .quantity = 0, .ts = ts,
+                        .owner = "MarketMaker"});
+                };
+                auto side_qtys = [&](const std::vector<StrategyOrder>& os, Side side) {
+                    std::vector<uint64_t> q;
+                    for (const auto& o : os)
+                        if (o.side == side) q.push_back(o.quantity);
+                    return q;
+                };
+                // Warm the q_med window (3 views; nothing submitted, so the working set stays empty).
+                s.sync_position(0);
+                (void)s.on_l2_market_view(view(6'000'000));
+                (void)s.on_l2_market_view(view(t1 - 21'000));
+                const auto v1 = s.on_l2_market_view(view(t1));
+                // Flat, room 69, target 35, two orders/side: per-order room floor(69/2)=34 -> 2 x 34 each side
+                // (68 <= 69; the old lock sent 2 x 35 = 70 and could reach 70+ on one side).
+                auto b1 = side_qtys(v1, Side::Buy);
+                auto s1 = side_qtys(v1, Side::Sell);
+                assert(b1.size() == 2 && s1.size() == 2);
+                assert(b1[0] == 34 * kContract && b1[1] == 34 * kContract);
+                assert(s1[0] == 34 * kContract && s1[1] == 34 * kContract);
+                // Submit both buy orders: the working set holds 68 ct; the next view sends no new quotes (the engine
+                // only requotes when the working set is empty) -- pending/resting nets out.
+                submit(v1[0], 501);
+                submit(v1[1], 502);
+                assert(s.on_l2_market_view(view(t2)).empty());
+                // Partial fill of 501: 20 ct fills -> position 20, 501 left 14; working buy 14 + 34 = 48.
+                fill(501, Side::Buy, 20.0, t2 + 1'000);
+                // Cancel both buys: working set empty, position 20 -> room 49, per-order floor(49/2)=24: buys 2 x 24
+                // (48 <= 49), sells (reduce, no lock) 2 x 35.
+                cancel(501, Side::Buy, t2 + 2'000);
+                cancel(502, Side::Buy, t2 + 2'100);
+                const auto v3 = s.on_l2_market_view(view(t2 + 4'000));
+                auto b3 = side_qtys(v3, Side::Buy);
+                auto s3 = side_qtys(v3, Side::Sell);
+                assert(b3.size() == 2 && s3.size() == 2);
+                assert(b3[0] == 24 * kContract && b3[1] == 24 * kContract);
+                assert(s3[0] == 35 * kContract && s3[1] == 35 * kContract);
+                // Near cap: long 60, no working -> room 9, per-order floor(9/2)=4: buys 2 x 4 (8 <= 9), sells 2 x 35
+                // (reduce never blocked; old lock sent 2 x 9 = 18 and could reach 78).
+                s.sync_position(60 * static_cast<int64_t>(kContract));
+                const auto v4 = s.on_l2_market_view(view(t2 + 8'000));
+                auto b4 = side_qtys(v4, Side::Buy);
+                auto s4 = side_qtys(v4, Side::Sell);
+                assert(b4.size() == 2 && s4.size() == 2);
+                assert(b4[0] == 4 * kContract && b4[1] == 4 * kContract);
+                assert(s4[0] == 35 * kContract && s4[1] == 35 * kContract);
+                // Near cap at two orders: long 68 -> room 1, per-order floor(1/2)=0: the adding buy is silent; the
+                // reducing sells still quote 2 x 35.  At the cap (69) the same.
+                s.sync_position(68 * static_cast<int64_t>(kContract));
+                const auto v5 = s.on_l2_market_view(view(t2 + 10'000));
+                assert(side_qtys(v5, Side::Buy).empty());
+                auto s5 = side_qtys(v5, Side::Sell);
+                assert(s5.size() == 2 && s5[0] == 35 * kContract && s5[1] == 35 * kContract);
+                s.sync_position(69 * static_cast<int64_t>(kContract));
+                const auto v6 = s.on_l2_market_view(view(t2 + 12'000));
+                assert(side_qtys(v6, Side::Buy).empty());
+                assert(side_qtys(v6, Side::Sell).size() == 2);
+
+                // One order per side (extra_layers 0): the owner's room formula is exact -- flat 35/35; long 60 ->
+                // room 9 -> buy 9, sell 35; long 69 -> buy silent, sell 35.
+                L2MarketMakerBaseConfig c0 = p1_config(16.0, 0.04);
+                c0.risk.inventory_limit = 69 * static_cast<int64_t>(kContract);
+                L2MarketMakerBase s0(c0);
+                s0.set_shadow_state(&sh);
+                s0.sync_position(0);
+                const auto o1 = s0.on_l2_market_view(view(6'000'000));
+                auto ob1 = side_qtys(o1, Side::Buy);
+                auto os1 = side_qtys(o1, Side::Sell);
+                assert(ob1.size() == 1 && os1.size() == 1);
+                assert(ob1[0] == 35 * kContract && os1[0] == 35 * kContract);
+                s0.sync_position(60 * static_cast<int64_t>(kContract));
+                const auto o2 = s0.on_l2_market_view(view(t2 + 4'000));
+                assert(side_qtys(o2, Side::Buy).size() == 1 && side_qtys(o2, Side::Buy)[0] == 9 * kContract);
+                assert(side_qtys(o2, Side::Sell).size() == 1 && side_qtys(o2, Side::Sell)[0] == 35 * kContract);
+                s0.sync_position(69 * static_cast<int64_t>(kContract));
+                const auto o3 = s0.on_l2_market_view(view(t2 + 6'000));
+                assert(side_qtys(o3, Side::Buy).empty());
+                assert(side_qtys(o3, Side::Sell).size() == 1 && side_qtys(o3, Side::Sell)[0] == 35 * kContract);
             }
         }
 

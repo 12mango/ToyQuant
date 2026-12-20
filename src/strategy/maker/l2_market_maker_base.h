@@ -1987,6 +1987,9 @@ class L2MarketMakerBase : public Strategy
         it_q_med_fallback_ = 0;
         it_room_bid_ct_ = -1.0;
         it_room_ask_ct_ = -1.0;
+        it_working_bid_ct_ = 0.0;
+        it_working_ask_ct_ = 0.0;
+        it_orders_per_side_ = 1;
         it_share_bound_ = 0;
         it_room_bound_ = 0;
         size_mode_active_ = false;
@@ -2158,17 +2161,51 @@ class L2MarketMakerBase : public Strategy
             bool fb_bid = false, fb_ask = false;
             update_side(q_samples_bid_, q_bid, it_q_med_bid_, it_q_samples_bid_, fb_bid);
             update_side(q_samples_ask_, q_ask, it_q_med_ask_, it_q_samples_ask_, fb_ask);
-            const double pos_ct = upc > 0.0 ? static_cast<double>(position_) / upc : 0.0;
-            int64_t room_ct = -1;
-            if (eff_limit_ > 0 && upc > 0.0)
-            {
-                const double lim_ct = static_cast<double>(eff_limit_) / upc;
-                room_ct = static_cast<int64_t>(std::floor(std::max(0.0, lim_ct - std::abs(pos_ct)) + 1e-9));
-            }
-            // The room lock is the adding side's only: a long or flat book adds with a buy (the sell reduces or is
-            // the other add), a short or flat book adds with a sell; the reducing/exit side is never room-locked.
-            const int64_t room_bid = position_ < 0 ? -1 : room_ct;  // short: buy reduces -> no lock
-            const int64_t room_ask = position_ > 0 ? -1 : room_ct;  // long: sell reduces -> no lock
+            // Room lock (owner P1 fix, 2026-12-20): room = L0 - |position| - same-side working/pending order qty, per
+            // side.  `open_orders_` is the working set from submit (before the venue ack) through the terminal report,
+            // and a partial fill reduces its remaining quantity, so summing its same-side quantity nets out every order
+            // that could still fill on that side (resting quotes, a second layer, a submitted-not-yet-acked order, the
+            // order this view will cancel/amend -- all conservative).  A fill moves quantity from working to position,
+            // a cancel drops working, a reducing fill drops |position|, so the lock preserves
+            //   |position| + same-side working + new clip <= L0
+            // and the live/replay max inventory cannot exceed L0 (the old per-decision lock overshot to 76/85/98 ct on
+            // L0 69).  Adding side only: long/flat adds with a buy, short/flat with a sell; reducing/exit never locked.
+            auto working_units = [&](Side side) {
+                uint64_t total = 0;
+                for (const auto& entry : open_orders_)
+                    if (entry.second.side == side) total += entry.second.quantity;
+                return total;
+            };
+            // The view sends 1 primary + extra_layers orders per side (and up to depth_ladder_max rungs when the depth
+            // ladder is on), all the same quantity; the room is split across them so the total new add cannot cross
+            // the room.  With no extra layer this is exactly the owner's room = L0 - |pos| - working.
+            uint64_t orders_per_side = 1 + config_.quote.extra_layers;
+            if (config_.quote.max_depth_ratio > 0.0)
+                orders_per_side *= std::max<uint64_t>(1, config_.quote.depth_ladder_max);
+            const uint64_t position_units = static_cast<uint64_t>(position_ >= 0 ? position_ : -position_);
+            auto total_room_ct = [&](Side side) -> int64_t {
+                if (!(eff_limit_ > 0) || !(upc > 0.0)) return -1;
+                const uint64_t held = position_units + working_units(side);
+                const uint64_t room_units =
+                    static_cast<uint64_t>(eff_limit_) > held ? static_cast<uint64_t>(eff_limit_) - held : 0;
+                return static_cast<int64_t>(std::floor(static_cast<double>(room_units) / upc + 1e-9));
+            };
+            // The room lock is the adding side's only: long/flat adds with a buy, short/flat with a sell; the
+            // reducing/exit side is never room-locked (its room is -1 = no lock).
+            const int64_t room_bid = position_ < 0 ? -1
+                                                    : iteration::adding_room_contracts(eff_limit_, position_,
+                                                                                       working_units(Side::Buy), upc,
+                                                                                       orders_per_side);
+            const int64_t room_ask = position_ > 0 ? -1
+                                                    : iteration::adding_room_contracts(eff_limit_, position_,
+                                                                                       working_units(Side::Sell), upc,
+                                                                                       orders_per_side);
+            const int64_t working_bid_ct = static_cast<int64_t>(
+                std::llround(static_cast<double>(working_units(Side::Buy)) / upc));
+            const int64_t working_ask_ct = static_cast<int64_t>(
+                std::llround(static_cast<double>(working_units(Side::Sell)) / upc));
+            const int64_t total_room_bid_ct = position_ < 0 ? -1 : total_room_ct(Side::Buy);
+            const int64_t total_room_ask_ct = position_ > 0 ? -1 : total_room_ct(Side::Sell);
             int64_t base_bid = static_cast<int64_t>(std::llround(static_cast<double>(eff_clip_buy_) / upc));
             int64_t base_ask = static_cast<int64_t>(std::llround(static_cast<double>(eff_clip_sell_) / upc));
             if (base_bid <= 0) base_bid = static_cast<int64_t>(std::llround(static_cast<double>(config_.quote.order_size) / upc));
@@ -2186,8 +2223,11 @@ class L2MarketMakerBase : public Strategy
             it_clip_target_ct_ = target_ct_d;
             it_clip_bid_ct_ = static_cast<double>(clip_bid);
             it_clip_ask_ct_ = static_cast<double>(clip_ask);
-            it_room_bid_ct_ = static_cast<double>(room_bid);
-            it_room_ask_ct_ = static_cast<double>(room_ask);
+            it_room_bid_ct_ = static_cast<double>(total_room_bid_ct);
+            it_room_ask_ct_ = static_cast<double>(total_room_ask_ct);
+            it_working_bid_ct_ = static_cast<double>(working_bid_ct);
+            it_working_ask_ct_ = static_cast<double>(working_ask_ct);
+            it_orders_per_side_ = orders_per_side;
             it_q_med_fallback_ = (fb_bid || fb2_bid ? 1 : 0) | (fb_ask || fb2_ask ? 2 : 0);
             it_share_bound_ = (sb_bid ? 1 : 0) | (sb_ask ? 2 : 0);
             it_room_bound_ = (rb_bid ? 1 : 0) | (rb_ask ? 2 : 0);
@@ -2256,7 +2296,8 @@ class L2MarketMakerBase : public Strategy
                          "target_notional_usd=%.3f fallback=%d own_share_cap=%.6f q_med_window_sec=%.1f "
                          "clip_target_ct=%.2f clip_bid_ct=%.2f clip_ask_ct=%.2f q_med_bid_ct=%.2f q_med_ask_ct=%.2f "
                          "q_med_samples_bid=%d q_med_samples_ask=%d q_med_fallback=%d room_bid_ct=%.2f "
-                         "room_ask_ct=%.2f share_bound=%d room_bound=%d\n",
+                         "room_ask_ct=%.2f working_bid_ct=%.2f working_ask_ct=%.2f orders_per_side=%llu "
+                         "share_bound=%d room_bound=%d\n",
                          static_cast<unsigned long long>(ts), it_price_, it_tick_bps_, it_sigma_short_,
                          it_sigma_short_ * std::sqrt(60.0), it_sigma_warm_ ? 1 : 0, it_q_ct_, it_q_bid_, it_q_ask_,
                          it_as5_, it_eas_, it_delta0_bps_, it_delta0_ticks_, it_base_ticks_, it_size_ct_,
@@ -2264,7 +2305,8 @@ class L2MarketMakerBase : public Strategy
                          pol.target_notional_usd, (pol.delta0_spread && !it_sigma_warm_) ? 1 : 0, it_own_share_cap_,
                          it_q_med_window_sec_, it_clip_target_ct_, it_clip_bid_ct_, it_clip_ask_ct_, it_q_med_bid_,
                          it_q_med_ask_, it_q_samples_bid_, it_q_samples_ask_, it_q_med_fallback_, it_room_bid_ct_,
-                         it_room_ask_ct_, it_share_bound_, it_room_bound_);
+                         it_room_ask_ct_, it_working_bid_ct_, it_working_ask_ct_,
+                         static_cast<unsigned long long>(it_orders_per_side_), it_share_bound_, it_room_bound_);
         }
         if (pol.l5_guard)
         {
@@ -2346,6 +2388,11 @@ class L2MarketMakerBase : public Strategy
     int it_q_med_fallback_{0};
     double it_room_bid_ct_{-1.0};
     double it_room_ask_ct_{-1.0};
+    // The same-side working/pending quantity (contracts) the room lock nets out: every order in the working set on
+    // that side, from submit (before the ack) through its terminal report, reduced by partial fills.
+    double it_working_bid_ct_{0.0};
+    double it_working_ask_ct_{0.0};
+    uint64_t it_orders_per_side_{1};
     int it_share_bound_{0};
     int it_room_bound_{0};
     // Per-side queue samples for the rolling median: (ts_ms, q contracts) at the side's candidate quote price.

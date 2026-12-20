@@ -223,6 +223,26 @@ inline int64_t p1_clip_contracts(int64_t target_ct, double q_med_ct, double s_ma
     return ct;
 }
 
+// Owner P1 room lock (2026-12-20 fix): the per-order room of an adding quote.  Total room = limit - |position| -
+// same-side working/pending quantity (all in engine units; `working_units` is the sum of the working set on that side,
+// from submit before the venue ack through the terminal report, reduced by partial fills).  The view sends
+// `orders_per_side` orders on that side (1 primary + extra layers; the depth ladder's worst-case rungs when it is
+// on), so the room is split across them: per-order room = floor(room_units / (upc * orders_per_side)) contracts.
+// A fill moves quantity from working to position, a cancel drops working, a reducing fill drops |position|, so
+//   |position| + same-side working + new clip <= limit
+// is preserved and a position can never exceed the limit.  Returns 0 when the room is exhausted or below one contract
+// (the caller's clip helper then suppresses the side when the room cannot fund the venue minimum).
+inline int64_t adding_room_contracts(int64_t limit_units, int64_t position_units, uint64_t working_units, double upc,
+                                     uint64_t orders_per_side)
+{
+    if (!(limit_units > 0) || !(upc > 0.0) || orders_per_side == 0) return 0;
+    const uint64_t position = static_cast<uint64_t>(position_units >= 0 ? position_units : -position_units);
+    const uint64_t held = position + working_units;
+    if (static_cast<uint64_t>(limit_units) <= held) return 0;
+    const uint64_t room_units = static_cast<uint64_t>(limit_units) - held;
+    return static_cast<int64_t>(std::floor(static_cast<double>(room_units) / (upc * static_cast<double>(orders_per_side)) + 1e-9));
+}
+
 // I1: TargetNotional / P / ct_val in contracts, rounded to the lot grid and clipped to [min, max] (0 = no upper clip).
 inline int64_t target_notional_contracts(double target_usd, double price, double ct_val, int64_t min_contracts,
                                          int64_t max_contracts, int64_t lot_contracts)
