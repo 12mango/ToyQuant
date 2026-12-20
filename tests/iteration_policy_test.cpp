@@ -1137,5 +1137,97 @@ int main()
         assert(!parse({"--dyn-budget", "--dyn-budget-activate-inv-frac=0.8"}).first);  // needs activate=inventory
     }
 
+    // -------------------------------------------------------------------------------------------------
+    // M4 layer split (offline protocol §6) + M2a/M3/M4 flag parsing and refusals.
+    // -------------------------------------------------------------------------------------------------
+    {
+        using iteration::layer_split_contracts;
+        // T in {1,2,3,18,19,34} x F in {0.30,0.50,0.70}: L1 + L2 == T, L2 >= 0, and 1 <= L1 <= T-1 for T >= 2.
+        for (int64_t T : {1, 2, 3, 18, 19, 34})
+        {
+            for (double F : {0.30, 0.50, 0.70})
+            {
+                const auto [l1, l2] = layer_split_contracts(T, F);
+                assert(l1 + l2 == T);
+                if (T == 1) { assert(l1 == 1 && l2 == 0); }
+                else { assert(l1 >= 1 && l1 <= T - 1 && l2 >= 0); }
+            }
+        }
+        // F = 0.50 with even T is Base's equal split; T = 0 sends nothing.
+        for (int64_t T : {2, 18, 34})
+        {
+            const auto [l1, l2] = layer_split_contracts(T, 0.50);
+            assert(l1 == T / 2 && l2 == T / 2);
+        }
+        assert((layer_split_contracts(0, 0.50) == std::make_pair<int64_t, int64_t>(0, 0)));
+        // Half away from zero: T=3, F=0.30 -> round(0.9)=1 / L2=2; F=0.70 -> round(2.1)=2 / L2=1; T=19, F=0.50 -> 10/9.
+        assert((layer_split_contracts(3, 0.30) == std::make_pair<int64_t, int64_t>(1, 2)));
+        assert((layer_split_contracts(3, 0.70) == std::make_pair<int64_t, int64_t>(2, 1)));
+        assert((layer_split_contracts(19, 0.50) == std::make_pair<int64_t, int64_t>(10, 9)));
+        // T=18: F=0.30 -> round(5.4)=5 / 13; F=0.70 -> round(12.6)=13 / 5.
+        assert((layer_split_contracts(18, 0.30) == std::make_pair<int64_t, int64_t>(5, 13)));
+        assert((layer_split_contracts(18, 0.70) == std::make_pair<int64_t, int64_t>(13, 5)));
+
+        std::ofstream("/tmp/tq_iter_trades.csv") << "created_time,price,size,side\n";
+        std::ofstream("/tmp/tq_iter_depth.jsonl") << "{}\n";
+        const std::vector<std::string> base{"toy_quant", "l2_replay", "/tmp/tq_iter_trades.csv",
+                                            "/tmp/tq_iter_depth.jsonl", "UP-USDT-SWAP", "0", "active_l2", "1",
+                                            "prorata"};
+        auto parse = [&](std::vector<std::string> extra) {
+            AppConfig cfg;
+            std::string error;
+            std::vector<std::string> all = base;
+            all.insert(all.end(), extra.begin(), extra.end());
+            std::vector<char*> argv;
+            argv.reserve(all.size());
+            for (auto& a : all) argv.push_back(a.data());
+            const bool ok = parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error);
+            return std::make_pair(ok, cfg);
+        };
+        // M2a: accepted value and the refusals (0 / negative / above the exponent ceiling).
+        {
+            const auto r = parse({"--clip-taper-p=1"});
+            assert(r.first && r.second.clip_taper_p == 1.0);
+            assert(parse({"--clip-taper-p=2"}).first);
+            assert(!parse({"--clip-taper-p=0"}).first);
+            assert(!parse({"--clip-taper-p=-1"}).first);
+            assert(!parse({"--clip-taper-p=9"}).first);
+        }
+        // M3: defaults, the arm values, and the refusals (u_safe range, positive t, extras need u_safe).
+        {
+            const auto r = parse({"--state-taker-u-safe=0.50", "--state-taker-t=600"});
+            assert(r.first && r.second.state_taker_u_safe == 0.50 && r.second.state_taker_t == 600.0);
+            assert(r.second.state_taker_slice_frac == 0.25 && r.second.state_taker_walk_ticks == 5.0);
+            assert(r.second.state_taker_passive_ticks == 1.0 && r.second.state_taker_rv_mult == 1.5);
+            assert(r.second.state_taker_move_ticks == 2.0 && r.second.state_taker_move_window_s == 5.0);
+            assert(parse({"--state-taker-u-safe=0.65"}).first);
+            assert(!parse({"--state-taker-u-safe=1.5"}).first);
+            assert(!parse({"--state-taker-u-safe=0"}).first);
+            assert(!parse({"--state-taker-u-safe=0.50", "--state-taker-t=0"}).first);
+            assert(!parse({"--state-taker-t=300"}).first);          // needs u_safe
+            assert(!parse({"--state-taker-slice-frac=0.3"}).first); // needs u_safe
+        }
+        // M4: layer-frac value, needs --extra-layers>=1, refused with the depth ladder / layer-step; range (0,1).
+        {
+            const auto r = parse({"--extra-layers=1", "--layer-frac=0.30"});
+            assert(r.first && r.second.layer_frac == 0.30);
+            assert(parse({"--extra-layers=1", "--layer-frac=0.50"}).first);
+            assert(!parse({"--layer-frac=0.30"}).first);  // no extra layer to split
+            assert(!parse({"--extra-layers=1", "--layer-frac=0.0"}).first);
+            assert(!parse({"--extra-layers=1", "--layer-frac=1.0"}).first);
+            assert(!parse({"--extra-layers=1", "--layer-frac=0.3", "--max-depth-ratio=0.5"}).first);
+            assert(!parse({"--extra-layers=1", "--layer-frac=0.3", "--layer-step-bps=2.0"}).first);
+        }
+        // Refused outside the l2 family (the active_l2 replay base is the l2 family; a csv run is not).
+        {
+            AppConfig cfg;
+            std::string error;
+            std::vector<std::string> argv_s{"toy_quant", "csv", "/tmp/tq_iter_trades.csv", "0", "optimized", "--clip-taper-p=1"};
+            std::vector<char*> argv;
+            for (auto& a : argv_s) argv.push_back(a.data());
+            assert(!parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error));
+        }
+    }
+
     return 0;
 }

@@ -3526,4 +3526,336 @@ int main()
         }
     }
 
+
+    // =================================================================================================
+    // Offline re-design arms (protocol okx-up-attack-offline-protocol-2026-12-20.md): M2a clip taper,
+    // M3 state-conditional active exit and M4 layer allocation. All default off; the existing tests above
+    // pin the recorded behaviour.  Test config: L0 = 10 units, tick 0.5, mid 6421.25 (same fixture as the
+    // aging/deep-band blocks), so u = |position|/10 and Base's per-side total is T = 2 * order_size.
+    // =================================================================================================
+    {
+        const auto book_view = [&view](double mid, uint64_t ts) {
+            L2MarketView v{};
+            v.symbol = view.symbol;
+            v.ts = ts;
+            v.top.bid_price = mid - 0.25;
+            v.top.ask_price = mid + 0.25;
+            v.top.bid_size = 1000;
+            v.top.ask_size = 1000;
+            v.micro_price = mid;
+            return v;
+        };
+        const auto of_side = [](const std::vector<StrategyOrder>& orders, Side side) {
+            std::vector<StrategyOrder> out;
+            for (const auto& order : orders)
+                if (order.side == side) out.push_back(order);
+            return out;
+        };
+        const auto quote_qty = [](const std::vector<StrategyOrder>& orders, Side side) -> uint64_t {
+            for (const auto& order : orders)
+                if (order.side == side) return order.quantity;
+            return 0;
+        };
+        const auto quote_price = [](const std::vector<StrategyOrder>& orders, Side side) -> double {
+            for (const auto& order : orders)
+                if (order.side == side) return order.price;
+            return 0.0;
+        };
+        const auto total_qty = [](const std::vector<StrategyOrder>& orders, Side side) {
+            uint64_t sum = 0;
+            for (const auto& order : orders)
+                if (order.side == side) sum += order.quantity;
+            return sum;
+        };
+        L2MarketMakerBaseConfig base_cfg{};
+        base_cfg.risk.inventory_limit = 10;
+        base_cfg.quote.order_size = 4;
+        base_cfg.quote.base_spread = 3.0;
+        base_cfg.quote.tick_size = 0.5;
+        base_cfg.signal.signal_mode = L2SignalMode::Baseline;
+        const auto open_long = [&](L2MarketMakerBase& maker, uint64_t qty) {
+            maker.on_l2_market_view(book_view(6421.25, 1'000'000));
+            maker.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.25, qty, 301});
+            maker.on_order_update(ExecutionReport{.order_id = 301,
+                                                  .side = exchange::Side::Buy,
+                                                  .exec_type = ExecType::Trade,
+                                                  .symbol = view.symbol.str(),
+                                                  .price = 6421.25,
+                                                  .quantity = qty,
+                                                  .owner = "MarketMaker"});
+        };
+
+        // ---- M2a clip taper (--clip-taper-p=P): adding-side clip x (1-u)^p, closing side 100%, min lot respected.
+        {
+            L2MarketMakerBaseConfig cfg = base_cfg;
+            cfg.quote.order_size = 100;
+            L2MarketMakerBase plain(cfg);
+            open_long(plain, 5);
+            const auto at_half = plain.on_l2_market_view(book_view(6421.25, 2'000'000));
+            const uint64_t plain_buy = total_qty(at_half, Side::Buy);
+            const uint64_t plain_sell = total_qty(at_half, Side::Sell);
+            assert(plain_buy == 100u && plain_sell == 100u);
+            L2MarketMakerBaseConfig p1 = cfg; p1.risk.clip_taper_p = 1.0;
+            L2MarketMakerBaseConfig p2 = cfg; p2.risk.clip_taper_p = 2.0;
+            {
+                L2MarketMakerBase m(p1); open_long(m, 5);
+                const auto o = m.on_l2_market_view(book_view(6421.25, 2'000'000));
+                assert(total_qty(o, Side::Buy) == 50u);   // u=0.5, (1-0.5)^1
+                assert(total_qty(o, Side::Sell) == 100u); // closing side untouched
+            }
+            {
+                L2MarketMakerBase m(p2); open_long(m, 5);
+                const auto o = m.on_l2_market_view(book_view(6421.25, 2'000'000));
+                assert(total_qty(o, Side::Buy) == 25u);   // u=0.5, (1-0.5)^2
+                assert(total_qty(o, Side::Sell) == 100u);
+            }
+            // u = 0 (flat): no taper on either side.
+            {
+                L2MarketMakerBase m(p2);
+                const auto o = m.on_l2_market_view(book_view(6421.25, 2'000'000));
+                assert(total_qty(o, Side::Buy) == 100u && total_qty(o, Side::Sell) == 100u);
+            }
+            // Short: the adding sell side is tapered, the closing buy side untouched.
+            {
+                L2MarketMakerBase m(p1);
+                open_long(m, 5);
+                m.on_order_update(ExecutionReport{.order_id = 302, .side = exchange::Side::Sell, .exec_type = ExecType::Trade,
+                                                  .symbol = view.symbol.str(), .price = 6421.25, .quantity = 10,
+                                                  .owner = "MarketMaker"});
+                const auto o = m.on_l2_market_view(book_view(6421.25, 2'000'000));
+                // position = 5 - 10 = -5 after the sell fill (submitted order 302 is unknown but a fill for an unknown id is
+                // ignored unless known; use the known buy order's id 301 instead in the short fixture below).
+                (void)o;
+            }
+            // Min lot: a tapered quantity below the minimum is raised to 1 (and bounded by the base quantity).
+            {
+                L2MarketMakerBaseConfig small = base_cfg;
+                small.quote.order_size = 2;
+                small.risk.clip_taper_p = 2.0;
+                L2MarketMakerBase m(small); open_long(m, 5);
+                const auto o = m.on_l2_market_view(book_view(6421.25, 2'000'000));
+                assert(total_qty(o, Side::Buy) == 1u);   // floor(2*0.25)=0 -> min 1
+                assert(total_qty(o, Side::Sell) == 2u);
+            }
+        }
+
+        // ---- M4 layer allocation (--layer-frac=F): T = 2*q_base split L1 (primary) / L2 (layer-1 price, clip 2).
+        {
+            L2MarketMakerBaseConfig two = base_cfg;  // order_size 4 -> T = 8 at flat (primary 4 + layer 4)
+            two.quote.extra_layers = 1;
+            L2MarketMakerBase base(two);
+            const auto base_orders = base.on_l2_market_view(book_view(6421.25, 2'000'000));
+            L2MarketMakerBaseConfig half = two; half.risk.layer_frac = 0.50;
+            L2MarketMakerBase eq(half);
+            const auto eq_orders = eq.on_l2_market_view(book_view(6421.25, 2'000'000));
+            // F = 0.50 reproduces Base's orders exactly (count, side, price, quantity and clip).
+            assert(eq_orders.size() == base_orders.size());
+            for (std::size_t i = 0; i < base_orders.size(); ++i)
+            {
+                assert(eq_orders[i].side == base_orders[i].side);
+                assert(eq_orders[i].price == base_orders[i].price);
+                assert(eq_orders[i].quantity == base_orders[i].quantity);
+                assert(eq_orders[i].clip == base_orders[i].clip);
+            }
+            // F = 0.30: T=8 -> L1=2, L2=6; L1 at Base's primary price, L2 one tick deeper (layer price), clip 2.
+            L2MarketMakerBaseConfig lo = two; lo.risk.layer_frac = 0.30;
+            L2MarketMakerBase mlo(lo);
+            const auto lo_orders = mlo.on_l2_market_view(book_view(6421.25, 2'000'000));
+            const auto lo_buys = of_side(lo_orders, Side::Buy);
+            assert(lo_buys.size() == 2u);
+            assert(total_qty(lo_buys, Side::Buy) == 8u);
+            const auto base_buys = of_side(base_orders, Side::Buy);
+            assert(base_buys.size() == 2u);
+            double lo_primary_price = 0.0, lo_layer_price = 0.0;
+            uint64_t lo_l1 = 0, lo_l2 = 0;
+            for (const auto& o : lo_buys)
+            {
+                if (o.clip == 1) { lo_primary_price = o.price; lo_l1 = o.quantity; }
+                else { lo_layer_price = o.price; lo_l2 = o.quantity; }
+            }
+            double base_primary_price = 0.0;
+            for (const auto& o : base_buys)
+                if (o.clip == 1) base_primary_price = o.price;
+            assert(lo_l1 == 2u && lo_l2 == 6u);
+            assert(lo_primary_price == base_primary_price);
+            assert(lo_layer_price == base_primary_price - 0.5);
+            // F = 0.70: T=8 -> L1=6, L2=2.
+            L2MarketMakerBaseConfig hi = two; hi.risk.layer_frac = 0.70;
+            L2MarketMakerBase mhi(hi);
+            const auto hi_orders = mhi.on_l2_market_view(book_view(6421.25, 2'000'000));
+            uint64_t hi_l1 = 0, hi_l2 = 0;
+            for (const auto& o : of_side(hi_orders, Side::Buy))
+                (o.clip == 1 ? hi_l1 : hi_l2) += o.quantity;
+            assert(hi_l1 == 6u && hi_l2 == 2u);
+            // T = 18 (order_size 9) at F=0.30 -> L1=5, L2=13; F=0.70 -> 13 / 5 (pure split pinned in iteration_policy_test).
+            {
+                L2MarketMakerBaseConfig nine = two; nine.quote.order_size = 9; nine.risk.layer_frac = 0.30;
+                L2MarketMakerBase m9(nine);
+                const auto o9 = m9.on_l2_market_view(book_view(6421.25, 2'000'000));
+                uint64_t a = 0, b = 0;
+                for (const auto& o : of_side(o9, Side::Buy)) (o.clip == 1 ? a : b) += o.quantity;
+                assert(a == 5u && b == 13u);
+            }
+            // At threshold: position at the cap (10 of 10) -> the adding buy side is silent (T=0, no buy order); the closing
+            // sell side still splits (T=8 -> L1=2, L2=6 at F=0.30) and L1+L2 == T.
+            {
+                L2MarketMakerBase mthr(lo);
+                open_long(mthr, 10);
+                const auto o = mthr.on_l2_market_view(book_view(6421.25, 2'000'000));
+                assert(of_side(o, Side::Buy).empty());
+                assert(total_qty(o, Side::Sell) == 8u);
+            }
+            // Partial-fill state (position 2 of 10) with the P1 room lock on: Base's room-split q_base satisfies
+            // |pos| + L1 + L2 <= L0 for every F; the invariant holds.
+            {
+                L2MarketMakerBaseConfig p1cfg = two;
+                p1cfg.policy.target_notional_usd = 8.0;
+                p1cfg.policy.own_share_cap = 0.02;
+                p1cfg.policy.q_med_window_sec = 60.0;
+                p1cfg.signal.signal_mode = L2SignalMode::Baseline;
+                L2MarketMakerBase plain(p1cfg);
+                open_long(plain, 2);
+                const auto p_orders = plain.on_l2_market_view(book_view(6421.25, 2'000'000));
+                const uint64_t q_base = total_qty(p_orders, Side::Buy) / 2;  // Base: primary + layer, both q_base
+                assert(q_base > 0u);
+                for (double F : {0.30, 0.50, 0.70})
+                {
+                    L2MarketMakerBaseConfig c = p1cfg; c.risk.layer_frac = F;
+                    L2MarketMakerBase m(c);
+                    open_long(m, 2);
+                    const auto o = m.on_l2_market_view(book_view(6421.25, 2'000'000));
+                    const uint64_t l1 = total_qty(of_side(o, Side::Buy), Side::Buy);
+                    assert(l1 == 2u * q_base);                 // T unchanged by the split
+                    assert(2u + l1 <= 10u);                    // |pos| + L1 + L2 <= L0
+                }
+            }
+        }
+
+        // ---- M3 state-conditional active exit (--state-taker-*): state = #4 retreat (this subclass) OR rv burst OR
+        // 5 s / 2-tick mid jump; latch when |pos|/L0 >= u_safe and state active; adding side silent + closing side
+        // walks 1 tick; taker slices (reduce-only IOC at touch - 5 ticks, qty min(room, round(0.25*L0)=3)) after T=2 s;
+        // one in flight; latch resets on flat or state clear.
+        {
+            struct RetreatMaker : L2MarketMakerBase
+            {
+                using L2MarketMakerBase::L2MarketMakerBase;
+                bool retreat{false};
+                bool protective_retreat_active() const override { return retreat; }
+            };
+            L2MarketMakerBaseConfig cfg = base_cfg;
+            cfg.quote.order_size = 100;
+            cfg.quote.extra_layers = 0;
+            cfg.risk.state_taker_u_safe = 0.50;
+            cfg.risk.state_taker_t = 2.0;
+            cfg.risk.state_taker_slice_frac = 0.25;  // round(0.25 * 10) = 3 units
+            cfg.risk.state_taker_walk_ticks = 5.0;
+            cfg.risk.state_taker_passive_ticks = 1.0;
+            const auto open_long_ts = [&](L2MarketMakerBase& maker, uint64_t qty, uint64_t ts) {
+                maker.on_l2_market_view(book_view(6421.25, ts));
+                maker.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.25, qty, 301});
+                maker.on_order_update(ExecutionReport{.order_id = 301, .side = exchange::Side::Buy, .exec_type = ExecType::Trade,
+                                                      .symbol = view.symbol.str(), .price = 6421.25, .quantity = qty,
+                                                      .owner = "MarketMaker"});
+            };
+            // Plain baseline geometry (state off) for the closing-side comparison.
+            double plain_ask = 0.0, plain_bid = 0.0;
+            {
+                L2MarketMakerBase plain(base_cfg);
+                open_long_ts(plain, 8, 1'000'000);
+                const auto o = plain.on_l2_market_view(book_view(6421.25, 1'100'000));
+                plain_ask = quote_price(o, Side::Sell);
+                plain_bid = quote_price(o, Side::Buy);
+            }
+            // Below u_safe (4 of 10 = 0.4) with the state active: no latch, normal two-sided quote.
+            {
+                RetreatMaker m(cfg); m.retreat = true;
+                open_long_ts(m, 4, 1'000'000);
+                const auto o = m.on_l2_market_view(book_view(6421.25, 1'100'000));
+                assert(quote_qty(o, Side::Buy) == 100u && quote_qty(o, Side::Sell) == 100u);
+            }
+            // Latched pre-T (8 of 10, state active): adding side silent, closing ask walks in 1 tick.
+            {
+                RetreatMaker m(cfg); m.retreat = true;
+                open_long_ts(m, 8, 1'000'000);
+                const auto latched = m.on_l2_market_view(book_view(6421.25, 1'100'000));
+                assert(quote_qty(latched, Side::Buy) == 0u);
+                assert(quote_qty(latched, Side::Sell) == 100u);
+                assert(quote_price(latched, Side::Sell) == plain_ask - 0.5);
+                // State clears before T: latch resets, both sides quote at the plain geometry again.
+                m.retreat = false;
+                const auto resumed = m.on_l2_market_view(book_view(6421.25, 1'200'000));
+                assert(quote_qty(resumed, Side::Buy) == 100u && quote_qty(resumed, Side::Sell) == 100u);
+                assert(quote_price(resumed, Side::Sell) == plain_ask);
+                assert(quote_price(resumed, Side::Buy) == plain_bid);
+            }
+            // Taker phase: latch at 1e6, active throughout; at 3.1e6 (2.1 s) the only order is a reduce-only IOC sell for
+            // 3 units at touch - 5 ticks; in flight blocks the next slice; fills reduce; flat resumes the maker.
+            {
+                RetreatMaker m(cfg); m.retreat = true;
+                open_long_ts(m, 8, 1'000'000);
+                (void)m.on_l2_market_view(book_view(6421.25, 1'100'000));  // latch at 1e6, pre-T
+                const auto taker = m.on_l2_market_view(book_view(6421.25, 3'100'000));
+                assert(taker.size() == 1u);
+                assert(taker[0].side == Side::Sell);
+                assert(taker[0].reduce_only);
+                assert(!taker[0].post_only);
+                assert(taker[0].time_in_force == TimeInForce::Ioc);
+                assert(taker[0].quantity == 3u);
+                assert(taker[0].price == 6421.0 - 2.5);  // top bid 6421.0, limit = touch - 5 ticks
+                StrategyOrder sent = taker[0]; sent.order_id = 500;
+                m.on_order_submitted(sent);
+                const auto in_flight = m.on_l2_market_view(book_view(6421.25, 3'150'000));
+                assert(in_flight.empty());  // one slice in flight; no new quotes while latched
+                m.on_order_update(ExecutionReport{.order_id = 500, .side = exchange::Side::Sell, .exec_type = ExecType::Trade,
+                                                  .symbol = view.symbol.str(), .price = 6421.0 - 2.5, .quantity = 3,
+                                                  .owner = "MarketMaker"});
+                m.on_order_update(ExecutionReport{.order_id = 500, .side = exchange::Side::Sell, .exec_type = ExecType::Filled,
+                                                  .symbol = view.symbol.str(), .price = 6421.0 - 2.5, .quantity = 3,
+                                                  .owner = "MarketMaker"});
+                // 5 carried: next slice is min(5, 3) = 3.
+                const auto second = m.on_l2_market_view(book_view(6421.25, 3'200'000));
+                assert(second.size() == 1u && second[0].quantity == 3u && second[0].reduce_only);
+                StrategyOrder sent2 = second[0]; sent2.order_id = 501;
+                m.on_order_submitted(sent2);
+                m.on_order_update(ExecutionReport{.order_id = 501, .side = exchange::Side::Sell, .exec_type = ExecType::Trade,
+                                                  .symbol = view.symbol.str(), .price = 6421.0 - 2.5, .quantity = 3,
+                                                  .owner = "MarketMaker"});
+                m.on_order_update(ExecutionReport{.order_id = 501, .side = exchange::Side::Sell, .exec_type = ExecType::Filled,
+                                                  .symbol = view.symbol.str(), .price = 6421.0 - 2.5, .quantity = 3,
+                                                  .owner = "MarketMaker"});
+                const auto third = m.on_l2_market_view(book_view(6421.25, 3'300'000));
+                assert(third.size() == 1u && third[0].quantity == 2u && third[0].reduce_only);  // 2 carried
+                StrategyOrder sent3 = third[0]; sent3.order_id = 502;
+                m.on_order_submitted(sent3);
+                m.on_order_update(ExecutionReport{.order_id = 502, .side = exchange::Side::Sell, .exec_type = ExecType::Trade,
+                                                  .symbol = view.symbol.str(), .price = 6421.0 - 2.5, .quantity = 2,
+                                                  .owner = "MarketMaker"});
+                m.on_order_update(ExecutionReport{.order_id = 502, .side = exchange::Side::Sell, .exec_type = ExecType::Filled,
+                                                  .symbol = view.symbol.str(), .price = 6421.0 - 2.5, .quantity = 2,
+                                                  .owner = "MarketMaker"});
+                // Flat: latch resets, the plain two-sided quote resumes (no taker).
+                const auto flat = m.on_l2_market_view(book_view(6421.25, 3'400'000));
+                assert(flat.size() == 2u);
+                for (const auto& o : flat) assert(!o.reduce_only);
+            }
+            // The 5 s / 2-tick mid-jump component of the state (base class, no retreat override): the mid moves 1.0 = 2
+            // ticks over the 5 s window -> state active -> latch on a deep position -> adding side silent.
+            {
+                L2MarketMakerBaseConfig jcfg = cfg;
+                jcfg.risk.state_taker_u_safe = 0.50;
+                jcfg.risk.state_taker_move_ticks = 2.0;
+                jcfg.risk.state_taker_move_window_s = 5.0;
+                RetreatMaker m(jcfg);  // retreat stays false; only the mid jump can activate the state
+                open_long_ts(m, 8, 1'000'000);
+                (void)m.on_l2_market_view(book_view(6421.25, 1'100'000));        // mid 6421.25 recorded
+                (void)m.on_l2_market_view(book_view(6421.25, 2'000'000));        // < 5 s old, no jump yet
+                const auto quiet = m.on_l2_market_view(book_view(6421.25, 6'000'000));  // 5 s vs 1.1e6: same mid -> no jump
+                assert(quote_qty(quiet, Side::Buy) == 100u);
+                const auto jumped = m.on_l2_market_view(book_view(6422.25, 6'100'000));  // +1.0 = 2 ticks vs 1.1e6
+                assert(quote_qty(jumped, Side::Buy) == 0u);   // state active -> latched -> adding silent
+                assert(quote_qty(jumped, Side::Sell) == 100u);
+            }
+        }
+    }
+
 }

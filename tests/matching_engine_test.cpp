@@ -1232,4 +1232,80 @@ int main()
                                    report.cancel_reason == CancelReason::Ioc;
         assert(remainder_cancelled);
     }
+
+    // M3 taker-walk check (offline protocol §5): a 25-ct reduce-only IOC sell whose limit sits 5 ticks below the touch
+    // must walk the displayed ladder on a thin book (top 5 ct, next 20 ct) and pay the 5 bps taker fee on each print;
+    // on a deep book (top 30 ct) the same order fills at the touch with zero slippage. This is the multi-level impact the
+    // state-taker slices rely on; the pre-M3 aging path used limit = touch and therefore only reached the top level.
+    {
+        FeeSchedule taker_fees;
+        taker_fees.taker_rate = 0.0005;
+        MatchingEngine thin_engine(0.0001, taker_fees);
+        std::vector<ExecutionReport> thin_reports;
+        thin_engine.set_report_callback([&thin_reports](const ExecutionReport& report) { thin_reports.push_back(report); });
+        const BboQuote thin_quote{.ts = 21,
+                                  .symbol = "UP-USDT-SWAP",
+                                  .bid_price = 0.1200,
+                                  .bid_quantity = 5,
+                                  .ask_price = 0.1201,
+                                  .ask_quantity = 30,
+                                  .exchange = {}};
+        const ExternalLevel thin_bids[] = {{0.1200, 5}, {0.1199, 20}, {0.1198, 30}};
+        const ExternalLevel thin_asks[] = {{0.1201, 30}};
+        thin_engine.process_l2_depth(thin_quote, thin_bids, 3, thin_asks, 1);
+        exchange::Order thin_sell{1, "UP-USDT-SWAP", exchange::Side::Sell, exchange::OrderType::Limit, 0.1195, 25, 25, 21,
+                                  "MarketMaker"};
+        thin_sell.time_in_force = TimeInForce::Ioc;
+        thin_sell.reduce_only = true;
+        thin_engine.send_order(thin_sell);
+        uint64_t filled = 0, at_touch = 0, at_next = 0;
+        double fee = 0.0, notional = 0.0;
+        for (const auto& report : thin_reports)
+        {
+            if (report.order_id != 1 || report.exec_type != ExecType::Trade) continue;
+            assert(report.liquidity_role == LiquidityRole::Taker);
+            filled += report.quantity;
+            fee += report.fee;
+            notional += report.price * static_cast<double>(report.quantity);
+            if (std::abs(report.price - 0.1200) < 1e-12) at_touch += report.quantity;
+            if (std::abs(report.price - 0.1199) < 1e-12) at_next += report.quantity;
+        }
+        assert(filled == 25);
+        assert(at_touch == 5);
+        assert(at_next == 20);
+        const double vwap = notional / 25.0;
+        const double slip_ticks = (0.1200 - vwap) / 0.0001;
+        assert(slip_ticks > 0.5);  // 0.8 ticks on this ladder (5 ct at touch + 20 ct one tick lower)
+        assert(std::abs(fee - (0.1200 * 5.0 + 0.1199 * 20.0) * 0.0005) < 1e-9);
+
+        MatchingEngine deep_engine(0.0001, taker_fees);
+        std::vector<ExecutionReport> deep_reports;
+        deep_engine.set_report_callback([&deep_reports](const ExecutionReport& report) { deep_reports.push_back(report); });
+        const BboQuote deep_quote{.ts = 31,
+                                  .symbol = "UP-USDT-SWAP",
+                                  .bid_price = 0.1200,
+                                  .bid_quantity = 30,
+                                  .ask_price = 0.1201,
+                                  .ask_quantity = 30,
+                                  .exchange = {}};
+        const ExternalLevel deep_bids[] = {{0.1200, 30}, {0.1199, 20}};
+        const ExternalLevel deep_asks[] = {{0.1201, 30}};
+        deep_engine.process_l2_depth(deep_quote, deep_bids, 2, deep_asks, 1);
+        exchange::Order deep_sell{2, "UP-USDT-SWAP", exchange::Side::Sell, exchange::OrderType::Limit, 0.1195, 25, 25, 31,
+                                  "MarketMaker"};
+        deep_sell.time_in_force = TimeInForce::Ioc;
+        deep_sell.reduce_only = true;
+        deep_engine.send_order(deep_sell);
+        uint64_t deep_filled = 0;
+        double deep_notional = 0.0;
+        for (const auto& report : deep_reports)
+        {
+            if (report.order_id != 2 || report.exec_type != ExecType::Trade) continue;
+            deep_filled += report.quantity;
+            deep_notional += report.price * static_cast<double>(report.quantity);
+        }
+        assert(deep_filled == 25);
+        assert(std::abs(deep_notional / 25.0 - 0.1200) < 1e-12);  // the deep top absorbs the slice: zero slippage
+    }
+
 }

@@ -85,6 +85,17 @@ struct StrategyFactoryConfig
     double aging_walk_s = 0.0;
     double aging_taker_s = 0.0;
     uint64_t aging_taker_slice_ct = 0;
+    // M2a clip taper, M3 state-conditional active exit and M4 layer allocation (offline re-design; replay-only, default off).
+    double clip_taper_p = 0.0;
+    double state_taker_u_safe = 0.0;
+    double state_taker_t = 600.0;
+    double state_taker_slice_frac = 0.25;
+    double state_taker_walk_ticks = 5.0;
+    double state_taker_passive_ticks = 1.0;
+    double state_taker_rv_mult = 1.5;
+    double state_taker_move_ticks = 2.0;
+    double state_taker_move_window_s = 5.0;
+    double layer_frac = 0.0;
     // The high-price short-inventory cap, from --high-price-short-cap=price:frac: while the reference price is above
     // the threshold the sell side may not take the position below -frac * inventory_limit. 0/0 leave the run unchanged.
     double high_price_short_cap_price = 0.0;

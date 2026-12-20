@@ -172,6 +172,23 @@ struct AppConfig
     double aging_walk_s = 0.0;
     double aging_taker_s = 0.0;
     uint64_t aging_taker_slice_ct = 0;
+    // M2a clip taper (--clip-taper-p, replay-only): adding-side clip x (1-|position|/L0)^p; closing side 100%; 0 = off.
+    double clip_taper_p = 0.0;
+    // M3 state-conditional active exit (--state-taker-*, replay-only; frozen protocol §5): enter when |position|/L0 >=
+    // u_safe and the market state is active; adding side silent + closing side walks in `passive_ticks`; after `t` s
+    // latched, reduce-only IOC slices of min(room, round(slice_frac*L0)) at touch -/+ `walk_ticks` ticks, until flat or
+    // the state clears. u_safe = 0 leaves the run unchanged. 27.5 is the frozen sigma_ref (bps/sqrt(min)).
+    double state_taker_u_safe = 0.0;
+    double state_taker_t = 600.0;
+    double state_taker_slice_frac = 0.25;
+    double state_taker_walk_ticks = 5.0;
+    double state_taker_passive_ticks = 1.0;
+    double state_taker_rv_mult = 1.5;
+    double state_taker_move_ticks = 2.0;
+    double state_taker_move_window_s = 5.0;
+    // M4 layer allocation (--layer-frac=F, replay-only; frozen protocol §6): Base's per-side total T = 2*q_base split into
+    // L1 = clamp(round(F*T), 1, T-1) at the primary price and L2 = T-L1 at the layer-1 price; F=0.50 = Base. 0 = off.
+    double layer_frac = 0.0;
     // I1/I2/I3 (Phase 0, default off; okx-iteration-plan-2026-12-19.md): the dimensionless size and half-spread
     // (--target-notional-usd, --delta0-spread), the L5 per-fill EV and reduce-only silent (--l5-guard,
     // --l5-margin-bps, --l5-capture-ticks), and the vol-scaled cap and skew comfort (--dyn-budget,

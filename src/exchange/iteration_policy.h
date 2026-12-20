@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 /*
@@ -175,6 +176,18 @@ inline double dyn_scale_from_rv15(double rv15_bps_min, double ref_bps_min, doubl
 {
     if (!(rv15_bps_min > 0.0) || !(ref_bps_min > 0.0)) return 1.0;
     return std::min(std::max(ref_bps_min / rv15_bps_min, lo), hi);
+}
+
+// M4 layer allocation (--layer-frac=F, protocol §6): split Base's per-side total T (contracts) into L1 (primary quote)
+// and L2 (the extra layer one tick deeper): T=0 -> (0,0); T=1 -> (1,0); T>=2 -> L1 = clamp(round_half_away(F*T), 1, T-1),
+// L2 = T - L1.  F=0.50 with even T gives L1 = L2 = T/2, which is Base's primary + layer pair exactly.
+inline std::pair<int64_t, int64_t> layer_split_contracts(int64_t total_ct, double frac)
+{
+    if (total_ct <= 0) return {0, 0};
+    if (total_ct == 1) return {1, 0};
+    int64_t l1 = static_cast<int64_t>(std::llround(frac * static_cast<double>(total_ct)));
+    l1 = std::min(std::max<int64_t>(l1, 1), total_ct - 1);
+    return {l1, total_ct - l1};
 }
 
 // I3: round a contract count (half away from zero), clamp to [1, l0]; never above l0.

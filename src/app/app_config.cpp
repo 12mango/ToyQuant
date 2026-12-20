@@ -151,6 +151,17 @@ constexpr std::string_view kAgingWalkPrefix = "--aging-walk-s=";
 constexpr std::string_view kAgingTakerPrefix = "--aging-taker-s=";
 constexpr std::string_view kAgingTakerSlicePrefix = "--aging-taker-slice-ct=";
 constexpr std::string_view kTakerFeeBpsPrefix = "--taker-fee-bps=";
+// M2a clip taper, M3 state-conditional active exit and M4 layer allocation (replay-only; frozen protocol §4-§6).
+constexpr std::string_view kClipTaperPrefix = "--clip-taper-p=";
+constexpr std::string_view kStateTakerUSafePrefix = "--state-taker-u-safe=";
+constexpr std::string_view kStateTakerTPrefix = "--state-taker-t=";
+constexpr std::string_view kStateTakerSliceFracPrefix = "--state-taker-slice-frac=";
+constexpr std::string_view kStateTakerWalkTicksPrefix = "--state-taker-walk-ticks=";
+constexpr std::string_view kStateTakerPassiveTicksPrefix = "--state-taker-passive-ticks=";
+constexpr std::string_view kStateTakerRvMultPrefix = "--state-taker-rv-mult=";
+constexpr std::string_view kStateTakerMoveTicksPrefix = "--state-taker-move-ticks=";
+constexpr std::string_view kStateTakerMoveWindowPrefix = "--state-taker-move-window-s=";
+constexpr std::string_view kLayerFracPrefix = "--layer-frac=";
 constexpr std::string_view kQueueChunksPrefix = "--queue-chunks=";
 constexpr std::string_view kQueueSeedPrefix = "--queue-seed=";
 constexpr std::string_view kArrivalSharePrefix = "--arrival-share=";
@@ -344,7 +355,16 @@ void print_usage(const char* executable)
                      "silences the adding side after S s, --aging-walk-s=S walks the closing side in by --hold-skew-ticks "
                      "after S s, --aging-taker-s=S sends reduce-only IOC taker slices at the touch after S s of at most "
                      "--aging-taker-slice-ct contracts (0 = the whole room), filled at the taker fee (--taker-fee-bps=R "
-                     "overrides the venue's taker rate for a sensitivity run); "
+                     "overrides the venue's taker rate for a sensitivity run); the attack/defence offline-re-design arms are "
+                     "replay-only and default off: --clip-taper-p=P (M2a) scales the adding-side clip by (1-|position|/L0)^P "
+                     "with the closing side at 100%; --layer-frac=F (M4) splits Base's per-side total T=2*clip into "
+                     "L1=round(F*T) at the primary price and L2=T-L1 at the layer-1 price (F=0.50 reproduces Base); and the "
+                     "state-conditional exit (M3) enters when |position|/L0 >= --state-taker-u-safe and the market state is "
+                     "active (rv15 >= --state-taker-rv-mult*27.5 bps/sqrt(min), the #4 retreat, or |mid change over "
+                     "--state-taker-move-window-s| >= --state-taker-move-ticks ticks), silences the adding side and walks the "
+                     "closing side in --state-taker-passive-ticks while latched, then after --state-taker-t s sends reduce-only "
+                     "IOC slices of min(room, round(--state-taker-slice-frac*L0)) at touch -/+ --state-taker-walk-ticks ticks "
+                     "(the matcher walks the displayed ladder; taker fee 5 bps) until flat or the state clears; "
                      "--high-price-short-cap=PRICE:FRAC caps the sell side at -FRAC of "
                      "the inventory limit while the reference price is strictly above PRICE (a binary high-probability "
                      "tail; replay-only; --high-price-short-cap-dwell-ms=N turns the cap on only after the price has "
@@ -1720,6 +1740,116 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 cfg.taker_fee_rate = bps / 1e4;
                 cfg.has_taker_fee_rate = true;
             }
+            else if (flag.compare(0, kClipTaperPrefix.size(), kClipTaperPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kClipTaperPrefix.size()));
+                double p = 0.0;
+                if (!(stream >> p) || !(p > 0.0) || p > 8.0)
+                {
+                    error = "--clip-taper-p is a positive exponent (adding-side clip x (1-u)^p; 0 = off)";
+                    return false;
+                }
+                cfg.clip_taper_p = p;
+            }
+            else if (flag.compare(0, kStateTakerUSafePrefix.size(), kStateTakerUSafePrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kStateTakerUSafePrefix.size()));
+                double frac = 0.0;
+                if (!(stream >> frac) || !(frac > 0.0) || frac > 1.0)
+                {
+                    error = "--state-taker-u-safe is a fraction in (0, 1] of the inventory cap: the |position|/L0 entry threshold";
+                    return false;
+                }
+                cfg.state_taker_u_safe = frac;
+            }
+            else if (flag.compare(0, kStateTakerTPrefix.size(), kStateTakerTPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kStateTakerTPrefix.size()));
+                double seconds = 0.0;
+                if (!(stream >> seconds) || !(seconds > 0.0))
+                {
+                    error = "--state-taker-t must be a positive number of seconds";
+                    return false;
+                }
+                cfg.state_taker_t = seconds;
+            }
+            else if (flag.compare(0, kStateTakerSliceFracPrefix.size(), kStateTakerSliceFracPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kStateTakerSliceFracPrefix.size()));
+                double frac = 0.0;
+                if (!(stream >> frac) || !(frac > 0.0) || frac > 1.0)
+                {
+                    error = "--state-taker-slice-frac is a fraction in (0, 1] of L0 per taker slice";
+                    return false;
+                }
+                cfg.state_taker_slice_frac = frac;
+            }
+            else if (flag.compare(0, kStateTakerWalkTicksPrefix.size(), kStateTakerWalkTicksPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kStateTakerWalkTicksPrefix.size()));
+                double ticks = 0.0;
+                if (!(stream >> ticks) || !(ticks > 0.0))
+                {
+                    error = "--state-taker-walk-ticks must be a positive number of ticks (the IOC limit bound beyond touch)";
+                    return false;
+                }
+                cfg.state_taker_walk_ticks = ticks;
+            }
+            else if (flag.compare(0, kStateTakerPassiveTicksPrefix.size(), kStateTakerPassiveTicksPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kStateTakerPassiveTicksPrefix.size()));
+                double ticks = 0.0;
+                if (!(stream >> ticks) || !(ticks > 0.0))
+                {
+                    error = "--state-taker-passive-ticks must be a positive number of ticks (the closing-side walk while latched)";
+                    return false;
+                }
+                cfg.state_taker_passive_ticks = ticks;
+            }
+            else if (flag.compare(0, kStateTakerRvMultPrefix.size(), kStateTakerRvMultPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kStateTakerRvMultPrefix.size()));
+                double mult = 0.0;
+                if (!(stream >> mult) || !(mult > 0.0))
+                {
+                    error = "--state-taker-rv-mult must be a positive multiple of the 27.5 bps/sqrt(min) sigma_ref";
+                    return false;
+                }
+                cfg.state_taker_rv_mult = mult;
+            }
+            else if (flag.compare(0, kStateTakerMoveTicksPrefix.size(), kStateTakerMoveTicksPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kStateTakerMoveTicksPrefix.size()));
+                double ticks = 0.0;
+                if (!(stream >> ticks) || !(ticks > 0.0))
+                {
+                    error = "--state-taker-move-ticks must be a positive number of ticks";
+                    return false;
+                }
+                cfg.state_taker_move_ticks = ticks;
+            }
+            else if (flag.compare(0, kStateTakerMoveWindowPrefix.size(), kStateTakerMoveWindowPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kStateTakerMoveWindowPrefix.size()));
+                double seconds = 0.0;
+                if (!(stream >> seconds) || !(seconds > 0.0))
+                {
+                    error = "--state-taker-move-window-s must be a positive number of seconds";
+                    return false;
+                }
+                cfg.state_taker_move_window_s = seconds;
+            }
+            else if (flag.compare(0, kLayerFracPrefix.size(), kLayerFracPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kLayerFracPrefix.size()));
+                double frac = 0.0;
+                if (!(stream >> frac) || !(frac > 0.0) || frac >= 1.0)
+                {
+                    error = "--layer-frac is a fraction in (0, 1): the L1 share of Base's per-side total (0.50 = Base)";
+                    return false;
+                }
+                cfg.layer_frac = frac;
+            }
             else if (flag.compare(0, kDynBudgetActivatePrefix.size(), kDynBudgetActivatePrefix) == 0)
             {
                 const std::string value = flag.substr(kDynBudgetActivatePrefix.size());
@@ -2688,6 +2818,33 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         {
             error = "--aging-taker-s must not be earlier than --aging-walk-s";
             return false;
+        }
+        // Attack/defence offline re-design arms (M2a/M3/M4; replay-only, default off; frozen protocol §4-§6).
+        if ((cfg.clip_taper_p > 0.0 || cfg.state_taker_u_safe > 0.0 || cfg.layer_frac > 0.0) && !is_l2_family)
+        {
+            error = "--clip-taper-p, --state-taker-* and --layer-frac are the l2 maker's offline-re-design arms; they need l2_replay or ws";
+            return false;
+        }
+        if (cfg.extra_layers < 1 && cfg.layer_frac > 0.0)
+        {
+            error = "--layer-frac splits Base's primary + extra layer; it needs --extra-layers>=1";
+            return false;
+        }
+        if (cfg.layer_frac > 0.0 && (cfg.max_depth_ratio > 0.0 || cfg.layer_step_bps > 0.0))
+        {
+            error = "--layer-frac is defined on Base's two-level quote (tick-step layer); it cannot combine with --max-depth-ratio or --layer-step-bps";
+            return false;
+        }
+        {
+            const bool state_extra = cfg.state_taker_t != 600.0 || cfg.state_taker_slice_frac != 0.25 ||
+                                     cfg.state_taker_walk_ticks != 5.0 || cfg.state_taker_passive_ticks != 1.0 ||
+                                     cfg.state_taker_rv_mult != 1.5 || cfg.state_taker_move_ticks != 2.0 ||
+                                     cfg.state_taker_move_window_s != 5.0;
+            if (state_extra && cfg.state_taker_u_safe <= 0.0)
+            {
+                error = "--state-taker-t/slice-frac/walk-ticks/passive-ticks/rv-mult/move-ticks/move-window-s need --state-taker-u-safe";
+                return false;
+            }
         }
         // Line-C I3 condition arms (owner round 10): replay-only, inert without --dyn-budget, and not live keys.
         {
