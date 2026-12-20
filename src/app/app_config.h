@@ -163,6 +163,32 @@ struct AppConfig
     double base_spread_bps = 0.0;
     // From --onesided-inventory-frac: the adding side stops at this share of the inventory cap. 0 quotes both sides.
     double onesided_inventory_frac = 0.0;
+    // From --layer-gate-pos-frac (replay-only): skip the adding side's extra layers once |position|/inventory_limit
+    // reaches this fraction; the primary quote and the closing side stay. 0 leaves both layers (every recorded run).
+    double layer_gate_pos_frac = 0.0;
+    // From --aging-add-stop-s / --aging-walk-s / --aging-taker-s / --aging-taker-slice-ct (replay-only): the
+    // inventory-aging phases keyed to the seconds since the last reduction (or since the position opened). 0 = off.
+    double aging_add_stop_s = 0.0;
+    double aging_walk_s = 0.0;
+    double aging_taker_s = 0.0;
+    uint64_t aging_taker_slice_ct = 0;
+    // M2a clip taper (--clip-taper-p, replay-only): adding-side clip x (1-|position|/L0)^p; closing side 100%; 0 = off.
+    double clip_taper_p = 0.0;
+    // M3 state-conditional active exit (--state-taker-*, replay-only; frozen protocol §5): enter when |position|/L0 >=
+    // u_safe and the market state is active; adding side silent + closing side walks in `passive_ticks`; after `t` s
+    // latched, reduce-only IOC slices of min(room, round(slice_frac*L0)) at touch -/+ `walk_ticks` ticks, until flat or
+    // the state clears. u_safe = 0 leaves the run unchanged. 27.5 is the frozen sigma_ref (bps/sqrt(min)).
+    double state_taker_u_safe = 0.0;
+    double state_taker_t = 600.0;
+    double state_taker_slice_frac = 0.25;
+    double state_taker_walk_ticks = 5.0;
+    double state_taker_passive_ticks = 1.0;
+    double state_taker_rv_mult = 1.5;
+    double state_taker_move_ticks = 2.0;
+    double state_taker_move_window_s = 5.0;
+    // M4 layer allocation (--layer-frac=F, replay-only; frozen protocol §6): Base's per-side total T = 2*q_base split into
+    // L1 = clamp(round(F*T), 1, T-1) at the primary price and L2 = T-L1 at the layer-1 price; F=0.50 = Base. 0 = off.
+    double layer_frac = 0.0;
     // I1/I2/I3 (Phase 0, default off; okx-iteration-plan-2026-12-19.md): the dimensionless size and half-spread
     // (--target-notional-usd, --delta0-spread), the L5 per-fill EV and reduce-only silent (--l5-guard,
     // --l5-margin-bps, --l5-capture-ticks), and the vol-scaled cap and skew comfort (--dyn-budget,
@@ -348,6 +374,10 @@ struct AppConfig
     // have produced. The venues' rates are in the instrument specifications, so this is a sensitivity input
     // rather than a schedule, and it is unset for every run whose numbers are recorded as a venue's own.
     bool has_maker_fee_rate = false;
+    // From --taker-fee-bps: a taker fee in basis points for a sensitivity run (0 = unset, the venue's own rate: UP
+    // 2 bps maker / 5 bps taker in the instrument specification). The taker phase's fills are priced at this rate.
+    bool has_taker_fee_rate = false;
+    double taker_fee_rate = 0.0;
     // A positional quantity scale is an override of the instrument's own, not the default: each venue's lot step
     // is what makes a unit mean the same thing on every symbol, and the symbols the replay path carries step by
     // 0.001 BTC and by one DOGE.

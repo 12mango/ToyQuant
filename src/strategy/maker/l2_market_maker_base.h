@@ -52,6 +52,37 @@ struct L2MarketMakerBaseConfig
         // alone instead of being carried into the mark; `inventory_limit` is the same rule at 1.0. Zero, the default,
         // quotes both sides until the cap.
         double onesided_inventory_frac{0.0};
+        // The layer-2 inventory gate (--layer-gate-pos-frac=F, replay-only): once |position|/inventory_limit >= F the
+        // *adding* side's extra layers are skipped while its primary quote and the whole closing side are unchanged.
+        // Zero, the default, leaves every recorded run on both layers.
+        double layer_gate_pos_frac{0.0};
+        // Inventory aging (replay-only, default off): age = seconds since the last reduction (or since the position
+        // opened). At T1 the adding side goes silent; at T2 the closing side walks in by `hold_skew_ticks`; at T3 the
+        // closing side is worked by reduce-only IOC taker slices of at most `aging_taker_slice_ct` contracts
+        // (0 = the whole room) crossing the spread. All zero leaves every recorded run unchanged.
+        double aging_add_stop_s{0.0};
+        double aging_walk_s{0.0};
+        double aging_taker_s{0.0};
+        uint64_t aging_taker_slice_ct{0};
+        // M2a clip taper (--clip-taper-p=P, replay-only): adding-side clip x (1-u)^p, u=|position|/L0; closing side 100%;
+        // room/share unchanged; min lot respected. Zero = off (every recorded run).
+        double clip_taper_p{0.0};
+        // M3 state-conditional active exit (--state-taker-*, replay-only; protocol §5): enter when |position|/L0 >= u_safe
+        // AND the market state is active (rv15 >= rv_mult*27.5 bps/sqrt(min), the #4 retreat active, or |mid_t-mid_{t-5s}|
+        // >= move_ticks); adding side silent and closing side walks in `passive_ticks` while latched; after `state_taker_t`
+        // seconds latched, reduce-only IOC slices of min(room, round(slice_frac*L0)) at touch -/+ `walk_ticks` ticks (the
+        // matcher walks the displayed L2 ladder) until flat or the state clears. u_safe = 0 leaves the run unchanged.
+        double state_taker_u_safe{0.0};
+        double state_taker_t{600.0};
+        double state_taker_slice_frac{0.25};
+        double state_taker_walk_ticks{5.0};
+        double state_taker_passive_ticks{1.0};
+        double state_taker_rv_mult{1.5};
+        double state_taker_move_ticks{2.0};
+        double state_taker_move_window_s{5.0};
+        // M4 layer allocation (--layer-frac=F, replay-only; protocol §6): Base's per-side total T = 2*q_base split
+        // L1=round(F*T), L2=T-L1; F=0.50 reproduces Base exactly. Zero = off.
+        double layer_frac{0.0};
         // The high-price short-inventory cap (--high-price-short-cap=price:frac): while the reference price is strictly
         // above `high_price_short_cap_price` (a binary book in its high-probability tail, where a short position carries
         // the terminal jump), the sell side may not take the position below `-frac * inventory_limit`. Zero on either
@@ -704,6 +735,7 @@ class L2MarketMakerBase : public Strategy
         {
             average_entry_ = report.price;
             position_opened_ts_ = last_view_ts_;
+            aging_taker_active_ = false;
             // The exit-size rule's slow state starts here: a crossing fill is a new risk and resets the episode mid,
             // which is the same boundary the replay's episode table uses.
             episode_start_mid_ = last_view_mid_ > 0.0 ? last_view_mid_ : report.price;
@@ -885,6 +917,21 @@ class L2MarketMakerBase : public Strategy
         const uint64_t units = clock_units_per_second(last_view_ts_);
         if (units == 0) return 0.0;
         return static_cast<double>(last_view_ts_ - position_opened_ts_) / static_cast<double>(units);
+    }
+
+    // The aging clock: seconds since the last reduction while a position is carried, or since it opened if no
+    // reduction has happened yet; 0 when flat or when no aging phase is named.
+    double aging_age_seconds() const
+    {
+        if (position_ == 0 || last_view_ts_ == 0) return 0.0;
+        if (config_.risk.aging_add_stop_s <= 0.0 && config_.risk.aging_walk_s <= 0.0 &&
+            config_.risk.aging_taker_s <= 0.0)
+            return 0.0;
+        const uint64_t since = last_reduce_ts_ > 0 ? last_reduce_ts_ : position_opened_ts_;
+        if (since == 0) return 0.0;
+        const uint64_t units = clock_units_per_second(last_view_ts_);
+        if (units == 0) return 0.0;
+        return static_cast<double>(last_view_ts_ - since) / static_cast<double>(units);
     }
 
     // The safe-side re-price one-shot request (the directional shield): the next quote build replaces both resting
@@ -1200,6 +1247,18 @@ class L2MarketMakerBase : public Strategy
             else
                 targets.bid = std::min(passive_bid, targets.bid + step);
         }
+        // Inventory aging, T2 (--aging-walk-s): the closing side walks in by `hold_skew_ticks` once the position has
+        // gone T2 seconds without a reduction -- the same whole-tick walk as the hold timer, keyed to the aging clock.
+        const double aging_walk_age = aging_age_seconds();
+        if (config_.risk.aging_walk_s > 0.0 && aging_walk_age >= config_.risk.aging_walk_s &&
+            config_.risk.hold_skew_ticks > 0.0 && config_.quote.tick_size > 0.0 && position_ != 0)
+        {
+            const double step = config_.risk.hold_skew_ticks * config_.quote.tick_size;
+            if (position_ > 0)
+                targets.ask = std::max(passive_ask, targets.ask - step);
+            else
+                targets.bid = std::min(passive_bid, targets.bid + step);
+        }
         // The exit-side floor: the reducing side may not be quoted closer to the fair than `close_floor_ticks` ticks
         // while the position is carried (and, with a positive frac, only once |q|/inventory_limit has reached it). It is
         // the last clamp, so it binds against the skew, the close-side walk-in, the wind-down and the hold timer alike:
@@ -1433,6 +1492,117 @@ class L2MarketMakerBase : public Strategy
         // continuous time above the threshold rather than only the views that reach the cap block.
         update_high_price_short_cap_state(fair_price > 0.0 ? fair_price : (top.bid_price + top.ask_price) / 2.0);
 
+        // M3 state-conditional active exit (--state-taker-*, replay-only; frozen protocol §5): the market-only state
+        // (rv15 >= rv_mult*sigma_ref OR the #4 retreat OR a 2-tick 5 s mid move), the latch (enter when |position|/L0 >=
+        // u_safe and the state is active; reset on flat or state inactive), the adding-side silence + closing-side walk
+        // while latched, and the reduce-only IOC taker slices once T seconds have passed latched.
+        state_taker_state_active_ = false;
+        if (config_.risk.state_taker_u_safe > 0.0 && last_view_ts_ > 0 && top.bid_price > 0.0 && top.ask_price > 0.0)
+        {
+            const double st_mid = (top.bid_price + top.ask_price) * 0.5;
+            const uint64_t st_units = clock_units_per_second(last_view_ts_);
+            state_taker_mid_hist_.emplace_back(last_view_ts_, st_mid);
+            while (!state_taker_mid_hist_.empty() &&
+                   last_view_ts_ - state_taker_mid_hist_.front().first > st_units * 10)
+                state_taker_mid_hist_.pop_front();
+            const double rv15 = shadow_ != nullptr ? shadow_->rv15_bps_min(symbol) : 0.0;
+            const bool rv_hot = rv15 > 0.0 && rv15 >= config_.risk.state_taker_rv_mult * 27.5;
+            const bool retreat = protective_retreat_active();
+            bool jump_hot = false;
+            if (config_.quote.tick_size > 0.0 && config_.risk.state_taker_move_window_s > 0.0)
+            {
+                const uint64_t win = static_cast<uint64_t>(std::llround(
+                    config_.risk.state_taker_move_window_s * static_cast<double>(st_units)));
+                if (win > 0 && last_view_ts_ > win)
+                {
+                    const uint64_t cutoff = last_view_ts_ - win;
+                    for (auto it = state_taker_mid_hist_.rbegin(); it != state_taker_mid_hist_.rend(); ++it)
+                    {
+                        if (it->first <= cutoff)
+                        {
+                            jump_hot = std::abs(st_mid - it->second) / config_.quote.tick_size >=
+                                       config_.risk.state_taker_move_ticks;
+                            break;
+                        }
+                    }
+                }
+            }
+            state_taker_state_active_ = rv_hot || retreat || jump_hot;
+            const bool deep = position_ != 0 && risk_limit() > 0 &&
+                              std::abs(static_cast<double>(position_)) >=
+                                  config_.risk.state_taker_u_safe * static_cast<double>(risk_limit());
+            if (kill_mode_ != KillMode::None)
+            {
+                state_taker_latched_ = false;
+                state_taker_entry_ts_ = 0;
+            }
+            else
+            {
+                if (state_taker_latched_ && (position_ == 0 || !state_taker_state_active_))
+                {
+                    state_taker_latched_ = false;
+                    state_taker_entry_ts_ = 0;
+                }
+                if (!state_taker_latched_ && deep && state_taker_state_active_)
+                {
+                    state_taker_latched_ = true;
+                    state_taker_entry_ts_ = last_view_ts_;
+                }
+                if (state_taker_latched_)
+                {
+                    // Adding side silent: pull its resting quotes (the closing side is allowed to keep walking in).
+                    if (position_ > 0 && has_working_order(Side::Buy)) request_cancel_side(Side::Buy);
+                    if (position_ < 0 && has_working_order(Side::Sell)) request_cancel_side(Side::Sell);
+                }
+            }
+            // Taker phase: latched, state still active, and T seconds since entry.
+            if (state_taker_latched_ && state_taker_state_active_ && kill_mode_ == KillMode::None && position_ != 0 &&
+                state_taker_entry_ts_ > 0 && last_view_ts_ > state_taker_entry_ts_ &&
+                static_cast<double>(last_view_ts_ - state_taker_entry_ts_) >=
+                    config_.risk.state_taker_t * static_cast<double>(st_units))
+            {
+                const bool closing_is_sell = position_ > 0;
+                const Side closing = closing_is_sell ? Side::Sell : Side::Buy;
+                int64_t pending = 0;
+                for (const auto& entry : open_orders_)
+                    if (entry.second.side == closing) pending += static_cast<int64_t>(entry.second.quantity);
+                const int64_t room = std::abs(position_) - pending;
+                if (room > 0 && !flatten_pending_)
+                {
+                    const double upc = config_.quote.units_per_contract > 0.0 ? config_.quote.units_per_contract : 1.0;
+                    const double l0_ct = risk_limit() > 0 ? static_cast<double>(risk_limit()) / upc : 0.0;
+                    const int64_t slice_ct = std::max<int64_t>(
+                        1, static_cast<int64_t>(std::llround(config_.risk.state_taker_slice_frac * l0_ct)));
+                    const uint64_t slice_units = static_cast<uint64_t>(slice_ct) * static_cast<uint64_t>(std::llround(upc));
+                    const uint64_t quantity = std::min(static_cast<uint64_t>(room), slice_units);
+                    if (quantity >= config_.quote.min_order_quantity)
+                    {
+                        const double step = config_.risk.state_taker_walk_ticks * config_.quote.tick_size;
+                        double limit = closing_is_sell ? top.bid_price - step : top.ask_price + step;
+                        if (limit <= 0.0) limit = config_.quote.tick_size;
+                        StrategyOrder taker(closing, symbol, limit, quantity, 0, TimeInForce::Ioc);
+                        taker.reduce_only = true;
+                        orders.push_back(taker);
+                        ++config_.counters.flatten_orders;
+                        config_.counters.flatten_quantity += quantity;
+                        last_fair_price_ = st_mid;
+                        last_market_mid_ = st_mid;
+                        quote_age_ = 0;
+                        queue_activity_ = 0;
+                        queue_hold_count_ = 0;
+                        maybe_log_iteration(true);
+                    }
+                }
+                if (has_working_order(closing)) request_cancel_side(closing);
+                return orders;
+            }
+        }
+        else if (config_.risk.state_taker_u_safe > 0.0)
+        {
+            state_taker_latched_ = false;
+            state_taker_entry_ts_ = 0;
+        }
+
         // The B5 imbalance guard's onset cancel (--obi-cancel-threshold): the thin side of a one-sided touch is the
         // at-risk side, and a resting order there must leave the book on the view the signal fires rather than wait
         // for the next refresh or be held by the queue-hold rule. This is the side-specific pull the directional
@@ -1493,6 +1663,54 @@ class L2MarketMakerBase : public Strategy
             queue_activity_ = 0;
             queue_hold_count_ = 0;
             maybe_log_iteration(true);
+            return orders;
+        }
+
+        // Inventory aging, T3 (--aging-taker-s): once the position has gone T3 seconds without a reduction, the closing
+        // side is worked by reduce-only IOC taker slices at the touch (at most --aging-taker-slice-ct contracts,
+        // 0 = the whole room). Resting closing quotes are pulled, the adding side is silent, and one slice is in flight
+        // at a time (`flatten_pending_`); the in-process matcher fills it at the venue's taker fee.
+        if (config_.risk.aging_taker_s > 0.0 && position_ != 0 && kill_mode_ == KillMode::None &&
+            (aging_taker_active_ || aging_age_seconds() >= config_.risk.aging_taker_s))
+        {
+            aging_taker_active_ = true;
+            const bool closing_is_sell = position_ > 0;
+            const Side closing = closing_is_sell ? Side::Sell : Side::Buy;
+            int64_t pending = 0;
+            for (const auto& entry : open_orders_)
+                if (entry.second.side == closing) pending += static_cast<int64_t>(entry.second.quantity);
+            const int64_t room = std::abs(position_) - pending;
+            if (!flatten_pending_ && room > 0)
+            {
+                const double upc = config_.quote.units_per_contract > 0.0 ? config_.quote.units_per_contract : 1.0;
+                uint64_t quantity = static_cast<uint64_t>(room);
+                if (config_.risk.aging_taker_slice_ct > 0)
+                {
+                    const uint64_t slice = static_cast<uint64_t>(config_.risk.aging_taker_slice_ct) *
+                                           static_cast<uint64_t>(std::llround(upc));
+                    if (slice > 0) quantity = std::min(quantity, slice);
+                }
+                if (quantity >= config_.quote.min_order_quantity)
+                {
+                    const double touch = closing_is_sell ? top.bid_price : top.ask_price;
+                    if (touch > 0.0)
+                    {
+                        StrategyOrder taker(closing, symbol, touch, quantity, 0, TimeInForce::Ioc);
+                        taker.reduce_only = true;
+                        orders.push_back(taker);
+                        ++config_.counters.flatten_orders;
+                        config_.counters.flatten_quantity += quantity;
+                        last_fair_price_ = (top.bid_price + top.ask_price) / 2.0;
+                        last_market_mid_ = last_fair_price_;
+                        quote_age_ = 0;
+                        queue_activity_ = 0;
+                        queue_hold_count_ = 0;
+                        maybe_log_iteration(true);
+                    }
+                }
+            }
+            // From T3 the taker slices are the closing side's only worker: pull any resting closing quote.
+            if (has_working_order(closing)) request_cancel_side(closing);
             return orders;
         }
 
@@ -1588,6 +1806,22 @@ class L2MarketMakerBase : public Strategy
                 buy_quantity = 0;
             else if (static_cast<double>(position_) <= -opening_at)
                 sell_quantity = 0;
+        }
+        // Inventory aging, T1 (--aging-add-stop-s): after T1 seconds without a reduction the adding side goes silent,
+        // the closing side keeps working. Zero leaves the recorded quotes unchanged.
+        if (config_.risk.aging_add_stop_s > 0.0 && aging_age_seconds() >= config_.risk.aging_add_stop_s)
+        {
+            if (position_ > 0)
+                buy_quantity = 0;
+            else if (position_ < 0)
+                sell_quantity = 0;
+        }
+        // M3 (--state-taker-*): while the state latch is on, the adding side is silent; the closing side keeps working
+        // (walking in by `state_taker_passive_ticks`) and becomes the taker phase after T seconds latched.
+        if (state_taker_latched_ && position_ != 0)
+        {
+            if (position_ > 0) buy_quantity = 0;
+            else if (position_ < 0) sell_quantity = 0;
         }
         // The high-price short-inventory cap (--high-price-short-cap=price:frac): in the high-probability tail the
         // short side is the expensive side of the terminal jump, so while the reference price is strictly above the
@@ -1736,12 +1970,48 @@ class L2MarketMakerBase : public Strategy
         };
         buy_quantity = at_least_minimum(buy_quantity);
         sell_quantity = at_least_minimum(sell_quantity);
+        // M2a continuous clip taper (--clip-taper-p=P, replay-only): the adding side's clip x (1-u)^p, u=|position|/L0; the
+        // closing side stays 100%; room/share calculations are unchanged and the result respects the min lot. u=0 (flat)
+        // leaves both sides unchanged; a tapered quantity below the minimum is raised to the minimum (never above base).
+        if (config_.risk.clip_taper_p > 0.0 && position_ != 0 && risk_limit() > 0)
+        {
+            const double u = std::min(1.0, std::abs(static_cast<double>(position_)) /
+                                               static_cast<double>(risk_limit()));
+            const double factor = std::pow(1.0 - u, config_.risk.clip_taper_p);
+            // The clip is quoted in whole contracts: floor the tapered quantity to the contract grid (units_per_contract),
+            // never below the venue minimum and never above Base. (tests use upc = 1, so the grid is 1 unit there.)
+            const double upc = config_.quote.units_per_contract > 0.0 ? config_.quote.units_per_contract : 1.0;
+            const uint64_t lot = std::max<uint64_t>(1, static_cast<uint64_t>(std::llround(upc)));
+            const uint64_t min_q = config_.quote.min_order_quantity;
+            const auto taper = [&](uint64_t q) -> uint64_t
+            {
+                if (q == 0) return 0;
+                uint64_t t = (static_cast<uint64_t>(std::floor(static_cast<double>(q) * factor)) / lot) * lot;
+                if (t < min_q) t = std::min(q, min_q);
+                return t;
+            };
+            if (position_ > 0) buy_quantity = taper(buy_quantity);
+            else sell_quantity = taper(sell_quantity);
+        }
         // The prices come from the one function that computes them, and every gate below reads them without moving
         // them: the closing side, the clamp outside the touch and the neutral quote are inside `target_prices`.
         const auto targets = target_prices(top, fair_price, inventory_ratio, trade_imbalance());
         if (!targets.valid) return orders;
         double bid_price = targets.bid;
         double ask_price = targets.ask;
+        // M3 latch: the closing side tightens by walking in `state_taker_passive_ticks` ticks (whole ticks, outside the
+        // touch), the same geometry as the hold timer's walk; the adding side is silent via the quantity block above.
+        if (state_taker_latched_ && position_ != 0 && config_.risk.state_taker_passive_ticks > 0.0 &&
+            config_.quote.tick_size > 0.0)
+        {
+            const double step = config_.risk.state_taker_passive_ticks * config_.quote.tick_size;
+            if (position_ > 0)
+                ask_price = std::max(std::ceil(top.ask_price / config_.quote.tick_size) * config_.quote.tick_size,
+                                     ask_price - step);
+            else
+                bid_price = std::min(std::floor(top.bid_price / config_.quote.tick_size) * config_.quote.tick_size,
+                                     bid_price + step);
+        }
 
         // The conditional rule, applied before the price gate because it is about the situation rather than
         // about the quote: a one tick book cannot offer anything but the touch, and the touch is the fill that
@@ -1859,6 +2129,29 @@ class L2MarketMakerBase : public Strategy
             }
         }
 
+        // M4 layer allocation (--layer-frac=F, replay-only; frozen protocol §6): Base's per-side total is T = 2*q_base
+        // (primary + extra layer, both q_base); the split sends L1 at the primary price and L2 at the layer-1 price (one
+        // tick deeper). T=0 -> none; T=1 -> (1,0); T>=2 -> L1=clamp(round(F*T),1,T-1), L2=T-L1. F=0.50 with even T
+        // reproduces Base's two orders exactly. `q` is the Base per-order clip in engine units, converted to contracts.
+        uint64_t buy_l1 = buy_quantity, buy_l2 = 0, sell_l1 = sell_quantity, sell_l2 = 0;
+        const bool m4_split = config_.risk.layer_frac > 0.0 && config_.quote.extra_layers >= 1 && config_.quote.tick_size > 0.0;
+        if (m4_split)
+        {
+            const double upc = config_.quote.units_per_contract > 0.0 ? config_.quote.units_per_contract : 1.0;
+            const auto split_units = [&](uint64_t q) -> std::pair<uint64_t, uint64_t>
+            {
+                if (q == 0) return {0, 0};
+                const int64_t q_ct = static_cast<int64_t>(std::llround(static_cast<double>(q) / upc));
+                const auto [l1, l2] = iteration::layer_split_contracts(2 * q_ct, config_.risk.layer_frac);
+                const uint64_t unit = static_cast<uint64_t>(std::llround(upc));
+                return {static_cast<uint64_t>(l1) * unit, static_cast<uint64_t>(l2) * unit};
+            };
+            const auto [b1, b2] = split_units(buy_quantity); buy_l1 = b1; buy_l2 = b2;
+            const auto [s1, s2] = split_units(sell_quantity); sell_l1 = s1; sell_l2 = s2;
+        }
+        const uint64_t buy_primary = m4_split ? buy_l1 : buy_quantity;
+        const uint64_t sell_primary = m4_split ? sell_l1 : sell_quantity;
+
         // The depth cap (--max-depth-ratio): no rung may be larger than a share of the same side's displayed touch size,
         // and a size above the cap is split into rungs one step behind each other rather than sent as one large order the
         // book has to absorb. `rungs_for` returns one rung of the whole size when the ratio is off, so a run that does
@@ -1878,8 +2171,8 @@ class L2MarketMakerBase : public Strategy
             const uint64_t rungs = std::min(std::max<uint64_t>(1, config_.quote.depth_ladder_max), needed);
             return {rungs, cap};
         };
-        const auto [buy_rungs, buy_rung_quantity] = rungs_for(buy_quantity, depth_cap(buy_quantity, true));
-        const auto [sell_rungs, sell_rung_quantity] = rungs_for(sell_quantity, depth_cap(sell_quantity, false));
+        const auto [buy_rungs, buy_rung_quantity] = rungs_for(buy_primary, depth_cap(buy_primary, true));
+        const auto [sell_rungs, sell_rung_quantity] = rungs_for(sell_primary, depth_cap(sell_primary, false));
         if (config_.quote.max_depth_ratio > 0.0)
         {
             const uint64_t buy_placed = buy_quantity == 0 ? 0 : std::min(buy_quantity, buy_rungs * buy_rung_quantity);
@@ -1890,14 +2183,14 @@ class L2MarketMakerBase : public Strategy
         }
         const double depth_step = config_.quote.tick_size;
 
-        if (buy_quantity > 0)
+        if (buy_primary > 0)
         {
             for (uint64_t rung = 0; rung < buy_rungs; ++rung)
             {
                 // Never more than the cap a rung: when the allowed rungs cannot hold the whole size the excess is
                 // dropped *and counted*, because a ladder whose last rung is twice the cap is the fixed size again.
                 const uint64_t quantity =
-                    std::min(buy_rung_quantity, buy_quantity - buy_rung_quantity * rung);
+                    std::min(buy_rung_quantity, buy_primary - buy_rung_quantity * rung);
                 if (quantity == 0) break;
                 const double price = bid_price - static_cast<double>(rung) * depth_step;
                 if (price <= 0.0) break;
@@ -1906,19 +2199,42 @@ class L2MarketMakerBase : public Strategy
             // The primary is what the next requote is compared against, whatever the layers behind it did.
             last_placed_bid_ = bid_price;
         }
-        if (sell_quantity > 0)
+        if (sell_primary > 0)
         {
             for (uint64_t rung = 0; rung < sell_rungs; ++rung)
             {
                 const uint64_t quantity =
-                    std::min(sell_rung_quantity, sell_quantity - sell_rung_quantity * rung);
+                    std::min(sell_rung_quantity, sell_primary - sell_rung_quantity * rung);
                 if (quantity == 0) break;
                 orders.emplace_back(Side::Sell, symbol, ask_price + static_cast<double>(rung) * depth_step,
                                     quantity, 0);
             }
             last_placed_ask_ = ask_price;
         }
-        for (uint64_t layer = 1; layer <= config_.quote.extra_layers; ++layer)
+        // M4: the extra-layer quantity at Base's layer-1 price (one tick deeper), after the primary orders.
+        if (m4_split)
+        {
+            const double step = config_.quote.tick_size;
+            if (buy_l2 > 0 && bid_price - step > 0.0)
+            {
+                orders.emplace_back(Side::Buy, symbol, bid_price - step, buy_l2, 0);
+                orders.back().clip = 2;
+            }
+            if (sell_l2 > 0)
+            {
+                orders.emplace_back(Side::Sell, symbol, ask_price + step, sell_l2, 0);
+                orders.back().clip = 2;
+            }
+        }
+        // Inventory-conditional layer gating (--layer-gate-pos-frac=F): once |position|/inventory_limit reaches F the
+        // adding side's extra layers are skipped while its primary quote stays; the closing side keeps both layers.
+        const bool layer_gate_long = config_.risk.layer_gate_pos_frac > 0.0 && position_ > 0 && risk_limit() > 0 &&
+                                     static_cast<double>(position_) / static_cast<double>(risk_limit()) >=
+                                         config_.risk.layer_gate_pos_frac;
+        const bool layer_gate_short = config_.risk.layer_gate_pos_frac > 0.0 && position_ < 0 && risk_limit() > 0 &&
+                                      static_cast<double>(-position_) / static_cast<double>(risk_limit()) >=
+                                          config_.risk.layer_gate_pos_frac;
+        for (uint64_t layer = 1; layer <= (m4_split ? uint64_t{0} : config_.quote.extra_layers); ++layer)
         {
             // The layer's own step: one tick by default, or a basis-point distance when the run asks for one. The tick
             // form is the collapse the fine-tick instruments show -- a 0.76 bps tick puts "one more tick" almost on the
@@ -1929,12 +2245,12 @@ class L2MarketMakerBase : public Strategy
                 const double asked = static_cast<double>(layer) * config_.quote.layer_step_bps / 1e4 * fair_price;
                 step = std::max(1.0, std::ceil(asked / config_.quote.tick_size)) * config_.quote.tick_size;
             }
-            if (buy_quantity > 0 && bid_price - step > 0.0)
+            if (buy_quantity > 0 && !layer_gate_long && bid_price - step > 0.0)
             {
                 orders.emplace_back(Side::Buy, symbol, bid_price - step, buy_quantity, 0);
                 orders.back().clip = layer + 1;
             }
-            if (sell_quantity > 0)
+            if (sell_quantity > 0 && !layer_gate_short)
             {
                 orders.emplace_back(Side::Sell, symbol, ask_price + step, sell_quantity, 0);
                 orders.back().clip = layer + 1;
@@ -2484,6 +2800,15 @@ class L2MarketMakerBase : public Strategy
     uint64_t position_opened_ts_{0};
     // The flatten band's in-flight guard: one reduce-only order at a time (see the flatten branch).
     bool flatten_pending_{false};
+    // The aging taker phase's latch (--aging-taker-s): once the position has reached T3 without a reduction the phase
+    // stays on and slices follow one after another until flat (a slice is itself a reduction and would otherwise reset
+    // the aging clock); a flat position or a sign flip clears it.
+    bool aging_taker_active_{false};
+    // M3 state-conditional exit: the market state history, the latch and the entry timestamp (protocol §5).
+    std::deque<std::pair<uint64_t, double>> state_taker_mid_hist_;
+    bool state_taker_latched_{false};
+    uint64_t state_taker_entry_ts_{0};
+    bool state_taker_state_active_{false};
     uint64_t flatten_order_id_{0};
     double last_view_mid_{0.0};
     // The single-sided pause state per side: once the flow pauses the against-flow side, it stays paused until the
