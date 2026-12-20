@@ -35,8 +35,10 @@ from pathlib import Path
 FILLS = ("maker_trades", "taker_trades")
 # Columns that are words rather than numbers. `verdict` joined them on 2026-11-28 and this reader did not know it, so
 # `float("PASS")` would have raised the first time anybody pointed `--table` at a real ledger; the list is the file's
-# text columns and a new one belongs here in the same edit that writes it.
-TEXT_COLUMNS = ("window_start_utc", "window_end_utc", "read_at", "source", "verdict", "verdict_detail")
+# text columns and a new one belongs here in the same edit that writes it. `funding_source` joined the row with the
+# funding columns (2026-12-19) and was missed here: the 12-19 row's `venue-bills type=8 n=5` cell raised in `--table`
+# on 2026-12-20 00:29Z (fixed here).
+TEXT_COLUMNS = ("window_start_utc", "window_end_utc", "read_at", "source", "funding_source", "verdict", "verdict_detail")
 # What the ops `ledger` action prints: the CSV's header, then up to twenty rows, each behind the runner's own prefix.
 HEADER = "window_start_utc,"
 ROW = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z,[^\n]*)$")
@@ -240,6 +242,12 @@ def self_test():
     assert with_context[0]["oi_change_24h_pct"] == 19.45 and with_context[0]["funding_rate"] == 0.00005
     assert with_context[1]["turnover_24h_usd"] is None
     context_table(with_context)
+    # The funding columns (live-fix, 2026-12-19): `funding_source` is a word cell and the numeric ones still parse.
+    with_funding = parse_rows(io.StringIO(
+        "window_start_utc,net_pnl_usd,funding_usd,funding_count,net_pnl_all_in_usd,funding_source,verdict\n"
+        "2026-12-19T00:01Z,1.928,-0.000952,5,1.927048,venue-bills type=8 n=5,PASS\n"))
+    assert with_funding[0]["funding_source"] == "venue-bills type=8 n=5", with_funding[0]
+    assert with_funding[0]["funding_usd"] == -0.000952 and with_funding[0]["verdict"] == "PASS"
     assert any("two rows for one window" in problem for problem in check(rows + [dict(rows[0])]))
     assert any("no fill count" in problem for problem in check([dict(rows[2], sessions=1.0)]))
     assert progress(rows, 300) == 0
