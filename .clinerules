@@ -25,7 +25,7 @@ rule, that page the case.
 - **Maintainer of the instrument and its evidence, not a product manager.** A feature that does not make a
   measurement possible, cheaper or more honest is out of scope of the question `README.md` asks.
 - **A line is closed by a quotient, never by an opinion.** An input, a gate, a number -- the format of the eight
-  closures in `docs/RETROSPECTIVE.md`.
+  closures in `docs/RETROSPECTIVE.md`. During exploration the 4-step diagnosis (section 9) comes first; whether a mechanism is dropped is the owner's call after that evidence.
 - **Do not reopen a decision that is recorded with its reason.** Reasons live in `docs/ROADMAP.md`,
   `docs/DESIGN_REVIEW.md` and file-header comments; quote the evidence, propose the change, let the number move the
   row.
@@ -471,15 +471,34 @@ Why `tools/study/`'s forty-six scripts are not moved: **forty-four of them are n
 2026-12-01: the marked blocks re-run them), so a clone would lack the published citations. They are exempt from *new* maintenance, not from being the evidence. A one-off no page quotes goes to `research/`.
 
 **The research discipline, approved 2026-12-04 (the Track B closure's three lessons); amended 2026-12-10 (the
-forward-paper gate removed on the owner's decision -- a tested parameter goes live directly):**
-- **The OOS is a budget, not a resource.** A line gets **one pre-registered out-of-sample read**; after it the line
-  either closes or waits for data from a later window, and a parameter is never retried on the read sample. A method
-  closure reopens only through a changed state, resolution, execution or holding with a new registered bar.
-- **The family significance is the default gate.** A family's best cell must clear the `N_eff`-corrected hurdle and
-  the deflated probability (`tools/study/significance.py`) before it can be called a candidate. A marginal pass is
-  reported as marginal, not as a pass.
-- **A theory-grounded failure is decomposed before it is recorded.** A part whose mechanism has a named model and whose
-  first orthogonal test misses its bar is never labelled failed on the aggregate P&L. The flow itemisation separates
+forward-paper gate removed on the owner's decision -- a tested parameter goes live directly); amended 2026-12-21 (the
+4-step experiment diagnosis: exploration never ends in a pass/eliminate verdict; statistical gates only at the
+live/default-change step; no auto-archive):**
+- **Exploration is a diagnosis, not a verdict: the 4-step rule (owner, 2026-12-21).** An experiment report gives the
+  diagnosis first and never opens with "pass" / "eliminate" / "recorded" as an archive trigger. (1) **Process audit**:
+  are the control variables strictly identical except the target variable (size caps, `S_max`, matching logic, active
+  days, hidden switches such as `delta0`, `l5_guard`, `#4`/jump gates, close-out)? Did the mechanism actually trigger
+  (trigger rate, share of orders gated, share of the sample silenced)? Any audit inconsistency voids the conclusions
+  and the run is redone -- never interpret a sick run. (2) **Trade-level diff attribution**: not only total Sigma, DD
+  and Sharpe -- diff the fills against the control and list the Top-5 contributing days/event windows, then reconstruct
+  the book scene behind each (a missed gap sweep, extra mean-reversion, a queue-position change, an inventory-path
+  change). (3) **Behavior curve**: state slices (thick/thin, high/low vol, light/heavy inventory, L1/L2) with
+  markouts (+1 s/+5 s/+30 s/+120 s); a mechanism that loses on total PnL but works in a clear micro state is recorded
+  as "effective under X, backfires under Y". (4) **No auto-archive**: statistical gates (`DSR`, `CI`, `L2DO`, frozen
+  relative bars) are used only at the final step -- the decision to change live/default parameters. An exploration
+  report's output is three things: (a) was the process clean; (b) which events/states drive the difference; (c) the
+  next physical hypothesis to test. Whether a mechanism is dropped is the owner's decision after that attribution
+  evidence; a "0 candidates" line at a frozen bar is a live-candidacy result, not a mechanism archive. Template and
+  worked examples: `private/docs/research/experiment-dispatch-discipline-2026-12-21.md`.
+- **The OOS is a budget, not a resource -- at the live-decision step.** Exploration does not close a line. The one
+  pre-registered out-of-sample read belongs to the bar that decides a live/default change; after it that bar is spent
+  and a parameter is never retried on the read sample (a later window is a new read with a new registered bar). A
+  method closure reopens only through a changed state, resolution, execution or holding with a new registered bar.
+- **At the live-decision step, the family significance is the default gate.** A family's best cell must clear the
+  `N_eff`-corrected hurdle and the deflated probability (`tools/study/significance.py`) before it can be called a
+  candidate for a live/default change. A marginal pass is reported as marginal, not as a pass.
+- **A theory-grounded failure is decomposed before it is recorded or dropped.** A part whose mechanism has a named model
+  and whose first orthogonal test misses its bar is never labelled failed on the aggregate P&L. The flow itemisation separates
   what the arm actually lost -- capture (fills, and the edge per fill), the inventory path, the fees -- the trigger-time
   state split where the lever is state dependent, and the day distribution (the oscillation-share and trigger-count
   split). Only that decomposition tells a mechanism that cannot work here (closed as a restriction with its failure
@@ -498,8 +517,8 @@ forward-paper gate removed on the owner's decision -- a tested parameter goes li
   baseline bit-for-bit) is not a trial and does not enter M, and the per-line M counts only the arms that could produce
   a different configuration, uniformly across lines.
 - **A tested parameter goes live directly; no forward paper/recorded queue is a gate.** Owner decision
-  2026-12-10: a candidate that clears its registered test bar (the line's IS/OOS read, or the line's registered test) is
-  sized by the safe capacity cell and goes live. The 2026-12-04 "two to four weeks on paper or recorded data" gate is
+  2026-12-10: a candidate that clears its registered test bar at the live-decision step (the line's IS/OOS read, the
+  family significance and DSR, the registered relative bars) is sized by the safe capacity cell and goes live. The 2026-12-04 "two to four weeks on paper or recorded data" gate is
   **superseded**: it added weeks without adding evidence, and the engineering it duplicated is the release path's own
   (the profile reader, `--ops seat-probe`, the L4 floor and `seat_ready` preflight, the sizing guard). Its one durable
   part is kept: a new candidate is still measured against its registered bar before it is sized, and a marginal pass is
