@@ -143,6 +143,11 @@ int main()
         assert(orders.size() == 1);
         assert(orders[0].side == Side::Sell);
         assert(h.strategy.metrics().risk_pause_count >= 1);
+        // The live maker's halt/skip counters belong to the maker: a non-maker reports them as zero rather than leaving
+        // fields it does not own out of its metrics line.
+        assert(h.strategy.metrics().jump_pauses == 0);
+        assert(h.strategy.metrics().advance_skips == 0);
+        assert(h.strategy.metrics().to_log_string().find(" jump_pauses=0 advance_skips=0") != std::string::npos);
 
         // The exit fills, and the cooldown then refuses to reopen the same position for three views
         // even though the signal is rising again.

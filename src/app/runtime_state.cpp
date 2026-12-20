@@ -65,7 +65,9 @@ std::string runtime_state_json(const RuntimeState& state)
         << ",\"refused_by_adapter\":" << state.refused_by_adapter
         << ",\"refused_delta\":" << state.refused_delta
         << ",\"risk_paused\":" << (state.risk_paused ? "true" : "false")
-        << ",\"kill_switch\":" << (state.kill_switch ? "true" : "false") << "}\n";
+        << ",\"kill_switch\":" << (state.kill_switch ? "true" : "false")
+        << ",\"jump_pauses\":" << state.jump_pauses
+        << ",\"advance_skips\":" << state.advance_skips << "}\n";
     return out.str();
 }
 

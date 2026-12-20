@@ -683,6 +683,8 @@ class L2MarketMakerBase : public Strategy
     {
         auto result = metrics_;
         result.available = true;
+        // The asymmetric refresh's own counter: sides the advance debounce held back while the fair was still moving.
+        result.advance_skips = config_.counters.advance_skips;
         // The switch's two branches, so a run can say how much of its window was toxic rather than only what it did.
         result.toxicity_amends = config_.counters.toxicity_amends;
         result.toxicity_refreshes = config_.counters.toxicity_refreshes;

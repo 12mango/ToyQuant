@@ -552,6 +552,9 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     {
         auto result = L2MarketMakerBase::metrics();
         result.risk_pause_count = risk_pause_count_;
+        // The jump cooldown's own trigger count: `risk_pause_count` above is the aggregate of every pause that pulled
+        // working quotes (speed halt plus jump cooldown), and this isolates the jump's triggers.
+        result.jump_pauses = jump_pauses_;
         result.edge_gate_skips = edge_gate_skips();
         result.min_spread_skips = min_spread_skips();
         // P0.1: the #4 retreat's per-side arming counts, so the run's own line (and the runtime state) names how often

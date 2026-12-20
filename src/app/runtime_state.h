@@ -42,6 +42,12 @@ struct RuntimeState
     // the pre-warning fired, which the order stream alone cannot separate from the ordinary re-quote.
     uint64_t depth_depletion_triggers_bid{0};
     uint64_t depth_depletion_triggers_ask{0};
+    // The strategy's own counters at the same beat: `jump_pauses` isolates the live maker's jump-cooldown triggers
+    // (the aggregate `risk_pause_count` in `[STRATEGY_METRICS]` counts jump cooldown and speed-halt pauses together,
+    // so the two are not nested), and `advance_skips` counts sides the 40 s advance debounce held back. Both are 0
+    // when the strategy does not run those rules.
+    uint64_t jump_pauses{0};
+    uint64_t advance_skips{0};
 };
 
 // The JSON, one line: stable keys, no whitespace beyond the separators, so a shell check can read it and a diff reads.

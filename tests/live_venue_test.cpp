@@ -206,6 +206,48 @@ int main()
         assert(venue.counters().refused_by_adapter == 1);
     }
 
+    // A reduce-only close is exempt from both size caps, as it is from the session and rate caps: a live exit carries
+    // the whole position, which may legitimately exceed an operator's per-order bound. Each cap is shown binding on
+    // its own (one close is above the quantity cap only, the other above the notional cap only), and an opening order
+    // above either is still refused before the wire and counted for the pipeline's terminal rejection.
+    {
+        RecordingTransport wire;
+        LiveVenue venue(wire, LiveVenueConfig{.max_order_quantity = 10, .max_order_notional_usd = 100.0});
+        exchange::Order close_over_quantity = make_order(80, exchange::Side::Sell, 0.0, 1000);
+        close_over_quantity.reduce_only = true;
+        venue.send_order(close_over_quantity);
+        assert(wire.frames.size() == 1);
+        assert(wire.frames.back() == "CLOSE 80 BTC-PERPETUAL S 1000");
+        // A close frame carries no price, but the order carries one here so the notional term would be 200 USD
+        // (above the 100 cap) if the exemption were missing; the quantity is inside the cap.
+        exchange::Order close_over_notional = make_order(81, exchange::Side::Sell, 20.0, 10);
+        close_over_notional.reduce_only = true;
+        venue.send_order(close_over_notional);
+        assert(wire.frames.size() == 2);
+        assert(wire.frames.back() == "CLOSE 81 BTC-PERPETUAL S 10");
+        assert(venue.counters().orders_sent == 2);
+        assert(venue.counters().refused_by_adapter == 0);
+        // An opening order over the quantity cap (11 > 10, notional 10 USD) is refused and counted.
+        venue.send_order(make_order(82, exchange::Side::Buy, 1.0, 11));
+        assert(wire.frames.size() == 2);
+        assert(venue.counters().orders_sent == 2);
+        assert(venue.counters().refused_by_adapter == 1);
+        assert(venue.rejected_orders() == 1);
+        // An opening order inside the quantity cap but over the notional cap (10 x 20 = 200 USD > 100) is refused too.
+        venue.send_order(make_order(83, exchange::Side::Buy, 20.0, 10));
+        assert(wire.frames.size() == 2);
+        assert(venue.counters().orders_sent == 2);
+        assert(venue.counters().refused_by_adapter == 2);
+        assert(venue.rejected_orders() == 2);
+        // The boundary is inclusive, and a size refusal does not spend the session budget or set its latch.
+        venue.send_order(make_order(84, exchange::Side::Buy, 10.0, 10));
+        assert(wire.frames.size() == 3);
+        assert(venue.counters().orders_sent == 3);
+        assert(venue.counters().refused_by_adapter == 2);
+        assert(venue.counters().cap_refused == 0);
+        assert(!venue.session_cap_reached());
+    }
+
     // A wire that refuses is counted as a failure and not as a sent order. An adapter that reported success on
     // a dead wire would make the next reconciliation the first evidence that anything was wrong.
     {

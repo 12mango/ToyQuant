@@ -35,6 +35,10 @@ int main()
     state.refused_delta = 7;
     state.risk_paused = true;
     state.kill_switch = false;
+    // The strategy's own halt/skip counters: `jump_pauses` separates the jump cooldown from the aggregate
+    // `risk_pause_count`, and `advance_skips` is the advance debounce's count.
+    state.jump_pauses = 4;
+    state.advance_skips = 9;
     const std::string json = runtime_state_json(state);
     assert(json.find("\"regime\":\"standby\"") != std::string::npos);
     assert(json.find("\"order_size\":10000000") != std::string::npos);
@@ -51,6 +55,11 @@ int main()
     assert(json.find("\"refused_delta\":7") != std::string::npos);
     assert(json.find("\"risk_paused\":true") != std::string::npos);
     assert(json.find("\"kill_switch\":false") != std::string::npos);
+    // The halt/skip counters are appended at the end as numbers, so a reader of the older file finds every key it
+    // knew in the same order and a new reader sees the jump count apart from the aggregate risk pauses.
+    assert(json.find("\"jump_pauses\":4") != std::string::npos);
+    assert(json.find("\"advance_skips\":9") != std::string::npos);
+    assert(json.find("\"kill_switch\":false,\"jump_pauses\":4,\"advance_skips\":9}") != std::string::npos);
     // The old keys keep their order and values: a reader of the pre-2026-12-18 file still finds them where it did.
     assert(json.find("\"halted\":true,\"depth_depletion_triggers_bid\":3") != std::string::npos);
     // The escape: a mode string can never break the one-line JSON.
@@ -67,6 +76,9 @@ int main()
     std::ifstream in(path);
     const std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     assert(content.find("\"regime\":\"standby\"") != std::string::npos);
+    // The atomic write round-trips the new counters beside the old keys.
+    assert(content.find("\"jump_pauses\":4") != std::string::npos);
+    assert(content.find("\"advance_skips\":9") != std::string::npos);
     assert(!std::filesystem::exists(path.string() + ".tmp"));
     assert(write_runtime_state("", state, error));
     std::filesystem::remove_all(dir);

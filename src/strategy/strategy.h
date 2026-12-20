@@ -84,7 +84,14 @@ struct StrategyMetrics
     double fees_paid{0.0};
     uint64_t price_refresh_count{0};
     uint64_t age_refresh_count{0};
+    // The live maker's halt counters: `risk_pause_count` counts the pauses that pulled working quotes (the speed halt
+    // and the jump cooldown combined), while `jump_pauses` isolates the jump cooldown's triggers, which arm even when
+    // no quote is working and so are not a subset of the aggregate. Both stay zero on a strategy that runs neither.
     uint64_t risk_pause_count{0};
+    uint64_t jump_pauses{0};
+    // Sides the advance debounce held back because the fair price had not been still for its window (the base
+    // maker's asymmetric refresh, 40 s on the live profiles; zero unless a run names `--advance-debounce-ms`).
+    uint64_t advance_skips{0};
     // The decision layer's refusals, owned by the strategy because it is the thing that decided.
     uint64_t edge_gate_skips{0};
     uint64_t min_spread_skips{0};
@@ -136,7 +143,9 @@ struct StrategyMetrics
                << " depth_depletion_triggers_bid=" << depth_depletion_triggers_bid
                << " depth_depletion_triggers_ask=" << depth_depletion_triggers_ask
                << " ml_toxicity_triggers_bid=" << ml_toxicity_triggers_bid
-               << " ml_toxicity_triggers_ask=" << ml_toxicity_triggers_ask;
+               << " ml_toxicity_triggers_ask=" << ml_toxicity_triggers_ask
+               << " jump_pauses=" << jump_pauses
+               << " advance_skips=" << advance_skips;
         return stream.str();
     }
 };

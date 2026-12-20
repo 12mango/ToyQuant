@@ -73,12 +73,14 @@ CancelReason cancel_reason_of(std::string_view text)
 
 void LiveVenue::send_order(const exchange::Order& order)
 {
-    // The adapter's own bound, checked before anything is written. The pipeline's caps are about what the
-    // strategy may ask for; this one is about what this adapter is willing to put on a real wire. A close is the one
-    // order it must not refuse: it reduces the position the run is carrying, and a refused exit leaves that position
-    // open -- the demo's passive session hit this at 65 orders against a cap of 20, and the exit never reached the
-    // venue. The size caps below still apply, because a close's size is the position and an oversized one is an
-    // operator's configuration.
+    // The adapter's own bounds, checked before anything is written. The pipeline's caps are about what the
+    // strategy may ask for; these are about what this adapter is willing to put on a real wire. A close is the one
+    // order the adapter must not refuse: it reduces the position the run is carrying, and a refused exit leaves that
+    // position open -- the demo's passive session hit this at 65 orders against a cap of 20, and the exit never
+    // reached the venue. The exemption covers every bound below, size and notional included: a live close is a
+    // reduce-only market order carrying the whole position, which can exceed the per-order cap a quote was bounded
+    // by, and refusing it would leave that position open for the sake of a bound the close exists to reduce. An
+    // opening order is still refused by each bound and counted, so the pipeline turns it into a terminal rejection.
     if (!order.reduce_only && config_.max_orders != 0 && counters_.orders_sent >= config_.max_orders)
     {
         ++counters_.refused_by_adapter;
@@ -106,7 +108,10 @@ void LiveVenue::send_order(const exchange::Order& order)
         }
         recent_orders_.push_back(now);
     }
-    if (config_.max_order_quantity != 0 && order.qty > config_.max_order_quantity)
+    // The size and notional bounds are exempt for a close for the same reason as the two bounds above: the exit must
+    // reach the venue, and its size is the whole position rather than a quote the strategy chose. An opening order
+    // over either bound is still refused before the wire and counted.
+    if (!order.reduce_only && config_.max_order_quantity != 0 && order.qty > config_.max_order_quantity)
     {
         ++counters_.refused_by_adapter;
         return;
@@ -114,7 +119,7 @@ void LiveVenue::send_order(const exchange::Order& order)
     // Priced with the accounting's own helper rather than `price * qty`: the engine's quantity is in scaled
     // units and a contract can carry a face value, so the product would be off by `quantity_scale` on one
     // instrument and by the multiplier on the next.
-    if (config_.max_order_notional_usd > 0.0 &&
+    if (!order.reduce_only && config_.max_order_notional_usd > 0.0 &&
         fill_notional_usd(config_.unit_notional_usd, config_.multiplier, order.price, order.qty,
                           config_.quantity_scale) > config_.max_order_notional_usd)
     {

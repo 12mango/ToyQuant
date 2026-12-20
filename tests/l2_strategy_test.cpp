@@ -60,6 +60,18 @@ int main()
     assert(baseline_orders.size() == 2);
     assert(baseline_orders[0].price < orders[0].price);
 
+    // The two live-maker counters are on every strategy's metrics line, and a strategy that runs neither rule reports
+    // them as zero rather than omitting the fields: the metrics string carries them at its end for every strategy.
+    {
+        const StrategyMetrics empty_metrics{};
+        assert(empty_metrics.to_log_string().find(" jump_pauses=0 advance_skips=0") != std::string::npos);
+        const StrategyMetrics baseline_metrics = baseline.metrics();
+        assert(baseline_metrics.available);
+        assert(baseline_metrics.jump_pauses == 0);
+        assert(baseline_metrics.advance_skips == 0);
+        assert(baseline_metrics.to_log_string().find(" jump_pauses=0 advance_skips=0") != std::string::npos);
+    }
+
     L2MarketMakerBase passive_guard(L2MarketMakerBaseConfig{
         .risk = {
             .inventory_limit = 100,
@@ -749,6 +761,10 @@ int main()
     jump_view.top.ask_price += 1.0;
     assert(cooldown.on_l2_market_view(jump_view).empty());
     assert(cooldown.cancel_requests().size() == 2);
+    // The jump cooldown's own trigger count is exposed beside the aggregate risk pauses: the jump armed the cooldown
+    // once, and the metrics line carries the field so a window can separate the jump from a speed halt.
+    assert(cooldown.metrics().jump_pauses == 1);
+    assert(cooldown.metrics().to_log_string().find("jump_pauses=1") != std::string::npos);
     cooldown.on_order_update(ExecutionReport{.order_id = 61, .side = exchange::Side::Buy,
                                              .exec_type = ExecType::Cancelled,
                                              .symbol = view.symbol.str()});
@@ -758,9 +774,13 @@ int main()
     L2MarketView inside_cooldown = jump_view;
     inside_cooldown.ts += 20000;  // still inside the 75 ms it was armed for
     assert(cooldown.on_l2_market_view(inside_cooldown).empty());
+    // That view is still inside the 40 ms jump window, so the trigger re-arms the cooldown and counts its own pause;
+    // the view past the window does not, and the two counts stay where the triggers left them.
+    assert(cooldown.metrics().jump_pauses == 2);
     L2MarketView past_cooldown = inside_cooldown;
     past_cooldown.ts += 80000;
     assert(cooldown.on_l2_market_view(past_cooldown).size() == 2);
+    assert(cooldown.metrics().jump_pauses == 2);
 
     // One tick inside the same window is a drift, not a jump, so quoting continues.
     ActiveL2MarketMaker drift(ActiveL2MarketMakerConfig{
@@ -790,6 +810,7 @@ int main()
     small_move.top.bid_price += 0.5;
     small_move.top.ask_price += 0.5;
     assert(drift.on_l2_market_view(small_move).size() == 2);
+    assert(drift.metrics().jump_pauses == 0);
 
     // The directional shield: the same jump in basis points (16 ticks on the 6421 fixture = 12.5 bps) freezes only the
     // side the sweep hit, and the two sides carry their own clocks -- a down-sweep arms the bid and a later up-sweep arms
@@ -1417,6 +1438,10 @@ int main()
     const auto deflected = asymmetric.on_l2_market_view(rising);
     assert(deflected.size() == 1);
     assert(deflected[0].side == Side::Sell);
+    // The debounce counts the side it held back, and the base maker's metrics carry that count; the jump counter of
+    // an active maker is not involved in this base strategy.
+    assert(asymmetric.metrics().advance_skips == 1);
+    assert(asymmetric.metrics().jump_pauses == 0);
     // The same prices once the fair has been still for the debounce: both sides, and the bid has caught up.
     L2MarketView settled = rising;
     settled.ts += 60000;
@@ -1424,6 +1449,9 @@ int main()
     assert(caught_up.size() == 2);
     assert(caught_up[0].side == Side::Buy);
     assert(caught_up[0].price > asymmetric_orders[0].price);
+    // Once settled the bid goes out without a second skip, and the metrics line carries the one skip the window had.
+    assert(asymmetric.metrics().advance_skips == 1);
+    assert(asymmetric.metrics().to_log_string().find(" jump_pauses=0 advance_skips=1") != std::string::npos);
 
     // The debounce is a duration in *book* time, so the same 40 has to mean 40 ms on a millisecond clock and 40,000
     // units on a microsecond one. On the OKX cuts it used to mean forty seconds -- the whole frozen cell's

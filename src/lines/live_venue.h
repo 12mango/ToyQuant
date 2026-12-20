@@ -33,12 +33,13 @@ struct LiveVenueConfig
     // those protect against a strategy's behaviour; this one protects against the adapter and the strategy
     // disagreeing about what was sent. 0 disables it, which is the configuration a test uses.
     uint64_t max_orders{0};
-    // The same bound on one order's size, in the instrument's own quantity units. 0 disables it.
+    // The same bound on one order's size, in the instrument's own quantity units. 0 disables it. A reduce-only close
+    // is exempt, like the session and rate caps above: a live exit carries the whole position.
     uint64_t max_order_quantity{0};
     // The bound that can be priced: one order's USD notional, computed with `fill_notional_usd` -- the helper
     // the ledger books with -- so the number this refuses is the number the accounting would have recorded.
     // 0 disables it. A count cap says nothing about a strategy that sends few, large orders, and that is the
-    // shape a size mistake takes.
+    // shape a size mistake takes. A reduce-only close is exempt, like the session and rate caps above.
     double max_order_notional_usd{0.0};
     // What that computation needs from the run's instrument: engine units per base unit, and the two fields
     // that turn a price into a USD value per unit. Defaults are the single-unit, price-quoted case.

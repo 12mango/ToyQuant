@@ -466,10 +466,11 @@ fi
 
 # **What each running engine was started with, not what the next start will read.** The facts above come from the yaml;
 # a flag change arms on the next start, so the yaml says what is armed and the process's own argv says what is in force
-# -- the two together are the arming-state check. The runtime JSON carries no jump fields, so this reads the pid the
-# engine wrote and its `/proc/<pid>/cmdline` (world-readable); `--schedule=` is printed as the rows it carries because
-# the all-day seats' sizes live there rather than in `--order-size=`. Measured 2026-12-09: the jump flags and the 1.5x
-# DNA sizes were rendered at 13:52Z and the seats restarted at 14:51-58Z; this is the read that says the restart took.
+# -- the two together are the arming-state check. The runtime JSON carries the jump trigger count (`jump_pauses`), not
+# the jump flags, so this reads the pid the engine wrote and its `/proc/<pid>/cmdline` (world-readable); `--schedule=`
+# is printed as the rows it carries because the all-day seats' sizes live there rather than in `--order-size=`.
+# Measured 2026-12-09: the jump flags and the 1.5x DNA sizes were rendered at 13:52Z and the seats restarted at 14:51-58Z;
+# this is the read that says the restart took.
 echo
 echo "== the running engines' own flags (started with, not the yaml)"
 for seat in $(seats_list); do

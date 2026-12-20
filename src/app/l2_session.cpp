@@ -401,6 +401,11 @@ void L2Session::refresh_runtime_state()
     const StrategyMetrics strategy_metrics = strategy_.metrics();
     state.depth_depletion_triggers_bid = strategy_metrics.depth_depletion_triggers_bid;
     state.depth_depletion_triggers_ask = strategy_metrics.depth_depletion_triggers_ask;
+    // The two halt/skip counters the strategy owns, carried with the same beat: `jump_pauses` separates the jump
+    // cooldown from the aggregate `risk_pause_count` (speed halt + jump cooldown), and `advance_skips` is the 40 s
+    // advance debounce's own count. Both read 0 for a strategy that does not run those rules.
+    state.jump_pauses = strategy_metrics.jump_pauses;
+    state.advance_skips = strategy_metrics.advance_skips;
     // The adapter cap latch and the order-budget counters that explain it: the health tool and the guard read these
     // rather than inferring a spent cap from a refusal count that an adapter refusal never records (2026-12-18).
     const LiveVenue* live_venue = live_.enabled() ? live_.venue() : nullptr;
