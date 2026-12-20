@@ -78,6 +78,13 @@ struct StrategyFactoryConfig
     bool dyn_budget_keep_skew_at_l0 = false;
     // The adding side stops at this fraction of the inventory cap, from --onesided-inventory-frac. 0 quotes both sides.
     double onesided_inventory_frac = 0.0;
+    // The layer-2 inventory gate (--layer-gate-pos-frac) and the inventory-aging phases (--aging-*-s,
+    // --aging-taker-slice-ct): replay-only inventory rules; all zero leaves every recorded run unchanged.
+    double layer_gate_pos_frac = 0.0;
+    double aging_add_stop_s = 0.0;
+    double aging_walk_s = 0.0;
+    double aging_taker_s = 0.0;
+    uint64_t aging_taker_slice_ct = 0;
     // The high-price short-inventory cap, from --high-price-short-cap=price:frac: while the reference price is above
     // the threshold the sell side may not take the position below -frac * inventory_limit. 0/0 leave the run unchanged.
     double high_price_short_cap_price = 0.0;

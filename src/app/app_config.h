@@ -163,6 +163,15 @@ struct AppConfig
     double base_spread_bps = 0.0;
     // From --onesided-inventory-frac: the adding side stops at this share of the inventory cap. 0 quotes both sides.
     double onesided_inventory_frac = 0.0;
+    // From --layer-gate-pos-frac (replay-only): skip the adding side's extra layers once |position|/inventory_limit
+    // reaches this fraction; the primary quote and the closing side stay. 0 leaves both layers (every recorded run).
+    double layer_gate_pos_frac = 0.0;
+    // From --aging-add-stop-s / --aging-walk-s / --aging-taker-s / --aging-taker-slice-ct (replay-only): the
+    // inventory-aging phases keyed to the seconds since the last reduction (or since the position opened). 0 = off.
+    double aging_add_stop_s = 0.0;
+    double aging_walk_s = 0.0;
+    double aging_taker_s = 0.0;
+    uint64_t aging_taker_slice_ct = 0;
     // I1/I2/I3 (Phase 0, default off; okx-iteration-plan-2026-12-19.md): the dimensionless size and half-spread
     // (--target-notional-usd, --delta0-spread), the L5 per-fill EV and reduce-only silent (--l5-guard,
     // --l5-margin-bps, --l5-capture-ticks), and the vol-scaled cap and skew comfort (--dyn-budget,
@@ -348,6 +357,10 @@ struct AppConfig
     // have produced. The venues' rates are in the instrument specifications, so this is a sensitivity input
     // rather than a schedule, and it is unset for every run whose numbers are recorded as a venue's own.
     bool has_maker_fee_rate = false;
+    // From --taker-fee-bps: a taker fee in basis points for a sensitivity run (0 = unset, the venue's own rate: UP
+    // 2 bps maker / 5 bps taker in the instrument specification). The taker phase's fills are priced at this rate.
+    bool has_taker_fee_rate = false;
+    double taker_fee_rate = 0.0;
     // A positional quantity scale is an override of the instrument's own, not the default: each venue's lot step
     // is what makes a unit mean the same thing on every symbol, and the symbols the replay path carries step by
     // 0.001 BTC and by one DOGE.

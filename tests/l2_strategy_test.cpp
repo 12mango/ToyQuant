@@ -1703,6 +1703,251 @@ int main()
         assert(retreat[0].side == Side::Sell);
     }
 
+    // The inventory-conditional layer gate (--layer-gate-pos-frac=F): once |position|/inventory_limit reaches F the
+    // adding side keeps its primary quote and its extra layer is skipped, while the closing side keeps both layers.
+    // At half the cap of four (two contracts) the long's extra buy layer goes; below it (one contract) both sides keep
+    // two layers; short mirrors it; flat is never gated because the ratio is zero.
+    {
+        const auto run = [&](const L2MarketMakerBaseConfig& config, Side fill_side, uint64_t fill_qty) {
+            L2MarketMakerBase strategy(config);
+            const auto first = strategy.on_l2_market_view(view);
+            const auto it = std::find_if(first.begin(), first.end(),
+                                         [&](const StrategyOrder& order) { return order.side == fill_side; });
+            assert(it != first.end());
+            StrategyOrder opened = *it;
+            opened.order_id = 10;
+            strategy.on_order_submitted(opened);
+            strategy.on_order_update(ExecutionReport{.order_id = 10,
+                                                      .side = fill_side == Side::Buy ? exchange::Side::Buy : exchange::Side::Sell,
+                                                      .exec_type = ExecType::Trade,
+                                                      .symbol = view.symbol.str(),
+                                                      .price = opened.price,
+                                                      .quantity = fill_qty,
+                                                      .owner = "MarketMaker"});
+            return strategy.on_l2_market_view(view);
+        };
+        const auto count = [](const std::vector<StrategyOrder>& orders, Side side) {
+            uint64_t n = 0;
+            for (const auto& order : orders)
+                if (order.side == side) ++n;
+            return n;
+        };
+        L2MarketMakerBaseConfig base{};
+        base.risk.inventory_limit = 4;
+        base.quote.order_size = 1;
+        base.quote.base_spread = 1.0;
+        base.quote.tick_size = 0.5;
+        base.quote.extra_layers = 1;
+        L2MarketMakerBaseConfig gated = base;
+        gated.risk.layer_gate_pos_frac = 0.5;
+        // Flat: both sides quote two layers, gated or not.
+        {
+            L2MarketMakerBase plain(base);
+            const auto flat = plain.on_l2_market_view(view);
+            assert(count(flat, Side::Buy) == 2u);
+            assert(count(flat, Side::Sell) == 2u);
+            L2MarketMakerBase with_gate(gated);
+            const auto flat_gated = with_gate.on_l2_market_view(view);
+            assert(count(flat_gated, Side::Buy) == 2u);
+            assert(count(flat_gated, Side::Sell) == 2u);
+        }
+        // Long 2 of 4 (at the 0.5 fraction): the adding buy side keeps its primary only; the closing sell keeps two.
+        {
+            const auto control = run(base, Side::Buy, 2);
+            assert(count(control, Side::Buy) == 2u);
+            assert(count(control, Side::Sell) == 2u);
+            const auto gated_two = run(gated, Side::Buy, 2);
+            assert(count(gated_two, Side::Buy) == 1u);
+            assert(count(gated_two, Side::Sell) == 2u);
+            // The primary's price is unchanged by the gate: the extra layer is the only thing removed.
+            const auto price_of = [](const std::vector<StrategyOrder>& orders, Side side) {
+                for (const auto& order : orders)
+                    if (order.side == side) return order.price;
+                return 0.0;
+            };
+            assert(price_of(gated_two, Side::Buy) == price_of(control, Side::Buy));
+        }
+        // Long 1 of 4 (below the fraction): both sides keep two layers.
+        {
+            const auto below = run(gated, Side::Buy, 1);
+            assert(count(below, Side::Buy) == 2u);
+            assert(count(below, Side::Sell) == 2u);
+        }
+        // Short 2 of 4: the adding sell side keeps its primary only; the closing buy keeps two.
+        {
+            const auto short_two = run(gated, Side::Sell, 2);
+            assert(count(short_two, Side::Buy) == 2u);
+            assert(count(short_two, Side::Sell) == 1u);
+        }
+    }
+
+    // The inventory-aging phases (--aging-add-stop-s / --aging-walk-s / --aging-taker-s / --aging-taker-slice-ct):
+    // age is the seconds since the last reduction (or since the position opened). T1 silences the adding side; T2
+    // walks the closing side in by hold_skew_ticks; T3 works the close by reduce-only IOC taker slices at the touch,
+    // one in flight at a time, and pulls resting closing quotes. Off (the default) is the plain two-sided quote.
+    {
+        const auto book_view = [&view](double mid, uint64_t ts) {
+            L2MarketView v{};
+            v.symbol = view.symbol;
+            v.ts = ts;
+            v.top.bid_price = mid - 0.25;
+            v.top.ask_price = mid + 0.25;
+            v.top.bid_size = 1000;
+            v.top.ask_size = 1000;
+            v.micro_price = mid;
+            return v;
+        };
+        const auto quote_qty = [](const std::vector<StrategyOrder>& orders, Side side) -> uint64_t {
+            for (const auto& order : orders)
+                if (order.side == side) return order.quantity;
+            return 0;
+        };
+        const auto quote_price = [](const std::vector<StrategyOrder>& orders, Side side) -> double {
+            for (const auto& order : orders)
+                if (order.side == side) return order.price;
+            return 0.0;
+        };
+        L2MarketMakerBaseConfig base_cfg{};
+        base_cfg.risk.inventory_limit = 10;
+        base_cfg.quote.order_size = 100;
+        base_cfg.quote.base_spread = 3.0;
+        base_cfg.quote.tick_size = 0.5;
+        base_cfg.signal.signal_mode = L2SignalMode::Baseline;
+        const auto open_long = [&](L2MarketMakerBase& maker, uint64_t qty) {
+            maker.on_l2_market_view(book_view(6421.25, 1'000'000));
+            maker.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.25, qty, 301});
+            maker.on_order_update(ExecutionReport{.order_id = 301,
+                                                  .side = exchange::Side::Buy,
+                                                  .exec_type = ExecType::Trade,
+                                                  .symbol = view.symbol.str(),
+                                                  .price = 6421.25,
+                                                  .quantity = qty,
+                                                  .owner = "MarketMaker"});
+        };
+        // Off: at 3 s of age the plain maker still quotes both sides at the plain distance.
+        double plain_bid = 0.0;
+        double plain_ask = 0.0;
+        {
+            L2MarketMakerBase plain(base_cfg);
+            open_long(plain, 5);
+            const auto at3 = plain.on_l2_market_view(book_view(6421.25, 4'000'000));
+            assert(quote_qty(at3, Side::Buy) == 100u);
+            assert(quote_qty(at3, Side::Sell) == 100u);
+            plain_bid = quote_price(at3, Side::Buy);
+            plain_ask = quote_price(at3, Side::Sell);
+            assert(plain_ask > plain_bid);
+        }
+        // T1 (--aging-add-stop-s=2): at 0.5 s both sides quote; at 3 s the adding buy side is silent, the sell side
+        // still quotes its full size.
+        {
+            L2MarketMakerBaseConfig cfg = base_cfg;
+            cfg.risk.aging_add_stop_s = 2.0;
+            L2MarketMakerBase maker(cfg);
+            open_long(maker, 5);
+            const auto early = maker.on_l2_market_view(book_view(6421.25, 1'500'000));
+            assert(quote_qty(early, Side::Buy) == 100u);
+            const auto late = maker.on_l2_market_view(book_view(6421.25, 4'000'000));
+            assert(quote_qty(late, Side::Buy) == 0u);
+            assert(quote_qty(late, Side::Sell) == 100u);
+        }
+        // T2 (--aging-walk-s=2): at 3 s the closing ask walks one tick towards the touch; the adding bid does not move.
+        {
+            L2MarketMakerBaseConfig cfg = base_cfg;
+            cfg.risk.aging_walk_s = 2.0;
+            cfg.risk.hold_skew_ticks = 1.0;
+            L2MarketMakerBase maker(cfg);
+            open_long(maker, 5);
+            const auto walked = maker.on_l2_market_view(book_view(6421.25, 4'000'000));
+            assert(quote_price(walked, Side::Sell) == plain_ask - 0.5);
+            assert(quote_price(walked, Side::Buy) == plain_bid);
+        }
+        // T3 (--aging-taker-s=2, slice 2): at 3 s the only order is a reduce-only IOC sell at the bid for one slice
+        // (2 of the 5 carried); it is in flight (`flatten_pending_`), so the next view sends nothing; after it fills
+        // the phase latches (a slice is a reduction and must not reset T3), so the next view slices again for the
+        // remaining 3 (2 of them), then 1, and a flat position resumes the plain two-sided quote.
+        {
+            L2MarketMakerBaseConfig cfg = base_cfg;
+            cfg.risk.aging_taker_s = 2.0;
+            cfg.risk.aging_taker_slice_ct = 2;
+            L2MarketMakerBase maker(cfg);
+            open_long(maker, 5);
+            const auto first = maker.on_l2_market_view(book_view(6421.25, 4'000'000));
+            assert(first.size() == 1u);
+            assert(first[0].side == Side::Sell);
+            assert(first[0].reduce_only);
+            assert(!first[0].post_only);
+            assert(first[0].time_in_force == TimeInForce::Ioc);
+            assert(first[0].quantity == 2u);
+            assert(first[0].price == 6421.0);
+            StrategyOrder sent = first[0];
+            sent.order_id = 400;
+            maker.on_order_submitted(sent);
+            const auto in_flight = maker.on_l2_market_view(book_view(6421.25, 4'100'000));
+            assert(in_flight.empty());
+            maker.on_order_update(ExecutionReport{.order_id = 400,
+                                                  .side = exchange::Side::Sell,
+                                                  .exec_type = ExecType::Trade,
+                                                  .symbol = view.symbol.str(),
+                                                  .price = 6421.0,
+                                                  .quantity = 2,
+                                                  .owner = "MarketMaker"});
+            maker.on_order_update(ExecutionReport{.order_id = 400,
+                                                  .side = exchange::Side::Sell,
+                                                  .exec_type = ExecType::Filled,
+                                                  .symbol = view.symbol.str(),
+                                                  .price = 6421.0,
+                                                  .quantity = 2,
+                                                  .owner = "MarketMaker"});
+            const auto second = maker.on_l2_market_view(book_view(6421.25, 4'200'000));
+            assert(second.size() == 1u);
+            assert(second[0].side == Side::Sell);
+            assert(second[0].reduce_only);
+            assert(second[0].quantity == 2u);
+            // A second fill of 2 leaves 1 carried: the next slice is the 1 remaining (the slice cap is 2).
+            StrategyOrder second_sent = second[0];
+            second_sent.order_id = 401;
+            maker.on_order_submitted(second_sent);
+            maker.on_order_update(ExecutionReport{.order_id = 401,
+                                                  .side = exchange::Side::Sell,
+                                                  .exec_type = ExecType::Trade,
+                                                  .symbol = view.symbol.str(),
+                                                  .price = 6421.0,
+                                                  .quantity = 2,
+                                                  .owner = "MarketMaker"});
+            maker.on_order_update(ExecutionReport{.order_id = 401,
+                                                  .side = exchange::Side::Sell,
+                                                  .exec_type = ExecType::Filled,
+                                                  .symbol = view.symbol.str(),
+                                                  .price = 6421.0,
+                                                  .quantity = 2,
+                                                  .owner = "MarketMaker"});
+            const auto third = maker.on_l2_market_view(book_view(6421.25, 4'300'000));
+            assert(third.size() == 1u);
+            assert(third[0].quantity == 1u);
+            StrategyOrder third_sent = third[0];
+            third_sent.order_id = 402;
+            maker.on_order_submitted(third_sent);
+            maker.on_order_update(ExecutionReport{.order_id = 402,
+                                                  .side = exchange::Side::Sell,
+                                                  .exec_type = ExecType::Trade,
+                                                  .symbol = view.symbol.str(),
+                                                  .price = 6421.0,
+                                                  .quantity = 1,
+                                                  .owner = "MarketMaker"});
+            maker.on_order_update(ExecutionReport{.order_id = 402,
+                                                  .side = exchange::Side::Sell,
+                                                  .exec_type = ExecType::Filled,
+                                                  .symbol = view.symbol.str(),
+                                                  .price = 6421.0,
+                                                  .quantity = 1,
+                                                  .owner = "MarketMaker"});
+            // Flat: the aging phases need a carried position, so the plain two-sided quote resumes (no taker).
+            const auto flat = maker.on_l2_market_view(book_view(6421.25, 4'400'000));
+            assert(flat.size() == 2u);
+            for (const auto& order : flat) assert(!order.reduce_only);
+        }
+    }
+
     // The high-price short-inventory cap (--high-price-short-cap=price:frac): a binary book with the reference price
     // strictly above the threshold stops the sell side taking the position below -frac * inventory_limit, while the
     // buy side keeps quoting.  Below the threshold, and at the threshold itself, the sell side is unchanged; a sell

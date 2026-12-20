@@ -180,6 +180,11 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.quote.extra_layers = config.extra_layers;
         base_config.quote.base_spread_bps = config.base_spread_bps;
         base_config.risk.onesided_inventory_frac = config.onesided_inventory_frac;
+        base_config.risk.layer_gate_pos_frac = config.layer_gate_pos_frac;
+        base_config.risk.aging_add_stop_s = config.aging_add_stop_s;
+        base_config.risk.aging_walk_s = config.aging_walk_s;
+        base_config.risk.aging_taker_s = config.aging_taker_s;
+        base_config.risk.aging_taker_slice_ct = config.aging_taker_slice_ct;
         base_config.risk.high_price_short_cap_price = config.high_price_short_cap_price;
         base_config.risk.high_price_short_cap_frac = config.high_price_short_cap_frac;
         base_config.risk.high_price_short_cap_dwell_ms = config.high_price_short_cap_dwell_ms;
@@ -287,6 +292,11 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.quote.extra_layers = config.extra_layers;
         base_config.quote.base_spread_bps = config.base_spread_bps;
         base_config.risk.onesided_inventory_frac = config.onesided_inventory_frac;
+        base_config.risk.layer_gate_pos_frac = config.layer_gate_pos_frac;
+        base_config.risk.aging_add_stop_s = config.aging_add_stop_s;
+        base_config.risk.aging_walk_s = config.aging_walk_s;
+        base_config.risk.aging_taker_s = config.aging_taker_s;
+        base_config.risk.aging_taker_slice_ct = config.aging_taker_slice_ct;
         base_config.risk.high_price_short_cap_price = config.high_price_short_cap_price;
         base_config.risk.high_price_short_cap_frac = config.high_price_short_cap_frac;
         base_config.risk.high_price_short_cap_dwell_ms = config.high_price_short_cap_dwell_ms;

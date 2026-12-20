@@ -144,6 +144,13 @@ constexpr std::string_view kExitStateTicksPrefix = "--exit-state-ticks=";
 constexpr std::string_view kExitStateFracPrefix = "--exit-state-frac=";
 constexpr std::string_view kEntryWidenTicksPrefix = "--entry-widen-ticks=";
 constexpr std::string_view kEntryWidenFracPrefix = "--entry-widen-frac=";
+// The inventory-conditional layer gate and the aging phases (replay-only, default off).
+constexpr std::string_view kLayerGatePosFracPrefix = "--layer-gate-pos-frac=";
+constexpr std::string_view kAgingAddStopPrefix = "--aging-add-stop-s=";
+constexpr std::string_view kAgingWalkPrefix = "--aging-walk-s=";
+constexpr std::string_view kAgingTakerPrefix = "--aging-taker-s=";
+constexpr std::string_view kAgingTakerSlicePrefix = "--aging-taker-slice-ct=";
+constexpr std::string_view kTakerFeeBpsPrefix = "--taker-fee-bps=";
 constexpr std::string_view kQueueChunksPrefix = "--queue-chunks=";
 constexpr std::string_view kQueueSeedPrefix = "--queue-seed=";
 constexpr std::string_view kArrivalSharePrefix = "--arrival-share=";
@@ -330,7 +337,14 @@ void print_usage(const char* executable)
                      "the inventory shift (convex f(u)=sign(u)*|u|^P with --skew-power=P; stepped "
                      "f(u)=sign(u)*max(0,|u|-K)/(1-K) with --skew-knee-frac=K; linear f(u)=u), I3-aware via C_eff and "
                      "refused outside l2_replay; "
-                     "--onesided-inventory-frac=F stops the adding side at F of the inventory cap, "
+                     "--onesided-inventory-frac=F stops the adding side at F of the inventory cap; "
+                     "--layer-gate-pos-frac=F (replay-only) skips the adding side's extra layers once "
+                     "|position|/inventory_limit >= F while its primary quote stays, and the inventory-aging phases "
+                     "(replay-only) work the carried position on the age since the last reduction: --aging-add-stop-s=S "
+                     "silences the adding side after S s, --aging-walk-s=S walks the closing side in by --hold-skew-ticks "
+                     "after S s, --aging-taker-s=S sends reduce-only IOC taker slices at the touch after S s of at most "
+                     "--aging-taker-slice-ct contracts (0 = the whole room), filled at the taker fee (--taker-fee-bps=R "
+                     "overrides the venue's taker rate for a sensitivity run); "
                      "--high-price-short-cap=PRICE:FRAC caps the sell side at -FRAC of "
                      "the inventory limit while the reference price is strictly above PRICE (a binary high-probability "
                      "tail; replay-only; --high-price-short-cap-dwell-ms=N turns the cap on only after the price has "
@@ -1639,6 +1653,73 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             {
                 cfg.state_routed_no_taker = true;
             }
+            else if (flag.compare(0, kLayerGatePosFracPrefix.size(), kLayerGatePosFracPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kLayerGatePosFracPrefix.size()));
+                double frac = 0.0;
+                if (!(stream >> frac) || !(frac > 0.0) || frac > 1.0)
+                {
+                    error = "--layer-gate-pos-frac is a fraction in (0, 1]: the adding side's extra layers stop at that share of the cap";
+                    return false;
+                }
+                cfg.layer_gate_pos_frac = frac;
+            }
+            else if (flag.compare(0, kAgingAddStopPrefix.size(), kAgingAddStopPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kAgingAddStopPrefix.size()));
+                double seconds = 0.0;
+                if (!(stream >> seconds) || !(seconds > 0.0))
+                {
+                    error = "--aging-add-stop-s must be a positive number of seconds";
+                    return false;
+                }
+                cfg.aging_add_stop_s = seconds;
+            }
+            else if (flag.compare(0, kAgingWalkPrefix.size(), kAgingWalkPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kAgingWalkPrefix.size()));
+                double seconds = 0.0;
+                if (!(stream >> seconds) || !(seconds > 0.0))
+                {
+                    error = "--aging-walk-s must be a positive number of seconds";
+                    return false;
+                }
+                cfg.aging_walk_s = seconds;
+            }
+            else if (flag.compare(0, kAgingTakerPrefix.size(), kAgingTakerPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kAgingTakerPrefix.size()));
+                double seconds = 0.0;
+                if (!(stream >> seconds) || !(seconds > 0.0))
+                {
+                    error = "--aging-taker-s must be a positive number of seconds";
+                    return false;
+                }
+                cfg.aging_taker_s = seconds;
+            }
+            else if (flag.compare(0, kAgingTakerSlicePrefix.size(), kAgingTakerSlicePrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kAgingTakerSlicePrefix.size()));
+                uint64_t contracts = 0;
+                if (!(stream >> contracts))
+                {
+                    error = "--aging-taker-slice-ct is a contract count (0 = the whole room per slice)";
+                    return false;
+                }
+                cfg.aging_taker_slice_ct = contracts;
+            }
+            else if (flag.compare(0, kTakerFeeBpsPrefix.size(), kTakerFeeBpsPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kTakerFeeBpsPrefix.size()));
+                double bps = 0.0;
+                if (!(stream >> bps) || bps < 0.0)
+                {
+                    error = "--taker-fee-bps must be zero or a non-negative fee in basis points";
+                    return false;
+                }
+                cfg.taker_fee_rate = bps / 1e4;
+                cfg.has_taker_fee_rate = true;
+            }
             else if (flag.compare(0, kDynBudgetActivatePrefix.size(), kDynBudgetActivatePrefix) == 0)
             {
                 const std::string value = flag.substr(kDynBudgetActivatePrefix.size());
@@ -2579,6 +2660,33 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         if (cfg.state_routed_no_taker && !cfg.state_routed_exit)
         {
             error = "--state-routed-no-taker is the state machine's ablation; it needs --state-routed-exit";
+            return false;
+        }
+        if ((cfg.layer_gate_pos_frac > 0.0 || cfg.aging_add_stop_s > 0.0 || cfg.aging_walk_s > 0.0 ||
+             cfg.aging_taker_s > 0.0 || cfg.aging_taker_slice_ct > 0) &&
+            !is_l2_family)
+        {
+            error = "--layer-gate-pos-frac and --aging-* are the l2 maker's inventory rules; they need l2_replay or ws";
+            return false;
+        }
+        if (cfg.aging_taker_slice_ct > 0 && cfg.aging_taker_s <= 0.0)
+        {
+            error = "--aging-taker-slice-ct needs --aging-taker-s";
+            return false;
+        }
+        if (cfg.aging_add_stop_s > 0.0 && cfg.aging_walk_s > 0.0 && cfg.aging_walk_s < cfg.aging_add_stop_s)
+        {
+            error = "--aging-walk-s must not be earlier than --aging-add-stop-s";
+            return false;
+        }
+        if (cfg.aging_add_stop_s > 0.0 && cfg.aging_taker_s > 0.0 && cfg.aging_taker_s < cfg.aging_add_stop_s)
+        {
+            error = "--aging-taker-s must not be earlier than --aging-add-stop-s";
+            return false;
+        }
+        if (cfg.aging_walk_s > 0.0 && cfg.aging_taker_s > 0.0 && cfg.aging_taker_s < cfg.aging_walk_s)
+        {
+            error = "--aging-taker-s must not be earlier than --aging-walk-s";
             return false;
         }
         // Line-C I3 condition arms (owner round 10): replay-only, inert without --dyn-budget, and not live keys.

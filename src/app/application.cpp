@@ -193,6 +193,8 @@ InstrumentSpec Application::instrument_for(const std::string& symbol) const
     //
     // A different maker fee rate than the venue's, for the runs that ask what the fee would have had to be.
     if (cfg_.has_maker_fee_rate) instrument.maker_fee_rate = cfg_.maker_fee_rate;
+    // The explicit taker rate for the phased-taker and kill-latch sensitivities (0 = the venue's own).
+    if (cfg_.has_taker_fee_rate) instrument.taker_fee_rate = cfg_.taker_fee_rate;
     // And the account's own schedule, when a run names one. It is applied here, before the instrument reaches
     // the venue, the strategy and the pipeline, so all three price the schedule the mode line reports. The five
     // terms are the ones `InstrumentSpec` and `--fee-schedule` have in common, which is why they are listed one
@@ -243,6 +245,11 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .dyn_budget_activate_inv_frac = cfg_.dyn_budget_activate_inv_frac,
         .dyn_budget_keep_skew_at_l0 = cfg_.dyn_budget_keep_skew_at_l0,
         .onesided_inventory_frac = cfg_.onesided_inventory_frac,
+        .layer_gate_pos_frac = cfg_.layer_gate_pos_frac,
+        .aging_add_stop_s = cfg_.aging_add_stop_s,
+        .aging_walk_s = cfg_.aging_walk_s,
+        .aging_taker_s = cfg_.aging_taker_s,
+        .aging_taker_slice_ct = cfg_.aging_taker_slice_ct,
         .high_price_short_cap_price = cfg_.high_price_short_cap_price,
         .high_price_short_cap_frac = cfg_.high_price_short_cap_frac,
         .high_price_short_cap_dwell_ms = cfg_.high_price_short_cap_dwell_ms,
@@ -544,6 +551,7 @@ void Application::run_replay_mode() const
     // The venue's fee schedule unless a run asks for a different one. The override exists for the fee
     // question, so it is echoed in the mode line rather than left for a reader to infer from the numbers.
     if (cfg_.has_maker_fee_rate) instrument.maker_fee_rate = cfg_.maker_fee_rate;
+    if (cfg_.has_taker_fee_rate) instrument.taker_fee_rate = cfg_.taker_fee_rate;
     const std::string trades_file = to_abs_path(cfg_.path_or_port);
     const std::string quotes_file = to_abs_path(cfg_.quotes_path);
     Logger logger = make_logger();
