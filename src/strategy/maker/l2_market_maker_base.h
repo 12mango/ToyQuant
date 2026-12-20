@@ -1978,7 +1978,10 @@ class L2MarketMakerBase : public Strategy
             const double u = std::min(1.0, std::abs(static_cast<double>(position_)) /
                                                static_cast<double>(risk_limit()));
             const double factor = std::pow(1.0 - u, config_.risk.clip_taper_p);
-            const uint64_t lot = std::max<uint64_t>(1, config_.quote.lot_size);
+            // The clip is quoted in whole contracts: floor the tapered quantity to the contract grid (units_per_contract),
+            // never below the venue minimum and never above Base. (tests use upc = 1, so the grid is 1 unit there.)
+            const double upc = config_.quote.units_per_contract > 0.0 ? config_.quote.units_per_contract : 1.0;
+            const uint64_t lot = std::max<uint64_t>(1, static_cast<uint64_t>(std::llround(upc)));
             const uint64_t min_q = config_.quote.min_order_quantity;
             const auto taper = [&](uint64_t q) -> uint64_t
             {
