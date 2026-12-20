@@ -189,6 +189,19 @@ struct AppConfig
     // M4 layer allocation (--layer-frac=F, replay-only; frozen protocol §6): Base's per-side total T = 2*q_base split into
     // L1 = clamp(round(F*T), 1, T-1) at the primary price and L2 = T-L1 at the layer-1 price; F=0.50 = Base. 0 = off.
     double layer_frac = 0.0;
+    // P1-1a closing-side give (--close-give-ct-on/--close-give-ct-off/--close-give-ticks, replay-only, default off):
+    // while |position| >= close_give_ct_on contracts (hysteresis: stays active until |position| < close_give_ct_off,
+    // 0 = same as on) the closing side's primary quote is clamped to at most close_give_ticks ticks behind the
+    // closing-side touch. 1 ct = units_per_contract engine units (1e7 on the USDT swaps; 1 in unit tests). 0 = off.
+    uint64_t close_give_ct_on = 0;
+    uint64_t close_give_ct_off = 0;
+    double close_give_ticks = 1.0;
+    // P1-1b cancel in-flight adds (--cancel-adds-ct-on/--cancel-adds-ct-off, replay-only, default off): while
+    // |position| >= cancel_adds_ct_on contracts (hysteresis: stays active until |position| < cancel_adds_ct_off,
+    // 0 = same as on) the adding side's working orders (L1+L2 and any in-flight) are cancelled and no new adding
+    // quote is placed; the closing side is never cancelled by this rule. 0 = off.
+    uint64_t cancel_adds_ct_on = 0;
+    uint64_t cancel_adds_ct_off = 0;
     // I1/I2/I3 (Phase 0, default off; okx-iteration-plan-2026-12-19.md): the dimensionless size and half-spread
     // (--target-notional-usd, --delta0-spread), the L5 per-fill EV and reduce-only silent (--l5-guard,
     // --l5-margin-bps, --l5-capture-ticks), and the vol-scaled cap and skew comfort (--dyn-budget,

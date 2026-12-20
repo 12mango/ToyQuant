@@ -526,4 +526,132 @@ int main()
             assert(error.find("--obi-cancel-threshold") != std::string::npos);
         }
     }
+
+    // The P1-1 arms (--close-give-* and --cancel-adds-*, replay-only, default off): the two |position| hysteresis
+    // pairs in contracts plus the closing-side distance in ticks parse on l2_replay; zero on-threshold is the off
+    // state, zero off-threshold means no hysteresis band, and the malformed/out-of-range/order-broken forms, a ws
+    // rehearsal, a legacy mode and a --live-orders leg are each refused by name.
+    {
+        const auto parse_with = [&](std::vector<std::string> tokens, AppConfig& cfg, std::string& error) {
+            std::vector<char*> argv;
+            for (auto& token : tokens) argv.push_back(token.data());
+            return parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error);
+        };
+        const std::vector<std::string> base_tokens{"toy_quant", "l2_replay", trades_path.string(),
+                                                   depth_path.string(), "BTC-PERPETUAL", "0", "active_l2", "1",
+                                                   "prorata"};
+        const auto l2_with = [&](std::initializer_list<const char*> extra, AppConfig& cfg, std::string& error) {
+            std::vector<std::string> tokens = base_tokens;
+            for (const char* flag : extra) tokens.emplace_back(flag);
+            return parse_with(std::move(tokens), cfg, error);
+        };
+        {
+            // Default off: the flags are absent and leave every field at its off value.
+            AppConfig cfg;
+            std::string error;
+            assert(l2_with({}, cfg, error));
+            assert(cfg.close_give_ct_on == 0);
+            assert(cfg.close_give_ct_off == 0);
+            assert(cfg.close_give_ticks == 1.0);
+            assert(cfg.cancel_adds_ct_on == 0);
+            assert(cfg.cancel_adds_ct_off == 0);
+        }
+        {
+            // The 1a and 1b arm argv from the P1-1 prereg parses exactly: on 30, off 27, one tick behind touch.
+            AppConfig cfg;
+            std::string error;
+            assert(l2_with({"--close-give-ct-on=30", "--close-give-ct-off=27", "--close-give-ticks=1",
+                            "--cancel-adds-ct-on=30", "--cancel-adds-ct-off=27"},
+                           cfg, error));
+            assert(cfg.close_give_ct_on == 30);
+            assert(cfg.close_give_ct_off == 27);
+            assert(cfg.close_give_ticks == 1.0);
+            assert(cfg.cancel_adds_ct_on == 30);
+            assert(cfg.cancel_adds_ct_off == 27);
+            // The off state is a zero on-threshold; ticks=0 joins the closing-side touch.
+            AppConfig off;
+            std::string off_error;
+            assert(l2_with({"--close-give-ct-on=0", "--cancel-adds-ct-on=0"}, off, off_error));
+            assert(off.close_give_ct_on == 0);
+            assert(off.cancel_adds_ct_on == 0);
+            AppConfig join;
+            std::string join_error;
+            assert(l2_with({"--close-give-ct-on=30", "--close-give-ticks=0"}, join, join_error));
+            assert(join.close_give_ticks == 0.0);
+            // A zero off-threshold is no hysteresis: the latch releases below the on-threshold.
+            AppConfig no_band;
+            std::string no_band_error;
+            assert(l2_with({"--close-give-ct-on=30", "--close-give-ct-off=0", "--cancel-adds-ct-on=30",
+                            "--cancel-adds-ct-off=0"},
+                           no_band, no_band_error));
+            assert(no_band.close_give_ct_off == 0);
+            assert(no_band.cancel_adds_ct_off == 0);
+        }
+        for (const char* bad : {"--close-give-ct-on=-1", "--close-give-ct-on=abc", "--close-give-ct-on=",
+                                "--close-give-ct-on=30x", "--close-give-ct-on=1000000001",
+                                "--close-give-ct-off=-1", "--close-give-ct-off=abc",
+                                "--close-give-ticks=-0.5", "--close-give-ticks=abc",
+                                "--close-give-ticks=nan", "--close-give-ticks=1x",
+                                "--cancel-adds-ct-on=-1", "--cancel-adds-ct-on=abc",
+                                "--cancel-adds-ct-on=30x", "--cancel-adds-ct-off=-1",
+                                "--cancel-adds-ct-off=abc"})
+        {
+            AppConfig refused;
+            std::string bad_error;
+            assert(!l2_with({bad}, refused, bad_error));
+            assert(bad_error.find("--close-give") != std::string::npos ||
+                   bad_error.find("--cancel-adds") != std::string::npos);
+        }
+        {
+            // A secondary flag cannot stand alone, and the release threshold cannot exceed the entry threshold.
+            // Each rejected call starts from a fresh AppConfig: a failed parse leaves its partially parsed fields
+            // behind, as the parser always has, so reusing it would test the previous call's state.
+            const auto rejects = [&](std::initializer_list<const char*> extra, const char* needle) {
+                AppConfig refused;
+                std::string error;
+                assert(!l2_with(extra, refused, error));
+                assert(error.find(needle) != std::string::npos);
+            };
+            rejects({"--close-give-ct-off=27"}, "--close-give-ct-off");
+            rejects({"--close-give-ticks=0"}, "--close-give-ticks");
+            rejects({"--close-give-ct-on=27", "--close-give-ct-off=30"}, "--close-give-ct-off");
+            rejects({"--cancel-adds-ct-off=27"}, "--cancel-adds-ct-off");
+            rejects({"--cancel-adds-ct-on=27", "--cancel-adds-ct-off=30"}, "--cancel-adds-ct-off");
+        }
+        {
+            // Replay-only: ws rehearsal and legacy modes refuse the flags by name.
+            std::vector<std::string> ws{"toy_quant", "ws", "127.0.0.1:1", "BTC-PERPETUAL", "active_l2", "1",
+                                        "prorata", "--close-give-ct-on=30", "--close-give-ct-off=27"};
+            AppConfig ws_refused;
+            std::string ws_error;
+            assert(!parse_with(std::move(ws), ws_refused, ws_error));
+            assert(ws_error.find("replay-only") != std::string::npos);
+            assert(ws_error.find("--close-give") != std::string::npos);
+            std::vector<std::string> ws_adds{"toy_quant", "ws", "127.0.0.1:1", "BTC-PERPETUAL", "active_l2", "1",
+                                             "prorata", "--cancel-adds-ct-on=30", "--cancel-adds-ct-off=27"};
+            AppConfig ws_adds_refused;
+            std::string ws_adds_error;
+            assert(!parse_with(std::move(ws_adds), ws_adds_refused, ws_adds_error));
+            assert(ws_adds_error.find("replay-only") != std::string::npos);
+            assert(ws_adds_error.find("--cancel-adds") != std::string::npos);
+            std::vector<std::string> legacy{"toy_quant", "replay", trades_path.string(), depth_path.string(),
+                                            "AAPL", "0", "optimized", "1000000", "prorata",
+                                            "--cancel-adds-ct-on=30"};
+            AppConfig legacy_refused;
+            std::string legacy_error;
+            assert(!parse_with(std::move(legacy), legacy_refused, legacy_error));
+            assert(legacy_error.find("replay-only") != std::string::npos);
+        }
+        {
+            // The live order leg is refused as well: a live seat does not carry the P1-1 arms.
+            std::vector<std::string> live = base_tokens;
+            live.insert(live.end(), {"--close-give-ct-on=30", "--close-give-ct-off=27", "--close-give-ticks=1",
+                                     "--cancel-adds-ct-on=30", "--cancel-adds-ct-off=27", "--live-orders",
+                                     "--venue-endpoint=127.0.0.1:8768", "--venue-max-orders=100"});
+            AppConfig refused;
+            std::string error;
+            assert(!parse_with(std::move(live), refused, error));
+            assert(error.find("replay-only") != std::string::npos);
+        }
+    }
 }

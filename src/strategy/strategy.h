@@ -114,6 +114,16 @@ struct StrategyMetrics
     // these instead of inferring it from the order stream; zero on every run with the gate off.
     uint64_t ml_toxicity_triggers_bid{0};
     uint64_t ml_toxicity_triggers_ask{0};
+    // The P1-1a closing-side give and P1-1b cancel-adds latches (replay-only, default off): latch activations, active
+    // views and the adding-side working orders present at a 1b activation. They print in [STRATEGY_METRICS] only when
+    // the corresponding flag is on, so a run that names neither keeps the recorded line character for character.
+    uint64_t close_give_events{0};
+    uint64_t close_give_views{0};
+    uint64_t cancel_adds_events{0};
+    uint64_t cancel_adds_views{0};
+    uint64_t cancel_adds_orders{0};
+    bool close_give_enabled{false};
+    bool cancel_adds_enabled{false};
     bool available{false};
 
     std::string to_log_string() const
@@ -146,6 +156,14 @@ struct StrategyMetrics
                << " ml_toxicity_triggers_ask=" << ml_toxicity_triggers_ask
                << " jump_pauses=" << jump_pauses
                << " advance_skips=" << advance_skips;
+        // Only the arm that names the flag prints its counters: the default-off line stays exactly as recorded.
+        if (close_give_enabled)
+            stream << " close_give_events=" << close_give_events
+                   << " close_give_views=" << close_give_views;
+        if (cancel_adds_enabled)
+            stream << " cancel_adds_events=" << cancel_adds_events
+                   << " cancel_adds_views=" << cancel_adds_views
+                   << " cancel_adds_orders=" << cancel_adds_orders;
         return stream.str();
     }
 };

@@ -96,6 +96,13 @@ struct StrategyFactoryConfig
     double state_taker_move_ticks = 2.0;
     double state_taker_move_window_s = 5.0;
     double layer_frac = 0.0;
+    // P1-1a closing-side give and P1-1b cancel in-flight adds (replay-only, default off): the two |position| hysteresis
+    // pairs in contracts and the closing-side distance in ticks; all off at zero and 1.0.
+    uint64_t close_give_ct_on = 0;
+    uint64_t close_give_ct_off = 0;
+    double close_give_ticks = 1.0;
+    uint64_t cancel_adds_ct_on = 0;
+    uint64_t cancel_adds_ct_off = 0;
     // The high-price short-inventory cap, from --high-price-short-cap=price:frac: while the reference price is above
     // the threshold the sell side may not take the position below -frac * inventory_limit. 0/0 leave the run unchanged.
     double high_price_short_cap_price = 0.0;
