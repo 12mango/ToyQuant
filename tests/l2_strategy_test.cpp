@@ -3858,4 +3858,538 @@ int main()
         }
     }
 
+    // ---------------------------------------------------------------------------------------------------------
+    // P1-1a closing-side give (--close-give-ct-on/off/ticks) and P1-1b cancel-in-flight adds
+    // (--cancel-adds-ct-on/off): replay-only, default off, both one |position| hysteresis pair in contracts (on 30,
+    // off 27). 1a's closing side is the side reducing |position| (long -> ask, short -> bid); while armed its primary
+    // quote is clamped to at most close-give-ticks ticks behind that side's touch, defined as the best price on that
+    // side (long: ask <= ceil(best_ask/tick)*tick + ticks*tick; short: bid >= floor(best_bid/tick)*tick -
+    // ticks*tick), never inside the touch. The adding side, the skew arithmetic and the extra-layer spacing behind
+    // the primary are untouched. 1b's latch cancels only the adding side's working orders (L1+L2 and any in-flight)
+    // and withholds new adding quotes until |position| falls below off.
+    // ---------------------------------------------------------------------------------------------------------
+    {
+        const auto p1_view = [&](uint64_t ts, double bid, double ask) {
+            L2MarketView p1{};
+            p1.symbol = view.symbol;
+            p1.ts = ts;
+            p1.top.bid_price = bid;
+            p1.top.ask_price = ask;
+            p1.top.bid_size = 1'000'000;
+            p1.top.ask_size = 1'000'000;
+            p1.micro_price = 0.5 * (bid + ask);
+            return p1;
+        };
+        const auto fill_trade = [&](L2MarketMakerBase& maker, Side side, uint64_t qty, uint64_t id, double price) {
+            maker.on_order_submitted(StrategyOrder{side, view.symbol.str(), price, qty, id});
+            maker.on_order_update(ExecutionReport{.order_id = id,
+                                                  .side = side == Side::Buy ? exchange::Side::Buy
+                                                                            : exchange::Side::Sell,
+                                                  .exec_type = ExecType::Trade,
+                                                  .symbol = view.symbol.str(),
+                                                  .price = price,
+                                                  .quantity = qty,
+                                                  .owner = "MarketMaker"});
+        };
+        const auto prices_of = [](const std::vector<StrategyOrder>& orders, Side side) {
+            std::vector<double> prices;
+            for (const auto& order : orders)
+                if (order.side == side) prices.push_back(order.price);
+            return prices;
+        };
+        const auto has_id = [](const std::vector<uint64_t>& ids, uint64_t id) {
+            return std::find(ids.begin(), ids.end(), id) != ids.end();
+        };
+        const auto base_p1_config = []() {
+            L2MarketMakerBaseConfig cfg{};
+            cfg.risk.inventory_limit = 50;
+            cfg.quote.order_size = 1;
+            cfg.quote.base_spread = 10.0;
+            cfg.quote.tick_size = 1.0;
+            cfg.signal.signal_mode = L2SignalMode::Baseline;
+            return cfg;
+        };
+
+        // Default-off equivalence: the flags absent and the flags explicitly zero produce identical orders, cancels
+        // and [STRATEGY_METRICS] strings across a flat quote, a fill over the threshold, a reduce and a refresh; the
+        // default log line carries neither P1 counter.
+        {
+            L2MarketMakerBaseConfig off_a = base_p1_config();
+            L2MarketMakerBaseConfig off_b = base_p1_config();
+            off_b.risk.close_give_ct_on = 0;
+            off_b.risk.close_give_ct_off = 0;
+            off_b.risk.close_give_ticks = 1.0;
+            off_b.risk.cancel_adds_ct_on = 0;
+            off_b.risk.cancel_adds_ct_off = 0;
+            L2MarketMakerBase a(off_a);
+            L2MarketMakerBase b(off_b);
+            const auto same = [](const std::vector<StrategyOrder>& x, const std::vector<StrategyOrder>& y) {
+                assert(x.size() == y.size());
+                for (size_t i = 0; i < x.size(); ++i)
+                {
+                    assert(x[i].side == y[i].side);
+                    assert(std::abs(x[i].price - y[i].price) < 1e-12);
+                    assert(x[i].quantity == y[i].quantity);
+                    assert(x[i].clip == y[i].clip);
+                }
+            };
+            const auto submit = [&](L2MarketMakerBase& maker, const StrategyOrder& order, uint64_t id) {
+                StrategyOrder copy = order;
+                copy.order_id = id;
+                maker.on_order_submitted(copy);
+            };
+            const auto a1 = a.on_l2_market_view(p1_view(1'000'000, 100.0, 101.0));
+            const auto b1 = b.on_l2_market_view(p1_view(1'000'000, 100.0, 101.0));
+            same(a1, b1);
+            assert(a1.size() == 2u);
+            fill_trade(a, Side::Buy, 30, 301, 100.0);
+            fill_trade(b, Side::Buy, 30, 301, 100.0);
+            const auto a2 = a.on_l2_market_view(p1_view(2'000'000, 100.0, 101.0));
+            const auto b2 = b.on_l2_market_view(p1_view(2'000'000, 100.0, 101.0));
+            same(a2, b2);
+            assert(prices_of(a2, Side::Sell) == std::vector<double>({105.0}));
+            for (size_t i = 0; i < a2.size(); ++i)
+            {
+                submit(a, a2[i], 201 + i);
+                submit(b, b2[i], 201 + i);
+            }
+            const auto a3 = a.on_l2_market_view(p1_view(3'000'000, 101.0, 102.0));
+            const auto b3 = b.on_l2_market_view(p1_view(3'000'000, 101.0, 102.0));
+            same(a3, b3);
+            auto ca = a.cancel_requests();
+            auto cb = b.cancel_requests();
+            std::sort(ca.begin(), ca.end());
+            std::sort(cb.begin(), cb.end());
+            assert(ca.size() == 2u);
+            assert(ca == cb);
+            assert(a.metrics().to_log_string() == b.metrics().to_log_string());
+            assert(a.metrics().to_log_string().find("close_give") == std::string::npos);
+            assert(a.metrics().to_log_string().find("cancel_adds") == std::string::npos);
+        }
+
+        // P1-1a long hysteresis, side selection and touch distance: 30 arms the give, 28 and 27 stay armed, 26
+        // releases and the Base geometry returns, and a fresh crossing at 31 re-arms. The adding bid is the control's
+        // at every step; the closing ask is compressed to at most one tick behind the best ask and stays post-only.
+        {
+            L2MarketMakerBaseConfig base_cfg = base_p1_config();
+            L2MarketMakerBaseConfig give_cfg = base_cfg;
+            give_cfg.risk.close_give_ct_on = 30;
+            give_cfg.risk.close_give_ct_off = 27;
+            give_cfg.risk.close_give_ticks = 1.0;
+            L2MarketMakerBase control(base_cfg);
+            L2MarketMakerBase arm(give_cfg);
+            const auto fill_both = [&](Side side, uint64_t qty, uint64_t id, double price) {
+                fill_trade(control, side, qty, id, price);
+                fill_trade(arm, side, qty, id, price);
+            };
+            (void)control.on_l2_market_view(p1_view(1'000'000, 100.0, 101.0));
+            (void)arm.on_l2_market_view(p1_view(1'000'000, 100.0, 101.0));
+            fill_both(Side::Buy, 30, 301, 100.0);
+            const auto at30_control = control.on_l2_market_view(p1_view(2'000'000, 100.0, 101.0));
+            const auto at30 = arm.on_l2_market_view(p1_view(2'000'000, 100.0, 101.0));
+            assert(prices_of(at30_control, Side::Buy) == std::vector<double>({84.0}));
+            assert(prices_of(at30_control, Side::Sell) == std::vector<double>({105.0}));
+            assert(prices_of(at30, Side::Buy) == std::vector<double>({84.0}));
+            assert(prices_of(at30, Side::Sell) == std::vector<double>({102.0}));
+            assert(at30.size() == 2u);
+            for (const auto& order : at30)
+            {
+                if (order.side == Side::Sell)
+                {
+                    assert(order.price >= 101.0);              // post-only: never inside or through the touch
+                    assert((order.price - 101.0) <= 1.0);      // at most one tick behind the closing-side touch
+                }
+                else
+                {
+                    assert(order.price <= 100.0);
+                }
+            }
+            assert(arm.metrics().close_give_enabled);
+            assert(!control.metrics().close_give_enabled);
+            assert(arm.metrics().close_give_events == 1);
+            assert(arm.metrics().to_log_string().find("close_give_events=1") != std::string::npos);
+            assert(control.metrics().to_log_string().find("close_give") == std::string::npos);
+            // 28 ct: between off and on, so the armed latch stays on; 27 ct is exactly on the off threshold, still on.
+            fill_both(Side::Sell, 2, 302, 102.0);
+            const auto at28 = arm.on_l2_market_view(p1_view(3'000'000, 100.0, 101.0));
+            assert(prices_of(at28, Side::Sell) == std::vector<double>({102.0}));
+            assert(prices_of(at28, Side::Buy) == std::vector<double>({84.0}));
+            fill_both(Side::Sell, 1, 303, 102.0);
+            const auto at27_control = control.on_l2_market_view(p1_view(4'000'000, 100.0, 101.0));
+            const auto at27 = arm.on_l2_market_view(p1_view(4'000'000, 100.0, 101.0));
+            assert(prices_of(at27_control, Side::Sell) == std::vector<double>({106.0}));
+            assert(prices_of(at27, Side::Sell) == std::vector<double>({102.0}));
+            assert(prices_of(at27, Side::Buy) == prices_of(at27_control, Side::Buy));
+            // 26 ct: strictly below off -> released, back to the control's geometry.
+            fill_both(Side::Sell, 1, 304, 102.0);
+            const auto at26_control = control.on_l2_market_view(p1_view(5'000'000, 100.0, 101.0));
+            const auto at26 = arm.on_l2_market_view(p1_view(5'000'000, 100.0, 101.0));
+            assert(prices_of(at26_control, Side::Buy) == std::vector<double>({85.0}));
+            assert(prices_of(at26_control, Side::Sell) == std::vector<double>({106.0}));
+            assert(prices_of(at26, Side::Buy) == prices_of(at26_control, Side::Buy));
+            assert(prices_of(at26, Side::Sell) == prices_of(at26_control, Side::Sell));
+            assert((prices_of(at26, Side::Sell)[0] - 101.0) > 1.0);
+            // 31 ct: a fresh crossing re-arms and compresses only the closing ask.
+            fill_both(Side::Buy, 5, 305, 100.0);
+            const auto at31_control = control.on_l2_market_view(p1_view(6'000'000, 100.0, 101.0));
+            const auto at31 = arm.on_l2_market_view(p1_view(6'000'000, 100.0, 101.0));
+            assert(prices_of(at31_control, Side::Buy) == std::vector<double>({84.0}));
+            assert(prices_of(at31_control, Side::Sell) == std::vector<double>({105.0}));
+            assert(prices_of(at31, Side::Buy) == std::vector<double>({84.0}));
+            assert(prices_of(at31, Side::Sell) == std::vector<double>({102.0}));
+            assert(arm.metrics().close_give_events == 2);
+        }
+
+        // P1-1a short mirror: the closing bid comes to 99 (one tick behind the best bid 100), the adding ask stays at
+        // the control's 117; 28 stays armed and 26 releases back to the control's 95/116.
+        {
+            L2MarketMakerBaseConfig base_cfg = base_p1_config();
+            L2MarketMakerBaseConfig give_cfg = base_cfg;
+            give_cfg.risk.close_give_ct_on = 30;
+            give_cfg.risk.close_give_ct_off = 27;
+            give_cfg.risk.close_give_ticks = 1.0;
+            L2MarketMakerBase control(base_cfg);
+            L2MarketMakerBase arm(give_cfg);
+            const auto fill_both = [&](Side side, uint64_t qty, uint64_t id, double price) {
+                fill_trade(control, side, qty, id, price);
+                fill_trade(arm, side, qty, id, price);
+            };
+            (void)control.on_l2_market_view(p1_view(1'000'000, 100.0, 101.0));
+            (void)arm.on_l2_market_view(p1_view(1'000'000, 100.0, 101.0));
+            fill_both(Side::Sell, 30, 401, 101.0);
+            const auto at30_control = control.on_l2_market_view(p1_view(2'000'000, 100.0, 101.0));
+            const auto at30 = arm.on_l2_market_view(p1_view(2'000'000, 100.0, 101.0));
+            assert(prices_of(at30_control, Side::Buy) == std::vector<double>({96.0}));
+            assert(prices_of(at30_control, Side::Sell) == std::vector<double>({117.0}));
+            assert(prices_of(at30, Side::Buy) == std::vector<double>({99.0}));
+            assert(prices_of(at30, Side::Sell) == std::vector<double>({117.0}));
+            assert(prices_of(at30, Side::Buy)[0] <= 100.0);                  // post-only
+            assert((100.0 - prices_of(at30, Side::Buy)[0]) <= 1.0);           // at most one tick behind the best bid
+            fill_both(Side::Buy, 2, 402, 100.0);
+            const auto at28 = arm.on_l2_market_view(p1_view(3'000'000, 100.0, 101.0));
+            assert(prices_of(at28, Side::Buy) == std::vector<double>({99.0}));
+            fill_both(Side::Buy, 2, 403, 100.0);
+            const auto at26_control = control.on_l2_market_view(p1_view(4'000'000, 100.0, 101.0));
+            const auto at26 = arm.on_l2_market_view(p1_view(4'000'000, 100.0, 101.0));
+            assert(prices_of(at26_control, Side::Buy) == std::vector<double>({95.0}));
+            assert(prices_of(at26_control, Side::Sell) == std::vector<double>({116.0}));
+            assert(prices_of(at26, Side::Buy) == prices_of(at26_control, Side::Buy));
+            assert(prices_of(at26, Side::Sell) == prices_of(at26_control, Side::Sell));
+        }
+
+        // --close-give-ticks=0 joins the closing-side touch: long ask = 101 (best ask), short bid = 100 (best bid), both
+        // still passive (not through the touch).
+        {
+            L2MarketMakerBaseConfig base_cfg = base_p1_config();
+            L2MarketMakerBaseConfig join_cfg = base_cfg;
+            join_cfg.risk.close_give_ct_on = 30;
+            join_cfg.risk.close_give_ct_off = 27;
+            join_cfg.risk.close_give_ticks = 0.0;
+            L2MarketMakerBase long_arm(join_cfg);
+            (void)long_arm.on_l2_market_view(p1_view(1'000'000, 100.0, 101.0));
+            fill_trade(long_arm, Side::Buy, 30, 501, 101.0);
+            const auto long_orders = long_arm.on_l2_market_view(p1_view(2'000'000, 100.0, 101.0));
+            assert(prices_of(long_orders, Side::Sell) == std::vector<double>({101.0}));
+            L2MarketMakerBase short_arm(join_cfg);
+            (void)short_arm.on_l2_market_view(p1_view(1'000'000, 100.0, 101.0));
+            fill_trade(short_arm, Side::Sell, 30, 502, 100.0);
+            const auto short_orders = short_arm.on_l2_market_view(p1_view(2'000'000, 100.0, 101.0));
+            assert(prices_of(short_orders, Side::Buy) == std::vector<double>({100.0}));
+        }
+
+        // P1-1a side-only reprice handoff: the closing side is moved while the adding side keeps its resting quote
+        // (no full refresh, no adding churn). With extra layers both closing layers are pulled and re-placed at the
+        // give distance, and on release they are pulled and re-placed at the Base distance; the adding Buy orders are
+        // never in either cancel set.
+        {
+            L2MarketMakerBaseConfig base_cfg = base_p1_config();
+            base_cfg.quote.extra_layers = 1;
+            L2MarketMakerBaseConfig give_cfg = base_cfg;
+            give_cfg.risk.close_give_ct_on = 30;
+            give_cfg.risk.close_give_ct_off = 27;
+            give_cfg.risk.close_give_ticks = 1.0;
+            L2MarketMakerBase arm(give_cfg);
+            const auto flat = arm.on_l2_market_view(p1_view(1'000'000, 100.0, 101.0));
+            assert(flat.size() == 4u);
+            assert(prices_of(flat, Side::Buy) == std::vector<double>({90.0, 89.0}));
+            assert(prices_of(flat, Side::Sell) == std::vector<double>({111.0, 112.0}));
+            // [0] buy primary, [1] sell primary, [2] buy layer, [3] sell layer.
+            std::vector<uint64_t> opening_ids{101, 102, 103, 104};
+            for (size_t i = 0; i < flat.size(); ++i)
+            {
+                StrategyOrder order = flat[i];
+                order.order_id = opening_ids[i];
+                arm.on_order_submitted(order);
+            }
+            fill_trade(arm, Side::Buy, 30, 301, 100.0);
+            // Activation: only the closing Sell orders are outside the give bound; the adding Buy orders keep working.
+            assert(arm.on_l2_market_view(p1_view(2'000'000, 100.0, 101.0)).empty());
+            const auto pulled = arm.cancel_requests();
+            assert(pulled.size() == 2u);
+            assert(has_id(pulled, 102) && has_id(pulled, 104));
+            assert(!has_id(pulled, 101) && !has_id(pulled, 103));
+            assert(arm.working_order_count() == 4u);
+            for (const uint64_t id : pulled)
+                arm.on_order_update(ExecutionReport{.order_id = id, .exec_type = ExecType::Cancelled,
+                                                    .symbol = view.symbol.str()});
+            assert(arm.working_order_count() == 2u);  // both adding Buy orders still rest
+            // Reprice: the closing side is placed alone at the give distance (102 and 103); no Buy order is emitted.
+            const auto repriced = arm.on_l2_market_view(p1_view(3'000'000, 100.0, 101.0));
+            assert(prices_of(repriced, Side::Sell) == std::vector<double>({102.0, 103.0}));
+            assert(prices_of(repriced, Side::Buy).empty());
+            assert(arm.working_order_count() == 2u);
+            for (size_t i = 0; i < repriced.size(); ++i)
+            {
+                StrategyOrder order = repriced[i];
+                order.order_id = 105 + i;
+                arm.on_order_submitted(order);
+            }
+            assert(arm.working_order_count() == 4u);
+            // A steady armed view: the primary closing quote already complies (the layer behind it does not need
+            // to), so nothing is cancelled, nothing is placed and no unarmed work is redone.
+            assert(arm.on_l2_market_view(p1_view(4'000'000, 100.0, 101.0)).empty());
+            assert(arm.cancel_requests().empty());
+            // Release below 27: the resting give quotes are pulled (closing side only) and re-placed at Base distance
+            // while the adding side still rests.
+            fill_trade(arm, Side::Sell, 4, 302, 102.0);  // 30 -> 26
+            assert(arm.on_l2_market_view(p1_view(5'000'000, 100.0, 101.0)).empty());
+            const auto released_pull = arm.cancel_requests();
+            assert(released_pull.size() == 2u);
+            assert(has_id(released_pull, 105) && has_id(released_pull, 106));
+            assert(!has_id(released_pull, 101) && !has_id(released_pull, 103));
+            for (const uint64_t id : released_pull)
+                arm.on_order_update(ExecutionReport{.order_id = id, .exec_type = ExecType::Cancelled,
+                                                    .symbol = view.symbol.str()});
+            assert(arm.working_order_count() == 2u);
+            const auto restored = arm.on_l2_market_view(p1_view(6'000'000, 100.0, 101.0));
+            assert(prices_of(restored, Side::Sell) == std::vector<double>({106.0, 107.0}));
+            assert(prices_of(restored, Side::Buy).empty());
+        }
+
+        // P1-1a leaves an already compliant closing quote alone: with close-give-ticks=6 the resting flat ask (107)
+        // is inside the bound (best ask 101 + 6), so activation issues no cancel and no reprice.
+        {
+            L2MarketMakerBaseConfig base_cfg = base_p1_config();
+            base_cfg.quote.base_spread = 6.0;
+            L2MarketMakerBaseConfig give_cfg = base_cfg;
+            give_cfg.risk.close_give_ct_on = 30;
+            give_cfg.risk.close_give_ct_off = 27;
+            give_cfg.risk.close_give_ticks = 6.0;
+            L2MarketMakerBase arm(give_cfg);
+            const auto flat = arm.on_l2_market_view(p1_view(1'000'000, 100.0, 101.0));
+            assert(prices_of(flat, Side::Buy) == std::vector<double>({94.0}));
+            assert(prices_of(flat, Side::Sell) == std::vector<double>({107.0}));
+            for (size_t i = 0; i < flat.size(); ++i)
+            {
+                StrategyOrder order = flat[i];
+                order.order_id = 801 + i;
+                arm.on_order_submitted(order);
+            }
+            fill_trade(arm, Side::Buy, 30, 901, 100.0);
+            assert(arm.on_l2_market_view(p1_view(2'000'000, 100.0, 101.0)).empty());
+            assert(arm.cancel_requests().empty());
+            assert(arm.metrics().close_give_events == 1);
+            assert(arm.metrics().close_give_views == 1);
+        }
+
+        // P1-1b: crossing 30 arms the adding-side cancel; the two adding Buy orders (L1+L2) are pulled and the two
+        // closing Sell orders are never in the cancel set; 28 stays armed, 26 releases, and after a normal refresh the
+        // adding side resumes.
+        {
+            L2MarketMakerBaseConfig base_cfg = base_p1_config();
+            base_cfg.quote.order_size = 10;
+            base_cfg.quote.extra_layers = 1;
+            L2MarketMakerBaseConfig cut_cfg = base_cfg;
+            cut_cfg.risk.cancel_adds_ct_on = 30;
+            cut_cfg.risk.cancel_adds_ct_off = 27;
+            L2MarketMakerBase plain(base_cfg);
+            L2MarketMakerBase arm(cut_cfg);
+            const auto flat = arm.on_l2_market_view(p1_view(1'000'000, 100.0, 101.0));
+            assert(flat.size() == 4u);
+            // [0] buy primary, [1] sell primary, [2] buy layer, [3] sell layer.
+            std::vector<uint64_t> ids{201, 202, 203, 204};
+            for (size_t i = 0; i < flat.size(); ++i)
+            {
+                StrategyOrder order = flat[i];
+                order.order_id = ids[i];
+                arm.on_order_submitted(order);
+            }
+            fill_trade(arm, Side::Buy, 30, 301, 100.0);
+            assert(arm.on_l2_market_view(p1_view(2'000'000, 100.0, 101.0)).empty());
+            const auto pulled = arm.cancel_requests();
+            assert(pulled.size() == 2u);
+            assert(has_id(pulled, 201) && has_id(pulled, 203));    // adding Buy L1+L2
+            assert(!has_id(pulled, 202) && !has_id(pulled, 204));  // closing Sell never cancelled by 1b
+            assert(arm.metrics().cancel_adds_enabled);
+            assert(!plain.metrics().cancel_adds_enabled);
+            assert(arm.metrics().cancel_adds_events == 1);
+            assert(arm.metrics().cancel_adds_orders == 2);
+            assert(arm.metrics().cancel_adds_views == 1);
+            assert(arm.metrics().to_log_string().find("cancel_adds_orders=2") != std::string::npos);
+            assert(plain.metrics().to_log_string().find("cancel_adds") == std::string::npos);
+            // No repeated cancel while the latch stays armed, before or after the acknowledgement.
+            assert(arm.on_l2_market_view(p1_view(2'500'000, 100.0, 101.0)).empty());
+            assert(arm.cancel_requests().empty());
+            for (const uint64_t id : pulled)
+                arm.on_order_update(ExecutionReport{.order_id = id, .exec_type = ExecType::Cancelled,
+                                                    .symbol = view.symbol.str()});
+            assert(arm.working_order_count() == 2u);  // closing Sell L1+L2 still rest
+            // 28 ct: still armed (28 >= 27), so the adding side stays silent and refuses the pull churn.
+            fill_trade(arm, Side::Sell, 2, 302, 111.0);
+            assert(arm.on_l2_market_view(p1_view(3'000'000, 100.0, 101.0)).empty());
+            assert(arm.cancel_requests().empty());
+            assert(arm.metrics().cancel_adds_events == 1);
+            // 26 ct: released; a moved book refreshes the resting Sell quotes, then the next view places the normal
+            // two-sided quote again and the adding Buy side resumes.
+            fill_trade(arm, Side::Sell, 2, 303, 111.0);
+            assert(arm.on_l2_market_view(p1_view(4'000'000, 101.0, 102.0)).empty());
+            const auto refresh_pull = arm.cancel_requests();
+            assert(refresh_pull.size() == 2u);
+            assert(has_id(refresh_pull, 202) && has_id(refresh_pull, 204));
+            for (const uint64_t id : refresh_pull)
+                arm.on_order_update(ExecutionReport{.order_id = id, .exec_type = ExecType::Cancelled,
+                                                    .symbol = view.symbol.str()});
+            assert(arm.working_order_count() == 0u);
+            const auto resumed = arm.on_l2_market_view(p1_view(5'000'000, 101.0, 102.0));
+            assert(resumed.size() == 4u);
+            assert(!prices_of(resumed, Side::Buy).empty());
+            assert(!prices_of(resumed, Side::Sell).empty());
+        }
+
+        // P1-1b with no resting orders: while armed only the closing Sell quotes are emitted (no cancel needed);
+        // below off the normal two-sided quote resumes at once.
+        {
+            L2MarketMakerBaseConfig base_cfg = base_p1_config();
+            base_cfg.quote.order_size = 10;
+            base_cfg.quote.extra_layers = 1;
+            L2MarketMakerBaseConfig cut_cfg = base_cfg;
+            cut_cfg.risk.cancel_adds_ct_on = 30;
+            cut_cfg.risk.cancel_adds_ct_off = 27;
+            L2MarketMakerBase arm(cut_cfg);
+            (void)arm.on_l2_market_view(p1_view(1'000'000, 100.0, 101.0));
+            fill_trade(arm, Side::Buy, 30, 401, 100.0);
+            const auto armed = arm.on_l2_market_view(p1_view(2'000'000, 100.0, 101.0));
+            assert(armed.size() == 2u);
+            assert(prices_of(armed, Side::Buy).empty());
+            assert(prices_of(armed, Side::Sell) == std::vector<double>({105.0, 106.0}));
+            assert(arm.cancel_requests().empty());
+            fill_trade(arm, Side::Sell, 4, 402, 105.0);  // 30 -> 26
+            const auto released = arm.on_l2_market_view(p1_view(3'000'000, 100.0, 101.0));
+            assert(released.size() == 4u);
+            assert(prices_of(released, Side::Buy) == std::vector<double>({85.0, 84.0}));
+            assert(prices_of(released, Side::Sell) == std::vector<double>({106.0, 107.0}));
+        }
+
+        // P1-1a + P1-1b: on the crossing both latches arm; 1b cancels and silences the adding side while 1a pulls and
+        // re-places the closing side at its give distance; on release the closing side returns to Base first and the
+        // adding side resumes on the next view.
+        {
+            L2MarketMakerBaseConfig base_cfg = base_p1_config();
+            base_cfg.quote.order_size = 10;
+            base_cfg.quote.extra_layers = 1;
+            L2MarketMakerBaseConfig both_cfg = base_cfg;
+            both_cfg.risk.close_give_ct_on = 30;
+            both_cfg.risk.close_give_ct_off = 27;
+            both_cfg.risk.close_give_ticks = 1.0;
+            both_cfg.risk.cancel_adds_ct_on = 30;
+            both_cfg.risk.cancel_adds_ct_off = 27;
+            L2MarketMakerBase arm(both_cfg);
+            const auto flat = arm.on_l2_market_view(p1_view(1'000'000, 100.0, 101.0));
+            assert(flat.size() == 4u);
+            std::vector<uint64_t> ids{301, 302, 303, 304};
+            for (size_t i = 0; i < flat.size(); ++i)
+            {
+                StrategyOrder order = flat[i];
+                order.order_id = ids[i];
+                arm.on_order_submitted(order);
+            }
+            fill_trade(arm, Side::Buy, 30, 401, 100.0);
+            assert(arm.on_l2_market_view(p1_view(2'000'000, 100.0, 101.0)).empty());
+            const auto pulled = arm.cancel_requests();
+            assert(pulled.size() == 4u);
+            for (const uint64_t id : ids) assert(has_id(pulled, id));
+            assert(arm.metrics().close_give_events == 1);
+            assert(arm.metrics().cancel_adds_events == 1);
+            assert(arm.metrics().cancel_adds_orders == 2);
+            for (const uint64_t id : pulled)
+                arm.on_order_update(ExecutionReport{.order_id = id, .exec_type = ExecType::Cancelled,
+                                                    .symbol = view.symbol.str()});
+            assert(arm.working_order_count() == 0u);
+            const auto repriced = arm.on_l2_market_view(p1_view(3'000'000, 100.0, 101.0));
+            assert(prices_of(repriced, Side::Buy).empty());
+            assert(prices_of(repriced, Side::Sell) == std::vector<double>({102.0, 103.0}));
+            for (size_t i = 0; i < repriced.size(); ++i)
+            {
+                StrategyOrder order = repriced[i];
+                order.order_id = 305 + i;
+                arm.on_order_submitted(order);
+            }
+            assert(arm.on_l2_market_view(p1_view(3'500'000, 100.0, 101.0)).empty());
+            assert(arm.cancel_requests().empty());
+            fill_trade(arm, Side::Sell, 4, 402, 102.0);  // 30 -> 26
+            assert(arm.on_l2_market_view(p1_view(4'000'000, 100.0, 101.0)).empty());
+            const auto release_pull = arm.cancel_requests();
+            assert(release_pull.size() == 2u);
+            assert(has_id(release_pull, 305) && has_id(release_pull, 306));
+            assert(!has_id(release_pull, 301) && !has_id(release_pull, 303));
+            for (const uint64_t id : release_pull)
+                arm.on_order_update(ExecutionReport{.order_id = id, .exec_type = ExecType::Cancelled,
+                                                    .symbol = view.symbol.str()});
+            assert(arm.working_order_count() == 0u);
+            const auto resumed = arm.on_l2_market_view(p1_view(5'000'000, 100.0, 101.0));
+            assert(resumed.size() == 4u);
+            assert(prices_of(resumed, Side::Buy) == std::vector<double>({85.0, 84.0}));
+            assert(prices_of(resumed, Side::Sell) == std::vector<double>({106.0, 107.0}));
+        }
+
+        // The latches are view/day state: reset_view_state() clears them. With |position| = 28 (between off 27 and
+        // on 30) the reset releases the previously armed hysteresis (28 is below the 30 entry threshold), where an
+        // unreleased latch would still hold; the next view is the plain Base quote with the adding side back.
+        {
+            L2MarketMakerBaseConfig base_cfg = base_p1_config();
+            L2MarketMakerBaseConfig both_cfg = base_cfg;
+            both_cfg.risk.close_give_ct_on = 30;
+            both_cfg.risk.close_give_ct_off = 27;
+            both_cfg.risk.close_give_ticks = 1.0;
+            both_cfg.risk.cancel_adds_ct_on = 30;
+            both_cfg.risk.cancel_adds_ct_off = 27;
+            L2MarketMakerBase arm(both_cfg);
+            (void)arm.on_l2_market_view(p1_view(1'000'000, 100.0, 101.0));
+            fill_trade(arm, Side::Buy, 30, 501, 100.0);
+            const auto armed = arm.on_l2_market_view(p1_view(2'000'000, 100.0, 101.0));
+            assert(prices_of(armed, Side::Sell) == std::vector<double>({102.0}));
+            fill_trade(arm, Side::Sell, 2, 502, 102.0);  // 30 -> 28
+            arm.reset_view_state();
+            const auto after_reset = arm.on_l2_market_view(p1_view(3'000'000, 100.0, 101.0));
+            assert(prices_of(after_reset, Side::Sell) == std::vector<double>({105.0}));
+            assert(prices_of(after_reset, Side::Buy) == std::vector<double>({84.0}));
+            assert(arm.metrics().close_give_events == 1);
+            assert(arm.metrics().cancel_adds_events == 1);
+        }
+
+        // Standby/close-out is unaffected: standby still cancels every working order through the normal path and
+        // emits nothing, even while the P1-1 latches are armed.
+        {
+            L2MarketMakerBaseConfig both_cfg = base_p1_config();
+            both_cfg.risk.close_give_ct_on = 30;
+            both_cfg.risk.close_give_ct_off = 27;
+            both_cfg.risk.cancel_adds_ct_on = 30;
+            both_cfg.risk.cancel_adds_ct_off = 27;
+            L2MarketMakerBase arm(both_cfg);
+            fill_trade(arm, Side::Buy, 30, 601, 100.0);
+            const auto active_orders = arm.on_l2_market_view(p1_view(2'000'000, 100.0, 101.0));
+            assert(active_orders.size() == 1u);
+            assert(active_orders[0].side == Side::Sell);
+            StrategyOrder resting = active_orders[0];
+            resting.order_id = 701;
+            arm.on_order_submitted(resting);
+            assert(arm.working_order_count() == 1u);
+            arm.set_regime(RegimeMode::Standby, 1, 50, 10.0, 0.0);
+            assert(arm.on_l2_market_view(p1_view(3'000'000, 100.0, 101.0)).empty());
+            const auto standby_pull = arm.cancel_requests();
+            assert(standby_pull.size() == 1u);
+            assert(has_id(standby_pull, 701));
+        }
+    }
+
 }

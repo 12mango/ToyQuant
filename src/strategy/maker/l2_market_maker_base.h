@@ -83,6 +83,20 @@ struct L2MarketMakerBaseConfig
         // M4 layer allocation (--layer-frac=F, replay-only; protocol §6): Base's per-side total T = 2*q_base split
         // L1=round(F*T), L2=T-L1; F=0.50 reproduces Base exactly. Zero = off.
         double layer_frac{0.0};
+        // P1-1a closing-side give (--close-give-ct-on/off/ticks, replay-only, default off). While |position| reaches
+        // on contracts the closing side's primary quote is clamped to at most `close_give_ticks` ticks behind its own
+        // touch; the hysteresis stays active until |position| falls below off (0 = same as on). 1 ct =
+        // units_per_contract engine units (1e7 on the USDT swaps; 1 in the unit tests). Closing side = the side that
+        // reduces |position| (long -> ask, short -> bid); the adding side and the skew arithmetic are untouched.
+        uint64_t close_give_ct_on{0};
+        uint64_t close_give_ct_off{0};
+        double close_give_ticks{1.0};
+        // P1-1b cancel in-flight adds (--cancel-adds-ct-on/off, replay-only, default off). While |position| reaches on
+        // contracts (hysteresis until below off) the adding side's working orders (L1+L2 and any in-flight, all in
+        // open_orders_ from submit) are cancelled and no new adding quote is placed; the closing side is never
+        // cancelled by this rule. On/off have the same contract units as the 1a pair.
+        uint64_t cancel_adds_ct_on{0};
+        uint64_t cancel_adds_ct_off{0};
         // The high-price short-inventory cap (--high-price-short-cap=price:frac): while the reference price is strictly
         // above `high_price_short_cap_price` (a binary book in its high-probability tail, where a short position carries
         // the terminal jump), the sell side may not take the position below `-frac * inventory_limit`. Zero on either
@@ -686,6 +700,15 @@ class L2MarketMakerBase : public Strategy
         // The switch's two branches, so a run can say how much of its window was toxic rather than only what it did.
         result.toxicity_amends = config_.counters.toxicity_amends;
         result.toxicity_refreshes = config_.counters.toxicity_refreshes;
+        // P1-1a/1b latches (replay-only, default off): the enabled bits make [STRATEGY_METRICS] print their counters
+        // only for an arm that named the flag, so the default-off line stays character for character unchanged.
+        result.close_give_enabled = config_.risk.close_give_ct_on > 0;
+        result.close_give_events = close_give_events_;
+        result.close_give_views = close_give_views_;
+        result.cancel_adds_enabled = config_.risk.cancel_adds_ct_on > 0;
+        result.cancel_adds_events = cancel_adds_events_;
+        result.cancel_adds_views = cancel_adds_views_;
+        result.cancel_adds_orders = cancel_adds_orders_;
         return result;
     }
 
@@ -1048,6 +1071,197 @@ class L2MarketMakerBase : public Strategy
         cancel_pending_ = true;
         last_market_mid_ = market_mid;
         return true;
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // P1-1a closing-side give and P1-1b cancel-in-flight adds (replay-only, default off).
+    //
+    // Both are one hysteresis pair over |position| in contracts: the latch arms when |position| reaches on contracts
+    // and stays armed until |position| falls below off contracts (off 0 = the same as on, no hysteresis band). The
+    // position's sign picks the sides: the closing side reduces |position| (long -> ask, short -> bid) and the adding
+    // side increases it (long -> bid, short -> ask). A flat position or a sign flip releases the latch before the new
+    // side is evaluated, so neither latch can carry a side across zero.
+    // ---------------------------------------------------------------------------------------------------------
+
+    // The P1-1a permitted price on the closing side: for a long (closing ask) at most `close_give_ticks` ticks behind
+    // the closing-side touch, understood as the best ask rounded inward to the tick grid (the same clamp that keeps a
+    // quote outside the touch); for a short (closing bid) at most `close_give_ticks` ticks behind the best bid.
+    double close_give_bound(const TopOfBook& top, Side closing) const
+    {
+        const double tick = config_.quote.tick_size;
+        const double slack = config_.risk.close_give_ticks * tick;
+        if (closing == Side::Sell) return std::ceil(top.ask_price / tick) * tick + slack;
+        return std::floor(top.bid_price / tick) * tick - slack;
+    }
+
+    bool close_quote_outside_give(const TopOfBook& top, Side closing) const
+    {
+        if (config_.quote.tick_size <= 0.0 || top.bid_price <= 0.0 || top.ask_price <= 0.0) return false;
+        const double bound = close_give_bound(top, closing);
+        const double eps = 1e-9 * std::max({1.0, std::abs(top.bid_price), std::abs(top.ask_price)});
+        for (const auto& entry : open_orders_)
+        {
+            // Only the primary (clip 1) has to satisfy the give distance; extra layers keep their configured step
+            // behind it, exactly as the other closing-side geometry flags define the primary target.
+            if (entry.second.side != closing || entry.second.clip != 1) continue;
+            if (closing == Side::Sell && entry.second.price > bound + eps) return true;
+            if (closing == Side::Buy && entry.second.price < bound - eps) return true;
+        }
+        return false;
+    }
+
+    // The P1-1a latch. A transition pulls only the closing side when its resting primary quote is outside the give
+    // distance (or, on release, so the Base geometry can be restored), and hands the placement to the open-orders
+    // block below via `close_give_reprice_`. The adding side is never cancelled here: the closing side is repriced
+    // alone while the adding side's resting quote stays working. When no working order exists the fresh quote build
+    // already carries the new target, so no handoff is needed.
+    void update_close_give_state(const TopOfBook& top)
+    {
+        if (config_.risk.close_give_ct_on == 0)
+        {
+            close_give_active_ = false;
+            close_give_side_ = Side::Unknown;
+            close_give_reprice_ = false;
+            close_give_reprice_side_ = Side::Unknown;
+            return;
+        }
+        // With no working orders the next quote build places both sides at the current targets, so any pending
+        // reprice handoff has been satisfied.
+        if (open_orders_.empty())
+        {
+            close_give_reprice_ = false;
+            close_give_reprice_side_ = Side::Unknown;
+        }
+        const double upc = config_.quote.units_per_contract > 0.0 ? config_.quote.units_per_contract : 1.0;
+        const auto to_units = [&](uint64_t contracts) -> int64_t
+        {
+            return static_cast<int64_t>(std::llround(static_cast<double>(contracts) * upc));
+        };
+        const int64_t on_units = to_units(config_.risk.close_give_ct_on);
+        const int64_t off_units = to_units(config_.risk.close_give_ct_off > 0
+                                               ? config_.risk.close_give_ct_off
+                                               : config_.risk.close_give_ct_on);
+        if (position_ == 0)
+        {
+            // A give quote still resting when the position becomes flat is pulled, so the flat book returns to the
+            // Base two-sided quote rather than keeping a compressed side.
+            if (close_give_active_ && close_give_side_ != Side::Unknown && has_working_order(close_give_side_))
+            {
+                request_cancel_side(close_give_side_);
+                close_give_reprice_ = true;
+                close_give_reprice_side_ = close_give_side_;
+            }
+            close_give_active_ = false;
+            close_give_side_ = Side::Unknown;
+            return;
+        }
+        const Side closing = position_ > 0 ? Side::Sell : Side::Buy;
+        if (close_give_side_ != Side::Unknown && close_give_side_ != closing)
+        {
+            // The position flipped sign: the old closing side is now the adding side, so 1a releases without
+            // cancelling it and the new closing side is evaluated below on its own threshold.
+            close_give_active_ = false;
+            close_give_side_ = Side::Unknown;
+            close_give_reprice_ = false;
+            close_give_reprice_side_ = Side::Unknown;
+        }
+        const int64_t abs_position = std::abs(position_);
+        if (!close_give_active_ && abs_position >= on_units)
+        {
+            close_give_active_ = true;
+            close_give_side_ = closing;
+            ++close_give_events_;
+            if (has_working_order(closing))
+            {
+                if (close_quote_outside_give(top, closing))
+                {
+                    request_cancel_side(closing);
+                    close_give_reprice_ = true;
+                    close_give_reprice_side_ = closing;
+                }
+            }
+            else if (!open_orders_.empty())
+            {
+                // The adding side rests and the closing side has no quote: place the closing side alone at its give
+                // target instead of waiting for the adding side's natural refresh.
+                close_give_reprice_ = true;
+                close_give_reprice_side_ = closing;
+            }
+        }
+        else if (close_give_active_ && abs_position < off_units)
+        {
+            // Released: a resting closing quote at the give distance is pulled so the Base geometry is restored,
+            // through the closing side alone.
+            close_give_active_ = false;
+            if (has_working_order(closing))
+            {
+                request_cancel_side(closing);
+                close_give_reprice_ = true;
+                close_give_reprice_side_ = closing;
+            }
+        }
+        close_give_side_ = closing;
+        if (close_give_active_) ++close_give_views_;
+    }
+
+    // The P1-1b latch. On arming (and on every active view, so a late order cannot rest) it pulls the adding side's
+    // working orders -- L1, L2 and any in-flight order, all of which are in open_orders_ from the submit onward. The
+    // one-request-per-order guard in cancel_requests() means a repeated active view asks for nothing new; only the
+    // adding side is named, so the closing side is never cancelled by this latch.
+    void update_cancel_adds_state()
+    {
+        if (config_.risk.cancel_adds_ct_on == 0)
+        {
+            cancel_adds_active_ = false;
+            cancel_adds_side_ = Side::Unknown;
+            return;
+        }
+        const double upc = config_.quote.units_per_contract > 0.0 ? config_.quote.units_per_contract : 1.0;
+        const auto to_units = [&](uint64_t contracts) -> int64_t
+        {
+            return static_cast<int64_t>(std::llround(static_cast<double>(contracts) * upc));
+        };
+        const int64_t on_units = to_units(config_.risk.cancel_adds_ct_on);
+        const int64_t off_units = to_units(config_.risk.cancel_adds_ct_off > 0
+                                               ? config_.risk.cancel_adds_ct_off
+                                               : config_.risk.cancel_adds_ct_on);
+        if (position_ == 0)
+        {
+            cancel_adds_active_ = false;
+            cancel_adds_side_ = Side::Unknown;
+            return;
+        }
+        const Side adding = position_ > 0 ? Side::Buy : Side::Sell;
+        if (cancel_adds_side_ != Side::Unknown && cancel_adds_side_ != adding)
+        {
+            cancel_adds_active_ = false;
+            cancel_adds_side_ = Side::Unknown;
+        }
+        const int64_t abs_position = std::abs(position_);
+        if (!cancel_adds_active_ && abs_position >= on_units)
+        {
+            cancel_adds_active_ = true;
+            cancel_adds_side_ = adding;
+            ++cancel_adds_events_;
+        }
+        else if (cancel_adds_active_ && abs_position < off_units)
+        {
+            cancel_adds_active_ = false;
+            cancel_adds_side_ = Side::Unknown;
+        }
+        if (!cancel_adds_active_) return;
+        ++cancel_adds_views_;
+        if (has_working_order(adding))
+        {
+            // Count each order once over the latch's life: a later active view must not recount an order already
+            // asked for, and the cancel path itself is bounded by cancel_requested_.
+            for (const auto& entry : open_orders_)
+            {
+                if (entry.second.side == adding && cancel_requested_.count(entry.first) == 0)
+                    ++cancel_adds_orders_;
+            }
+            request_cancel_side(adding);
+        }
     }
 
     // The two prices a quote rests at, and the only copy of that arithmetic: the half width (a tick count or an
@@ -1422,6 +1636,14 @@ class L2MarketMakerBase : public Strategy
         bid_single_sided_ = false;
         cancel_side_pending_bid_ = false;
         cancel_side_pending_ask_ = false;
+        // The P1-1 latches are view/day state: a fresh session begins with no active give, no pending 1b cancel and
+        // no half-finished reprice, so a standby/close-out boundary cannot carry either latch into the next window.
+        close_give_active_ = false;
+        close_give_side_ = Side::Unknown;
+        close_give_reprice_ = false;
+        close_give_reprice_side_ = Side::Unknown;
+        cancel_adds_active_ = false;
+        cancel_adds_side_ = Side::Unknown;
         markout_estimate_ = MarkoutEstimate{};
     }
 
@@ -1714,6 +1936,13 @@ class L2MarketMakerBase : public Strategy
             return orders;
         }
 
+        // The P1-1 latches are evaluated on every active view that reaches the quoting path, before the refresh
+        // handoff: 1b's cancels must be armed before any new quote can rest, and 1a's transition decides whether the
+        // closing side alone needs a reprice. Both are no-ops when their flags are off.
+        update_close_give_state(top);
+        update_cancel_adds_state();
+
+        bool close_give_placement = false;
         if (!open_orders_.empty())
         {
             // needs_refresh records the reason and arms the cancel; the new quotes go out on the next
@@ -1723,6 +1952,10 @@ class L2MarketMakerBase : public Strategy
                                  (config_.risk.reduce_only_exit && wind_down_progress() > 0.0);
             if (refresh)
             {
+                // A full refresh re-places both sides at their current targets, so any pending side-only handoff
+                // is satisfied by it.
+                close_give_reprice_ = false;
+                close_give_reprice_side_ = Side::Unknown;
                 // The state switch, when the run asked for it: amend only while the book is toxic, and keep the cancel
                 // path while it is calm. The two branches are counted so an arm can say which one it actually ran.
                 const bool amend_now = config_.quote.amend_instead_of_cancel ||
@@ -1735,8 +1968,21 @@ class L2MarketMakerBase : public Strategy
                         ++config_.counters.toxicity_refreshes;
                 }
                 if (amend_now) amend_resting_quotes(top, fair_price);
+                return orders;
             }
-            return orders;
+            // P1-1a side-only reprice handoff: the give latch changed only the closing side. Wait for that side's
+            // cancel to be acknowledged (so a second order never doubles the side), then fall through to the quote
+            // build and emit only the side(s) that hold no working order; the adding side keeps its resting quote.
+            if (config_.risk.close_give_ct_on > 0 && close_give_reprice_)
+            {
+                if (close_give_reprice_side_ != Side::Unknown && has_working_order(close_give_reprice_side_))
+                    return orders;
+                close_give_placement = true;
+            }
+            else
+            {
+                return orders;
+            }
         }
         // The reduce-only exit: once the wind-down clock has started, the only order is the closing side at the touch,
         // for what is carried and never more. The price makes it a taker and the size makes it reduce-only, so the
@@ -1819,6 +2065,14 @@ class L2MarketMakerBase : public Strategy
         // M3 (--state-taker-*): while the state latch is on, the adding side is silent; the closing side keeps working
         // (walking in by `state_taker_passive_ticks`) and becomes the taker phase after T seconds latched.
         if (state_taker_latched_ && position_ != 0)
+        {
+            if (position_ > 0) buy_quantity = 0;
+            else if (position_ < 0) sell_quantity = 0;
+        }
+        // P1-1b (--cancel-adds-ct-on/off, replay-only): while the adding-side cancel latch is active the adding side
+        // places nothing; its working orders were cancelled on the transition and the latch keeps requesting the pull
+        // so a late order cannot rest. The closing side keeps its full size and is never cancelled by this rule.
+        if (cancel_adds_active_ && position_ != 0)
         {
             if (position_ > 0) buy_quantity = 0;
             else if (position_ < 0) sell_quantity = 0;
@@ -2011,6 +2265,34 @@ class L2MarketMakerBase : public Strategy
             else
                 bid_price = std::min(std::floor(top.bid_price / config_.quote.tick_size) * config_.quote.tick_size,
                                      bid_price + step);
+        }
+
+        // P1-1a closing-side give (--close-give-ct-on/off/ticks, replay-only): while the hysteresis latch is active the
+        // closing side's primary quote is clamped to at most `close-give-ticks` ticks behind its own touch. Touch =
+        // the best price on the side that reduces |position| (long -> best ask, short -> best bid), rounded inward to
+        // the tick grid exactly as target_prices' passive clamp does; distance = (ask - touch_ask)/tick for a long and
+        // (touch_bid - bid)/tick for a short. The clamp only moves the closing side towards its touch and never inside
+        // or through it (so post-only is preserved); the adding side, the skew/inventory arithmetic and the layer
+        // spacing behind the primary are untouched. `--close-give-ticks=0` joins the touch. Extra closing layers keep
+        // their configured step behind the compressed primary, so the best live closing quote is the one within the
+        // bound (the metric the P1-1a diagnosis is stated in).
+        if (config_.risk.close_give_ct_on > 0 && close_give_active_ && position_ != 0 &&
+            config_.quote.tick_size > 0.0)
+        {
+            const double tick = config_.quote.tick_size;
+            const double slack = config_.risk.close_give_ticks * tick;
+            if (position_ > 0)
+            {
+                const double touch_ask = std::ceil(top.ask_price / tick) * tick;
+                ask_price = std::min(ask_price, touch_ask + slack);
+                ask_price = std::max(touch_ask, ask_price);
+            }
+            else
+            {
+                const double touch_bid = std::floor(top.bid_price / tick) * tick;
+                bid_price = std::max(bid_price, touch_bid - slack);
+                bid_price = std::min(touch_bid, bid_price);
+            }
         }
 
         // The conditional rule, applied before the price gate because it is about the situation rather than
@@ -2255,6 +2537,25 @@ class L2MarketMakerBase : public Strategy
                 orders.emplace_back(Side::Sell, symbol, ask_price + step, sell_quantity, 0);
                 orders.back().clip = layer + 1;
             }
+        }
+        // P1-1a side-only reprice handoff: emit only the sides that hold no working order (the side with a resting
+        // quote keeps it and is not duplicated), and clear the handoff. `last_placed_*` of a still-working side is
+        // left at the price that resting order was actually placed at, so its next debounce comparison is unchanged.
+        if (close_give_placement)
+        {
+            const bool buy_working = has_working_order(Side::Buy);
+            const bool sell_working = has_working_order(Side::Sell);
+            const double placed_bid_before = last_placed_bid_;
+            const double placed_ask_before = last_placed_ask_;
+            std::erase_if(orders, [&](const StrategyOrder& order)
+                          {
+                              return (order.side == Side::Buy && buy_working) ||
+                                     (order.side == Side::Sell && sell_working);
+                          });
+            if (buy_working) last_placed_bid_ = placed_bid_before;
+            if (sell_working) last_placed_ask_ = placed_ask_before;
+            close_give_reprice_ = false;
+            close_give_reprice_side_ = Side::Unknown;
         }
         if (!orders.empty())
         {
@@ -2818,6 +3119,24 @@ class L2MarketMakerBase : public Strategy
     bool cancel_pending_{false};
     // The safe-side re-price one-shot request (honoured by needs_refresh).
     bool force_full_refresh_{false};
+    // P1-1a closing-side give latch: active on |position| >= on until below off; `close_give_side_` is the closing
+    // side of the latched position (Sell for long, Buy for short). `close_give_reprice_` is the narrow side-only
+    // reprice handoff: the closing side was pulled (or is absent) and is to be placed at its new target alone while
+    // the adding side's resting quote is left working -- no full refresh and no adding-side churn.
+    bool close_give_active_{false};
+    Side close_give_side_{Side::Unknown};
+    bool close_give_reprice_{false};
+    Side close_give_reprice_side_{Side::Unknown};
+    // P1-1b cancel-in-flight-adds latch: active on |position| >= on until below off; `cancel_adds_side_` is the
+    // adding side to cancel and silence (Buy for long, Sell for short).
+    bool cancel_adds_active_{false};
+    Side cancel_adds_side_{Side::Unknown};
+    // Reporting counters for the two latches (printed only when the corresponding flag is on).
+    uint64_t close_give_events_{0};
+    uint64_t close_give_views_{0};
+    uint64_t cancel_adds_events_{0};
+    uint64_t cancel_adds_views_{0};
+    uint64_t cancel_adds_orders_{0};
     // The loss latch's reduce-only state (see apply_kill_mode): its mode, the arming view and the last reducing fill.
     KillMode kill_mode_{KillMode::None};
     uint64_t kill_ts_{0};

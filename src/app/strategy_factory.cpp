@@ -195,6 +195,11 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.state_taker_move_ticks = config.state_taker_move_ticks;
         base_config.risk.state_taker_move_window_s = config.state_taker_move_window_s;
         base_config.risk.layer_frac = config.layer_frac;
+        base_config.risk.close_give_ct_on = config.close_give_ct_on;
+        base_config.risk.close_give_ct_off = config.close_give_ct_off;
+        base_config.risk.close_give_ticks = config.close_give_ticks;
+        base_config.risk.cancel_adds_ct_on = config.cancel_adds_ct_on;
+        base_config.risk.cancel_adds_ct_off = config.cancel_adds_ct_off;
         base_config.risk.high_price_short_cap_price = config.high_price_short_cap_price;
         base_config.risk.high_price_short_cap_frac = config.high_price_short_cap_frac;
         base_config.risk.high_price_short_cap_dwell_ms = config.high_price_short_cap_dwell_ms;
@@ -317,6 +322,11 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.state_taker_move_ticks = config.state_taker_move_ticks;
         base_config.risk.state_taker_move_window_s = config.state_taker_move_window_s;
         base_config.risk.layer_frac = config.layer_frac;
+        base_config.risk.close_give_ct_on = config.close_give_ct_on;
+        base_config.risk.close_give_ct_off = config.close_give_ct_off;
+        base_config.risk.close_give_ticks = config.close_give_ticks;
+        base_config.risk.cancel_adds_ct_on = config.cancel_adds_ct_on;
+        base_config.risk.cancel_adds_ct_off = config.cancel_adds_ct_off;
         base_config.risk.high_price_short_cap_price = config.high_price_short_cap_price;
         base_config.risk.high_price_short_cap_frac = config.high_price_short_cap_frac;
         base_config.risk.high_price_short_cap_dwell_ms = config.high_price_short_cap_dwell_ms;

@@ -162,6 +162,13 @@ constexpr std::string_view kStateTakerRvMultPrefix = "--state-taker-rv-mult=";
 constexpr std::string_view kStateTakerMoveTicksPrefix = "--state-taker-move-ticks=";
 constexpr std::string_view kStateTakerMoveWindowPrefix = "--state-taker-move-window-s=";
 constexpr std::string_view kLayerFracPrefix = "--layer-frac=";
+// P1-1a closing-side give and P1-1b cancel in-flight adds (replay-only, default off): the two |position| hysteresis
+// pairs in contracts and the closing-side distance in ticks.
+constexpr std::string_view kCloseGiveCtOnPrefix = "--close-give-ct-on=";
+constexpr std::string_view kCloseGiveCtOffPrefix = "--close-give-ct-off=";
+constexpr std::string_view kCloseGiveTicksPrefix = "--close-give-ticks=";
+constexpr std::string_view kCancelAddsCtOnPrefix = "--cancel-adds-ct-on=";
+constexpr std::string_view kCancelAddsCtOffPrefix = "--cancel-adds-ct-off=";
 constexpr std::string_view kQueueChunksPrefix = "--queue-chunks=";
 constexpr std::string_view kQueueSeedPrefix = "--queue-seed=";
 constexpr std::string_view kArrivalSharePrefix = "--arrival-share=";
@@ -365,6 +372,12 @@ void print_usage(const char* executable)
                      "closing side in --state-taker-passive-ticks while latched, then after --state-taker-t s sends reduce-only "
                      "IOC slices of min(room, round(--state-taker-slice-frac*L0)) at touch -/+ --state-taker-walk-ticks ticks "
                      "(the matcher walks the displayed ladder; taker fee 5 bps) until flat or the state clears; "
+                     "the P1-1 arms are replay-only and default off: --close-give-ct-on=N with --close-give-ct-off=M "
+                     "and --close-give-ticks=T compresses the closing side's primary quote to at most T ticks behind "
+                     "its touch once |position| reaches N contracts, staying active until |position| falls below M "
+                     "(M=0 releases below N), leaving the adding side untouched; --cancel-adds-ct-on=N with "
+                     "--cancel-adds-ct-off=M cancels the adding side's working orders (L1+L2 and any in-flight) and "
+                     "withholds new adding quotes on the same hysteresis, never cancelling the closing side; "
                      "--high-price-short-cap=PRICE:FRAC caps the sell side at -FRAC of "
                      "the inventory limit while the reference price is strictly above PRICE (a binary high-probability "
                      "tail; replay-only; --high-price-short-cap-dwell-ms=N turns the cap on only after the price has "
@@ -1850,6 +1863,68 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.layer_frac = frac;
             }
+            else if (flag.compare(0, kCloseGiveCtOnPrefix.size(), kCloseGiveCtOnPrefix) == 0)
+            {
+                uint64_t contracts = 0;
+                if (!parse_unsigned(std::string(flag.substr(kCloseGiveCtOnPrefix.size())), contracts) ||
+                    contracts > 1'000'000'000ULL)
+                {
+                    error = "--close-give-ct-on is a contract count in [0, 1e9] (0 = off; 1 ct = units_per_contract units)";
+                    return false;
+                }
+                cfg.close_give_ct_on = contracts;
+            }
+            else if (flag.compare(0, kCloseGiveCtOffPrefix.size(), kCloseGiveCtOffPrefix) == 0)
+            {
+                uint64_t contracts = 0;
+                if (!parse_unsigned(std::string(flag.substr(kCloseGiveCtOffPrefix.size())), contracts) ||
+                    contracts > 1'000'000'000ULL)
+                {
+                    error = "--close-give-ct-off is a contract count in [0, 1e9] (0 = no hysteresis, releases below on)";
+                    return false;
+                }
+                cfg.close_give_ct_off = contracts;
+            }
+            else if (flag.compare(0, kCloseGiveTicksPrefix.size(), kCloseGiveTicksPrefix) == 0)
+            {
+                const std::string value = flag.substr(kCloseGiveTicksPrefix.size());
+                double ticks = 0.0;
+                std::istringstream stream(value);
+                bool parsed = static_cast<bool>(stream >> ticks);
+                if (parsed)
+                {
+                    stream >> std::ws;
+                    parsed = stream.eof();
+                }
+                if (!parsed || !std::isfinite(ticks) || ticks < 0.0)
+                {
+                    error = "--close-give-ticks is a non-negative number of ticks (0 = join the closing-side touch)";
+                    return false;
+                }
+                cfg.close_give_ticks = ticks;
+            }
+            else if (flag.compare(0, kCancelAddsCtOnPrefix.size(), kCancelAddsCtOnPrefix) == 0)
+            {
+                uint64_t contracts = 0;
+                if (!parse_unsigned(std::string(flag.substr(kCancelAddsCtOnPrefix.size())), contracts) ||
+                    contracts > 1'000'000'000ULL)
+                {
+                    error = "--cancel-adds-ct-on is a contract count in [0, 1e9] (0 = off; 1 ct = units_per_contract units)";
+                    return false;
+                }
+                cfg.cancel_adds_ct_on = contracts;
+            }
+            else if (flag.compare(0, kCancelAddsCtOffPrefix.size(), kCancelAddsCtOffPrefix) == 0)
+            {
+                uint64_t contracts = 0;
+                if (!parse_unsigned(std::string(flag.substr(kCancelAddsCtOffPrefix.size())), contracts) ||
+                    contracts > 1'000'000'000ULL)
+                {
+                    error = "--cancel-adds-ct-off is a contract count in [0, 1e9] (0 = no hysteresis, resumes below on)";
+                    return false;
+                }
+                cfg.cancel_adds_ct_off = contracts;
+            }
             else if (flag.compare(0, kDynBudgetActivatePrefix.size(), kDynBudgetActivatePrefix) == 0)
             {
                 const std::string value = flag.substr(kDynBudgetActivatePrefix.size());
@@ -2844,6 +2919,60 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             {
                 error = "--state-taker-t/slice-frac/walk-ticks/passive-ticks/rv-mult/move-ticks/move-window-s need --state-taker-u-safe";
                 return false;
+            }
+        }
+        // P1-1a closing-side give and P1-1b cancel-in-flight adds (replay-only, default off; P1-1 arms). Each is one
+        // |position| hysteresis pair in contracts and refused outside l2_replay or with --live-orders, so a live seat
+        // refuses it by name and the live-key schema does not carry it. On is the entry threshold; off = 0 means no
+        // hysteresis (releases below on) and off must not exceed on.
+        {
+            const bool give_on = cfg.close_give_ct_on > 0;
+            const bool give_off = cfg.close_give_ct_off > 0;
+            const bool give_ticks_set = cfg.close_give_ticks != 1.0;
+            if (give_off && !give_on)
+            {
+                error = "--close-give-ct-off needs --close-give-ct-on";
+                return false;
+            }
+            if (give_ticks_set && !give_on)
+            {
+                error = "--close-give-ticks needs --close-give-ct-on";
+                return false;
+            }
+            if (give_on && give_off && cfg.close_give_ct_off > cfg.close_give_ct_on)
+            {
+                error = "--close-give-ct-off must not exceed --close-give-ct-on";
+                return false;
+            }
+            if (give_on || give_off || give_ticks_set)
+            {
+                if (cfg.mode != AppMode::L2Replay || cfg.live_orders)
+                {
+                    error = "--close-give-* is replay-only: the P1-1a closing-side give is the replay arm's, and a "
+                            "live key does not carry it";
+                    return false;
+                }
+            }
+            const bool adds_on = cfg.cancel_adds_ct_on > 0;
+            const bool adds_off = cfg.cancel_adds_ct_off > 0;
+            if (adds_off && !adds_on)
+            {
+                error = "--cancel-adds-ct-off needs --cancel-adds-ct-on";
+                return false;
+            }
+            if (adds_on && adds_off && cfg.cancel_adds_ct_off > cfg.cancel_adds_ct_on)
+            {
+                error = "--cancel-adds-ct-off must not exceed --cancel-adds-ct-on";
+                return false;
+            }
+            if (adds_on || adds_off)
+            {
+                if (cfg.mode != AppMode::L2Replay || cfg.live_orders)
+                {
+                    error = "--cancel-adds-* is replay-only: the P1-1b adding-side cancel is the replay arm's, and a "
+                            "live key does not carry it";
+                    return false;
+                }
             }
         }
         // Line-C I3 condition arms (owner round 10): replay-only, inert without --dyn-budget, and not live keys.
