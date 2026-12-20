@@ -320,6 +320,34 @@ int main()
         assert(iteration::adding_room_contracts(L, 0, 0, 10'000'000.0, 0) == 0);
     }
 
+    // 3d. Owner P1 skew curve (2026-12-20): linear = the recorded arithmetic; convex/stepped give less at low/mid
+    // inventory and reach the same give at |u| = 1; the curve is applied to u = position/comfort (I3-aware via C_eff).
+    {
+        using iteration::SkewCurve;
+        for (double u : {-1.0, -0.5, -0.25, 0.0, 0.25, 0.5, 1.0})
+            assert(iteration::skew_curve_value(u, SkewCurve::Linear, 2.0, 0.5) == u);
+        // convex: p=2 |u|^2 sign, p=3 |u|^3, p=1 linear; same at |u|=1.
+        assert(near(iteration::skew_curve_value(0.5, SkewCurve::Convex, 2.0, 0.5), 0.25, 1e-12));
+        assert(near(iteration::skew_curve_value(-0.5, SkewCurve::Convex, 2.0, 0.5), -0.25, 1e-12));
+        assert(near(iteration::skew_curve_value(0.5, SkewCurve::Convex, 3.0, 0.5), 0.125, 1e-12));
+        assert(near(iteration::skew_curve_value(1.0, SkewCurve::Convex, 2.0, 0.5), 1.0, 1e-12));
+        assert(near(iteration::skew_curve_value(-1.0, SkewCurve::Convex, 3.0, 0.5), -1.0, 1e-12));
+        assert(near(iteration::skew_curve_value(0.5, SkewCurve::Convex, 1.0, 0.5), 0.5, 1e-12));
+        // stepped: zero below the knee, linear to full above; K=0.25; K=0 equals linear above zero.
+        assert(iteration::skew_curve_value(0.25, SkewCurve::Stepped, 2.0, 0.5) == 0.0);
+        assert(iteration::skew_curve_value(0.5, SkewCurve::Stepped, 2.0, 0.5) == 0.0);
+        assert(near(iteration::skew_curve_value(0.75, SkewCurve::Stepped, 2.0, 0.5), 0.5, 1e-12));
+        assert(near(iteration::skew_curve_value(-0.75, SkewCurve::Stepped, 2.0, 0.5), -0.5, 1e-12));
+        assert(near(iteration::skew_curve_value(1.0, SkewCurve::Stepped, 2.0, 0.5), 1.0, 1e-12));
+        assert(near(iteration::skew_curve_value(0.5, SkewCurve::Stepped, 2.0, 0.25), 1.0 / 3.0, 1e-12));
+        assert(near(iteration::skew_curve_value(0.6, SkewCurve::Stepped, 2.0, 0.0), 0.6, 1e-12));
+        // clamps: |u|>1, knee >= 1, power < 1 (linear).
+        assert(near(iteration::skew_curve_value(2.0, SkewCurve::Convex, 2.0, 0.5), 1.0, 1e-12));
+        assert(near(iteration::skew_curve_value(-2.0, SkewCurve::Stepped, 2.0, 0.5), -1.0, 1e-12));
+        assert(near(iteration::skew_curve_value(1.0, SkewCurve::Stepped, 2.0, 5.0), 1.0, 1e-12));
+        assert(near(iteration::skew_curve_value(0.5, SkewCurve::Convex, 0.5, 0.5), 0.5, 1e-12));
+    }
+
     // -------------------------------------------------------------------------------------------------
     // 4. I3 pure arithmetic: s, L_eff/C_eff rounding, bounds, only-tightens and the no-deadlock guards.
     // -------------------------------------------------------------------------------------------------
@@ -771,6 +799,56 @@ int main()
                 assert(side_qtys(o3, Side::Buy).empty());
                 assert(side_qtys(o3, Side::Sell).size() == 1 && side_qtys(o3, Side::Sell)[0] == 35 * kContract);
             }
+        }
+
+        // 6c3. Owner P1 skew curve at the strategy: the inventory shift reads f(u) instead of u; linear is the
+        // recorded arithmetic (identical), convex gives less at u = 0.5 (0.25 / 0.125), stepped gives none below the
+        // knee and a steeper linear segment above.  L0 = 20 ct, position 10 ct (u = 0.5), base spread 10 ticks,
+        // fair 0.04555: linear shift 0.0005 -> bid 0.0440 / ask 0.0461; convex p=2 (shift 0.00025) -> 0.0442 / 0.0463
+        // (the 0.04430 boundary floors to 0.0442 in binary floating, the same floor the engine uses); p=3 -> 0.0444 /
+        // 0.0465; stepped K=0.5 -> 0.0445 / 0.0466; K=0.25 -> 0.0442 / 0.0463; flat -> 0.0445 / 0.0466.
+        {
+            auto skew_config = [&](double power, double knee) {
+                L2MarketMakerBaseConfig c = okx_config();
+                c.risk.inventory_limit = 20 * static_cast<int64_t>(kContract);
+                c.quote.order_size = 10 * kContract;
+                c.quote.min_order_quantity = 10 * kContract;
+                c.quote.base_spread = 10 * kTick;
+                c.policy.skew_power = power;
+                c.policy.skew_knee_frac = knee;
+                return c;
+            };
+            auto skew_prices = [&](iteration::SkewCurve curve, double power, double knee, int64_t pos_ct) {
+                L2MarketMakerBaseConfig c = skew_config(power, knee);
+                c.policy.skew_curve = curve;
+                L2MarketMakerBase s(c);
+                s.sync_position(pos_ct * static_cast<int64_t>(kContract));
+                const auto orders = s.on_l2_market_view(make_view(0.0455, 0.0456, 6'000'000));
+                assert(orders.size() == 2);
+                return std::pair<double, double>{orders[0].price, orders[1].price};
+            };
+            const auto lin = skew_prices(iteration::SkewCurve::Linear, 2.0, 0.5, 10);
+            assert(near(lin.first, 0.0440, 1e-9) && near(lin.second, 0.0461, 1e-9));
+            const auto cv2 = skew_prices(iteration::SkewCurve::Convex, 2.0, 0.5, 10);
+            assert(near(cv2.first, 0.0442, 1e-9) && near(cv2.second, 0.0463, 1e-9));
+            const auto cv3 = skew_prices(iteration::SkewCurve::Convex, 3.0, 0.5, 10);
+            assert(near(cv3.first, 0.0444, 1e-9) && near(cv3.second, 0.0465, 1e-9));
+            const auto st5 = skew_prices(iteration::SkewCurve::Stepped, 2.0, 0.5, 10);
+            assert(near(st5.first, 0.0445, 1e-9) && near(st5.second, 0.0466, 1e-9));
+            const auto st25 = skew_prices(iteration::SkewCurve::Stepped, 2.0, 0.25, 10);
+            assert(near(st25.first, 0.0442, 1e-9) && near(st25.second, 0.0463, 1e-9));
+            // Flat (u = 0): every curve is the linear zero-skew quote.
+            for (auto curve : {iteration::SkewCurve::Linear, iteration::SkewCurve::Convex, iteration::SkewCurve::Stepped})
+            {
+                const auto flat = skew_prices(curve, 2.0, 0.5, 0);
+                assert(near(flat.first, 0.0445, 1e-9) && near(flat.second, 0.0466, 1e-9));
+            }
+            // Short 10 ct (u = -0.5): the curve is odd -- convex f=-0.25, shift -0.00025: bid 0.0448 / ask 0.0468;
+            // linear f=-0.5, shift -0.0005: bid 0.0450 / ask 0.0471.
+            const auto short_cv = skew_prices(iteration::SkewCurve::Convex, 2.0, 0.5, -10);
+            assert(near(short_cv.first, 0.0448, 1e-9) && near(short_cv.second, 0.0468, 1e-9));
+            const auto short_lin = skew_prices(iteration::SkewCurve::Linear, 2.0, 0.5, -10);
+            assert(near(short_lin.first, 0.0450, 1e-9) && near(short_lin.second, 0.0471, 1e-9));
         }
 
         // 6d. I2 L5 guard: at 0.20 (EV -4.58) the adding side is silent; the reducing side keeps quoting; flat is

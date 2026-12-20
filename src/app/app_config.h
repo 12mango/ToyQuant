@@ -189,6 +189,11 @@ struct AppConfig
     std::string dyn_budget_activate = "always";
     double dyn_budget_activate_inv_frac = 0.5;
     bool dyn_budget_keep_skew_at_l0 = false;
+    // Owner P1 skew curve (replay-only; default linear = the recorded arithmetic): `--skew-curve=linear|convex|stepped`,
+    // `--skew-power=P` (convex exponent, >= 1), `--skew-knee-frac=K` (stepped deadband, [0,1)).  Not live keys.
+    std::string skew_curve = "linear";
+    double skew_power = 2.0;
+    double skew_knee_frac = 0.5;
     // From --high-price-short-cap=price:frac: while the reference price is strictly above `price`, the sell side may
     // not take the position below -frac * inventory_limit. Both 0 (the default) leave every recorded run unchanged;
     // replay-only, so the live-key schema does not carry them.

@@ -59,6 +59,10 @@ struct StrategyFactoryConfig
     // Owner P1 merged rule: the thin-book own-share cap and its rolling-median window (default off).
     double own_share_cap = 0.0;
     double q_med_window_sec = 60.0;
+    // Owner P1 skew curve (replay-only; default linear).
+    std::string skew_curve = "linear";
+    double skew_power = 2.0;
+    double skew_knee_frac = 0.5;
     bool delta0_spread = false;
     bool l5_guard = false;
     double l5_margin_bps = 0.0;

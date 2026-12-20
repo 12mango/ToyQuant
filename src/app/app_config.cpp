@@ -134,6 +134,10 @@ constexpr std::string_view kHighPriceShortCapDwellMsPrefix = "--high-price-short
 // Line-C I3 condition arms (replay-only, owner round 10): the inventory activation gate and the keep-skew arm.
 constexpr std::string_view kDynBudgetActivatePrefix = "--dyn-budget-activate=";
 constexpr std::string_view kDynBudgetActivateInvFracPrefix = "--dyn-budget-activate-inv-frac=";
+// Owner P1 skew curve (replay-only): the inventory skew's shape; linear is the recorded arithmetic.
+constexpr std::string_view kSkewCurvePrefix = "--skew-curve=";
+constexpr std::string_view kSkewPowerPrefix = "--skew-power=";
+constexpr std::string_view kSkewKneeFracPrefix = "--skew-knee-frac=";
 // The deep-band instruments: the exit-size reduction and the entry-side widening.
 constexpr std::string_view kExitSizeFracPrefix = "--exit-size-frac=";
 constexpr std::string_view kExitStateTicksPrefix = "--exit-state-ticks=";
@@ -321,7 +325,11 @@ void print_usage(const char* executable)
                      ">= --dyn-budget-activate-inv-frac (default 0.5; 0 to 1), else s=1 with L_eff=L0 and C_eff=C0, and "
                      "--dyn-budget-keep-skew-at-l0 (the capitalised --dyn-budget-keep-skew-at-L0 is accepted as an alias) "
                      "keeps the skew denominator at the configured comfort (C_eff=C0, UP z=q/50) while only L_eff "
-                     "scales; "
+                     "scales; the owner-P1 skew curve (replay-only, default linear = the recorded arithmetic): "
+                     "--skew-curve=linear|convex|stepped applies f(u) to the inventory ratio u = position/comfort in "
+                     "the inventory shift (convex f(u)=sign(u)*|u|^P with --skew-power=P; stepped "
+                     "f(u)=sign(u)*max(0,|u|-K)/(1-K) with --skew-knee-frac=K; linear f(u)=u), I3-aware via C_eff and "
+                     "refused outside l2_replay; "
                      "--onesided-inventory-frac=F stops the adding side at F of the inventory cap, "
                      "--high-price-short-cap=PRICE:FRAC caps the sell side at -FRAC of "
                      "the inventory limit while the reference price is strictly above PRICE (a binary high-probability "
@@ -1658,6 +1666,38 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 // the owner/prediction wrote in the Line-C brief does not fail on the replay allowlist.
                 cfg.dyn_budget_keep_skew_at_l0 = true;
             }
+            else if (flag.compare(0, kSkewCurvePrefix.size(), kSkewCurvePrefix) == 0)
+            {
+                const std::string value = flag.substr(kSkewCurvePrefix.size());
+                if (value != "linear" && value != "convex" && value != "stepped")
+                {
+                    error = "--skew-curve is linear, convex or stepped";
+                    return false;
+                }
+                cfg.skew_curve = value;
+            }
+            else if (flag.compare(0, kSkewPowerPrefix.size(), kSkewPowerPrefix) == 0)
+            {
+                double power = 0.0;
+                std::istringstream stream(std::string(flag.substr(kSkewPowerPrefix.size())));
+                if (!(stream >> power) || !(power >= 1.0))
+                {
+                    error = "--skew-power is the convex exponent, at least 1 (1 = linear)";
+                    return false;
+                }
+                cfg.skew_power = power;
+            }
+            else if (flag.compare(0, kSkewKneeFracPrefix.size(), kSkewKneeFracPrefix) == 0)
+            {
+                double knee = 0.0;
+                std::istringstream stream(std::string(flag.substr(kSkewKneeFracPrefix.size())));
+                if (!(stream >> knee) || !(knee >= 0.0) || !(knee < 1.0))
+                {
+                    error = "--skew-knee-frac is the stepped deadband, zero to below one";
+                    return false;
+                }
+                cfg.skew_knee_frac = knee;
+            }
             else if (flag == "--ml-toxicity-per-view")
             {
                 cfg.ml_toxicity_per_view = true;
@@ -2371,6 +2411,7 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         // venue would be a second venue, and recording the replay would write a second file of the same session --
         // and a missing file is an error naming the path rather than a run that quotes nothing at all.
         if (cfg.target_notional_usd > 0.0 || cfg.own_share_cap > 0.0 || cfg.q_med_window_sec != 60.0 ||
+            cfg.skew_curve != "linear" || cfg.skew_power != 2.0 || cfg.skew_knee_frac != 0.5 ||
             cfg.delta0_spread || cfg.l5_guard || cfg.dyn_budget)
         {
             const bool l2_maker = cfg.strategy_name == "l2" || cfg.strategy_name == "passive_l2" ||
@@ -2381,9 +2422,9 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                                   cfg.strategy_name == "adaptive_l2";
             if (!l2_maker)
             {
-                error = "--target-notional-usd/--own-share-cap/--q-med-window-sec/--delta0-spread/--l5-guard/"
-                        "--dyn-budget act on the l2 maker's quotes: use an l2 maker strategy (--strategy=active_l2, "
-                        "or another l2 maker)";
+                error = "--target-notional-usd/--own-share-cap/--q-med-window-sec/--skew-curve/--delta0-spread/"
+                        "--l5-guard/--dyn-budget act on the l2 maker's quotes: use an l2 maker strategy "
+                        "(--strategy=active_l2, or another l2 maker)";
                 return false;
             }
         }
@@ -2401,11 +2442,13 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 return false;
             }
             if (cfg.target_notional_usd > 0.0 || cfg.own_share_cap > 0.0 || cfg.q_med_window_sec != 60.0 ||
+                cfg.skew_curve != "linear" || cfg.skew_power != 2.0 || cfg.skew_knee_frac != 0.5 ||
                 cfg.delta0_spread || cfg.l5_guard || cfg.dyn_budget)
             {
                 error = "--replay-orders replays the recorded orders, so the I1/I2/I3 quote policy flags "
-                        "(--target-notional-usd/--own-share-cap/--q-med-window-sec/--delta0-spread/--l5-guard/"
-                        "--dyn-budget) have nothing to act on: run a normal l2_replay with --record-orders instead";
+                        "(--target-notional-usd/--own-share-cap/--q-med-window-sec/--skew-curve/--delta0-spread/"
+                        "--l5-guard/--dyn-budget) have nothing to act on: run a normal l2_replay with --record-orders "
+                        "instead";
                 return false;
             }
             if (!cfg.order_log_path.empty())
@@ -2561,6 +2604,37 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 {
                     error = "--dyn-budget-activate-inv-frac is the inventory gate's threshold and needs "
                             "--dyn-budget-activate=inventory";
+                    return false;
+                }
+            }
+        }
+        // Owner P1 skew curve (replay-only; default linear = the recorded arithmetic).  The curve acts on the l2
+        // maker's target prices, so it is refused outside l2_replay (and with live orders / recorded-leg replay), its
+        // value is one of the three curves, and the shape parameters belong to their own curve.
+        {
+            const bool curve_arm =
+                cfg.skew_curve != "linear" || cfg.skew_power != 2.0 || cfg.skew_knee_frac != 0.5;
+            if (curve_arm)
+            {
+                if (cfg.mode != AppMode::L2Replay || cfg.live_orders)
+                {
+                    error = "--skew-curve/--skew-power/--skew-knee-frac change the inventory skew's shape and are "
+                            "replay-only: a live key does not carry them";
+                    return false;
+                }
+                if (cfg.skew_curve == "linear" && (cfg.skew_power != 2.0 || cfg.skew_knee_frac != 0.5))
+                {
+                    error = "--skew-power/--skew-knee-frac shape --skew-curve=convex|stepped and need --skew-curve";
+                    return false;
+                }
+                if (cfg.skew_curve == "convex" && cfg.skew_knee_frac != 0.5)
+                {
+                    error = "--skew-knee-frac is the stepped curve's deadband and needs --skew-curve=stepped";
+                    return false;
+                }
+                if (cfg.skew_curve == "stepped" && cfg.skew_power != 2.0)
+                {
+                    error = "--skew-power is the convex curve's exponent and needs --skew-curve=convex";
                     return false;
                 }
             }

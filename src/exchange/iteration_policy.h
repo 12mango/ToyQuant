@@ -60,6 +60,36 @@ inline constexpr double kDynBudgetLo = 0.25;
 inline constexpr double kDynBudgetHi = 2.0;
 inline constexpr double kDefaultCaptureTicks = 3.0;  // draft anchor; measured 2.962 on 12-19
 
+// Owner P1 (2026-12-20): the inventory skew's shape.  The linear curve is the recorded arithmetic (f(u) = u); convex
+// and stepped give less skew at low/mid inventory and reach the same give at |u| = 1 (the inventory cap / comfort).
+//   convex:  f(u) = sign(u) * |u|^power        (power >= 1; power = 1 is linear)
+//   stepped: f(u) = sign(u) * max(0, |u| - knee) / (1 - knee)   (zero skew below the knee, linear to full at 1)
+// u = position_ratio() = position / comfort (C_eff when I3 is on), clamped to [-1, 1]; replay-only flags.
+enum class SkewCurve : uint8_t
+{
+    Linear = 0,
+    Convex = 1,
+    Stepped = 2,
+};
+
+inline double skew_curve_value(double inventory_ratio, SkewCurve curve, double power, double knee_frac)
+{
+    const double u = std::clamp(inventory_ratio, -1.0, 1.0);
+    if (curve == SkewCurve::Convex)
+    {
+        const double p = std::max(1.0, power);
+        return (u < 0.0 ? -1.0 : 1.0) * std::pow(std::abs(u), p);
+    }
+    if (curve == SkewCurve::Stepped)
+    {
+        const double k = std::clamp(knee_frac, 0.0, 0.999);
+        const double a = std::abs(u);
+        const double f = a <= k ? 0.0 : (a - k) / (1.0 - k);
+        return u < 0.0 ? -f : f;
+    }
+    return u;
+}
+
 struct PolicyConfig
 {
     bool delta0_spread{false};
@@ -72,6 +102,10 @@ struct PolicyConfig
     // the old one; a normal replay or live session evaluates it, a recorded-leg --replay-orders run refuses it.
     double own_share_cap{0.0};
     double q_med_window_sec{60.0};
+    // Owner P1 (2026-12-20) skew curve: replay-only, default linear (the recorded arithmetic); see SkewCurve above.
+    SkewCurve skew_curve{SkewCurve::Linear};
+    double skew_power{2.0};
+    double skew_knee_frac{0.5};
     bool l5_guard{false};
     double l5_margin_bps{0.0};
     double l5_capture_ticks{kDefaultCaptureTicks};
@@ -89,7 +123,8 @@ struct PolicyConfig
 
     [[nodiscard]] bool any() const
     {
-        return delta0_spread || target_notional_usd > 0.0 || own_share_cap > 0.0 || l5_guard || dyn_budget;
+        return delta0_spread || target_notional_usd > 0.0 || own_share_cap > 0.0 || skew_curve != SkewCurve::Linear ||
+               l5_guard || dyn_budget;
     }
 };
 

@@ -1035,7 +1035,13 @@ class L2MarketMakerBase : public Strategy
             const double tick_bps = config_.quote.tick_size / fair_price * 1e4;
             half_width = std::max(2.0, std::round(config_.quote.base_spread_bps / tick_bps)) * config_.quote.tick_size;
         }
-        const double inventory_shift = inventory_ratio * half_width;
+        // Owner P1 skew curve (default linear = the recorded arithmetic): the inventory shift reads f(u), not u, so
+        // convex/stepped give less at low/mid inventory and the same at |u| = 1; the tier/neutral-band gates below
+        // still read the raw inventory ratio.  u = q/C_eff and the half-width follows I3, so the curve is I3-aware.
+        const double skew_ratio =
+            iteration::skew_curve_value(inventory_ratio, config_.policy.skew_curve, config_.policy.skew_power,
+                                        config_.policy.skew_knee_frac);
+        const double inventory_shift = skew_ratio * half_width;
         // The time-decaying half of the reservation price: Avellaneda-Stoikov's skew is `q*gamma*sigma^2*(T - t)`, and
         // folding the greeks into one bps figure leaves `inventory_ratio * as_skew_bps * remaining`. It is added to the
         // proportional shift above rather than replacing it, so a run that names neither knob behaves as every recorded row.
@@ -1057,7 +1063,7 @@ class L2MarketMakerBase : public Strategy
                     scale = std::min(2.5, std::max(0.5, ratio * ratio));
                 }
             }
-            as_skew_shift = inventory_ratio * (config_.risk.as_skew_bps / 1e4) * fair_price * clock * scale;
+            as_skew_shift = skew_ratio * (config_.risk.as_skew_bps / 1e4) * fair_price * clock * scale;
         }
         double total_shift = inventory_shift + as_skew_shift;
         // The state-conditional inventory tier: a step of the center toward the side that would reduce the position,
@@ -1990,6 +1996,11 @@ class L2MarketMakerBase : public Strategy
         it_working_bid_ct_ = 0.0;
         it_working_ask_ct_ = 0.0;
         it_orders_per_side_ = 1;
+        it_inv_ratio_ = 0.0;
+        it_skew_ratio_ = 0.0;
+        it_skew_curve_ = 0;
+        it_skew_power_ = 2.0;
+        it_skew_knee_frac_ = 0.5;
         it_share_bound_ = 0;
         it_room_bound_ = 0;
         size_mode_active_ = false;
@@ -2239,6 +2250,15 @@ class L2MarketMakerBase : public Strategy
         l5_silent_ = pol.l5_guard && iteration::l5_silent(it_ev_, pol.l5_margin_bps);
         if (pol.l5_guard && was_silent && !l5_silent_ && !open_orders_.empty()) force_full_refresh_ = true;
 
+        // Owner P1 skew-curve diagnostics: the raw inventory ratio and the curve's value that the target prices read.
+        it_inv_ratio_ = position_ratio();
+        it_skew_ratio_ = iteration::skew_curve_value(it_inv_ratio_, pol.skew_curve, pol.skew_power,
+                                                     pol.skew_knee_frac);
+        it_skew_curve_ = pol.skew_curve == iteration::SkewCurve::Convex
+                             ? 1
+                             : (pol.skew_curve == iteration::SkewCurve::Stepped ? 2 : 0);
+        it_skew_power_ = pol.skew_power;
+        it_skew_knee_frac_ = pol.skew_knee_frac;
         it_price_ = ref_price;
         it_tick_bps_ = tb;
         it_q_bid_ = q_bid;
@@ -2287,7 +2307,8 @@ class L2MarketMakerBase : public Strategy
         const double ct_val = (config_.quote.contract_size > 0.0 ? config_.quote.contract_size : 1.0) *
                               (config_.quote.multiplier > 0.0 ? config_.quote.multiplier : 1.0);
         const double pos_ct = upc > 0.0 ? static_cast<double>(position_) / upc : 0.0;
-        if (pol.delta0_spread || pol.target_notional_usd > 0.0 || pol.own_share_cap > 0.0)
+        if (pol.delta0_spread || pol.target_notional_usd > 0.0 || pol.own_share_cap > 0.0 ||
+            pol.skew_curve != iteration::SkewCurve::Linear)
         {
             std::fprintf(stdout,
                          "[I1] ts=%llu price=%.6f tick_bps=%.4f sigma_short_bps=%.4f sigma_min_bps=%.4f sigma_warm=%d "
@@ -2297,7 +2318,8 @@ class L2MarketMakerBase : public Strategy
                          "clip_target_ct=%.2f clip_bid_ct=%.2f clip_ask_ct=%.2f q_med_bid_ct=%.2f q_med_ask_ct=%.2f "
                          "q_med_samples_bid=%d q_med_samples_ask=%d q_med_fallback=%d room_bid_ct=%.2f "
                          "room_ask_ct=%.2f working_bid_ct=%.2f working_ask_ct=%.2f orders_per_side=%llu "
-                         "share_bound=%d room_bound=%d\n",
+                         "share_bound=%d room_bound=%d inv_ratio=%.4f skew_ratio=%.4f skew_curve=%d skew_power=%.2f "
+                         "skew_knee_frac=%.2f\n",
                          static_cast<unsigned long long>(ts), it_price_, it_tick_bps_, it_sigma_short_,
                          it_sigma_short_ * std::sqrt(60.0), it_sigma_warm_ ? 1 : 0, it_q_ct_, it_q_bid_, it_q_ask_,
                          it_as5_, it_eas_, it_delta0_bps_, it_delta0_ticks_, it_base_ticks_, it_size_ct_,
@@ -2306,7 +2328,8 @@ class L2MarketMakerBase : public Strategy
                          it_q_med_window_sec_, it_clip_target_ct_, it_clip_bid_ct_, it_clip_ask_ct_, it_q_med_bid_,
                          it_q_med_ask_, it_q_samples_bid_, it_q_samples_ask_, it_q_med_fallback_, it_room_bid_ct_,
                          it_room_ask_ct_, it_working_bid_ct_, it_working_ask_ct_,
-                         static_cast<unsigned long long>(it_orders_per_side_), it_share_bound_, it_room_bound_);
+                         static_cast<unsigned long long>(it_orders_per_side_), it_share_bound_, it_room_bound_,
+                         it_inv_ratio_, it_skew_ratio_, it_skew_curve_, it_skew_power_, it_skew_knee_frac_);
         }
         if (pol.l5_guard)
         {
@@ -2393,6 +2416,12 @@ class L2MarketMakerBase : public Strategy
     double it_working_bid_ct_{0.0};
     double it_working_ask_ct_{0.0};
     uint64_t it_orders_per_side_{1};
+    // Owner P1 skew-curve diagnostics, logged in [I1]: the raw inventory ratio u and the curve's value f(u).
+    double it_inv_ratio_{0.0};
+    double it_skew_ratio_{0.0};
+    int it_skew_curve_{0};
+    double it_skew_power_{2.0};
+    double it_skew_knee_frac_{0.5};
     int it_share_bound_{0};
     int it_room_bound_{0};
     // Per-side queue samples for the rolling median: (ts_ms, q contracts) at the side's candidate quote price.
