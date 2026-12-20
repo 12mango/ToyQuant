@@ -39,6 +39,9 @@ engine:
   record_orders: /var/lib/toyquant/live-nes
   log_queue_book: true  # log-only book-side queue columns in the order record (G0 2026-12-19 §5); no strategy/matching change
   log_shadow_state: true  # log-only V1 shadow columns in the order record (okx-v1-shadow-2026-12-19); no strategy/matching change
+  target_notional_usd: 0.62  # I1 (owner-signed, 16:05Z 12-20): dimensionless per-order; clip=10 ct at current price
+  delta0_spread: true        # I1: half-width = max(1, floor(delta0/tick_bps+0.5)) = 3 ticks at current price
+  l5_guard: true             # I2: L5 EV guard (margin 0, capture 3.0); UP/NES EV>0 -> 0% silent
   live_orders: true
   starting_cash: venue
 link:
