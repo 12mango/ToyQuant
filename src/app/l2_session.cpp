@@ -80,7 +80,7 @@ L2Session::L2Session(const AppConfig& cfg, const InstrumentSpec& instrument, Log
     // The shadow state is built for the V1 log columns and/or the default-off I1/I2/I3 policy, which reads its L1
     // sigma/rv15 and the displayed queue.  The order record's shape follows `--log-shadow-state` alone: the recorder
     // receives the pointer only when that flag is on, so a policy-only run keeps the 19- or 24-column record.
-    if (cfg_.log_shadow_state || cfg_.target_notional_usd > 0.0 || cfg_.target_own_share > 0.0 ||
+    if (cfg_.log_shadow_state || cfg_.target_notional_usd > 0.0 || cfg_.own_share_cap > 0.0 ||
         cfg_.delta0_spread || cfg_.l5_guard || cfg_.dyn_budget)
         shadow_state_ = std::make_unique<ShadowState>(
             cfg_.live_orders, instrument_.tick_size,

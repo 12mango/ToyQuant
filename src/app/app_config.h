@@ -168,11 +168,12 @@ struct AppConfig
     // --l5-margin-bps, --l5-capture-ticks), and the vol-scaled cap and skew comfort (--dyn-budget,
     // --dyn-budget-vol-ref-bps, --dyn-budget-lo, --dyn-budget-hi). Off by default; no profile carries them.
     double target_notional_usd = 0.0;
-    // Owner P0 (2026-12-20): target own share sizing (--target-own-share, a fraction in (0,1)) and its global
-    // per-order USD ceiling (--max-order-notional-usd, > 0; required with it).  Default off; not live-tunable;
-    // no profile carries them.  The own-share mode replaces the fixed/target-notional clip with per-side clips.
-    double target_own_share = 0.0;
-    double max_order_notional_usd = 0.0;
+    // Owner P1 (2026-12-20) merged rule on the I1 target-notional path: --own-share-cap=S_MAX (a fraction in
+    // (0,1]; 0 = off; thin-book cap clip <= S_MAX * q_med) and --q-med-window-sec=W (the rolling-median window, 60 s
+    // default; needs the cap).  The room lock (clip <= L0 - |position| on the adding side) rides with the cap.
+    // Default off; not live-tunable; no profile carries them.
+    double own_share_cap = 0.0;
+    double q_med_window_sec = 60.0;
     bool delta0_spread = false;
     bool l5_guard = false;
     double l5_margin_bps = 0.0;

@@ -56,8 +56,8 @@ void apply_iteration_policy(L2MarketMakerBaseConfig& base, const InstrumentSpec*
     base.policy = iteration::PolicyConfig{
         .delta0_spread = config.delta0_spread,
         .target_notional_usd = config.target_notional_usd,
-        .target_own_share = config.target_own_share,
-        .max_order_notional_usd = config.max_order_notional_usd,
+        .own_share_cap = config.own_share_cap,
+        .q_med_window_sec = config.q_med_window_sec,
         .l5_guard = config.l5_guard,
         .l5_margin_bps = config.l5_margin_bps,
         .l5_capture_ticks = config.l5_capture_ticks,

@@ -56,9 +56,9 @@ struct StrategyFactoryConfig
     // The Phase-0 I1/I2/I3 policy (default off; okx-iteration-plan-2026-12-19.md): the target-notional size, the
     // delta0 half-spread, the L5 per-fill EV guard and its margin/capture, and the vol-scaled cap/comfort budget.
     double target_notional_usd = 0.0;
-    // Owner P0 own-share sizing and its global per-order USD ceiling (default off).
-    double target_own_share = 0.0;
-    double max_order_notional_usd = 0.0;
+    // Owner P1 merged rule: the thin-book own-share cap and its rolling-median window (default off).
+    double own_share_cap = 0.0;
+    double q_med_window_sec = 60.0;
     bool delta0_spread = false;
     bool l5_guard = false;
     double l5_margin_bps = 0.0;

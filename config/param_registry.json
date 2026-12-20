@@ -302,13 +302,6 @@
     "quadrant": "efficacy",
     "unit": "seconds"
   },
-  "engine.max_order_notional_usd": {
-    "authority": "OWNER_ONLY",
-    "evidence_ref": "okx-p0-hardcode-removal-prereg-2026-12-20.md \u00a71; okx-iteration-plan-2026-12-19.md \u00a712 (P0)",
-    "kind": "independent",
-    "quadrant": "physical",
-    "unit": "usd"
-  },
   "engine.max_orders_per_second": {
     "authority": "OWNER_ONLY",
     "evidence_ref": "ROADMAP 2026-11-28 budget card (delegated)",
@@ -352,6 +345,13 @@
     "quadrant": "efficacy",
     "unit": "contracts"
   },
+  "engine.own_share_cap": {
+    "authority": "OWNER_ONLY",
+    "evidence_ref": "okx-p0-p1-prereg-2026-12-20.md \u00a72; okx-iteration-plan-2026-12-19.md \u00a712 (P0/P1)",
+    "kind": "independent",
+    "quadrant": "physical",
+    "unit": "fraction"
+  },
   "engine.pause_bps_per_second": {
     "authority": "AGENT_TUNABLE",
     "evidence_ref": "ROADMAP Tier 1 #10",
@@ -372,6 +372,13 @@
     "kind": "independent",
     "quadrant": "analytic",
     "unit": "switch"
+  },
+  "engine.q_med_window_sec": {
+    "authority": "OWNER_ONLY",
+    "evidence_ref": "okx-p0-p1-prereg-2026-12-20.md \u00a72; okx-iteration-plan-2026-12-19.md \u00a712 (P0/P1)",
+    "kind": "independent",
+    "quadrant": "physical",
+    "unit": "seconds"
   },
   "engine.quantity_scale": {
     "authority": "OWNER_ONLY",
@@ -498,13 +505,6 @@
     "kind": "independent",
     "quadrant": "physical",
     "unit": "usd"
-  },
-  "engine.target_own_share": {
-    "authority": "OWNER_ONLY",
-    "evidence_ref": "okx-p0-hardcode-removal-prereg-2026-12-20.md \u00a71; okx-iteration-plan-2026-12-19.md \u00a712 (P0)",
-    "kind": "independent",
-    "quadrant": "physical",
-    "unit": "fraction"
   },
   "engine.wind_down_adverse_bps": {
     "authority": "OWNER_ONLY",

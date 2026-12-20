@@ -1339,6 +1339,8 @@ class L2MarketMakerBase : public Strategy
         buy_volume_ = 0;
         sell_volume_ = 0;
         recent_trades_.clear();
+        q_samples_bid_.clear();
+        q_samples_ask_.clear();
         last_view_mid_ = 0.0;
         last_view_ts_ = 0;
         fair_change_ts_ = 0;
@@ -1549,8 +1551,10 @@ class L2MarketMakerBase : public Strategy
         // size.  I3 never scales the clip (only the cap and the skew comfort); a clip above a tightened L_eff is
         // capped at L_eff in update_iteration.
         const uint64_t base_size = eff_clip_ > 0 ? eff_clip_ : config_.quote.order_size;
-        uint64_t buy_quantity = eff_clip_buy_ > 0 ? eff_clip_buy_ : base_size;
-        uint64_t sell_quantity = eff_clip_sell_ > 0 ? eff_clip_sell_ : base_size;
+        // In a size mode (target-notional, or the P1 merged rule) the per-side clip is authoritative, including a
+        // zero clip (a side the share cap or the room lock suppressed must stay silent); the off path keeps base_size.
+        uint64_t buy_quantity = size_mode_active_ ? eff_clip_buy_ : base_size;
+        uint64_t sell_quantity = size_mode_active_ ? eff_clip_sell_ : base_size;
         if (position_ >= risk_limit()) buy_quantity = 0;
         if (position_ <= -risk_limit()) sell_quantity = 0;
         // The B5 imbalance guard's quote gate (--obi-cancel-threshold): a bid-heavy touch is an ask a buyer would
@@ -1970,16 +1974,22 @@ class L2MarketMakerBase : public Strategy
         it_keep_skew_ = false;
         it_inv_frac_ = 0.0;
         it_q_over_l0_ = 0.0;
-        it_target_own_share_ = 0.0;
-        it_max_order_usd_ = 0.0;
-        it_own_share_on_ = false;
-        it_own_share_fallback_ = 0;
+        it_p1_on_ = pol.own_share_cap > 0.0 && pol.target_notional_usd > 0.0;
+        it_own_share_cap_ = pol.own_share_cap;
+        it_q_med_window_sec_ = pol.q_med_window_sec;
+        it_clip_target_ct_ = 0.0;
         it_clip_bid_ct_ = 0.0;
         it_clip_ask_ct_ = 0.0;
-        it_ceil_bid_ct_ = 0.0;
-        it_ceil_ask_ct_ = 0.0;
-        it_own_share_bid_ = 0.0;
-        it_own_share_ask_ = 0.0;
+        it_q_med_bid_ = 0.0;
+        it_q_med_ask_ = 0.0;
+        it_q_samples_bid_ = 0;
+        it_q_samples_ask_ = 0;
+        it_q_med_fallback_ = 0;
+        it_room_bid_ct_ = -1.0;
+        it_room_ask_ct_ = -1.0;
+        it_share_bound_ = 0;
+        it_room_bound_ = 0;
+        size_mode_active_ = false;
         if (!pol.any())
         {
             l5_silent_ = false;
@@ -2014,12 +2024,13 @@ class L2MarketMakerBase : public Strategy
         const double eas = iteration::e_as_bps(tb, q_ct);
 
         // I1 size: TargetNotional / (P * ct_val) in contracts -> engine units, clipped to the instrument's lot and
-        // minimum; the clip is not scaled by I3.  Owner P0 (2026-12-20): `--target-own-share` replaces the one
-        // clip with a per-side clip from the target own share of that level, `clip = S/(1-S) * q` at the unskewed
-        // base quote prices, clamped by the global per-order USD ceiling; q=0 falls back to the configured clip.
+        // minimum; the clip is not scaled by I3.  Owner P1 (2026-12-20): the merged rule adds the thin-book
+        // own-share cap (S_MAX * q_med) and the room lock (L0 - |position|, adding side) on top of this target
+        // clip; both are applied after the I3 block below, and with --own-share-cap off this path is the old one.
         double c0_units = static_cast<double>(config_.quote.order_size);
         double c0_units_buy = c0_units;
         double c0_units_sell = c0_units;
+        double target_ct_d = 0.0;
         if (pol.target_notional_usd > 0.0 && ref_price > 0.0 && config_.quote.tick_size > 0.0)
         {
             const int64_t min_ct = std::max<int64_t>(
@@ -2032,44 +2043,9 @@ class L2MarketMakerBase : public Strategy
                 c0_units = static_cast<double>(target_ct) * upc;
                 c0_units_buy = c0_units;
                 c0_units_sell = c0_units;
+                target_ct_d = static_cast<double>(target_ct);
+                size_mode_active_ = true;
             }
-        }
-        if (pol.target_own_share > 0.0 && ref_price > 0.0 && config_.quote.tick_size > 0.0 && upc > 0.0)
-        {
-            const int64_t min_ct = std::max<int64_t>(
-                1, static_cast<int64_t>(std::ceil(static_cast<double>(config_.quote.min_order_quantity) / upc)));
-            const int64_t lot = static_cast<int64_t>(std::max<uint64_t>(1, config_.quote.lot_size));
-            const int64_t fallback_ct = std::max<int64_t>(
-                1, static_cast<int64_t>(std::llround(static_cast<double>(config_.quote.order_size) / upc)));
-            bool bid_ceiling = false, ask_ceiling = false, bid_fb = false, ask_fb = false;
-            const int64_t clip_bid = iteration::own_share_contracts(
-                pol.target_own_share, q_bid, fallback_ct, lot, min_ct, pol.max_order_notional_usd, bid_px, ct_val,
-                &bid_ceiling, &bid_fb);
-            const int64_t clip_ask = iteration::own_share_contracts(
-                pol.target_own_share, q_ask, fallback_ct, lot, min_ct, pol.max_order_notional_usd, ask_px, ct_val,
-                &ask_ceiling, &ask_fb);
-            c0_units_buy = static_cast<double>(clip_bid) * upc;
-            c0_units_sell = static_cast<double>(clip_ask) * upc;
-            c0_units = std::max(c0_units_buy, c0_units_sell);
-            it_target_own_share_ = pol.target_own_share;
-            it_max_order_usd_ = pol.max_order_notional_usd;
-            it_own_share_on_ = true;
-            it_clip_bid_ct_ = static_cast<double>(clip_bid);
-            it_clip_ask_ct_ = static_cast<double>(clip_ask);
-            it_ceil_bid_ct_ = (pol.max_order_notional_usd > 0.0 && bid_px > 0.0 && ct_val > 0.0)
-                                  ? std::floor(pol.max_order_notional_usd / (bid_px * ct_val) + 1e-9)
-                                  : 0.0;
-            it_ceil_ask_ct_ = (pol.max_order_notional_usd > 0.0 && ask_px > 0.0 && ct_val > 0.0)
-                                  ? std::floor(pol.max_order_notional_usd / (ask_px * ct_val) + 1e-9)
-                                  : 0.0;
-            it_own_share_bid_ = q_bid > 0.0
-                                    ? static_cast<double>(clip_bid) / (q_bid + static_cast<double>(clip_bid))
-                                    : 1.0;
-            it_own_share_ask_ = q_ask > 0.0
-                                    ? static_cast<double>(clip_ask) / (q_ask + static_cast<double>(clip_ask))
-                                    : 1.0;
-            it_own_share_fallback_ = (bid_fb ? 1 : 0) | (ask_fb ? 2 : 0) | (bid_ceiling ? 4 : 0) |
-                                     (ask_ceiling ? 8 : 0);
         }
         eff_clip_buy_ = static_cast<uint64_t>(std::llround(std::max(0.0, c0_units_buy)));
         eff_clip_sell_ = static_cast<uint64_t>(std::llround(std::max(0.0, c0_units_sell)));
@@ -2142,6 +2118,81 @@ class L2MarketMakerBase : public Strategy
             }
         }
 
+        // Owner P1 (2026-12-20) merged rule on the I1 target-notional path: clip = min(target, S_MAX*q_med, room)
+        // per side, where q_med is the per-side rolling median of the displayed queue ahead at the side's candidate
+        // quote price over the trailing q_med_window_sec seconds and room = L0 - |position| is the adding side's
+        // remaining room (L0 = the effective cap, so I3's tighter L_eff is respected; a reducing/exit side is never
+        // room-locked).  The q samples are the q_bid/q_ask this view read at the unskewed base quote prices; the
+        // estimator warms once the window holds >=3 samples and covers W/2 seconds, before which it falls back to
+        // the instantaneous q.  q_med <= 0 leaves the share cap inactive (an empty level cannot define a share).
+        if (it_p1_on_)
+        {
+            const int64_t min_ct = std::max<int64_t>(
+                1, static_cast<int64_t>(std::ceil(static_cast<double>(config_.quote.min_order_quantity) / upc)));
+            const int64_t lot = static_cast<int64_t>(std::max<uint64_t>(1, config_.quote.lot_size));
+            const int64_t win_ms = std::max<int64_t>(1000, static_cast<int64_t>(
+                                                                std::llround(pol.q_med_window_sec * 1000.0)));
+            const int64_t now_ms = static_cast<int64_t>(last_view_ts_);
+            const double window_span_ms = static_cast<double>(win_ms) * 0.5;
+            auto update_side = [&](std::deque<std::pair<int64_t, double>>& samples, double q_instant,
+                                   double& q_med_out, int& samples_out, bool& fallback_out) {
+                samples.emplace_back(now_ms, std::max(0.0, q_instant));
+                while (!samples.empty() && now_ms - samples.front().first > win_ms) samples.pop_front();
+                samples_out = static_cast<int>(samples.size());
+                const double span = samples.empty() ? 0.0 : static_cast<double>(now_ms - samples.front().first);
+                const bool warm = samples.size() >= 3 && span >= window_span_ms;
+                if (warm)
+                {
+                    std::vector<double> v;
+                    v.reserve(samples.size());
+                    for (const auto& smp : samples) v.push_back(smp.second);
+                    q_med_out = iteration::sample_median(std::move(v));
+                    fallback_out = false;
+                }
+                else
+                {
+                    q_med_out = std::max(0.0, q_instant);
+                    fallback_out = true;
+                }
+            };
+            bool fb_bid = false, fb_ask = false;
+            update_side(q_samples_bid_, q_bid, it_q_med_bid_, it_q_samples_bid_, fb_bid);
+            update_side(q_samples_ask_, q_ask, it_q_med_ask_, it_q_samples_ask_, fb_ask);
+            const double pos_ct = upc > 0.0 ? static_cast<double>(position_) / upc : 0.0;
+            int64_t room_ct = -1;
+            if (eff_limit_ > 0 && upc > 0.0)
+            {
+                const double lim_ct = static_cast<double>(eff_limit_) / upc;
+                room_ct = static_cast<int64_t>(std::floor(std::max(0.0, lim_ct - std::abs(pos_ct)) + 1e-9));
+            }
+            // The room lock is the adding side's only: a long or flat book adds with a buy (the sell reduces or is
+            // the other add), a short or flat book adds with a sell; the reducing/exit side is never room-locked.
+            const int64_t room_bid = position_ < 0 ? -1 : room_ct;  // short: buy reduces -> no lock
+            const int64_t room_ask = position_ > 0 ? -1 : room_ct;  // long: sell reduces -> no lock
+            int64_t base_bid = static_cast<int64_t>(std::llround(static_cast<double>(eff_clip_buy_) / upc));
+            int64_t base_ask = static_cast<int64_t>(std::llround(static_cast<double>(eff_clip_sell_) / upc));
+            if (base_bid <= 0) base_bid = static_cast<int64_t>(std::llround(static_cast<double>(config_.quote.order_size) / upc));
+            if (base_ask <= 0) base_ask = static_cast<int64_t>(std::llround(static_cast<double>(config_.quote.order_size) / upc));
+            bool sb_bid = false, rb_bid = false, fb2_bid = false;
+            bool sb_ask = false, rb_ask = false, fb2_ask = false;
+            const int64_t clip_bid = iteration::p1_clip_contracts(base_bid, it_q_med_bid_, pol.own_share_cap, room_bid,
+                                                                  lot, min_ct, &sb_bid, &rb_bid, &fb2_bid);
+            const int64_t clip_ask = iteration::p1_clip_contracts(base_ask, it_q_med_ask_, pol.own_share_cap, room_ask,
+                                                                  lot, min_ct, &sb_ask, &rb_ask, &fb2_ask);
+            eff_clip_buy_ = static_cast<uint64_t>(clip_bid) * static_cast<uint64_t>(std::llround(upc));
+            eff_clip_sell_ = static_cast<uint64_t>(clip_ask) * static_cast<uint64_t>(std::llround(upc));
+            eff_clip_ = std::max(eff_clip_buy_, eff_clip_sell_);
+            size_mode_active_ = true;
+            it_clip_target_ct_ = target_ct_d;
+            it_clip_bid_ct_ = static_cast<double>(clip_bid);
+            it_clip_ask_ct_ = static_cast<double>(clip_ask);
+            it_room_bid_ct_ = static_cast<double>(room_bid);
+            it_room_ask_ct_ = static_cast<double>(room_ask);
+            it_q_med_fallback_ = (fb_bid || fb2_bid ? 1 : 0) | (fb_ask || fb2_ask ? 2 : 0);
+            it_share_bound_ = (sb_bid ? 1 : 0) | (sb_ask ? 2 : 0);
+            it_room_bound_ = (rb_bid ? 1 : 0) | (rb_ask ? 2 : 0);
+        }
+
         // I2: the per-view L5 EV and the silent state (margin 0: silent iff EV <= 0, restored at EV > 0).  When the
         // silence lifts with quotes resting (the reducing side's), a full refresh lets the adding side return.
         it_ev_ = iteration::l5_ev_bps(tb, pol.l5_capture_ticks, q_ct);
@@ -2196,22 +2247,24 @@ class L2MarketMakerBase : public Strategy
         const double ct_val = (config_.quote.contract_size > 0.0 ? config_.quote.contract_size : 1.0) *
                               (config_.quote.multiplier > 0.0 ? config_.quote.multiplier : 1.0);
         const double pos_ct = upc > 0.0 ? static_cast<double>(position_) / upc : 0.0;
-        if (pol.delta0_spread || pol.target_notional_usd > 0.0 || pol.target_own_share > 0.0)
+        if (pol.delta0_spread || pol.target_notional_usd > 0.0 || pol.own_share_cap > 0.0)
         {
             std::fprintf(stdout,
                          "[I1] ts=%llu price=%.6f tick_bps=%.4f sigma_short_bps=%.4f sigma_min_bps=%.4f sigma_warm=%d "
                          "q_ct=%.2f q_bid_ct=%.2f q_ask_ct=%.2f as5_q_bps=%.3f e_as_bps=%.3f delta0_bps=%.3f "
                          "delta0_ticks=%d base_spread_ticks=%.2f size_ct=%.2f size_units=%llu notional_usd=%.4f "
-                         "target_notional_usd=%.3f fallback=%d target_own_share=%.6f max_order_notional_usd=%.2f "
-                         "clip_bid_ct=%.2f clip_ask_ct=%.2f ceil_bid_ct=%.2f ceil_ask_ct=%.2f "
-                         "own_share_bid=%.6f own_share_ask=%.6f own_share_fallback=%d\n",
+                         "target_notional_usd=%.3f fallback=%d own_share_cap=%.6f q_med_window_sec=%.1f "
+                         "clip_target_ct=%.2f clip_bid_ct=%.2f clip_ask_ct=%.2f q_med_bid_ct=%.2f q_med_ask_ct=%.2f "
+                         "q_med_samples_bid=%d q_med_samples_ask=%d q_med_fallback=%d room_bid_ct=%.2f "
+                         "room_ask_ct=%.2f share_bound=%d room_bound=%d\n",
                          static_cast<unsigned long long>(ts), it_price_, it_tick_bps_, it_sigma_short_,
                          it_sigma_short_ * std::sqrt(60.0), it_sigma_warm_ ? 1 : 0, it_q_ct_, it_q_bid_, it_q_ask_,
                          it_as5_, it_eas_, it_delta0_bps_, it_delta0_ticks_, it_base_ticks_, it_size_ct_,
                          static_cast<unsigned long long>(eff_clip_), it_size_ct_ * it_price_ * ct_val,
-                         pol.target_notional_usd, (pol.delta0_spread && !it_sigma_warm_) ? 1 : 0,
-                         it_target_own_share_, it_max_order_usd_, it_clip_bid_ct_, it_clip_ask_ct_, it_ceil_bid_ct_,
-                         it_ceil_ask_ct_, it_own_share_bid_, it_own_share_ask_, it_own_share_fallback_);
+                         pol.target_notional_usd, (pol.delta0_spread && !it_sigma_warm_) ? 1 : 0, it_own_share_cap_,
+                         it_q_med_window_sec_, it_clip_target_ct_, it_clip_bid_ct_, it_clip_ask_ct_, it_q_med_bid_,
+                         it_q_med_ask_, it_q_samples_bid_, it_q_samples_ask_, it_q_med_fallback_, it_room_bid_ct_,
+                         it_room_ask_ct_, it_share_bound_, it_room_bound_);
         }
         if (pol.l5_guard)
         {
@@ -2278,17 +2331,27 @@ class L2MarketMakerBase : public Strategy
     double it_c0_ct_{0.0};
     double it_ceff_ct_{0.0};
     double it_ev_{0.0};
-    // Owner P0 (target own share) diagnostics, logged in [I1]: the per-side clips, ceilings and own shares.
-    double it_target_own_share_{0.0};
-    double it_max_order_usd_{0.0};
-    bool it_own_share_on_{false};
-    int it_own_share_fallback_{0};
+    // Owner P1 (merged rule) diagnostics, logged in [I1]: the target clip, the per-side clips, the rolling median
+    // queues, the room and which constraint bound each side.
+    bool it_p1_on_{false};
+    double it_own_share_cap_{0.0};
+    double it_q_med_window_sec_{60.0};
+    double it_clip_target_ct_{0.0};
     double it_clip_bid_ct_{0.0};
     double it_clip_ask_ct_{0.0};
-    double it_ceil_bid_ct_{0.0};
-    double it_ceil_ask_ct_{0.0};
-    double it_own_share_bid_{0.0};
-    double it_own_share_ask_{0.0};
+    double it_q_med_bid_{0.0};
+    double it_q_med_ask_{0.0};
+    int it_q_samples_bid_{0};
+    int it_q_samples_ask_{0};
+    int it_q_med_fallback_{0};
+    double it_room_bid_ct_{-1.0};
+    double it_room_ask_ct_{-1.0};
+    int it_share_bound_{0};
+    int it_room_bound_{0};
+    // Per-side queue samples for the rolling median: (ts_ms, q contracts) at the side's candidate quote price.
+    std::deque<std::pair<int64_t, double>> q_samples_bid_;
+    std::deque<std::pair<int64_t, double>> q_samples_ask_;
+    bool size_mode_active_{false};
     // Line-C (I3 condition arms) diagnostics, logged in [I3].
     bool it_i3_active_{true};
     bool it_keep_skew_{false};

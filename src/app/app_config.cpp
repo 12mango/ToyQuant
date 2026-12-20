@@ -299,12 +299,15 @@ void print_usage(const char* executable)
                      "in basis points of the reference price -- max(2, round(D / tick_bps)) ticks, the same "
                      "economic distance on every instrument; the Phase-0 iteration policy (default off, no profile "
                      "carries it): --target-notional-usd=USD sizes a quote as round(USD/(P x ctVal)) contracts "
-                     "clipped to lot/min, and --target-own-share=S (owner P0, 2026-12-20; default 0 = off) sizes each "
-                     "side at the target own share of the price level, clip = S/(1-S) * q with q the displayed queue "
-                     "ahead at the unskewed base quote price in contracts, rounded to the lot and clamped to the "
-                     "global per-order USD ceiling --max-order-notional-usd=USD (required > 0 with it); a q of 0 "
-                     "falls back to the configured clip clamped by the ceiling; it is mutually exclusive with "
-                     "--target-notional-usd and the hard cap and I3 still apply, and --delta0-spread sets the half-width to max(1, round(delta0/tick_bps)) "
+                     "clipped to lot/min; the P1 merged rule (owner 2026-12-20; default off) adds two constraints on "
+                     "that path, no second size mode: --own-share-cap=S_MAX (a fraction in (0,1]) caps the clip at "
+                     "S_MAX * q_med, q_med the per-side rolling median of the displayed queue ahead at the candidate "
+                     "quote price over the trailing --q-med-window-sec=W seconds (default 60; warm once >=3 samples "
+                     "and W/2 seconds, else the instantaneous q is used; q_med=0 leaves the share cap inactive; "
+                     "floor_lot(S_MAX*q_med) below the venue minimum suppresses that side), and the room lock caps "
+                     "the adding side at L0 - |position| (L0 = the inventory cap; reducing/exit never blocked; room "
+                     "below the venue minimum suppresses that side); --q-med-window-sec needs --own-share-cap and "
+                     "the cap needs --target-notional-usd>0; the hard cap and I3 still apply, and --delta0-spread sets the half-width to max(1, round(delta0/tick_bps)) "
                      "ticks with delta0 = 2 bps + max(17.583, AS5(q), 2.4*tick_bps) + c*sigma_short*sqrt(0.498) bps; "
                      "--l5-guard makes a quote reduce-only silent while the L5 per-fill EV = capture_ticks*tick_bps "
                      "- 2 - max(17.583, AS5(q), 2.4*tick_bps) is at or below --l5-margin-bps (default 0; "
@@ -2367,7 +2370,7 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         // `--record-orders` wrote, and the run is the session that wrote it. Two refusals follow from that -- a live
         // venue would be a second venue, and recording the replay would write a second file of the same session --
         // and a missing file is an error naming the path rather than a run that quotes nothing at all.
-        if (cfg.target_notional_usd > 0.0 || cfg.target_own_share > 0.0 || cfg.max_order_notional_usd > 0.0 ||
+        if (cfg.target_notional_usd > 0.0 || cfg.own_share_cap > 0.0 || cfg.q_med_window_sec != 60.0 ||
             cfg.delta0_spread || cfg.l5_guard || cfg.dyn_budget)
         {
             const bool l2_maker = cfg.strategy_name == "l2" || cfg.strategy_name == "passive_l2" ||
@@ -2378,8 +2381,9 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                                   cfg.strategy_name == "adaptive_l2";
             if (!l2_maker)
             {
-                error = "--target-notional-usd/--delta0-spread/--l5-guard/--dyn-budget act on the l2 maker's quotes: "
-                        "use an l2 maker strategy (--strategy=active_l2, or another l2 maker)";
+                error = "--target-notional-usd/--own-share-cap/--q-med-window-sec/--delta0-spread/--l5-guard/"
+                        "--dyn-budget act on the l2 maker's quotes: use an l2 maker strategy (--strategy=active_l2, "
+                        "or another l2 maker)";
                 return false;
             }
         }
@@ -2396,13 +2400,12 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                         "leg from a socket";
                 return false;
             }
-            if (cfg.target_notional_usd > 0.0 || cfg.target_own_share > 0.0 || cfg.max_order_notional_usd > 0.0 ||
+            if (cfg.target_notional_usd > 0.0 || cfg.own_share_cap > 0.0 || cfg.q_med_window_sec != 60.0 ||
                 cfg.delta0_spread || cfg.l5_guard || cfg.dyn_budget)
             {
                 error = "--replay-orders replays the recorded orders, so the I1/I2/I3 quote policy flags "
-                        "(--target-notional-usd/--target-own-share/--max-order-notional-usd/--delta0-spread/"
-                        "--l5-guard/--dyn-budget) have nothing to act on: "
-                        "run a normal l2_replay with --record-orders instead";
+                        "(--target-notional-usd/--own-share-cap/--q-med-window-sec/--delta0-spread/--l5-guard/"
+                        "--dyn-budget) have nothing to act on: run a normal l2_replay with --record-orders instead";
                 return false;
             }
             if (!cfg.order_log_path.empty())
@@ -2562,31 +2565,24 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
             }
         }
-        // Owner P0 (2026-12-20): target own-share sizing and its global per-order USD ceiling.  The two are one
-        // size mode: the ceiling is mandatory (a share without a cap on the clip is unbounded), the mode is
-        // exclusive with the fixed/target-notional size, and a share of 1 (or more) is not a share of the level.
-        if (cfg.target_own_share > 0.0 || cfg.max_order_notional_usd > 0.0)
+        // Owner P1 (2026-12-20) merged rule: the two constraints on --target-notional-usd, no second size mode.
+        // --own-share-cap=S_MAX is a fraction of the queue at or below 1, and it needs a target notional to cap; the
+        // rolling-median window configures the cap and needs it (the default 60 is the off value and is accepted
+        // silently).  The room lock is part of the cap (no separate flag).
+        if (cfg.own_share_cap > 1.0)
         {
-            if (cfg.target_own_share >= 1.0)
-            {
-                error = "--target-own-share is a fraction of the level below 1 (0.0084 = 0.84%)";
-                return false;
-            }
-            if (cfg.target_own_share > 0.0 && cfg.target_notional_usd > 0.0)
-            {
-                error = "--target-own-share and --target-notional-usd are two size modes: name one";
-                return false;
-            }
-            if (cfg.target_own_share > 0.0 && !(cfg.max_order_notional_usd > 0.0))
-            {
-                error = "--target-own-share needs --max-order-notional-usd=USD > 0: the global per-order USD ceiling";
-                return false;
-            }
-            if (cfg.max_order_notional_usd > 0.0 && !(cfg.target_own_share > 0.0))
-            {
-                error = "--max-order-notional-usd is the --target-own-share ceiling and needs --target-own-share";
-                return false;
-            }
+            error = "--own-share-cap is a fraction of the queue at or below 1 (0.04 = 4%)";
+            return false;
+        }
+        if (cfg.own_share_cap > 0.0 && !(cfg.target_notional_usd > 0.0))
+        {
+            error = "--own-share-cap is a constraint on --target-notional-usd and needs --target-notional-usd=USD > 0";
+            return false;
+        }
+        if (!(cfg.own_share_cap > 0.0) && cfg.q_med_window_sec != 60.0)
+        {
+            error = "--q-med-window-sec configures --own-share-cap and needs --own-share-cap=S_MAX";
+            return false;
         }
         if (!cfg.paper_broker &&
             (cfg.broker_reject_every > 0 || cfg.broker_partial_every > 0 || cfg.broker_drop_every > 0 ||
