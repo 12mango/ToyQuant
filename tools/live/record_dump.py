@@ -26,7 +26,7 @@ HEADER = ("seq", "kind", "order_id", "symbol", "side", "price", "qty", "ts", "ex
           "reject_reason", "liquidity_role", "fee", "owner", "tif")
 HEADER_LINE = ",".join(HEADER)
 # The runner's own prefix on every line, and the two spaces `jobs.py tail` adds; either may be absent.
-PREFIX = re.compile(r"^\s*(?:\d{4}-\d{2}-\d{2}T[\d:.]+Z\s+)?")
+PREFIX = re.compile(r"^\ufeff?\s*(?:\d{4}-\d{2}-\d{2}T[\d:.]+Z\s+)?")
 
 
 def rows_from_log(text):
@@ -45,23 +45,45 @@ def rows_from_log(text):
     # 2026-11-30, and a dump that assumed fifteen either dropped them or refused every row of a new record.
     width = len(header.split(","))
     rows = []
-    for line in lines[start + 1:]:
+    broke_at = None
+    for index, line in enumerate(lines[start + 1:], start=start + 1):
         clean = PREFIX.sub("", line).strip()
         if HEADER_LINE in clean:      # the header printed twice by a re-run is not a row
             continue
         try:
             fields = next(csv.reader([clean]))
         except (csv.Error, StopIteration):
+            broke_at = index
             break
         # A row is the recorder's: as many fields as the header declares and a sequence number in the first. The first
         # line that is not one ends the record -- the log's epilogue follows it, and a partial row is the parser's
         # objection, not the file's.
         if len(fields) != width or not fields[0].isdigit():
+            broke_at = index
             break
         rows.append(clean)
     if not rows:
         raise SystemExit("record_dump: the header is there and no row follows it -- an empty dump reads as a window "
                          "that never reached the venue")
+    # A log is not always one clean stream: the runner's chunk boundary can glue a timestamp prefix directly onto a
+    # row's first field (a BOM or a missing newline). The BOM is stripped above; anything else that breaks the stream
+    # while rows still follow is a HOLE, and a record with a hole must be refused rather than saved as a shorter one
+    # (measured 2026-12-20: the 12-19 record dump stopped at row 12,886 of 27,095 -- 12-19 12:24Z -- and reported
+    # success, because the first non-row line ended the record and the epilogue check could not tell).
+    if broke_at is not None:
+        later = 0
+        for line in lines[broke_at + 1:]:
+            clean = PREFIX.sub("", line).strip()
+            try:
+                fields = next(csv.reader([clean]))
+            except (csv.Error, StopIteration):
+                continue
+            if len(fields) == width and fields[0].isdigit():
+                later += 1
+        if later:
+            raise SystemExit(f"record_dump: the row stream breaks at line {broke_at + 1} and {later} more row(s) "
+                             f"follow -- a log chunk boundary or a hole; refusing to save {len(rows)} rows as the "
+                             f"record")
     return header, rows
 
 
@@ -88,6 +110,25 @@ def self_test():
     ]
     header, rows = rows_from_log("\n".join(body))
     assert header == HEADER_LINE, header
+    # A chunk boundary can glue a BOM + runner timestamp onto a row's first field (measured 2026-12-20): stripped, the
+    # row parses and the rows after it are kept.
+    bom_body = [line + HEADER_LINE,
+                line + "1,order,7,UP-USDT-SWAP,B,0.21741,70000000,1796000000000,,,,,0,1,Gtc",
+                "\ufeff" + line + "2,order,8,UP-USDT-SWAP,S,0.2175,70000000,1796000000100,,,,,0,1,Gtc",
+                line + "3,report,8,UP-USDT-SWAP,S,0.2175,70000000,1796000000200,accepted,,,maker,0,1,Gtc"]
+    bom_header, bom_rows = rows_from_log("\n".join(bom_body))
+    assert bom_header == HEADER_LINE and [r.split(",", 1)[0] for r in bom_rows] == ["1", "2", "3"], bom_rows
+    # A hole (a non-row line with rows after it) is refused, naming the line and the rows that follow.
+    hole_body = [line + HEADER_LINE,
+                 line + "1,order,7,UP-USDT-SWAP,B,0.21741,70000000,1796000000000,,,,,0,1,Gtc",
+                 line + "some runner notice in the middle",
+                 line + "3,order,8,UP-USDT-SWAP,S,0.2175,70000000,1796000000100,,,,,0,1,Gtc"]
+    try:
+        rows_from_log("\n".join(hole_body))
+    except SystemExit as refused:
+        assert "breaks at line" in str(refused) and "1 more row" in str(refused), refused
+    else:
+        raise AssertionError("a log with a hole was accepted")
     assert len(rows) == 3 and rows[2].startswith("3,report,8,"), rows
     assert not any("Cleaning" in row for row in rows), rows
     # A record from the binary that carries the writer's clock and the mid: the header is preserved rather than replaced
