@@ -4536,4 +4536,89 @@ int main()
         }
     }
 
+    // The cross-price speed halt: --pause-bps-per-second reads the same volatility speed at the current mid,
+    // speed_bps = volatility_ticks * tick_size / last_mid * 1e4. At a 10-bps tick (tick 0.1, first moved mid 100.0),
+    // 5 ticks a second is 50 bps/s; at 28.3 bps/tick (tick 0.0001, first moved mid = tick/28.3*1e4), 6 ticks a second
+    // is 169.8 bps/s. A bps threshold at that speed pauses on the same view as the tick form; just above it, it does
+    // not; the bps branch takes precedence when set even though the strategy's default 9.0-ticks threshold is still
+    // present; and the tick path alone is unchanged (0 leaves it as configured, 9 leaves 5 t/s below the halt).
+    {
+        struct HaltRun
+        {
+            int first_pause_step;
+            int pause_views;
+        };
+        const auto run_halt = [&](double tick, double mid0, uint64_t step_ms, double step_ticks,
+                                  double threshold_ticks, double threshold_bps, int steps) -> HaltRun
+        {
+            ActiveL2MarketMaker strategy(ActiveL2MarketMakerConfig{
+                .base = L2MarketMakerBaseConfig{
+                    .risk = {
+                        .inventory_limit = 100,
+                    },
+                    .quote = {
+                        .order_size = 2,
+                        .base_spread = 3.0 * tick,
+                        .tick_size = tick,
+                    },
+                },
+                .volatility_alpha = 1.0,
+                .pause_after_ticks_per_second = threshold_ticks,
+                .pause_after_bps_per_second = threshold_bps,
+            });
+            L2MarketView moved{};
+            moved.symbol = "BTC-PERPETUAL";
+            moved.ts = 1'795'564'800'000ULL;  // a millisecond clock: 1e3 units/s
+            moved.top.bid_price = mid0 - 0.5 * tick;
+            moved.top.ask_price = mid0 + 0.5 * tick;
+            moved.top.bid_size = 1'000'000;
+            moved.top.ask_size = 1'000'000;
+            moved.micro_price = mid0;
+            assert(strategy.on_l2_market_view(moved).size() == 2u);
+            HaltRun out{0, 0};
+            for (int step = 1; step <= steps; ++step)
+            {
+                moved.ts += step_ms;
+                moved.top.bid_price += step_ticks * tick;
+                moved.top.ask_price += step_ticks * tick;
+                if (strategy.on_l2_market_view(moved).empty())
+                {
+                    if (out.first_pause_step == 0) out.first_pause_step = step;
+                    ++out.pause_views;
+                }
+            }
+            return out;
+        };
+
+        // Five one-tick moves 200 ms apart = 5.0 ticks/s; tick 0.1 at the first moved mid 100.0 is 10 bps/tick, so the
+        // speed is 50.0 bps/s (the tick threshold 4.9 and bps 49.9 sit just below it so a floating 4.9999 still pauses).
+        // The tick form pauses on step 1 and the bps form at 49.9 bps/s pauses on the same step; 50.1 bps/s (just above)
+        // does not pause; the bps branch is chosen even with the default 9.0-ticks
+        // threshold still set; and the tick-only path at 9.0 does not pause at 5 t/s.
+        {
+            const HaltRun ticks = run_halt(0.1, 99.9, 200, 1.0, 4.9, 0.0, 6);
+            const HaltRun bps_below = run_halt(0.1, 99.9, 200, 1.0, 9.0, 49.9, 6);
+            const HaltRun bps_above = run_halt(0.1, 99.9, 200, 1.0, 9.0, 50.1, 6);
+            const HaltRun ticks_above = run_halt(0.1, 99.9, 200, 1.0, 9.0, 0.0, 6);
+            assert(ticks.first_pause_step == 1);
+            assert(bps_below.first_pause_step == 1);  // same view as the tick form; 49.9 < 50.0 < 50.1
+            assert(bps_above.first_pause_step == 0);
+            assert(ticks_above.first_pause_step == 0);
+            // Four ticks a second (250 ms a tick) is 40 bps/s: neither the tick 5 nor the bps 50 threshold pauses.
+            assert(run_halt(0.1, 99.9, 250, 1.0, 4.9, 0.0, 6).first_pause_step == 0);
+            assert(run_halt(0.1, 99.9, 250, 1.0, 9.0, 50.0, 6).first_pause_step == 0);
+            // Three one-tick moves 500 ms apart = 6.0 ticks/s; tick 0.0001 at the first moved mid tick/28.3*1e4 is
+            // 28.3 bps/tick, so the speed is 169.8 bps/s: tick 5.9 and bps 0.999*169.8 pause on step 1, bps 170.0
+            // (just above) does not, pinning the stated 6 t/s vs 169.7 bps/s equivalence.
+            const double tick = 0.0001;
+            const double new_mid = tick / 28.3 * 1.0e4;
+            const double mid0 = new_mid - 3.0 * tick;
+            const double eq_bps = 6.0 * tick / new_mid * 1.0e4;
+            assert(eq_bps > 169.7 && eq_bps < 169.9);
+            assert(run_halt(tick, mid0, 500, 3.0, 5.9, 0.0, 6).first_pause_step == 1);
+            assert(run_halt(tick, mid0, 500, 3.0, 9.0, eq_bps * 0.999, 6).first_pause_step == 1);
+            assert(run_halt(tick, mid0, 500, 3.0, 9.0, 170.0, 6).first_pause_step == 0);
+        }
+    }
+
 }

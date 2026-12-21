@@ -722,4 +722,76 @@ int main()
             assert(bad_error.find("--jump-bps-per-tick") != std::string::npos);
         }
     }
+
+    // The cross-price speed halt (--pause-bps-per-second, a live key on ActiveL2): the bps form parses on l2_replay and
+    // ws, the two rulers are one halt and are refused together in either order, the tick form is unchanged when the bps
+    // form is absent, and a zero on the unused ruler is the engine's off sentinel rather than a second ruler.
+    {
+        const auto parse_with = [&](std::vector<std::string> tokens, AppConfig& cfg, std::string& error) {
+            std::vector<char*> argv;
+            for (auto& token : tokens) argv.push_back(token.data());
+            return parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error);
+        };
+        const std::vector<std::string> base_tokens{"toy_quant", "l2_replay", trades_path.string(),
+                                                   depth_path.string(), "BTC-PERPETUAL", "0", "active_l2", "1",
+                                                   "prorata"};
+        const auto l2_with = [&](std::initializer_list<const char*> extra, AppConfig& cfg, std::string& error) {
+            std::vector<std::string> tokens = base_tokens;
+            for (const char* flag : extra) tokens.emplace_back(flag);
+            return parse_with(std::move(tokens), cfg, error);
+        };
+        {
+            AppConfig cfg;
+            std::string error;
+            assert(l2_with({}, cfg, error));
+            assert(cfg.pause_ticks_per_second == 0.0);
+            assert(cfg.pause_bps_per_second == 0.0);
+        }
+        {
+            AppConfig ticks;
+            std::string error;
+            assert(l2_with({"--pause-ticks-per-second=6"}, ticks, error));
+            assert(ticks.pause_ticks_per_second == 6.0);
+            assert(ticks.pause_bps_per_second == 0.0);
+            AppConfig bps;
+            std::string bps_error;
+            assert(l2_with({"--pause-bps-per-second=60"}, bps, bps_error));
+            assert(bps.pause_bps_per_second == 60.0);
+            assert(bps.pause_ticks_per_second == 0.0);
+            // The registered arm form names tick 0 beside the bps ruler: 0 is not a second ruler, so it is accepted.
+            AppConfig arm;
+            std::string arm_error;
+            assert(l2_with({"--pause-bps-per-second=60", "--pause-ticks-per-second=0"}, arm, arm_error));
+            assert(arm.pause_bps_per_second == 60.0 && arm.pause_ticks_per_second == 0.0);
+            AppConfig zero;
+            std::string zero_error;
+            assert(l2_with({"--pause-bps-per-second=0", "--pause-ticks-per-second=0"}, zero, zero_error));
+            assert(zero.pause_bps_per_second == 0.0 && zero.pause_ticks_per_second == 0.0);
+        }
+        for (const auto& combo : {std::pair<const char*, const char*>{"--pause-ticks-per-second=6",
+                                                                     "--pause-bps-per-second=60"},
+                                  {"--pause-bps-per-second=60", "--pause-ticks-per-second=6"}})
+        {
+            AppConfig refused;
+            std::string error;
+            assert(!l2_with({combo.first, combo.second}, refused, error));
+            assert(error.find("one halt in two units") != std::string::npos);
+        }
+        {
+            // It is a live key, so the ws rehearsal path takes the bps form and refuses both rulers too.
+            std::vector<std::string> ws{"toy_quant", "ws", "127.0.0.1:1", "BTC-PERPETUAL", "active_l2", "1",
+                                        "prorata", "--pause-bps-per-second=100"};
+            AppConfig cfg;
+            std::string error;
+            assert(parse_with(std::move(ws), cfg, error));
+            assert(cfg.pause_bps_per_second == 100.0 && cfg.pause_ticks_per_second == 0.0);
+            std::vector<std::string> ws_both{"toy_quant", "ws", "127.0.0.1:1", "BTC-PERPETUAL", "active_l2", "1",
+                                             "prorata", "--pause-ticks-per-second=6",
+                                             "--pause-bps-per-second=100"};
+            AppConfig refused;
+            std::string both_error;
+            assert(!parse_with(std::move(ws_both), refused, both_error));
+            assert(both_error.find("one halt in two units") != std::string::npos);
+        }
+    }
 }

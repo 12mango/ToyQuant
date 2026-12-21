@@ -414,6 +414,19 @@ def validate(values, source="<text>"):
     if any(section == "schedule" for section, _ in values) and ("engine", "ws_seconds") in values:
         raise ValueError(f"{source}: engine.ws_seconds and the schedule block are two window mechanisms; a scheduled "
                          f"seat's clock is its schedule, so it cannot also end its own session")
+    # One halt on two rulers: the engine refuses a command line naming both, so a seat file carrying both positive
+    # values would pass `--check` and die at ExecStart (a restart loop). Refuse it where the file is read; a zero on
+    # the unused ruler is the engine's off sentinel and does not name a second ruler.
+    pause_ticks = values.get(("engine", "pause_ticks_per_second"))
+    pause_bps = values.get(("engine", "pause_bps_per_second"))
+    if pause_ticks is not None and pause_bps is not None:
+        try:
+            both_positive = float(pause_ticks) > 0.0 and float(pause_bps) > 0.0
+        except ValueError:
+            both_positive = False
+        if both_positive:
+            raise ValueError(f"{source}: engine.pause_ticks_per_second and engine.pause_bps_per_second are one halt "
+                             f"on two rulers: name one, because the engine refuses a command line that names both")
     return values
 
 
@@ -700,6 +713,15 @@ link:
         assert "two window mechanisms" in str(error), str(error)
     else:
         raise AssertionError("a schedule with ws_seconds was accepted")
+    # One halt on two rulers: both positive is refused where the file is read (`--check`), not left to ExecStart; a
+    # zero on the unused ruler is the engine's off sentinel and is allowed.
+    validate({("engine", "pause_ticks_per_second"): "6", ("engine", "pause_bps_per_second"): "0"})
+    try:
+        validate({("engine", "pause_ticks_per_second"): "6", ("engine", "pause_bps_per_second"): "60"})
+    except ValueError as error:
+        assert "one halt on two rulers" in str(error), str(error)
+    else:
+        raise AssertionError("both pause rulers were accepted")
     for bad in ("window_overrides:\n  session_9.order_size: 1\n", "window_overrides:\n  session_1230.nope: 1\n"):
         try:
             parse(bad, "bad-window")
