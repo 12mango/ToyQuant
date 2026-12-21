@@ -11,7 +11,7 @@
 # coverage (00:01-24:00), and `tools/gate/check_seats.py` refuses any manifest window that diverges from the profile's
 # schedule.
 instrument: UP-USDT-SWAP
-profile: profiles/up_all_day_10_50.yaml
+profile: profiles/up_c1_as10.yaml
 ceiling: 132.8               # max_exposure_usd: the 10/50 ladder peak (70 contracts = 132.79) + headroom; must equal the profile's, checked
 floor: 50000                 # L4 turnover_24h_usd floor; must equal config/liquidity_floors.json, checked
 ports:

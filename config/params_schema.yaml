@@ -571,6 +571,21 @@ params:
     authority: AGENT_TUNABLE
     unit: bps
     evidence_ref: none
+  engine.linear_skew_off:
+    name: engine.linear_skew_off
+    type: boolean
+    default: false  # app_config.h: linear_skew_off = false
+    range: {values: [true, false]}  # the flag's presence: it is a switch, not an argument
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--linear-skew-off"
+    cpp_field: linear_skew_off
+    quadrant: efficacy
+    kind: independent
+    authority: OWNER_ONLY
+    unit: switch
+    evidence_ref: "the owner's 2026-12-21 18:49 HKT C1_as10 live directive; full-stack archetype glue: zero the proportional skew and keep the A-S term"
   engine.live_orders:
     name: engine.live_orders
     type: boolean

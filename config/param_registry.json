@@ -259,6 +259,13 @@
     "quadrant": "efficacy",
     "unit": "bps"
   },
+  "engine.linear_skew_off": {
+    "authority": "OWNER_ONLY",
+    "evidence_ref": "the owner's 2026-12-21 18:49 HKT C1_as10 live directive; full-stack archetype glue: zero the proportional skew and keep the A-S term",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "switch"
+  },
   "engine.live_orders": {
     "authority": "SYSTEM",
     "evidence_ref": "ADR 0005",

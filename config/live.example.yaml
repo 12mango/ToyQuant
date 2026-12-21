@@ -50,6 +50,7 @@ engine:
   # wind_down_end: "15:30"        # UTC: the two-hour window's close
   # wind_down_skew_ticks: 1       # how far the closing side walks in over the wind-down
   # wind_down_adverse_bps: 15     # start the skew only when the tail is marked against us by this many bps
+  # linear_skew_off: true         # live key: zero only the proportional inventory skew; keep the A-S term and comfort (L0)
 
   # The risk limits, which a live session names rather than inherits: the account's ceiling, the loss that latches the
   # switch, the distance a mispriced order may sit at, and the rate the venue's quota allows. Their defaults are the
