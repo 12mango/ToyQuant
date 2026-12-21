@@ -136,6 +136,11 @@ class L2Session
     int halted_day_{-1};
     // The adapter refusal count at the previous heartbeat, for the storm test.
     std::uint64_t last_refused_by_adapter_{0};
+    // The adapter rate-bound refusal count at the previous heartbeat and the delta since it: the daily report's
+    // standby-close stamp needs a window count, which is the sum of these deltas, and the counter itself is monotonic
+    // per process (`LiveVenue::counters_.rate_limited`).
+    std::uint64_t last_venue_rate_limited_{0};
+    std::uint64_t last_venue_rate_limited_delta_{0};
     // The lock file this session read or wrote: the clear must remove *that* file, not the current day's path, or a
     // clear that crosses UTC midnight leaves the trip's lock on disk (2026-12-11 audit).
     std::string halted_lock_path_;

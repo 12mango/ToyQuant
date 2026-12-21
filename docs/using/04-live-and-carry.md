@@ -658,7 +658,10 @@ HALTED lock and does not exit, so systemd cannot restart it into a fresh budget.
 scheduled STANDBY's close-out still runs on its own boundary. The live heartbeat reads `state=adapter_cap` with
 `orders_sent`/`max_orders` beside `refused_delta`, `risk_paused` and `kill_switch`; the runtime state JSON carries the
 same latch, and the guard's per-seat tick reads it and alarms (a `state=refusing` per-beat refusal storm is a separate
-alarm; a risk pause stays `blocked`). Recovery is a cap raise and a restart, because the cap is a process-start setting:
+alarm; a risk pause stays `blocked`). A newer binary appends the adapter rate counter and allowance windows to both the
+beat and the runtime JSON (`venue_rate_limited`, `venue_rate_limited_delta`, `venue_orders_per_second`,
+`risk_orders_per_second`, `risk_order_burst`); they are facts for the daily report's standby-close stamp and change no
+admission or state. Recovery is a cap raise and a restart, because the cap is a process-start setting:
 the next process opens with a fresh budget. Raising the cap alone does not make a future hit safe; the latch and the
 alarm do.
 
@@ -1135,20 +1138,27 @@ heartbeat before the boundary (`refused_by_adapter`, `max_orders`, `orders_sent`
 `kill_switch`), the `[WIND-DOWN]` residual and the post-boundary transition or beat that shows the position flat. The mail
 carries a `数据来源` line and the verdict reads `[source=...]`. A clause whose number is genuinely not stamped at such a
 close is an explicit `n/a` with its reason in the verdict, never a silent pass: `rate_limited_orders` (the `[RISK]` line
-exists only at a process end; the heartbeat and record carry no such counter), the adapter's own `[VENUE] rate_limited`
-(stamped only at a process end; a synthesized standby `[VENUE]` line is a rebuild, not a stamp) and `capture` when the
-order record has no `mid` (markout needs post-fill mids a standby close never stores). A printed count over the bar still
+exists only at a process end; the heartbeat and record carry no such counter), the adapter's own `[VENUE] rate_limited` on
+an older binary (a newer boundary heartbeat carries `venue_rate_limited` and its per-beat delta plus the allowance
+windows, and the report stamps the window's delta sum; a synthesized standby `[VENUE]` line is a rebuild, not a stamp,
+and a real `[VENUE]` line is preferred) and `capture` when the order record has no `mid` (markout needs post-fill mids a
+standby close never stores). A printed count over the bar still
 fails, and a safety clause with no vouch -- no heartbeat for the adapter cap, no flat evidence for the residual -- prints
 `missing` and fails. **The adapter's own rate refusals are a separate red line (2026-12-21).** `[VENUE] rate_limited`
 counts opening orders the adapter's rolling one-second window (`venue_orders_per_second`) refused; it is not the engine
 token bucket's `[RISK] rate_limited_orders`, which keeps the 2000 bar. The verdict reads the latest real `[VENUE]` line
-and allows `min(order_burst, max(0, max_orders_per_second + order_burst - venue_orders_per_second))` adapter rate
+when it carries `rate_limited` (a real line is preferred over the heartbeat) and otherwise the boundary heartbeat's
+window sum of `venue_rate_limited_delta`, and allows
+`min(order_burst, max(0, max_orders_per_second + order_burst - venue_orders_per_second))` adapter rate
 refusals in the window: the local bucket can release `max_orders_per_second + order_burst` orders in a rolled second
 while the adapter accepts `venue_orders_per_second`, so the excess is the number of orders one normal quote burst can
 lose. At the live
 profiles (20/s, burst 4, adapter 20/s) that is 4 = one two-sided re-quote; a raised adapter window (24/s) leaves 0, and
-more than the allowance fails as `adapter_rate_limited`. A pre-split `[VENUE]` line without the field and a synthesized
-standby window with no process-end `[VENUE]` line are explicit `n/a`; the heartbeat's `refused_delta` storm guard
+more than the allowance fails as `adapter_rate_limited`. A pre-split `[VENUE]` line without the field, or an older
+heartbeat that carries no `venue_rate_limited` counter, is explicit `n/a`; a scheduled standby close whose boundary
+heartbeat carries it is stamped from the window's sum of `venue_rate_limited_delta` against the same allowance, and the
+synthesized `[VENUE]` line splits `cap_refused=max(0, refused_by_adapter - cumulative venue_rate_limited)` so an
+in-allowance rate refusal does not also fail `adapter_cap_refused`. The heartbeat's `refused_delta` storm guard
 (`REFUSAL_STORM`) is unchanged.
 **`fills` is the window's maker fills, summed over every `[PORTFOLIO]` summary in it**: a mid-window restart is one window
 with several sessions, so reading only the last session's `maker_trade_count` failed the UP 2026-12-18 window at 5

@@ -68,6 +68,18 @@ struct HeartbeatTick
     // was before it fired, and why a latch at exactly `max_orders` can read `refused_delta=0`.
     std::uint64_t orders_sent{0};
     std::uint64_t max_orders{0};
+    // The adapter's rate-bound refusals, apart from the session cap and the other adapter refusals: the `[VENUE]` line
+    // carries `rate_limited` only at process end, so a scheduled ACTIVE->STANDBY close had no process-end line and the
+    // daily report's `adapter_rate_limited` clause was `n/a` for the normal shape. These travel on the beat so that a
+    // standby close can be stamped from the run's own counters: cumulative since process start, the delta since the
+    // previous beat, and the configured windows the allowance formula reads (`venue_orders_per_second` is the adapter's
+    // rolling window; `risk_orders_per_second`/`risk_order_burst` are the local risk bucket's refill and burst). The
+    // state derivation above still reads only `refused_delta`; these fields change no admission or state.
+    std::uint64_t venue_rate_limited{0};
+    std::uint64_t venue_rate_limited_delta{0};
+    std::uint64_t venue_orders_per_second{0};
+    double risk_orders_per_second{0.0};
+    std::uint64_t risk_order_burst{0};
 };
 
 // The refusal count in one 60 s beat that separates a refusal storm from ordinary re-quoting; the same threshold the
@@ -139,7 +151,13 @@ inline std::string format_heartbeat(const HeartbeatTick& tick, std::uint64_t quo
            << " regime=" << tick.regime << " refused_by_adapter=" << tick.refused_by_adapter
            << " refused_delta=" << tick.refused_delta << " risk_paused=" << (tick.risk_paused ? 1 : 0)
            << " kill_switch=" << (tick.kill_switch || tick.blocked ? 1 : 0) << " orders_sent=" << tick.orders_sent
-           << " max_orders=" << tick.max_orders;
+           << " max_orders=" << tick.max_orders
+           // Appended, so every field above keeps its place and an older reader still finds it where it was.
+           << " venue_rate_limited=" << tick.venue_rate_limited
+           << " venue_rate_limited_delta=" << tick.venue_rate_limited_delta
+           << " venue_orders_per_second=" << tick.venue_orders_per_second
+           << " risk_orders_per_second=" << tick.risk_orders_per_second
+           << " risk_order_burst=" << tick.risk_order_burst;
     return stream.str();
 }
 

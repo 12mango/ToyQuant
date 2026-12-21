@@ -29,16 +29,23 @@ mechanical rather than a matter of taste:
 > the part of `refused_by_adapter` the rate bound took, `cap_refused` the part the session cap took,
 > `session_cap_reached` the cap's latch, and `orders_per_second`, the configured rate. The daily report's
 > `adapter_rate_limited` clause is the adapter's rate half: `[RISK]`'s `rate_limited_orders` is the engine token bucket,
-> while `[VENUE] rate_limited` is the adapter's rolling 1 s window, stamped only at a process end; a normal quote burst
-> is `order_burst` orders (4 on the live profiles), the allowance is `min(order_burst, max(0, max_orders_per_second +
-> order_burst - venue_orders_per_second))` (4 at 20/s, burst 4, adapter 20/s), and a synthesized standby `[VENUE]` line
-> is `n/a` rather than a zero stamp.
+> while `[VENUE] rate_limited` is the adapter's rolling 1 s window, carried on a real `[VENUE]` line at a process end and
+> on the boundary `[HEARTBEAT]` for a scheduled standby close (`venue_rate_limited` cumulative,
+> `venue_rate_limited_delta` per beat, with `venue_orders_per_second`/`risk_orders_per_second`/`risk_order_burst`);
+> a normal quote burst is `order_burst` orders (4 on the live profiles), the allowance is `min(order_burst, max(0,
+> max_orders_per_second + order_burst - venue_orders_per_second))` (4 at 20/s, burst 4, adapter 20/s), and the real
+> `[VENUE]` line is preferred when both are present. A pre-split line or an older heartbeat with no such counter is `n/a`
+> rather than a zero stamp; a synthesized standby `[VENUE]` line is a rebuild, not a stamp.
 > The live heartbeat (`[HEARTBEAT]`, never a replay line) says why a seat is silent without conflating the reasons:
 > `state=blocked` is a risk pause or the kill switch (`risk_paused`/`kill_switch` say which), `state=refusing` is a
 > per-beat adapter refusal storm (`refused_delta`), and `state=adapter_cap` is the session order budget spent and
 > latched; `orders_sent` and `max_orders` sit beside them, and `quote_age_ms` ages from the last order actually sent
-> rather than from a refused attempt. A `state=adapter_cap` seat is alive, holds its position and quotes nothing: raise
-> the cap and restart it; its scheduled STANDBY close-out still runs on the boundary.
+> rather than from a refused attempt. Appended after `max_orders` on a newer binary are the adapter rate facts the daily
+> report stamps a scheduled standby close from: `venue_rate_limited` (cumulative adapter rate refusals),
+> `venue_rate_limited_delta` (since the previous beat), and the allowance windows `venue_orders_per_second`,
+> `risk_orders_per_second` and `risk_order_burst`; they are facts only and change no admission or state. A
+> `state=adapter_cap` seat is alive, holds its position and quotes nothing: raise the cap and restart it; its scheduled
+> STANDBY close-out still runs on the boundary.
 > `[LATENCY]`, `[LIVE]` and `[PERFORMANCE]` answer the same question about
 > timing and equity and are read the same way: one number, one red flag. The field-by-field reference is in
 > [the learning path](../LEARNING.md#field-reference).

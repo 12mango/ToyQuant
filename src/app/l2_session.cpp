@@ -414,6 +414,13 @@ void L2Session::refresh_runtime_state()
     state.max_orders = live_venue != nullptr ? live_venue->max_orders() : 0;
     state.refused_by_adapter = pipeline_ != nullptr ? pipeline_->refused_by_adapter() : 0;
     state.refused_delta = last_refused_delta_;
+    // The adapter rate-bound refusals and the three configured windows the daily report's standby-close allowance reads:
+    // the same facts `[HEARTBEAT]` carries, so a health read of the runtime file sees them between beats too.
+    state.venue_rate_limited = live_venue != nullptr ? live_venue->counters().rate_limited : 0;
+    state.venue_rate_limited_delta = last_venue_rate_limited_delta_;
+    state.venue_orders_per_second = live_venue != nullptr ? live_venue->max_orders_per_second() : 0;
+    state.risk_orders_per_second = cfg_.max_orders_per_second;
+    state.risk_order_burst = cfg_.order_burst;
     state.risk_paused = strategy_.quote_state().risk_paused;
     state.kill_switch = pipeline_ != nullptr && pipeline_->kill_switch_triggered();
     std::string error;
@@ -944,6 +951,19 @@ void L2Session::heartbeat_tick(bool market_event)
     last_refused_delta_ = refused_delta;
     tick.refused_by_adapter = refused_now;
     tick.refused_delta = refused_delta;
+    // The rate-bound subset of those refusals: monotonic per process, with the same reset-safe delta shape as
+    // `refused_delta`. A scheduled standby close has no process-end `[VENUE]` line, so its `[HEARTBEAT]` tail is what
+    // the daily report stamps `adapter_rate_limited` from; the cumulative counter is the same one `[VENUE]` prints.
+    const std::uint64_t venue_rate_now = venue != nullptr ? venue->counters().rate_limited : 0;
+    const std::uint64_t venue_rate_delta =
+        venue_rate_now >= last_venue_rate_limited_ ? venue_rate_now - last_venue_rate_limited_ : venue_rate_now;
+    last_venue_rate_limited_ = venue_rate_now;
+    last_venue_rate_limited_delta_ = venue_rate_delta;
+    tick.venue_rate_limited = venue_rate_now;
+    tick.venue_rate_limited_delta = venue_rate_delta;
+    tick.venue_orders_per_second = venue != nullptr ? venue->max_orders_per_second() : 0;
+    tick.risk_orders_per_second = cfg_.max_orders_per_second;
+    tick.risk_order_burst = cfg_.order_burst;
     tick.kill_switch = pipeline_->kill_switch_triggered();
     tick.blocked = tick.kill_switch;
     tick.halted = halted_;

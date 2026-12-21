@@ -67,7 +67,12 @@ std::string runtime_state_json(const RuntimeState& state)
         << ",\"risk_paused\":" << (state.risk_paused ? "true" : "false")
         << ",\"kill_switch\":" << (state.kill_switch ? "true" : "false")
         << ",\"jump_pauses\":" << state.jump_pauses
-        << ",\"advance_skips\":" << state.advance_skips << "}\n";
+        << ",\"advance_skips\":" << state.advance_skips
+        << ",\"venue_rate_limited\":" << state.venue_rate_limited
+        << ",\"venue_rate_limited_delta\":" << state.venue_rate_limited_delta
+        << ",\"venue_orders_per_second\":" << state.venue_orders_per_second
+        << ",\"risk_orders_per_second\":" << state.risk_orders_per_second
+        << ",\"risk_order_burst\":" << state.risk_order_burst << "}\n";
     return out.str();
 }
 
