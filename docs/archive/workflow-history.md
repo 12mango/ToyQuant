@@ -666,3 +666,9 @@ defect with a case here. The 2026-12-21 session had no other cause: every one of
 **Rule.** A tool call is composed with its schema's required fields before it leaves. A validation error is a failed
 call, never a retry prompt: the tell is `Error: invalid arguments: missing required property "<field>"` and the command
 never running; fix the habit, batch the polling, and count the error.
+
+**Addendum (00:15 HKT 12-22) -- the rule does not reach an agent already running.** The rule was committed at 23:37
+HKT. The lead logged 0 missing-`description` errors after it; the session's analysis agent, spawned before the rule,
+logged **3 more** at 00:10-00:14 HKT (its earlier occurrences are outside the lead's 12). A rule lands with the
+context an agent loaded, so the lead relays it to running agents and counts their validation errors in the same
+ledger; the 12 above is the lead's count before the rule, not the session total.

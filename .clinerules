@@ -111,6 +111,9 @@ rule, that page the case.
   all from quick repeated one-liners composed with only `command`. Rule: batch repeated state checks (clock, tape, processes, files) into one call;
   compose the required fields before sending; count validation errors as failed calls in the wrap-up; a recurring
   missing field is a workflow defect and gets this rule plus its case in `docs/archive/workflow-history.md`.
+  **The count is session-wide:** an agent spawned before the rule keeps the old copy of this file, so the lead
+  relays the rule to the agents already running and counts their validation errors in the same ledger (measured:
+  after this rule the lead logged 0, one earlier-spawned analysis agent logged 3).
 - **A new session boots with `tools/ops/resume.sh`, not with the tree.** It prints the state card (HEAD, origin, the
   handoff's block, the live seats, the private ledger's newest rows, the queue); `.handoff.md` is a card, and
   `docs/SESSION_START.md` maps each task to the one file and first command that owns it. A session that re-learns how
