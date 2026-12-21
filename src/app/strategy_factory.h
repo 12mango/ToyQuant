@@ -152,18 +152,20 @@ struct StrategyFactoryConfig
     double as_skew_bps = 0.0;
     double session_start_minute = -1.0;
     // From --max-depth-ratio / --depth-ladder-max: the per-rung cap on the displayed touch size and the rung count.
+    // The rung default is 4, the engine's own count, so an omitted flag and a schema-defaulted one agree.
     double max_depth_ratio = 0.0;
-    uint64_t depth_ladder_max = 0;
+    uint64_t depth_ladder_max = 4;
     // From --trend-signal=burst and --trend-burst: the trend line's signal source and its shape.
     bool trend_signal_burst = false;
     double trend_burst_ticks = 0.0;
     uint64_t trend_burst_window_ms = 0;
     double trend_burst_obi = 0.0;
     uint64_t trend_burst_hold_views = 0;
-    // From --pause-ticks-per-second: the active halt's threshold; 0 leaves the strategy's own 9.0.
-    double pause_ticks_per_second = 0.0;
-    // From --pause-bps-per-second: the same halt in price terms. The parser accepts one of the two forms, so this is only
-    // ever above zero when the tick form is not.
+    // From --pause-ticks-per-second: the active halt's threshold, defaulting to the strategy's own 9.0 (the schema and
+    // engine default). An explicit 0 beside the bps form is the off sentinel; the bps branch takes precedence when set.
+    double pause_ticks_per_second = 9.0;
+    // From --pause-bps-per-second: the same halt in price terms, converted at the current mid. When above zero it is the
+    // ruler the strategy reads; the parser refuses a run that explicitly names both rulers positive.
     double pause_bps_per_second = 0.0;
     // The inventory-aware strategy's quote shift at a full inventory, in ticks. 0 leaves its own default.
     double inventory_shift_ticks_override = 0.0;

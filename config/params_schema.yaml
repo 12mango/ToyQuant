@@ -213,7 +213,7 @@ params:
   engine.depth_ladder_max:
     name: engine.depth_ladder_max
     type: integer
-    default: 0  # app_config.h: depth_ladder_max = 0
+    default: 4  # app_config.h: depth_ladder_max = 4
     range: {min: 1, max: 20}  # app_config.cpp: "--depth-ladder-max is how many rungs a quote above the depth cap is split into, between 1 and 20"
     group: engine
     live_tunable: true  # the tool's SETTABLE is this field
@@ -364,7 +364,7 @@ params:
     name: engine.inventory_shift_ticks
     type: number
     default: 0.0  # app_config.h: inventory_shift_ticks = 0.0
-    range: {exclusive_min: 0}  # app_config.cpp: "--inventory-shift-ticks must be a positive number of ticks"
+    range: {exclusive_min: 0}  # app_config.cpp: "--inventory-shift-ticks must be a positive number of ticks"; validated for inventory_aware_l2 only (D3)
     group: engine
     live_tunable: false  # not live-tunable
     live_required: false
@@ -801,7 +801,7 @@ params:
   engine.pause_ticks_per_second:
     name: engine.pause_ticks_per_second
     type: number
-    default: 0.0  # app_config.h: pause_ticks_per_second = 0.0
+    default: 9.0  # app_config.h: pause_ticks_per_second = 9.0
     range: {min: 0}  # app_config.cpp: "--pause-ticks-per-second must be a speed in ticks a second, and a large one disables the halt"
     group: engine
     live_tunable: true  # the tool's SETTABLE is this field

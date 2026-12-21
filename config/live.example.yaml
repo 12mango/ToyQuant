@@ -75,16 +75,18 @@ engine:
 
   # close_out: true               # flatten at the end of the input (a replay-only control)
   # close_out_cross_bps: 20
+  # reduce_only_exit: true        # wind-down taker leg; inert without wind_down_end + wind_down_skew_minutes (D1 warning)
   # markout_cover: true           # the adverse-selection gate, when the run has fills to learn from
-  # pause_ticks_per_second: 9.0
+  # pause_ticks_per_second: 9.0      # default 9.0 ticks/s (the engine's own); an explicit 0 alone still leaves 9.0
   # The same halt in bps a second -- the form one threshold can carry between instruments. Name one form or the other;
-  # the engine refuses a command line that carries both. 6 ticks a second is 31.6 bps/s on UP at 0.19 and 9 bps/s on a
-  # 1.5-bps-tick contract, which is what the live halt's 6 was doing before this key existed.
+  # the engine refuses a command line that explicitly names both positive (a tick 0 beside bps is the off sentinel).
+  # When bps is set it takes precedence over the tick threshold. 6 ticks a second is 31.6 bps/s on UP at 0.19 and 9 bps/s
+  # on a 1.5-bps-tick contract, which is what the live halt's 6 was doing before this key existed.
   # pause_bps_per_second: 30.0
   # amend_on_toxicity: true
   # amend_deadband_ticks: 2
   # max_depth_ratio: 0.15         # no rung larger than this share of the displayed touch; one rung, no ladder
-  # depth_ladder_max: 1
+  # depth_ladder_max: 4           # rungs the cap splits into; default 4 (the engine's own count); explicit needs a cap
 
 link:
   market_endpoint: 127.0.0.1:8765     # the relay's market-data socket, on the same host

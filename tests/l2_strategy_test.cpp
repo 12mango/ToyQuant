@@ -377,6 +377,42 @@ int main()
         assert(passive_orders.size() == 1 && passive_orders[0].side == Side::Sell);
         assert(passive_orders[0].price > exit_orders[0].price);
         assert(passive_orders[0].quantity == 10);
+
+        // D1: without the wind-down clock, reduce_only_exit is inert -- NES's current profile shape. The same long
+        // position and view produce the same two-sided passive quotes with the flag on or off; nothing is refused or
+        // activated, so NES's existing live behaviour is unchanged.
+        L2MarketMakerBase inert_on(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+                .reduce_only_exit = true,
+            },
+            .quote = {
+                .order_size = 10,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+            },
+        });
+        L2MarketMakerBase inert_off(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 10,
+                .base_spread = 1.0,
+                .tick_size = 0.5,
+            },
+        });
+        seed_long(inert_on, 6);
+        seed_long(inert_off, 6);
+        const auto inert_on_orders = inert_on.on_l2_market_view(exit_view);
+        const auto inert_off_orders = inert_off.on_l2_market_view(exit_view);
+        assert(inert_on_orders.size() == 2 && inert_off_orders.size() == 2);
+        for (size_t i = 0; i < 2; ++i)
+        {
+            assert(inert_on_orders[i].side == inert_off_orders[i].side);
+            assert(inert_on_orders[i].quantity == inert_off_orders[i].quantity);
+            assert(std::abs(inert_on_orders[i].price - inert_off_orders[i].price) < 1e-9);
+        }
     }
 
     L2MarketMakerBase guarded_buy_flow(L2MarketMakerBaseConfig{
