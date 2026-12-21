@@ -183,6 +183,12 @@ struct AppConfig
     double aging_add_stop_diffusion_k = 0.0;
     double aging_add_stop_min_s = 60.0;
     double aging_add_stop_max_s = 1800.0;
+    // Task-57 distance-scaled window (replay-only, default "" = off): --aging-add-stop-tick-scale=linear|sqrt sets
+    // tau*_s = min(aging_add_stop_max_s, aging_add_stop_s * max(1, d_actual/quote_distance_bps)) (linear) or with
+    // sqrt(max(1,.)); d_actual = the engine's actual quote-distance ticks * tick_bps at the reference mid; no sigma /
+    // warm-up / look-ahead; tau0 = aging_add_stop_s (required >0), d_target = quote_distance_bps (required >0);
+    // the static threshold is replaced and aging_add_stop_min_s is ignored (the floor is tau0).
+    std::string aging_add_stop_tick_scale;
     // M2a clip taper (--clip-taper-p, replay-only): adding-side clip x (1-|position|/L0)^p; closing side 100%; 0 = off.
     double clip_taper_p = 0.0;
     // M3 state-conditional active exit (--state-taker-*, replay-only; frozen protocol §5): enter when |position|/L0 >=

@@ -255,6 +255,7 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .aging_add_stop_diffusion_k = cfg_.aging_add_stop_diffusion_k,
         .aging_add_stop_min_s = cfg_.aging_add_stop_min_s,
         .aging_add_stop_max_s = cfg_.aging_add_stop_max_s,
+        .aging_add_stop_tick_scale = cfg_.aging_add_stop_tick_scale,
         .clip_taper_p = cfg_.clip_taper_p,
         .state_taker_u_safe = cfg_.state_taker_u_safe,
         .state_taker_t = cfg_.state_taker_t,

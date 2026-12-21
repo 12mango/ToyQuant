@@ -189,6 +189,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.aging_add_stop_diffusion_k = config.aging_add_stop_diffusion_k;
         base_config.risk.aging_add_stop_min_s = config.aging_add_stop_min_s;
         base_config.risk.aging_add_stop_max_s = config.aging_add_stop_max_s;
+        base_config.risk.aging_add_stop_tick_scale = config.aging_add_stop_tick_scale;
         base_config.risk.clip_taper_p = config.clip_taper_p;
         base_config.risk.state_taker_u_safe = config.state_taker_u_safe;
         base_config.risk.state_taker_t = config.state_taker_t;
@@ -321,6 +322,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.aging_add_stop_diffusion_k = config.aging_add_stop_diffusion_k;
         base_config.risk.aging_add_stop_min_s = config.aging_add_stop_min_s;
         base_config.risk.aging_add_stop_max_s = config.aging_add_stop_max_s;
+        base_config.risk.aging_add_stop_tick_scale = config.aging_add_stop_tick_scale;
         base_config.risk.clip_taper_p = config.clip_taper_p;
         base_config.risk.state_taker_u_safe = config.state_taker_u_safe;
         base_config.risk.state_taker_t = config.state_taker_t;

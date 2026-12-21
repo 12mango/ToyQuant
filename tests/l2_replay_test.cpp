@@ -1127,4 +1127,105 @@ int main()
             assert(error.find("aging-add-stop-max-s") != std::string::npos);
         }
     }
+
+    // Task-57 distance-scaled aging window: --aging-add-stop-tick-scale=linear|sqrt (replay-only, default off),
+    // frozen arms R1 (s=300,max=750,linear), R2 (max=900), R3 (max=900,sqrt); named refusals for missing tau0/d_target,
+    // bad mode, two clocks, cap below tau0, and the existing clamp order.
+    {
+        const auto parse_with = [&](std::vector<std::string> tokens, AppConfig& cfg, std::string& error) {
+            std::vector<char*> argv;
+            for (auto& token : tokens) argv.push_back(token.data());
+            return parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error);
+        };
+        const std::vector<std::string> base_tokens{"toy_quant", "l2_replay", trades_path.string(),
+                                                   depth_path.string(), "BTC-PERPETUAL", "0", "active_l2", "1",
+                                                   "prorata"};
+        const auto l2_with = [&](std::initializer_list<const char*> extra, AppConfig& cfg, std::string& error) {
+            std::vector<std::string> tokens = base_tokens;
+            for (const char* flag : extra) tokens.emplace_back(flag);
+            return parse_with(std::move(tokens), cfg, error);
+        };
+        AppConfig off;
+        std::string off_error;
+        assert(l2_with({}, off, off_error) && off.aging_add_stop_tick_scale.empty());
+        {
+            AppConfig r1;
+            std::string error;
+            assert(l2_with({"--aging-add-stop-s=300", "--aging-add-stop-max-s=750", "--aging-add-stop-tick-scale=linear",
+                            "--quote-distance-bps=15"},
+                           r1, error));
+            assert(r1.aging_add_stop_s == 300.0 && r1.aging_add_stop_max_s == 750.0);
+            assert(r1.aging_add_stop_tick_scale == "linear" && r1.base_spread_bps == 15.0);
+            assert(r1.aging_add_stop_min_s == 60.0);  // ignored by tick-scale; the floor is tau0
+            AppConfig r3;
+            std::string r3_error;
+            assert(l2_with({"--aging-add-stop-s=300", "--aging-add-stop-max-s=900", "--aging-add-stop-tick-scale=sqrt",
+                            "--quote-distance-bps=15"},
+                           r3, r3_error));
+            assert(r3.aging_add_stop_tick_scale == "sqrt" && r3.aging_add_stop_max_s == 900.0);
+            // The adverse-PnL conjunction composes with the distance-scaled threshold.
+            AppConfig with_b;
+            std::string with_b_error;
+            assert(l2_with({"--aging-add-stop-s=300", "--aging-add-stop-min-adverse-bps=10",
+                            "--aging-add-stop-tick-scale=linear", "--quote-distance-bps=15"},
+                           with_b, with_b_error));
+            assert(with_b.aging_add_stop_min_adverse_bps == 10.0 && with_b.aging_add_stop_tick_scale == "linear");
+        }
+        // Missing tau0 (--aging-add-stop-s) and missing d_target (--quote-distance-bps) are refused by name.
+        {
+            AppConfig refused;
+            std::string error;
+            assert(!l2_with({"--aging-add-stop-tick-scale=linear", "--quote-distance-bps=15"}, refused, error));
+            assert(error.find("aging-add-stop-tick-scale") != std::string::npos);
+            assert(error.find("aging-add-stop-s") != std::string::npos);
+        }
+        {
+            AppConfig refused;
+            std::string error;
+            assert(!l2_with({"--aging-add-stop-s=300", "--aging-add-stop-tick-scale=linear"}, refused, error));
+            assert(error.find("aging-add-stop-tick-scale") != std::string::npos);
+            assert(error.find("quote-distance-bps") != std::string::npos);
+        }
+        {
+            AppConfig refused;
+            std::string error;
+            assert(!l2_with({"--aging-add-stop-s=300", "--aging-add-stop-tick-scale=linear", "--base-spread-ticks=3"},
+                            refused, error));
+            assert(error.find("quote-distance-bps") != std::string::npos);
+        }
+        // Bad mode; two threshold clocks; cap below tau0.
+        {
+            AppConfig refused;
+            std::string error;
+            assert(!l2_with({"--aging-add-stop-s=300", "--aging-add-stop-tick-scale=quadratic", "--quote-distance-bps=15"},
+                            refused, error));
+            assert(error.find("linear") != std::string::npos && error.find("sqrt") != std::string::npos);
+        }
+        {
+            AppConfig refused;
+            std::string error;
+            assert(!l2_with({"--aging-add-stop-s=300", "--aging-add-stop-diffusion-k=13.52",
+                            "--aging-add-stop-tick-scale=linear", "--quote-distance-bps=15"},
+                           refused, error));
+            assert(error.find("aging-add-stop-tick-scale") != std::string::npos);
+            assert(error.find("aging-add-stop-diffusion-k") != std::string::npos);
+        }
+        {
+            AppConfig refused;
+            std::string error;
+            assert(!l2_with({"--aging-add-stop-s=300", "--aging-add-stop-max-s=200",
+                            "--aging-add-stop-tick-scale=linear", "--quote-distance-bps=15"},
+                           refused, error));
+            assert(error.find("aging-add-stop-max-s") != std::string::npos);
+            assert(error.find("aging-add-stop-s") != std::string::npos);
+        }
+        // Existing min<max validation still applies (min_s is ignored by tick-scale but not silently inverted).
+        {
+            AppConfig refused;
+            std::string error;
+            assert(!l2_with({"--aging-add-stop-s=300", "--aging-add-stop-min-s=900", "--aging-add-stop-max-s=750",
+                            "--aging-add-stop-tick-scale=linear", "--quote-distance-bps=15"},
+                           refused, error));
+        }
+    }
 }

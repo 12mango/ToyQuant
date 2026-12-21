@@ -1354,5 +1354,49 @@ int main()
         assert(!has_side(fallback_orders, Side::Buy));
     }
 
+    // -------------------------------------------------------------------------------------------------
+    // 7. Task-57 distance-scaled aging window (owner 23:33 HKT; replay-only, default off): tau* = min(tau_max,
+    //    tau0*max(1,d_actual/d_target)) (linear) or with sqrt(max(1,.)). Pure cases across the frozen tick list;
+    //    d_actual = max(2, round(15/tick_bps))*tick_bps; no sigma/warm-up enters.
+    // -------------------------------------------------------------------------------------------------
+    {
+        const auto tau = [](double tick_bps, double max_s, bool sqrt_mode)
+        {
+            const double d = iteration::aging_effective_distance_bps(15.0, tick_bps);
+            return iteration::aging_tick_scaled_tau_s(300.0, 15.0, d, max_s, sqrt_mode);
+        };
+        // Linear: tick 4.0 -> 4t*4.0=16 -> 320; 5 -> 3t*5=15 -> 300; 5.79 -> 3t*5.79=17.37 -> 347.4;
+        // 6.0 -> round(2.5)=3 -> 18 -> 360; 6.5 -> 2t*6.5=13 < 15 -> floor 300.
+        assert(near(tau(4.0, 750.0, false), 320.0, 1e-6));
+        assert(near(tau(5.0, 750.0, false), 300.0, 1e-6));
+        assert(near(tau(5.79, 750.0, false), 347.4, 1e-6));
+        assert(near(tau(6.0, 750.0, false), 360.0, 1e-6));
+        assert(near(tau(6.5, 750.0, false), 300.0, 1e-6));
+        // 8.695 (the seed's ~8.7 tick) -> 2t*8.695=17.39 -> 347.8; 13.8125 -> 27.625 -> 552.5; 15.85 -> 31.7 -> 634.
+        assert(near(tau(8.695, 750.0, false), 347.8, 1e-6));
+        assert(near(tau(13.8125, 750.0, false), 552.5, 1e-6));
+        assert(near(tau(15.85, 750.0, false), 634.0, 1e-6));
+        // Caps: 18.99 -> 759.6 (capped at 750; 759.6 under max 900); 22.03 -> 881.2; 28.28 (0.034) -> 1131.2.
+        assert(near(tau(18.99, 750.0, false), 750.0, 1e-6));
+        assert(near(tau(18.99, 900.0, false), 759.6, 1e-6));
+        assert(near(tau(22.03, 750.0, false), 750.0, 1e-6));
+        assert(near(tau(22.03, 900.0, false), 881.2, 1e-6));
+        assert(near(tau(28.28, 750.0, false), 750.0, 1e-6));
+        assert(near(tau(28.28, 900.0, false), 900.0, 1e-6));
+        // sqrt: 347.8 -> 300*sqrt(17.39/15)=323.0; 759.6 -> 477.25; 881.2 -> 514.16; 1131.2 -> 582.49.
+        assert(near(tau(8.695, 750.0, true), 300.0 * std::sqrt(17.39 / 15.0), 1e-6));
+        assert(near(tau(18.99, 750.0, true), 300.0 * std::sqrt(37.98 / 15.0), 1e-6));
+        assert(near(tau(22.03, 750.0, true), 300.0 * std::sqrt(44.06 / 15.0), 1e-6));
+        assert(near(tau(28.28, 750.0, true), 300.0 * std::sqrt(56.56 / 15.0), 1e-6));
+        assert(near(tau(18.99, 750.0, true), 477.37, 0.05));
+        assert(near(tau(22.03, 750.0, true), 514.16, 0.05));
+        assert(near(tau(28.28, 750.0, true), 582.55, 0.05));
+        assert(near(tau(6.5, 750.0, true), 300.0, 1e-6));
+        // Invalid inputs return 0 (validation refuses them before a run).
+        assert(iteration::aging_tick_scaled_tau_s(0.0, 15.0, 30.0, 750.0, false) == 0.0);
+        assert(iteration::aging_tick_scaled_tau_s(300.0, 0.0, 30.0, 750.0, false) == 0.0);
+        assert(iteration::aging_tick_scaled_tau_s(300.0, 15.0, 0.0, 750.0, false) == 0.0);
+    }
+
     return 0;
 }

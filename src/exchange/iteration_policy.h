@@ -341,4 +341,25 @@ inline double aging_diffusion_tau_s(double kappa, double d_eff_bps, double sigma
     if (!std::isfinite(tau)) return max_s;  // a vanishing sigma runs to the cap
     return std::clamp(tau, min_s, max_s);
 }
+
+// Distance-scaled aging window (owner 23:33 HKT, task-57; replay-only, default off):
+//   tau*_s = min(tau_max, tau0 * max(1, d_actual / d_target))                    (linear)
+//   tau*_s = min(tau_max, tau0 * sqrt(max(1, d_actual / d_target)))               (sqrt)
+// tau0 = --aging-add-stop-s (>0, required), d_target = --quote-distance-bps (>0, required), tau_max =
+// --aging-add-stop-max-s, d_actual = aging_effective_distance_bps(quote_distance_bps, tick_bps) = the engine's
+// actual quote-distance ticks max(2, round(quote_distance_bps/tick_bps)) * tick_bps at the reference mid. No sigma,
+// no warm-up, no look-ahead: pure arithmetic from the current view's tick_bps and the configured distances. The
+// max(1, ratio) floor keeps a quote that snaps no wider than d_target at tau0; the min(tau_max, .) cap bounds a wide
+// tick regime. tau0 <= 0 or invalid distances return 0 (the caller's validation refuses them before a run).
+inline double aging_tick_scaled_tau_s(double tau0_s, double d_target_bps, double d_actual_bps, double tau_max_s,
+                                      bool sqrt_scale)
+{
+    if (!(tau0_s > 0.0) || !(d_target_bps > 0.0) || !(d_actual_bps > 0.0) || !std::isfinite(tau0_s) ||
+        !std::isfinite(d_target_bps) || !std::isfinite(d_actual_bps))
+        return 0.0;
+    const double ratio = std::max(1.0, d_actual_bps / d_target_bps);
+    const double factor = sqrt_scale ? std::sqrt(ratio) : ratio;
+    const double tau = tau0_s * factor;
+    return (tau_max_s > 0.0 && std::isfinite(tau_max_s)) ? std::min(tau, tau_max_s) : tau;
+}
 }  // namespace iteration

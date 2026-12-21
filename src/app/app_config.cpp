@@ -161,6 +161,8 @@ constexpr std::string_view kAgingAddStopPrefix = "--aging-add-stop-s=";
 // the diffusion threshold clock. The longer diffusion-k-min-s/max-s spellings are accepted as aliases of the min/max clamps.
 constexpr std::string_view kAgingAddStopMinAdversePrefix = "--aging-add-stop-min-adverse-bps=";
 constexpr std::string_view kAgingAddStopDiffusionKPrefix = "--aging-add-stop-diffusion-k=";
+// Task-57 distance-scaled aging window: linear | sqrt (replay-only, default off).
+constexpr std::string_view kAgingAddStopTickScalePrefix = "--aging-add-stop-tick-scale=";
 constexpr std::string_view kAgingAddStopMinSPrefix = "--aging-add-stop-min-s=";
 constexpr std::string_view kAgingAddStopMaxSPrefix = "--aging-add-stop-max-s=";
 constexpr std::string_view kAgingAddStopDiffusionMinSAliasPrefix = "--aging-add-stop-diffusion-k-min-s=";
@@ -392,7 +394,14 @@ void print_usage(const char* executable)
                      "the same clamps), where d_eff = max(2, round(quote_distance_bps/tick_bps))*tick_bps at the "
                      "reference mid, sigma_min = sigma_short*sqrt(60) in bps/sqrt(min) is the causal 30 s EWMA state I1 "
                      "logs (warm after 30 one-second returns), the warm-up/invalid fallback is a fixed 300 s, K>0 "
-                     "replaces the static --aging-add-stop-s threshold, and K=0 is off; the attack/defence offline-re-design arms are "
+                     "replaces the static --aging-add-stop-s threshold, and K=0 is off; the distance-scaled window "
+                     "(replay-only, default off) names --aging-add-stop-tick-scale=linear|sqrt and replaces the static "
+                     "threshold with tau*_s = min(--aging-add-stop-max-s, --aging-add-stop-s * f(max(1, "
+                     "d_actual/--quote-distance-bps))) with f = identity (linear) or sqrt (sqrt), where d_actual = "
+                     "max(2, round(quote_distance_bps/tick_bps))*tick_bps at the reference mid; it needs "
+                     "--aging-add-stop-s>0 as tau0, --quote-distance-bps>0 as d_target and --aging-add-stop-max-s as "
+                     "tau_max, ignores --aging-add-stop-min-s (the floor is tau0), uses no sigma or warm-up, and cannot "
+                     "be combined with --aging-add-stop-diffusion-k; the attack/defence offline-re-design arms are "
                      "replay-only and default off: --clip-taper-p=P (M2a) scales the adding-side clip by (1-|position|/L0)^P "
                      "with the closing side at 100%; --layer-frac=F (M4) splits Base's per-side total T=2*clip into "
                      "L1=round(F*T) at the primary price and L2=T-L1 at the layer-1 price (F=0.50 reproduces Base); and the "
@@ -1771,6 +1780,16 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.aging_add_stop_diffusion_k = kappa;
             }
+            else if (flag.compare(0, kAgingAddStopTickScalePrefix.size(), kAgingAddStopTickScalePrefix) == 0)
+            {
+                const std::string mode = flag.substr(kAgingAddStopTickScalePrefix.size());
+                if (mode != "linear" && mode != "sqrt")
+                {
+                    error = "--aging-add-stop-tick-scale must be linear or sqrt (absent/off keeps the old threshold)";
+                    return false;
+                }
+                cfg.aging_add_stop_tick_scale = mode;
+            }
             else if (flag.compare(0, kAgingAddStopMinSPrefix.size(), kAgingAddStopMinSPrefix) == 0 ||
                      flag.compare(0, kAgingAddStopDiffusionMinSAliasPrefix.size(), kAgingAddStopDiffusionMinSAliasPrefix) == 0)
             {
@@ -2999,11 +3018,38 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         }
         if ((cfg.layer_gate_pos_frac > 0.0 || cfg.aging_add_stop_s > 0.0 || cfg.aging_walk_s > 0.0 ||
              cfg.aging_taker_s > 0.0 || cfg.aging_taker_slice_ct > 0 || cfg.aging_add_stop_min_adverse_bps > 0.0 ||
-             cfg.aging_add_stop_diffusion_k > 0.0) &&
+             cfg.aging_add_stop_diffusion_k > 0.0 || !cfg.aging_add_stop_tick_scale.empty()) &&
             !is_l2_family)
         {
             error = "--layer-gate-pos-frac and --aging-* are the l2 maker's inventory rules; they need l2_replay or ws";
             return false;
+        }
+        // Task-57 distance-scaled window guards: tau0 = --aging-add-stop-s and d_target = --quote-distance-bps are both
+        // required (>0); the cap must not sit below the tau0 floor; and two threshold clocks cannot be named together.
+        if (!cfg.aging_add_stop_tick_scale.empty())
+        {
+            if (cfg.aging_add_stop_diffusion_k > 0.0)
+            {
+                error = "--aging-add-stop-tick-scale and --aging-add-stop-diffusion-k are two threshold clocks; name one";
+                return false;
+            }
+            if (!(cfg.aging_add_stop_s > 0.0))
+            {
+                error = "--aging-add-stop-tick-scale needs --aging-add-stop-s=TAU0>0 as its base window tau0";
+                return false;
+            }
+            if (!(cfg.base_spread_bps > 0.0))
+            {
+                error = "--aging-add-stop-tick-scale needs --quote-distance-bps>0 as its d_target; base_spread_ticks, "
+                        "delta0 and the default spread have no quote_distance_bps to convert";
+                return false;
+            }
+            if (cfg.aging_add_stop_max_s < cfg.aging_add_stop_s)
+            {
+                error = "--aging-add-stop-max-s must be at least --aging-add-stop-s (the tau0 floor) when "
+                        "--aging-add-stop-tick-scale is set";
+                return false;
+            }
         }
         // Phase-2 aging-clock prereg guards (replay-only, default off): keep every new flag non-inert and refuse the
         // ambiguous combinations where the diffusion formula has no distance to read or a clamp cannot be honoured.

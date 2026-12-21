@@ -92,6 +92,7 @@ struct StrategyFactoryConfig
     double aging_add_stop_diffusion_k = 0.0;
     double aging_add_stop_min_s = 60.0;
     double aging_add_stop_max_s = 1800.0;
+    std::string aging_add_stop_tick_scale;  // "" off, "linear" or "sqrt" (task-57; see AppConfig)
     // M2a clip taper, M3 state-conditional active exit and M4 layer allocation (offline re-design; replay-only, default off).
     double clip_taper_p = 0.0;
     double state_taker_u_safe = 0.0;

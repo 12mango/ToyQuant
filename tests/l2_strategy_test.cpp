@@ -4898,4 +4898,61 @@ int main()
             assert(has_side(young, Side::Buy) && has_side(young, Side::Sell));
         }
     }
+
+    // Task-57 distance-scaled aging window (replay-only, default off): tick-scale linear/sqrt replaces the static
+    // threshold. With tick_size 0.5 at mid 500, tick_bps = 10; qd 15 -> round(1.5)=2 ticks -> d_actual 20 bps ->
+    // R=4/3: linear tau = 300*4/3 = 400 s; sqrt tau = 300*sqrt(4/3) = 346.41 s; static/off stays 300 s.
+    {
+        const uint64_t T0 = 500'000'000'000ULL;
+        const auto at_view = [&](uint64_t ts, double mid)
+        {
+            L2MarketView v = view;
+            v.ts = ts;
+            v.top.bid_price = mid - 0.5;
+            v.top.ask_price = mid + 0.5;
+            v.top.bid_size = 1'000'000;
+            v.top.ask_size = 1'000'000;
+            v.micro_price = mid;
+            return v;
+        };
+        const auto make = [&](const std::string& mode)
+        {
+            return L2MarketMakerBase(L2MarketMakerBaseConfig{
+                .risk = {.inventory_limit = 100, .aging_add_stop_s = 300.0, .aging_add_stop_max_s = 750.0,
+                         .aging_add_stop_tick_scale = mode},
+                .quote = {.order_size = 2, .base_spread = 1.0, .base_spread_bps = 15.0, .tick_size = 0.5},
+                .signal = {.signal_mode = L2SignalMode::Baseline},
+            });
+        };
+        const auto run = [&](const std::string& mode, uint64_t age_s)
+        {
+            L2MarketMakerBase maker = make(mode);
+            (void)maker.on_l2_market_view(at_view(T0, 500.0));
+            maker.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 500.0, 1, 301});
+            maker.on_order_update(ExecutionReport{.order_id = 301,
+                                                  .side = exchange::Side::Buy,
+                                                  .exec_type = ExecType::Trade,
+                                                  .symbol = view.symbol.str(),
+                                                  .price = 500.0,
+                                                  .quantity = 1,
+                                                  .owner = "MarketMaker"});
+            return maker.on_l2_market_view(at_view(T0 + age_s * 1000ULL, 500.0));
+        };
+        const auto has_side = [](const std::vector<StrategyOrder>& orders, Side side)
+        {
+            for (const auto& o : orders)
+                if (o.side == side) return true;
+            return false;
+        };
+        // Default/off: static 300 s (old behaviour); tick-scale absent is bit-identical to the static stop.
+        assert(!has_side(run("", 299), Side::Buy) == false && has_side(run("", 299), Side::Buy));
+        assert(!has_side(run("", 310), Side::Buy) && has_side(run("", 310), Side::Sell));
+        // Linear: 400 s replaces the static 300 s threshold; age 399 still quotes the adding side, exactly 400 silences.
+        assert(has_side(run("linear", 399), Side::Buy) && has_side(run("linear", 399), Side::Sell));
+        assert(!has_side(run("linear", 400), Side::Buy) && has_side(run("linear", 400), Side::Sell));
+        // sqrt: 346.41 s; age 346 quotes, age 347 silences (between static 300 and linear 400, proving the mode differs).
+        assert(has_side(run("sqrt", 346), Side::Buy));
+        assert(!has_side(run("sqrt", 347), Side::Buy) && has_side(run("sqrt", 347), Side::Sell));
+        assert(has_side(run("sqrt", 310), Side::Buy));  // beyond static 300 but under sqrt 346.4
+    }
 }

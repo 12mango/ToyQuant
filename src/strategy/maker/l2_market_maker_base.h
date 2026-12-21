@@ -77,6 +77,13 @@ struct L2MarketMakerBaseConfig
         double aging_add_stop_diffusion_k{0.0};
         double aging_add_stop_min_s{60.0};
         double aging_add_stop_max_s{1800.0};
+        // Task-57 distance-scaled window (replay-only, default "" off): "linear" or "sqrt". With a mode set the
+        // threshold is tau*_s = min(aging_add_stop_max_s, aging_add_stop_s * f(max(1, d_actual/quote_distance_bps)))
+        // with f=identity (linear) or sqrt (sqrt); d_actual = the engine's actual quote-distance ticks * tick_bps at the
+        // reference mid (aging_effective_distance_bps), so no sigma, warm-up or future data enters. tau0 =
+        // aging_add_stop_s (required >0), d_target = quote_distance_bps (base_spread_bps, required >0); the static
+        // threshold is replaced, aging_add_stop_min_s is ignored (floor = tau0), and the cap is aging_add_stop_max_s.
+        std::string aging_add_stop_tick_scale;
         // M2a clip taper (--clip-taper-p=P, replay-only): adding-side clip x (1-u)^p, u=|position|/L0; closing side 100%;
         // room/share unchanged; min lot respected. Zero = off (every recorded run).
         double clip_taper_p{0.0};
@@ -992,6 +999,17 @@ class L2MarketMakerBase : public Strategy
     //     static `aging_add_stop_s` (its value is ignored as a threshold; the fallback stays 300 s).
     double aging_add_stop_threshold_seconds(const std::string& symbol, const TopOfBook& top) const
     {
+        if (!config_.risk.aging_add_stop_tick_scale.empty())
+        {
+            // Task-57: distance-scaled window; no sigma/warm-up/look-ahead. tick_bps and d_actual are the same
+            // arithmetic target_prices uses for the actual quote ticks (max(2, round(quote_distance_bps/tick_bps))).
+            const double ref_price = 0.5 * (top.bid_price + top.ask_price);
+            const double tick_bps = iteration::tick_bps_at(config_.quote.tick_size, ref_price);
+            const double d_actual = iteration::aging_effective_distance_bps(config_.quote.base_spread_bps, tick_bps);
+            return iteration::aging_tick_scaled_tau_s(config_.risk.aging_add_stop_s, config_.quote.base_spread_bps,
+                                                      d_actual, config_.risk.aging_add_stop_max_s,
+                                                      config_.risk.aging_add_stop_tick_scale == "sqrt");
+        }
         if (!(config_.risk.aging_add_stop_diffusion_k > 0.0)) return config_.risk.aging_add_stop_s;
         const double ref_price = 0.5 * (top.bid_price + top.ask_price);
         const double tick_bps = iteration::tick_bps_at(config_.quote.tick_size, ref_price);
