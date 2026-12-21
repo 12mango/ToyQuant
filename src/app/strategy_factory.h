@@ -147,9 +147,10 @@ struct StrategyFactoryConfig
     // From --max-hold-seconds / --hold-skew-ticks: the hold-timer's age ceiling and the closing-side walk.
     double max_hold_seconds = 0.0;
     double hold_skew_ticks = 1.0;
-    // From --as-skew-bps / --session-start: the time-decaying skew and the clock it counts down from.
+    // From --as-skew-bps / --session-start: the time-decaying skew and the clock it counts down from. The session
+    // start is minutes of the UTC day; -1 is the unset sentinel so that a genuine 00:00 start is not read as absent.
     double as_skew_bps = 0.0;
-    double session_start_minute = 0.0;
+    double session_start_minute = -1.0;
     // From --max-depth-ratio / --depth-ladder-max: the per-rung cap on the displayed touch size and the rung count.
     double max_depth_ratio = 0.0;
     uint64_t depth_ladder_max = 0;

@@ -301,7 +301,9 @@ struct AppConfig
     // the tiling (00:00 to 24:00, no gap or overlap). The live session's FSM that consumes it is the next increment;
     // until it lands the flag is a replay-only table and the live leg refuses it.
     std::string schedule;
-    double session_start_minute = 0.0;
+    // Minutes of the UTC day; -1 when no --session-start was named. 00:00 is a real midnight start, so it cannot be
+    // the unset value (treating 0 as unset silently turned the finite-session clock off for a midnight-to-midnight run).
+    double session_start_minute = -1.0;
     // From --max-depth-ratio / --depth-ladder-max: no rung larger than this share of the same side's displayed touch
     // size, and this many rungs for a size above it. 0 leaves the fixed size every recorded run used.
     double max_depth_ratio = 0.0;

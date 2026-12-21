@@ -147,7 +147,9 @@ struct L2MarketMakerBaseConfig
         // that cannot be told apart on a two-hour window, and the clock is the same UTC minute-of-day the wind-down reads.
         // Zero, the default, adds nothing and leaves every recorded row standing.
         double as_skew_bps{0.0};
-        double session_start_minute{0.0};
+        // Minutes of the UTC day, -1 when no --session-start was named: 00:00 is a real midnight start, not the unset
+        // value (treating 0 as unset silently turned the finite-session clock off for a midnight-to-midnight session).
+        double session_start_minute{-1.0};
         // The inventory skew that closes rather than adds: while the position is long the ask may come in to this many
         // ticks from the reference price, and while it is short the bid may, so the side that reduces the position is the
         // one that gets filled first. The adding side keeps `base_spread`, and both stay outside the touch. Zero, the
@@ -896,10 +898,11 @@ class L2MarketMakerBase : public Strategy
 
     // The session's own remaining fraction, 1 at `session_start_minute` and 0 at `wind_down_end_minute`: the `(T - t)` a
     // time-decaying skew is proportional to. The clock is the view's and the bounds are wall-clock minutes of the UTC day,
-    // so the conversion goes through `clock_units_per_second` for the reason the wind-down's does.
+    // so the conversion goes through `clock_units_per_second` for the reason the wind-down's does. Only the -1 sentinel
+    // means "no start named": `--session-start=00:00` is a valid midnight start and must bind the finite-session clock.
     double session_remaining_fraction() const
     {
-        if (config_.risk.as_skew_bps == 0.0 || config_.risk.session_start_minute <= 0.0 ||
+        if (config_.risk.as_skew_bps == 0.0 || config_.risk.session_start_minute < 0.0 ||
             config_.risk.wind_down_end_minute <= 0.0 || last_view_ts_ == 0)
             return 0.0;
         const uint64_t units = clock_units_per_second(last_view_ts_);
