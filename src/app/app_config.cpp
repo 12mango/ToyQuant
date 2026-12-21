@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
@@ -156,6 +157,14 @@ constexpr std::string_view kEntryWidenFracPrefix = "--entry-widen-frac=";
 // The inventory-conditional layer gate and the aging phases (replay-only, default off).
 constexpr std::string_view kLayerGatePosFracPrefix = "--layer-gate-pos-frac=";
 constexpr std::string_view kAgingAddStopPrefix = "--aging-add-stop-s=";
+// Phase-2 aging-clock prereg instruments (replay-only, default off): the adverse-PnL conjunction on the add-stop and
+// the diffusion threshold clock. The longer diffusion-k-min-s/max-s spellings are accepted as aliases of the min/max clamps.
+constexpr std::string_view kAgingAddStopMinAdversePrefix = "--aging-add-stop-min-adverse-bps=";
+constexpr std::string_view kAgingAddStopDiffusionKPrefix = "--aging-add-stop-diffusion-k=";
+constexpr std::string_view kAgingAddStopMinSPrefix = "--aging-add-stop-min-s=";
+constexpr std::string_view kAgingAddStopMaxSPrefix = "--aging-add-stop-max-s=";
+constexpr std::string_view kAgingAddStopDiffusionMinSAliasPrefix = "--aging-add-stop-diffusion-k-min-s=";
+constexpr std::string_view kAgingAddStopDiffusionMaxSAliasPrefix = "--aging-add-stop-diffusion-k-max-s=";
 constexpr std::string_view kAgingWalkPrefix = "--aging-walk-s=";
 constexpr std::string_view kAgingTakerPrefix = "--aging-taker-s=";
 constexpr std::string_view kAgingTakerSlicePrefix = "--aging-taker-slice-ct=";
@@ -374,7 +383,16 @@ void print_usage(const char* executable)
                      "silences the adding side after S s, --aging-walk-s=S walks the closing side in by --hold-skew-ticks "
                      "after S s, --aging-taker-s=S sends reduce-only IOC taker slices at the touch after S s of at most "
                      "--aging-taker-slice-ct contracts (0 = the whole room), filled at the taker fee (--taker-fee-bps=R "
-                     "overrides the venue's taker rate for a sensitivity run); the attack/defence offline-re-design arms are "
+                     "overrides the venue's taker rate for a sensitivity run); the phase-2 aging-clock instruments "
+                     "(replay-only, default off) extend the add-stop: --aging-add-stop-min-adverse-bps=B turns it into a "
+                     "conjunction, silencing only while age >= threshold AND -open_pnl_bps() >= B (0 = age alone), and "
+                     "--aging-add-stop-diffusion-k=K replaces the static threshold with tau*_s = "
+                     "clamp(60*K*(d_eff/sigma_min)^2, --aging-add-stop-min-s, --aging-add-stop-max-s) (defaults 60 and "
+                     "1800 s; the aliases --aging-add-stop-diffusion-k-min-s and --aging-add-stop-diffusion-k-max-s name "
+                     "the same clamps), where d_eff = max(2, round(quote_distance_bps/tick_bps))*tick_bps at the "
+                     "reference mid, sigma_min = sigma_short*sqrt(60) in bps/sqrt(min) is the causal 30 s EWMA state I1 "
+                     "logs (warm after 30 one-second returns), the warm-up/invalid fallback is a fixed 300 s, K>0 "
+                     "replaces the static --aging-add-stop-s threshold, and K=0 is off; the attack/defence offline-re-design arms are "
                      "replay-only and default off: --clip-taper-p=P (M2a) scales the adding-side clip by (1-|position|/L0)^P "
                      "with the closing side at 100%; --layer-frac=F (M4) splits Base's per-side total T=2*clip into "
                      "L1=round(F*T) at the primary price and L2=T-L1 at the layer-1 price (F=0.50 reproduces Base); and the "
@@ -1731,6 +1749,58 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.aging_add_stop_s = seconds;
             }
+            else if (flag.compare(0, kAgingAddStopMinAdversePrefix.size(), kAgingAddStopMinAdversePrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kAgingAddStopMinAdversePrefix.size()));
+                double bps = 0.0;
+                if (!(stream >> bps) || !(bps >= 0.0) || !std::isfinite(bps))
+                {
+                    error = "--aging-add-stop-min-adverse-bps must be a non-negative number of bps (0 = the old age-alone stop)";
+                    return false;
+                }
+                cfg.aging_add_stop_min_adverse_bps = bps;
+            }
+            else if (flag.compare(0, kAgingAddStopDiffusionKPrefix.size(), kAgingAddStopDiffusionKPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kAgingAddStopDiffusionKPrefix.size()));
+                double kappa = 0.0;
+                if (!(stream >> kappa) || !(kappa >= 0.0) || !std::isfinite(kappa))
+                {
+                    error = "--aging-add-stop-diffusion-k must be a non-negative multiplier (0 = off)";
+                    return false;
+                }
+                cfg.aging_add_stop_diffusion_k = kappa;
+            }
+            else if (flag.compare(0, kAgingAddStopMinSPrefix.size(), kAgingAddStopMinSPrefix) == 0 ||
+                     flag.compare(0, kAgingAddStopDiffusionMinSAliasPrefix.size(), kAgingAddStopDiffusionMinSAliasPrefix) == 0)
+            {
+                const auto prefix = flag.compare(0, kAgingAddStopMinSPrefix.size(), kAgingAddStopMinSPrefix) == 0
+                                        ? kAgingAddStopMinSPrefix
+                                        : kAgingAddStopDiffusionMinSAliasPrefix;
+                std::istringstream stream(flag.substr(prefix.size()));
+                double seconds = 0.0;
+                if (!(stream >> seconds) || !(seconds > 0.0) || !std::isfinite(seconds))
+                {
+                    error = "--aging-add-stop-min-s must be a positive number of seconds (default 60)";
+                    return false;
+                }
+                cfg.aging_add_stop_min_s = seconds;
+            }
+            else if (flag.compare(0, kAgingAddStopMaxSPrefix.size(), kAgingAddStopMaxSPrefix) == 0 ||
+                     flag.compare(0, kAgingAddStopDiffusionMaxSAliasPrefix.size(), kAgingAddStopDiffusionMaxSAliasPrefix) == 0)
+            {
+                const auto prefix = flag.compare(0, kAgingAddStopMaxSPrefix.size(), kAgingAddStopMaxSPrefix) == 0
+                                        ? kAgingAddStopMaxSPrefix
+                                        : kAgingAddStopDiffusionMaxSAliasPrefix;
+                std::istringstream stream(flag.substr(prefix.size()));
+                double seconds = 0.0;
+                if (!(stream >> seconds) || !(seconds > 0.0) || !std::isfinite(seconds))
+                {
+                    error = "--aging-add-stop-max-s must be a positive number of seconds (default 1800)";
+                    return false;
+                }
+                cfg.aging_add_stop_max_s = seconds;
+            }
             else if (flag.compare(0, kAgingWalkPrefix.size(), kAgingWalkPrefix) == 0)
             {
                 std::istringstream stream(flag.substr(kAgingWalkPrefix.size()));
@@ -2928,10 +2998,36 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             return false;
         }
         if ((cfg.layer_gate_pos_frac > 0.0 || cfg.aging_add_stop_s > 0.0 || cfg.aging_walk_s > 0.0 ||
-             cfg.aging_taker_s > 0.0 || cfg.aging_taker_slice_ct > 0) &&
+             cfg.aging_taker_s > 0.0 || cfg.aging_taker_slice_ct > 0 || cfg.aging_add_stop_min_adverse_bps > 0.0 ||
+             cfg.aging_add_stop_diffusion_k > 0.0) &&
             !is_l2_family)
         {
             error = "--layer-gate-pos-frac and --aging-* are the l2 maker's inventory rules; they need l2_replay or ws";
+            return false;
+        }
+        // Phase-2 aging-clock prereg guards (replay-only, default off): keep every new flag non-inert and refuse the
+        // ambiguous combinations where the diffusion formula has no distance to read or a clamp cannot be honoured.
+        if (cfg.aging_add_stop_min_adverse_bps > 0.0 && cfg.aging_add_stop_s <= 0.0 &&
+            cfg.aging_add_stop_diffusion_k <= 0.0)
+        {
+            error = "--aging-add-stop-min-adverse-bps needs a stop threshold to qualify: name --aging-add-stop-s=S or "
+                    "--aging-add-stop-diffusion-k=K>0";
+            return false;
+        }
+        if (cfg.aging_add_stop_diffusion_k > 0.0)
+        {
+            if (!(cfg.base_spread_bps > 0.0))
+            {
+                error = "--aging-add-stop-diffusion-k needs a fixed bps quote distance: pass --quote-distance-bps>0 "
+                        "so d_eff = max(2, round(quote_distance_bps/tick_bps))*tick_bps can be derived; "
+                        "--base-spread-ticks, delta0 and the default spread have no quote_distance_bps to convert";
+                return false;
+            }
+        }
+        if (!(cfg.aging_add_stop_min_s > 0.0) || !(cfg.aging_add_stop_max_s > 0.0) ||
+            cfg.aging_add_stop_min_s >= cfg.aging_add_stop_max_s)
+        {
+            error = "--aging-add-stop-min-s must be positive and less than --aging-add-stop-max-s (defaults 60 and 1800 s)";
             return false;
         }
         if (cfg.aging_taker_slice_ct > 0 && cfg.aging_taker_s <= 0.0)

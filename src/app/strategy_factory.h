@@ -87,6 +87,11 @@ struct StrategyFactoryConfig
     double aging_walk_s = 0.0;
     double aging_taker_s = 0.0;
     uint64_t aging_taker_slice_ct = 0;
+    // Phase-2 aging-clock prereg (replay-only, default off; see AppConfig for units).
+    double aging_add_stop_min_adverse_bps = 0.0;
+    double aging_add_stop_diffusion_k = 0.0;
+    double aging_add_stop_min_s = 60.0;
+    double aging_add_stop_max_s = 1800.0;
     // M2a clip taper, M3 state-conditional active exit and M4 layer allocation (offline re-design; replay-only, default off).
     double clip_taper_p = 0.0;
     double state_taker_u_safe = 0.0;

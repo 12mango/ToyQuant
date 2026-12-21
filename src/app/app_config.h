@@ -172,6 +172,17 @@ struct AppConfig
     double aging_walk_s = 0.0;
     double aging_taker_s = 0.0;
     uint64_t aging_taker_slice_ct = 0;
+    // Phase-2 aging-clock prereg (replay-only, default off; owner 2026-12-21 22:22 HKT). --aging-add-stop-min-adverse-bps=B
+    // makes the add-stop a conjunction with open_pnl_bps: silence only while age >= threshold AND -open_pnl_bps() >= B
+    // (0 = the old age-alone rule). --aging-add-stop-diffusion-k=K replaces the static threshold with the diffusion
+    // clock tau*_s = clamp(60*K*(d_eff/sigma_min)^2, min_s, max_s); min_s/max_s default 60/1800 s; K=0 = off; while
+    // sigma is not warm/invalid the threshold is the fixed 300 s fallback. d_eff = max(2, round(quote_distance_bps /
+    // tick_bps))*tick_bps at the current reference mid; sigma_min = sigma_short*sqrt(60) bps/sqrt(min), the same causal
+    // 30 s EWMA state I1 reads.
+    double aging_add_stop_min_adverse_bps = 0.0;
+    double aging_add_stop_diffusion_k = 0.0;
+    double aging_add_stop_min_s = 60.0;
+    double aging_add_stop_max_s = 1800.0;
     // M2a clip taper (--clip-taper-p, replay-only): adding-side clip x (1-|position|/L0)^p; closing side 100%; 0 = off.
     double clip_taper_p = 0.0;
     // M3 state-conditional active exit (--state-taker-*, replay-only; frozen protocol §5): enter when |position|/L0 >=

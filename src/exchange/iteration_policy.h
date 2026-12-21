@@ -303,4 +303,42 @@ inline int64_t target_notional_contracts(double target_usd, double price, double
     if (max_contracts > 0) contracts = std::min(contracts, max_contracts);
     return contracts;
 }
+
+// ---------------------------------------------------------------------------------------------------------
+// Aging-clock phase-2 diffusion threshold (replay-only, owner prereg 2026-12-21 22:22 HKT; default off)
+// ---------------------------------------------------------------------------------------------------------
+// The owner's clock: tau*_s = clamp(60 * kappa * (d_eff / sigma_min)^2, min_s, max_s), where
+//   * d_eff is the primary quote's half-width in bps after the tick-grid snap:
+//     d_eff = max(2, round(quote_distance_bps / tick_bps)) * tick_bps,
+//     tick_bps = tick_size / reference_price * 1e4 (reference = (bid+ask)/2, the same price I1's tick_bps uses);
+//   * sigma_min is the existing causal online sigma_min_bps in bps/sqrt(min): the shadow's 30 s EWMA of squared
+//     1 s mid log returns, sigma_short in bps/sqrt(s), times sqrt(60) (the value I1 logs as sigma_min_bps; warm
+//     after kSigmaShortWarmup=30 one-second returns, 0 before);
+//   * kappa is dimensionless and (d_eff / sigma_min)^2 has units of minutes, hence the 60 s/min factor to seconds.
+// While sigma is not warm or invalid (<= 0 / non-finite) or d_eff is invalid, the threshold falls back to the fixed
+// 300 s warm-up constant. K <= 0 is off. These are pure functions so the unit test pins the arithmetic and the
+// strategy reads the same formulas it documents.
+inline constexpr double kAgingDiffusionWarmupFallbackS = 300.0;
+
+inline double aging_effective_distance_bps(double quote_distance_bps, double tick_bps)
+{
+    if (!(quote_distance_bps > 0.0) || !(tick_bps > 0.0) || !std::isfinite(quote_distance_bps) ||
+        !std::isfinite(tick_bps))
+        return 0.0;
+    const double ticks = std::max(2.0, std::round(quote_distance_bps / tick_bps));
+    return ticks * tick_bps;
+}
+
+inline double aging_diffusion_tau_s(double kappa, double d_eff_bps, double sigma_min_bps, double min_s, double max_s)
+{
+    if (!(kappa > 0.0)) return 0.0;
+    // Warm-up / invalid fallback is the fixed 300 s constant, independent of the clamps: it is the static C1_as10
+    // threshold the arms are compared against, not an estimate of the diffusion clock.
+    if (!(sigma_min_bps > 0.0) || !std::isfinite(sigma_min_bps) || !(d_eff_bps > 0.0) || !std::isfinite(d_eff_bps))
+        return kAgingDiffusionWarmupFallbackS;
+    const double ratio = d_eff_bps / sigma_min_bps;
+    const double tau = 60.0 * kappa * ratio * ratio;
+    if (!std::isfinite(tau)) return max_s;  // a vanishing sigma runs to the cap
+    return std::clamp(tau, min_s, max_s);
+}
 }  // namespace iteration

@@ -1229,5 +1229,130 @@ int main()
         }
     }
 
+    // -------------------------------------------------------------------------------------------------
+    // 6. Phase-2 aging-clock diffusion threshold (owner prereg 2026-12-21 22:22 HKT; replay-only, default off).
+    //    Pure formula cases, clamps, warmup/invalid fallback, and the strategy reading the same causal sigma_min state
+    //    I1 reads (warm shadow -> estimated tau; cold shadow -> fixed 300 s fallback; no future data).
+    // -------------------------------------------------------------------------------------------------
+    {
+        // d_eff = max(2, round(quote_distance_bps / tick_bps)) * tick_bps. C1_as10's 15 bps at the seed's tick regimes:
+        // old75 tick ~4.2 bps -> round(3.57)=4 -> 16.8; 7w tick 10 bps -> round(1.5)=2 -> 20; 0.034 tick 29.41 ->
+        // round(0.51)=1 -> floor at 2 -> 58.82; tick 6 bps -> round(2.5)=3 -> 18.
+        assert(near(iteration::aging_effective_distance_bps(15.0, 4.2), 16.8));
+        assert(near(iteration::aging_effective_distance_bps(15.0, 10.0), 20.0));
+        assert(near(iteration::aging_effective_distance_bps(15.0, 29.41), 58.82));
+        assert(near(iteration::aging_effective_distance_bps(15.0, 6.0), 18.0));
+        assert(iteration::aging_effective_distance_bps(0.0, 20.0) == 0.0);
+        assert(iteration::aging_effective_distance_bps(15.0, 0.0) == 0.0);
+
+        // tau* = clamp(60*K*(d_eff/sigma_min)^2, min, max); d=15, sigma=25 -> 60*K*0.36 = 21.6K s raw. With the
+        // arms' min 60, K=1's raw 21.6 clamps to 60; with min 1 it reads 21.6.
+        assert(near(iteration::aging_diffusion_tau_s(1.0, 15.0, 25.0, 1.0, 1800.0), 21.6));
+        assert(near(iteration::aging_diffusion_tau_s(1.0, 15.0, 25.0, 60.0, 1800.0), 60.0));
+        // With a low min the same formula is linear in K: 2.5 -> 54.0, 0.5 -> 10.8; with the arms' min 60 both clamp to 60.
+        assert(near(iteration::aging_diffusion_tau_s(2.5, 15.0, 25.0, 1.0, 1800.0), 54.0));
+        assert(near(iteration::aging_diffusion_tau_s(0.5, 15.0, 25.0, 1.0, 1800.0), 10.8));
+        assert(near(iteration::aging_diffusion_tau_s(2.5, 15.0, 25.0, 60.0, 1800.0), 60.0));
+        assert(near(iteration::aging_diffusion_tau_s(0.5, 15.0, 25.0, 60.0, 1800.0), 60.0));
+        // Frozen old75-calibrated kappas (owner prereg): 13.52 and 27.05; d=15, sigma=25 gives 21.6*K = 292.032 / 584.28.
+        assert(near(iteration::aging_diffusion_tau_s(13.52, 15.0, 25.0, 60.0, 1800.0), 292.032));
+        assert(near(iteration::aging_diffusion_tau_s(27.05, 15.0, 25.0, 60.0, 1800.0), 584.28));
+        // Clamp edges: a tiny sigma runs to max, a huge sigma to min; exact edges stay on the boundary.
+        assert(near(iteration::aging_diffusion_tau_s(1.0, 15.0, 0.5, 60.0, 1800.0), 1800.0));
+        assert(near(iteration::aging_diffusion_tau_s(1.0, 15.0, 500.0, 60.0, 1800.0), 60.0));
+        assert(near(iteration::aging_diffusion_tau_s(1.0, 60.0, 60.0, 60.0, 1800.0), 60.0));
+        assert(near(iteration::aging_diffusion_tau_s(1.0, 1800.0, 60.0, 60.0, 1800.0), 1800.0));
+        // Warm-up/invalid: sigma not warm (0), negative/non-finite, or invalid d_eff -> fixed 300 s fallback, not a clamp.
+        assert(near(iteration::aging_diffusion_tau_s(1.0, 15.0, 0.0, 60.0, 1800.0), 300.0));
+        assert(near(iteration::aging_diffusion_tau_s(1.0, 15.0, -5.0, 60.0, 1800.0), 300.0));
+        assert(near(iteration::aging_diffusion_tau_s(1.0, 15.0, std::nan(""), 60.0, 1800.0), 300.0));
+        assert(near(iteration::aging_diffusion_tau_s(1.0, 0.0, 25.0, 60.0, 1800.0), 300.0));
+        assert(iteration::aging_diffusion_tau_s(0.0, 15.0, 25.0, 60.0, 1800.0) == 0.0);
+
+        // Strategy: sigma_min is the shadow's causal sigma_short (bps/sqrt(s), 30 s EWMA, warm after 30 one-second
+        // returns) times sqrt(60), the same value I1 logs. Warm shadow -> expected tau; cold shadow -> 300 s fallback.
+        ShadowState shadow(false, kTick, static_cast<double>(kContract));
+        warm_sigma(shadow, 0.0477, 0.0478);
+        // The helper gives 35 returns (enough to leave the 30-return warm-up); feed to ~170 s so the 30 s EWMA is at
+        // its steady state for the one-tick return, giving sigma_short ~21 bps/sqrt(s) like the live shadow.
+        for (int i = 35; i < 200; ++i)
+        {
+            const double m = (i % 2 == 0) ? 0.04775 : 0.04785;
+            feed_depth(shadow, m - kTick / 2.0, m + kTick / 2.0, 1'000'000 + static_cast<uint64_t>(i) * 1000);
+        }
+        assert(shadow.sigma_short_bps(kSym) > 18.0 && shadow.sigma_short_bps(kSym) < 23.0);
+        const double mid = 0.04775;
+        const double tick_bps = iteration::tick_bps_at(kTick, mid);
+        const double d_eff = iteration::aging_effective_distance_bps(15.0, tick_bps);
+        const double sigma_min = shadow.sigma_short_bps(kSym) * std::sqrt(60.0);
+        const double expected_tau = iteration::aging_diffusion_tau_s(1.0, d_eff, sigma_min, 1.0, 1800.0);
+        assert(expected_tau > 1.0 && expected_tau < 10.0);
+        const auto config = [&]()
+        {
+            L2MarketMakerBaseConfig c = okx_config();
+            c.quote.tick_size = kTick;
+            c.quote.base_spread = 3 * kTick;
+            c.quote.base_spread_bps = 15.0;
+            c.quote.order_size = 100'000'000;
+            c.risk.aging_add_stop_diffusion_k = 1.0;
+            c.risk.aging_add_stop_min_s = 1.0;
+            c.risk.aging_add_stop_max_s = 1800.0;
+            return c;
+        };
+        const uint64_t T0 = 500'000'000'000ULL;  // epoch-ms scale so clock_units_per_second = 1000
+        const auto run = [&](bool warm)
+        {
+            L2MarketMakerBase s{config()};
+            if (warm) s.set_shadow_state(&shadow);
+            L2MarketView open = make_view(0.0477, 0.0478, T0);
+            (void)s.on_l2_market_view(open);
+            s.on_order_submitted(StrategyOrder{Side::Buy, kSym, 0.04775, 10'000'000, 101});
+            s.on_order_update(ExecutionReport{.order_id = 101,
+                                              .side = exchange::Side::Buy,
+                                              .exec_type = ExecType::Trade,
+                                              .symbol = kSym,
+                                              .price = 0.04775,
+                                              .quantity = 10'000'000,
+                                              .owner = "MarketMaker"});
+            auto at = [&](uint64_t age_s)
+            {
+                return s.on_l2_market_view(make_view(0.0477, 0.0478, T0 + age_s * 1000ULL));
+            };
+            return std::make_pair(at(1), at(10));
+        };
+        const auto warm_orders = run(true);
+        const auto cold_orders = run(false);
+        const auto has_side = [](const std::vector<StrategyOrder>& orders, Side side)
+        {
+            for (const auto& o : orders)
+                if (o.side == side) return true;
+            return false;
+        };
+        // Warm: age 1 s is before the ~4 s diffusion threshold (buy still quoted); age 10 s is past it (buy silent,
+        // closing sell stays). The sigma read is the causal state warmed from past views only.
+        assert(has_side(warm_orders.first, Side::Buy) && has_side(warm_orders.first, Side::Sell));
+        assert(!has_side(warm_orders.second, Side::Buy) && has_side(warm_orders.second, Side::Sell));
+        // Cold: the 300 s fallback is not reached at 10 s, so the adding side is still quoted (proving the warm test
+        // is reading the diffusion clock, not the static/fallback path).
+        assert(has_side(cold_orders.first, Side::Buy) && has_side(cold_orders.second, Side::Buy));
+        // The shadow's sigma is read-only for this feature: quoting does not change it, and the same estimate stays.
+        assert(shadow.sigma_short_bps(kSym) > 18.0 && shadow.sigma_short_bps(kSym) < 23.0);
+        // Cold at 301 s reaches the 300 s fallback: buy is silenced with no warm sigma.
+        L2MarketMakerBase cold{config()};
+        L2MarketView open = make_view(0.0477, 0.0478, T0);
+        (void)cold.on_l2_market_view(open);
+        cold.on_order_submitted(StrategyOrder{Side::Buy, kSym, 0.04775, 10'000'000, 102});
+        cold.on_order_update(ExecutionReport{.order_id = 102,
+                                             .side = exchange::Side::Buy,
+                                             .exec_type = ExecType::Trade,
+                                             .symbol = kSym,
+                                             .price = 0.04775,
+                                             .quantity = 10'000'000,
+                                             .owner = "MarketMaker"});
+        const auto fallback_orders = cold.on_l2_market_view(make_view(0.0477, 0.0478, T0 + 301'000ULL));
+        assert(has_side(fallback_orders, Side::Sell));
+        assert(!has_side(fallback_orders, Side::Buy));
+    }
+
     return 0;
 }

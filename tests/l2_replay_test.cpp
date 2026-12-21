@@ -1010,4 +1010,121 @@ int main()
             assert(ws_cfg.linear_skew_off);
         }
     }
+
+    // Phase-2 aging-clock prereg flags (owner 2026-12-21 22:22 HKT; replay-only, default off). Defaults are off and
+    // the historical fields are untouched; Arm 4 (static threshold + adverse-PnL conjunction), Arm 5/6 (diffusion k
+    // with canonical clamps and p1-replay's longer aliases), frozen kappas 13.52/27.05, and the named refusals.
+    {
+        const auto parse_with = [&](std::vector<std::string> tokens, AppConfig& cfg, std::string& error) {
+            std::vector<char*> argv;
+            for (auto& token : tokens) argv.push_back(token.data());
+            return parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error);
+        };
+        const std::vector<std::string> base_tokens{"toy_quant", "l2_replay", trades_path.string(),
+                                                   depth_path.string(), "BTC-PERPETUAL", "0", "active_l2", "1",
+                                                   "prorata"};
+        const auto l2_with = [&](std::initializer_list<const char*> extra, AppConfig& cfg, std::string& error) {
+            std::vector<std::string> tokens = base_tokens;
+            for (const char* flag : extra) tokens.emplace_back(flag);
+            return parse_with(std::move(tokens), cfg, error);
+        };
+        AppConfig defaults;
+        std::string defaults_error;
+        assert(l2_with({}, defaults, defaults_error));
+        assert(defaults.aging_add_stop_min_adverse_bps == 0.0 && defaults.aging_add_stop_diffusion_k == 0.0);
+        assert(defaults.aging_add_stop_min_s == 60.0 && defaults.aging_add_stop_max_s == 1800.0);
+        // Arm 4: static 300 s plus the adverse-PnL conjunction B=10 bps.
+        {
+            AppConfig arm4;
+            std::string error;
+            assert(l2_with({"--aging-add-stop-s=300", "--aging-add-stop-min-adverse-bps=10"}, arm4, error));
+            assert(arm4.aging_add_stop_s == 300.0 && arm4.aging_add_stop_min_adverse_bps == 10.0);
+            assert(arm4.aging_add_stop_diffusion_k == 0.0);
+        }
+        // Arm 5/6: diffusion k with quote_distance (d_eff's source) and canonical clamps; frozen kappas parse.
+        for (const char* kappa : {"--aging-add-stop-diffusion-k=13.52", "--aging-add-stop-diffusion-k=27.05"})
+        {
+            AppConfig arm;
+            std::string error;
+            assert(l2_with({kappa, "--quote-distance-bps=15", "--aging-add-stop-min-s=60",
+                            "--aging-add-stop-max-s=1800"},
+                           arm, error));
+            assert(arm.aging_add_stop_diffusion_k == (std::string(kappa).find("13.52") != std::string::npos ? 13.52 : 27.05));
+            assert(arm.aging_add_stop_min_s == 60.0 && arm.aging_add_stop_max_s == 1800.0);
+            assert(arm.base_spread_bps == 15.0);
+        }
+        // p1-replay's longer alias names set the same clamp fields.
+        {
+            AppConfig alias;
+            std::string error;
+            assert(l2_with({"--aging-add-stop-diffusion-k=27.05", "--quote-distance-bps=15",
+                            "--aging-add-stop-diffusion-k-min-s=30", "--aging-add-stop-diffusion-k-max-s=900"},
+                           alias, error));
+            assert(alias.aging_add_stop_min_s == 30.0 && alias.aging_add_stop_max_s == 900.0);
+            assert(alias.aging_add_stop_diffusion_k == 27.05);
+        }
+        // K=0 is off and accepted; a static threshold + K is accepted (K replaces the static threshold; static is retained
+        // as a parsed field); B>0 with K>0 is accepted (the conjunction qualifies the diffusion threshold too).
+        {
+            AppConfig off;
+            std::string error;
+            assert(l2_with({"--aging-add-stop-diffusion-k=0"}, off, error) && off.aging_add_stop_diffusion_k == 0.0);
+            AppConfig both;
+            std::string both_error;
+            assert(l2_with({"--aging-add-stop-s=300", "--aging-add-stop-diffusion-k=13.52", "--quote-distance-bps=15"},
+                           both, both_error));
+            assert(both.aging_add_stop_s == 300.0 && both.aging_add_stop_diffusion_k == 13.52);
+            AppConfig conjunction;
+            std::string conjunction_error;
+            assert(l2_with({"--aging-add-stop-diffusion-k=13.52", "--quote-distance-bps=15",
+                            "--aging-add-stop-min-adverse-bps=10"},
+                           conjunction, conjunction_error));
+            assert(conjunction.aging_add_stop_min_adverse_bps == 10.0);
+        }
+        // Refusals by name: B without a threshold; diffusion without a bps quote distance; bad clamps; negative/non-numeric.
+        for (const auto& [extra, needle] : {std::pair<const char*, const char*>{"--aging-add-stop-min-adverse-bps=10",
+                                                                              "aging-add-stop-min-adverse-bps"}})
+        {
+            AppConfig refused;
+            std::string error;
+            assert(!l2_with({extra}, refused, error));
+            assert(error.find(needle) != std::string::npos);
+        }
+        for (const auto& [extra, needle] : {std::pair<const char*, const char*>{"--aging-add-stop-diffusion-k=13.52",
+                                                                              "quote-distance-bps"}})
+        {
+            AppConfig refused;
+            std::string error;
+            assert(!l2_with({extra}, refused, error));
+            assert(error.find("aging-add-stop-diffusion-k") != std::string::npos);
+            assert(error.find(needle) != std::string::npos);
+        }
+        {
+            AppConfig refused;
+            std::string error;
+            assert(!l2_with({"--aging-add-stop-diffusion-k=13.52", "--base-spread-ticks=3"}, refused, error));
+            assert(error.find("quote-distance-bps") != std::string::npos);
+        }
+        for (const char* bad : {"--aging-add-stop-min-adverse-bps=-1", "--aging-add-stop-min-adverse-bps=abc",
+                                "--aging-add-stop-diffusion-k=-1", "--aging-add-stop-diffusion-k=abc",
+                                "--aging-add-stop-min-s=0", "--aging-add-stop-min-s=abc",
+                                "--aging-add-stop-max-s=0", "--aging-add-stop-max-s=abc",
+                                "--aging-add-stop-diffusion-k-min-s=0", "--aging-add-stop-diffusion-k-max-s=abc"})
+        {
+            AppConfig refused;
+            std::string error;
+            assert(!l2_with({bad}, refused, error));
+            assert(!error.empty());
+        }
+        for (const auto& pair : {std::pair<const char*, const char*>{"--aging-add-stop-min-s=1800",
+                                                                     "--aging-add-stop-max-s=60"},
+                                 {"--aging-add-stop-min-s=100", "--aging-add-stop-max-s=100"}})
+        {
+            AppConfig refused;
+            std::string error;
+            assert(!l2_with({pair.first, pair.second}, refused, error));
+            assert(error.find("aging-add-stop-min-s") != std::string::npos);
+            assert(error.find("aging-add-stop-max-s") != std::string::npos);
+        }
+    }
 }

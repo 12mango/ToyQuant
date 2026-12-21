@@ -4783,4 +4783,119 @@ int main()
         }
     }
 
+    // Phase-2 aging add-stop conjunction (owner prereg 2026-12-21 22:22 HKT; replay-only, default off):
+    // --aging-add-stop-s=300 --aging-add-stop-min-adverse-bps=B silences the adding side only while age >= 300 s AND
+    // -open_pnl_bps() >= B. B=0 (or absent) is the old age-alone rule; profit, young age, flat and B above the loss
+    // are not silenced; long and short take their adding side from the position sign. Also the diffusion K>0 +
+    // B>0 conjunction under the 300 s cold-sigma fallback.
+    {
+        const uint64_t T0 = 500'000'000'000ULL;  // epoch-ms clock: ages in seconds are 1000 units each
+        const auto make = [&](double adverse_bps, double static_s)
+        {
+            return L2MarketMakerBase(L2MarketMakerBaseConfig{
+                .risk = {.inventory_limit = 100, .aging_add_stop_s = static_s,
+                         .aging_add_stop_min_adverse_bps = adverse_bps},
+                .quote = {.order_size = 2, .base_spread = 1.0, .tick_size = 0.5},
+                .signal = {.signal_mode = L2SignalMode::Baseline},
+            });
+        };
+        auto at_view = [&](uint64_t ts, double mid)
+        {
+            L2MarketView v = view;
+            v.ts = ts;
+            v.top.bid_price = mid - 0.5;
+            v.top.ask_price = mid + 0.5;
+            v.top.bid_size = 1'000'000;
+            v.top.ask_size = 1'000'000;
+            v.micro_price = mid;
+            return v;
+        };
+        const auto feed_position = [&](L2MarketMakerBase& maker, bool long_pos, double entry)
+        {
+            (void)maker.on_l2_market_view(at_view(T0, entry));
+            maker.on_order_submitted(StrategyOrder{long_pos ? Side::Buy : Side::Sell, view.symbol.str(), entry, 1, 201});
+            maker.on_order_update(ExecutionReport{.order_id = 201,
+                                                  .side = long_pos ? exchange::Side::Buy : exchange::Side::Sell,
+                                                  .exec_type = ExecType::Trade,
+                                                  .symbol = view.symbol.str(),
+                                                  .price = entry,
+                                                  .quantity = 1,
+                                                  .owner = "MarketMaker"});
+        };
+        const auto has_side = [](const std::vector<StrategyOrder>& orders, Side side)
+        {
+            for (const auto& o : orders)
+                if (o.side == side) return true;
+            return false;
+        };
+        const auto run = [&](double adverse_bps, double static_s, bool long_pos, double mid, uint64_t age_s)
+        {
+            L2MarketMakerBase maker = make(adverse_bps, static_s);
+            feed_position(maker, long_pos, 100.0);
+            return maker.on_l2_market_view(at_view(T0 + age_s * 1000ULL, mid));
+        };
+        // B=0 default / old rule: age alone silences the adding side even at a profit.
+        for (const double mid : {99.0, 101.0})
+        {
+            const auto orders = run(0.0, 300.0, true, mid, 400);
+            assert(!has_side(orders, Side::Buy) && has_side(orders, Side::Sell));
+        }
+        // B=10, long: loss 99.0 (open_pnl ~ -101 bps -> -open_pnl ~ +101 >= 10) silenced; profit 101.0 not silenced.
+        {
+            const auto loss = run(10.0, 300.0, true, 99.0, 400);
+            assert(!has_side(loss, Side::Buy) && has_side(loss, Side::Sell));
+            const auto profit = run(10.0, 300.0, true, 101.0, 400);
+            assert(has_side(profit, Side::Buy) && has_side(profit, Side::Sell));
+            // Age boundary: 299 s is before the threshold, exactly 300 s is at it (>=).
+            const auto young = run(10.0, 300.0, true, 99.0, 299);
+            assert(has_side(young, Side::Buy) && has_side(young, Side::Sell));
+            const auto boundary = run(10.0, 300.0, true, 99.0, 300);
+            assert(!has_side(boundary, Side::Buy) && has_side(boundary, Side::Sell));
+        }
+        // B=10, short: adverse is the mid rising (101.0); profit is the mid falling (99.0). The adding side is Sell.
+        {
+            const auto loss = run(10.0, 300.0, false, 101.0, 400);
+            assert(!has_side(loss, Side::Sell) && has_side(loss, Side::Buy));
+            const auto profit = run(10.0, 300.0, false, 99.0, 400);
+            assert(has_side(profit, Side::Sell) && has_side(profit, Side::Buy));
+        }
+        // The B boundary on the long loss: -open_pnl is ~101.01 bps, so B=101 qualifies and B=102 does not.
+        {
+            const auto at_101 = run(101.0, 300.0, true, 99.0, 400);
+            assert(!has_side(at_101, Side::Buy) && has_side(at_101, Side::Sell));
+            const auto at_102 = run(102.0, 300.0, true, 99.0, 400);
+            assert(has_side(at_102, Side::Buy) && has_side(at_102, Side::Sell));
+        }
+        // Flat: age clock is 0 and open_pnl is 0, so B=10 never silences; both sides quote at 400 s.
+        {
+            L2MarketMakerBase flat = make(10.0, 300.0);
+            const auto orders = flat.on_l2_market_view(at_view(T0 + 400'000ULL, 100.0));
+            assert(has_side(orders, Side::Buy) && has_side(orders, Side::Sell));
+        }
+        // Diffusion K>0 + B>0 under the cold-sigma fallback (300 s): loss silenced at 301 s, profit not; 299 s not.
+        {
+            const auto diffusion = [&](double adverse_bps)
+            {
+                return L2MarketMakerBase(L2MarketMakerBaseConfig{
+                    .risk = {.inventory_limit = 100, .aging_add_stop_s = 0.0,
+                             .aging_add_stop_min_adverse_bps = adverse_bps,
+                             .aging_add_stop_diffusion_k = 13.52},
+                    .quote = {.order_size = 2, .base_spread = 1.0, .base_spread_bps = 15.0, .tick_size = 0.5},
+                    .signal = {.signal_mode = L2SignalMode::Baseline},
+                });
+            };
+            auto run_diffusion = [&](double adverse_bps, double mid, uint64_t age_s)
+            {
+                L2MarketMakerBase maker = diffusion(adverse_bps);
+                feed_position(maker, true, 100.0);
+                return maker.on_l2_market_view(at_view(T0 + age_s * 1000ULL, mid));
+            };
+            const auto loss = run_diffusion(10.0, 99.0, 301);
+            assert(!has_side(loss, Side::Buy) && has_side(loss, Side::Sell));
+            const auto profit = run_diffusion(10.0, 101.0, 301);
+            assert(has_side(profit, Side::Buy) && has_side(profit, Side::Sell));
+            const auto young = run_diffusion(10.0, 99.0, 299);
+            assert(has_side(young, Side::Buy) && has_side(young, Side::Sell));
+        }
+    }
 }

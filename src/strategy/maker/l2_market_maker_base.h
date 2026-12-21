@@ -64,6 +64,19 @@ struct L2MarketMakerBaseConfig
         double aging_walk_s{0.0};
         double aging_taker_s{0.0};
         uint64_t aging_taker_slice_ct{0};
+        // Phase-2 aging-clock prereg (replay-only, default off; owner 2026-12-21 22:22 HKT):
+        // --aging-add-stop-min-adverse-bps=B (>=0) makes the add-stop a conjunction with open_pnl_bps: silence the
+        // adding side only while aging_age_seconds() >= threshold AND -open_pnl_bps() >= B; 0 keeps the old age-alone
+        // rule. --aging-add-stop-diffusion-k=K (>0) replaces the static threshold with
+        // tau*_s = clamp(60*K*(d_eff/sigma_min)^2, aging_add_stop_min_s, aging_add_stop_max_s), recomputed each
+        // refresh; K=0 keeps aging_add_stop_s. d_eff = max(2, round(quote_distance_bps/tick_bps))*tick_bps at the
+        // current reference mid (quote_distance_bps = QuoteConfig::base_spread_bps); sigma_min = sigma_short*sqrt(60)
+        // bps/sqrt(min), the same causal 30 s EWMA state I1 logs, and while it is not warm/invalid (0) the threshold is
+        // the fixed 300 s fallback. K>0 replaces the static value (aging_add_stop_s is ignored as a threshold then).
+        double aging_add_stop_min_adverse_bps{0.0};
+        double aging_add_stop_diffusion_k{0.0};
+        double aging_add_stop_min_s{60.0};
+        double aging_add_stop_max_s{1800.0};
         // M2a clip taper (--clip-taper-p=P, replay-only): adding-side clip x (1-u)^p, u=|position|/L0; closing side 100%;
         // room/share unchanged; min lot respected. Zero = off (every recorded run).
         double clip_taper_p{0.0};
@@ -956,14 +969,37 @@ class L2MarketMakerBase : public Strategy
     double aging_age_seconds() const
     {
         if (position_ == 0 || last_view_ts_ == 0) return 0.0;
-        if (config_.risk.aging_add_stop_s <= 0.0 && config_.risk.aging_walk_s <= 0.0 &&
-            config_.risk.aging_taker_s <= 0.0)
+        // The diffusion clock (K>0) runs the same age clock even when the static aging_add_stop_s is unset.
+        if (config_.risk.aging_add_stop_s <= 0.0 && config_.risk.aging_add_stop_diffusion_k <= 0.0 &&
+            config_.risk.aging_walk_s <= 0.0 && config_.risk.aging_taker_s <= 0.0)
             return 0.0;
         const uint64_t since = last_reduce_ts_ > 0 ? last_reduce_ts_ : position_opened_ts_;
         if (since == 0) return 0.0;
         const uint64_t units = clock_units_per_second(last_view_ts_);
         if (units == 0) return 0.0;
         return static_cast<double>(last_view_ts_ - since) / static_cast<double>(units);
+    }
+
+    // The aging add-stop threshold in force for this view, in seconds (0 = no add-stop).
+    //   * K=0: the static `aging_add_stop_s` (0 off), the recorded behaviour.
+    //   * K>0: the diffusion clock tau*_s = clamp(60*K*(d_eff/sigma_min)^2, min_s, max_s), recomputed each refresh.
+    //     d_eff is the configured bps quote distance snapped to the tick grid at this view's reference mid:
+    //     tick_bps = tick_size / ref_price * 1e4, d_eff = max(2, round(quote_distance_bps / tick_bps)) * tick_bps.
+    //     sigma_min is the existing causal online sigma_min_bps: the shadow's 30 s EWMA of squared 1 s mid log
+    //     returns (sigma_short, bps/sqrt(s)) times sqrt(60) (bps/sqrt(min)), warm after 30 one-second returns; the
+    //     read is the same state I1's update_iteration reads at this view, so no future information enters. While it
+    //     is not warm/invalid (<=0), or d_eff is invalid, the threshold is the fixed 300 s fallback. K>0 replaces the
+    //     static `aging_add_stop_s` (its value is ignored as a threshold; the fallback stays 300 s).
+    double aging_add_stop_threshold_seconds(const std::string& symbol, const TopOfBook& top) const
+    {
+        if (!(config_.risk.aging_add_stop_diffusion_k > 0.0)) return config_.risk.aging_add_stop_s;
+        const double ref_price = 0.5 * (top.bid_price + top.ask_price);
+        const double tick_bps = iteration::tick_bps_at(config_.quote.tick_size, ref_price);
+        const double d_eff = iteration::aging_effective_distance_bps(config_.quote.base_spread_bps, tick_bps);
+        const double sigma_short = shadow_ != nullptr ? shadow_->sigma_short_bps(symbol) : 0.0;
+        const double sigma_min = (std::isfinite(sigma_short) && sigma_short > 0.0) ? sigma_short * std::sqrt(60.0) : 0.0;
+        return iteration::aging_diffusion_tau_s(config_.risk.aging_add_stop_diffusion_k, d_eff, sigma_min,
+                                               config_.risk.aging_add_stop_min_s, config_.risk.aging_add_stop_max_s);
     }
 
     // The safe-side re-price one-shot request (the directional shield): the next quote build replaces both resting
@@ -2064,14 +2100,25 @@ class L2MarketMakerBase : public Strategy
             else if (static_cast<double>(position_) <= -opening_at)
                 sell_quantity = 0;
         }
-        // Inventory aging, T1 (--aging-add-stop-s): after T1 seconds without a reduction the adding side goes silent,
-        // the closing side keeps working. Zero leaves the recorded quotes unchanged.
-        if (config_.risk.aging_add_stop_s > 0.0 && aging_age_seconds() >= config_.risk.aging_add_stop_s)
+        // Inventory aging, T1 (--aging-add-stop-s), with the phase-2 prereg instruments (replay-only, default off):
+        // after the threshold seconds without a reduction the adding side goes silent and the closing side keeps
+        // working. The threshold is the static aging_add_stop_s, or the diffusion clock when K>0
+        // (aging_add_stop_threshold_seconds, recomputed here on every refresh). With --aging-add-stop-min-adverse-bps=B>0
+        // the silence is a conjunction: the adding side stops only when the age is past the threshold AND the carried
+        // position is marked at least B bps against us (-open_pnl_bps() >= B; open_pnl 0 when flat, so a flat book is
+        // not silenced, and B=0 keeps the old age-alone rule). Zero/off leaves every recorded quote unchanged.
+        const double aging_stop_s = aging_add_stop_threshold_seconds(symbol, top);
+        if (aging_stop_s > 0.0 && aging_age_seconds() >= aging_stop_s)
         {
-            if (position_ > 0)
-                buy_quantity = 0;
-            else if (position_ < 0)
-                sell_quantity = 0;
+            const bool adverse_ok = config_.risk.aging_add_stop_min_adverse_bps <= 0.0 ||
+                                    -open_pnl_bps() >= config_.risk.aging_add_stop_min_adverse_bps;
+            if (adverse_ok)
+            {
+                if (position_ > 0)
+                    buy_quantity = 0;
+                else if (position_ < 0)
+                    sell_quantity = 0;
+            }
         }
         // M3 (--state-taker-*): while the state latch is on, the adding side is silent; the closing side keeps working
         // (walking in by `state_taker_passive_ticks`) and becomes the taker phase after T seconds latched.

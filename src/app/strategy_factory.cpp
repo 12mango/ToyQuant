@@ -185,6 +185,10 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.aging_walk_s = config.aging_walk_s;
         base_config.risk.aging_taker_s = config.aging_taker_s;
         base_config.risk.aging_taker_slice_ct = config.aging_taker_slice_ct;
+        base_config.risk.aging_add_stop_min_adverse_bps = config.aging_add_stop_min_adverse_bps;
+        base_config.risk.aging_add_stop_diffusion_k = config.aging_add_stop_diffusion_k;
+        base_config.risk.aging_add_stop_min_s = config.aging_add_stop_min_s;
+        base_config.risk.aging_add_stop_max_s = config.aging_add_stop_max_s;
         base_config.risk.clip_taper_p = config.clip_taper_p;
         base_config.risk.state_taker_u_safe = config.state_taker_u_safe;
         base_config.risk.state_taker_t = config.state_taker_t;
@@ -313,6 +317,10 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.aging_walk_s = config.aging_walk_s;
         base_config.risk.aging_taker_s = config.aging_taker_s;
         base_config.risk.aging_taker_slice_ct = config.aging_taker_slice_ct;
+        base_config.risk.aging_add_stop_min_adverse_bps = config.aging_add_stop_min_adverse_bps;
+        base_config.risk.aging_add_stop_diffusion_k = config.aging_add_stop_diffusion_k;
+        base_config.risk.aging_add_stop_min_s = config.aging_add_stop_min_s;
+        base_config.risk.aging_add_stop_max_s = config.aging_add_stop_max_s;
         base_config.risk.clip_taper_p = config.clip_taper_p;
         base_config.risk.state_taker_u_safe = config.state_taker_u_safe;
         base_config.risk.state_taker_t = config.state_taker_t;
