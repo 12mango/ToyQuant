@@ -305,9 +305,12 @@ struct AppConfig
     // the unset value (treating 0 as unset silently turned the finite-session clock off for a midnight-to-midnight run).
     double session_start_minute = -1.0;
     // From --max-depth-ratio / --depth-ladder-max: no rung larger than this share of the same side's displayed touch
-    // size, and this many rungs for a size above it. 0 leaves the fixed size every recorded run used.
+    // size, and this many rungs for a size above it. The rung default is 4, aligned with the engine's own
+    // `depth_ladder_max{4}` so an omitted flag means the same count in the schema and the strategy; `set` records an
+    // explicit flag for the validation that refuses --depth-ladder-max without --max-depth-ratio.
     double max_depth_ratio = 0.0;
-    uint64_t depth_ladder_max = 0;
+    uint64_t depth_ladder_max = 4;
+    bool depth_ladder_max_set = false;
     // From --trend-signal=burst and --trend-burst: the trend line's signal source and its window, range, imbalance and
     // hold. Off, the default, leaves the recorded EWMA cross in force.
     bool trend_signal_burst = false;
@@ -315,11 +318,14 @@ struct AppConfig
     uint64_t trend_burst_window_ms = 0;
     double trend_burst_obi = 0.0;
     uint64_t trend_burst_hold_views = 0;
-    // From --pause-ticks-per-second: the active_l2 volatility halt's threshold. 0 leaves the strategy's own 9.0,
-    // because a floor here would change every recorded run that did not ask for one.
-    double pause_ticks_per_second = 0.0;
-    // From --pause-bps-per-second: the same halt in price terms, converted at the current mid. The parser refuses a run
-    // that names both forms, so exactly one of the two is ever above zero.
+    // From --pause-ticks-per-second: the active_l2 volatility halt's threshold. The default is 9.0 ticks/s, aligned
+    // with the strategy's own `pause_after_ticks_per_second{9.0}` and the schema; `set` distinguishes an explicit flag
+    // from that default so a bps-only run is not read as naming both rulers. An explicit 0 is the off sentinel beside
+    // the bps ruler and, alone, still leaves the engine's 9.0 ticks (documented at the flag).
+    double pause_ticks_per_second = 9.0;
+    bool pause_ticks_per_second_set = false;
+    // From --pause-bps-per-second: the same halt in price terms, converted at the current mid. When above zero the bps
+    // branch is taken ahead of the tick threshold; the parser refuses a run that explicitly names both rulers positive.
     double pause_bps_per_second = 0.0;
     // The in-session reduction slice's boundary as a fraction of the inventory cap (0 measures nothing, the default):
     // `[EXECUTION]` prints `inv_above_frac`, `seconds_above_inv_frac` and `pnl_bps_above_cap` only when this is above zero.
@@ -667,6 +673,10 @@ struct AppConfig
     // 0 disables per-stage profiling. Otherwise this is the sampling interval in events,
     // so 64 times the 64th event of every 64.
     uint64_t profile_sample_interval = 0;
+    // Non-fatal configuration notes printed once at startup (never a refusal, never a strategy change). The first is
+    // D1: --reduce-only-exit set without the wind-down clock is inert, which is NES's current live configuration and
+    // its existing behaviour is kept; the warning makes the inertness visible without moving the seat.
+    std::vector<std::string> warnings;
 };
 
 std::string to_abs_path(const std::string& input_path);

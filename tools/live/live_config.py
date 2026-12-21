@@ -408,7 +408,14 @@ def validate(values, source="<text>"):
     # loop) one round trip later. Measured 2026-12-08: a gap between two rows passed `--check` and was refused only by
     # `--flags`.
     if any(section == "schedule" for section, _ in values):
-        schedule_rows(values)
+        rows = schedule_rows(values)
+        # D2: a row's sixth field is the A-S time-decay skew in bps. A live seat has no finite-session clock (the
+        # --session-start/--wind-down-end pair is replay-CLI only), so a non-zero row skew needs the constant-tau
+        # switch; otherwise the engine refuses the command at ExecStart (a restart loop) and the row would be inert.
+        if any(float(row[6]) > 0.0 for row in rows) and not _truthy(values.get(("engine", "as_skew_steady"), "false")):
+            raise ValueError(f"{source}: a schedule row with skew > 0 activates the A-S time-decay skew; a live seat "
+                             f"needs engine.as_skew_steady: true (the finite-session clock is replay-CLI only), or skew "
+                             f"0 on every row")
     # A schedule and the ws length are two window mechanisms, and a seat that carried both would end its own 24/7
     # session in the middle of a scheduled ACTIVE row: the schedule owns the clock, `ws_seconds` ends the process.
     if any(section == "schedule" for section, _ in values) and ("engine", "ws_seconds") in values:
@@ -679,8 +686,11 @@ link:
     assert "--order-size=200000000" in after and "--inventory-limit=1000000000" in after, after
     # The schedule block: a tiling of the UTC day serialized into one `--schedule=` argument, and the refusals a
     # control plane must make where the file is read (a gap, a start after 00:00, an unknown mode, a malformed row).
-    scheduled = sample + ("\nschedule:\n  night: \"00:00-09:00 standby 0 0 3 0\"\n"
-                          "  day: \"09:00-24:00 active 150000000 750000000 3 25\"\n")
+    # The day row carries a non-zero A-S skew, so the 24/7 seat carries the constant-tau switch (D2: a live seat has no
+    # finite-session clock; the engine and `validate` refuse row skew without it).
+    scheduled = (sample.replace("  post_only: true\n", "  post_only: true\n  as_skew_steady: true\n") +
+                 "\nschedule:\n  night: \"00:00-09:00 standby 0 0 3 0\"\n"
+                 "  day: \"09:00-24:00 active 150000000 750000000 3 25\"\n")
     schedule_flags = flags(parse(scheduled, "scheduled"))
     assert any(f == "--schedule=00:00-09:00,standby,0,0,3,0;09:00-24:00,active,150000000,750000000,3,25"
                for f in schedule_flags), schedule_flags
@@ -713,6 +723,15 @@ link:
         assert "two window mechanisms" in str(error), str(error)
     else:
         raise AssertionError("a schedule with ws_seconds was accepted")
+    # D2: a non-zero schedule-row skew needs the A-S clock; a live seat has only the constant-tau switch, since the
+    # finite-session clock is replay-CLI only. Refused where the file is read, on the same pattern as the other couplings.
+    try:
+        validate({("schedule", "day"): "00:00-24:00 active 1 1 3 10"})
+    except ValueError as error:
+        assert "as_skew_steady" in str(error), str(error)
+    else:
+        raise AssertionError("a schedule row with skew > 0 and no A-S clock was accepted")
+    validate({("schedule", "day"): "00:00-24:00 active 1 1 3 10", ("engine", "as_skew_steady"): "true"})
     # One halt on two rulers: both positive is refused where the file is read (`--check`), not left to ExecStart; a
     # zero on the unused ruler is the engine's off sentinel and is allowed.
     validate({("engine", "pause_ticks_per_second"): "6", ("engine", "pause_bps_per_second"): "0"})

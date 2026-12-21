@@ -23,6 +23,12 @@ int main(int argc, char** argv)
         print_usage(argv[0]);
         return error.empty() ? 0 : 1;
     }
+    // Non-fatal configuration notes (e.g. D1's reduce_only_exit without a wind-down clock): visible at startup so a
+    // flag that is inert is not silent, and never a refusal or a strategy change.
+    for (const std::string& warning : cfg.warnings)
+    {
+        std::cerr << "Warning: " << warning << "\n";
+    }
 
     try
     {

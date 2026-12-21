@@ -724,8 +724,9 @@ int main()
     }
 
     // The cross-price speed halt (--pause-bps-per-second, a live key on ActiveL2): the bps form parses on l2_replay and
-    // ws, the two rulers are one halt and are refused together in either order, the tick form is unchanged when the bps
-    // form is absent, and a zero on the unused ruler is the engine's off sentinel rather than a second ruler.
+    // ws, the two rulers are one halt and are refused together in either order, the tick default is the engine's own 9.0
+    // (aligned with the schema, D4), a bps-only run is not read as naming both rulers, and a zero on the unused ruler is
+    // the engine's off sentinel rather than a second ruler.
     {
         const auto parse_with = [&](std::vector<std::string> tokens, AppConfig& cfg, std::string& error) {
             std::vector<char*> argv;
@@ -744,25 +745,28 @@ int main()
             AppConfig cfg;
             std::string error;
             assert(l2_with({}, cfg, error));
-            assert(cfg.pause_ticks_per_second == 0.0);
+            assert(cfg.pause_ticks_per_second == 9.0);  // the engine's own default, aligned with the schema (D4)
+            assert(!cfg.pause_ticks_per_second_set);
             assert(cfg.pause_bps_per_second == 0.0);
         }
         {
             AppConfig ticks;
             std::string error;
             assert(l2_with({"--pause-ticks-per-second=6"}, ticks, error));
-            assert(ticks.pause_ticks_per_second == 6.0);
+            assert(ticks.pause_ticks_per_second == 6.0 && ticks.pause_ticks_per_second_set);
             assert(ticks.pause_bps_per_second == 0.0);
+            // bps alone keeps the default 9.0 ticks but is not a second *named* ruler: the bps branch takes precedence.
             AppConfig bps;
             std::string bps_error;
             assert(l2_with({"--pause-bps-per-second=60"}, bps, bps_error));
             assert(bps.pause_bps_per_second == 60.0);
-            assert(bps.pause_ticks_per_second == 0.0);
+            assert(bps.pause_ticks_per_second == 9.0 && !bps.pause_ticks_per_second_set);
             // The registered arm form names tick 0 beside the bps ruler: 0 is not a second ruler, so it is accepted.
             AppConfig arm;
             std::string arm_error;
             assert(l2_with({"--pause-bps-per-second=60", "--pause-ticks-per-second=0"}, arm, arm_error));
             assert(arm.pause_bps_per_second == 60.0 && arm.pause_ticks_per_second == 0.0);
+            assert(arm.pause_ticks_per_second_set);
             AppConfig zero;
             std::string zero_error;
             assert(l2_with({"--pause-bps-per-second=0", "--pause-ticks-per-second=0"}, zero, zero_error));
@@ -770,7 +774,9 @@ int main()
         }
         for (const auto& combo : {std::pair<const char*, const char*>{"--pause-ticks-per-second=6",
                                                                      "--pause-bps-per-second=60"},
-                                  {"--pause-bps-per-second=60", "--pause-ticks-per-second=6"}})
+                                  {"--pause-bps-per-second=60", "--pause-ticks-per-second=6"},
+                                  {"--pause-ticks-per-second=9", "--pause-bps-per-second=60"},
+                                  {"--pause-bps-per-second=60", "--pause-ticks-per-second=9"}})
         {
             AppConfig refused;
             std::string error;
@@ -784,7 +790,7 @@ int main()
             AppConfig cfg;
             std::string error;
             assert(parse_with(std::move(ws), cfg, error));
-            assert(cfg.pause_bps_per_second == 100.0 && cfg.pause_ticks_per_second == 0.0);
+            assert(cfg.pause_bps_per_second == 100.0 && cfg.pause_ticks_per_second == 9.0);
             std::vector<std::string> ws_both{"toy_quant", "ws", "127.0.0.1:1", "BTC-PERPETUAL", "active_l2", "1",
                                              "prorata", "--pause-ticks-per-second=6",
                                              "--pause-bps-per-second=100"};
@@ -846,6 +852,107 @@ int main()
             std::string bad_error;
             assert(!l2_with({bad}, refused, bad_error));
             assert(!bad_error.empty());
+        }
+    }
+
+    // D1–D5 defect guards (2026-12-21): D1 NES-equivalent reduce_only_exit without a wind-down clock is accepted with a
+    // visible warning (never a refusal, never activated); D2 a clockless A-S bps or schedule-row skew is refused by
+    // name; D3 --inventory-shift-ticks is refused on active_l2; D4 the pause tick default is the engine's 9.0 with an
+    // explicit flag mark; D5 the depth-ladder default is the engine's 4 rungs and only an explicit flag needs a cap.
+    {
+        const auto parse_with = [&](std::vector<std::string> tokens, AppConfig& cfg, std::string& error) {
+            std::vector<char*> argv;
+            for (auto& token : tokens) argv.push_back(token.data());
+            return parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error);
+        };
+        const std::vector<std::string> base_tokens{"toy_quant", "l2_replay", trades_path.string(),
+                                                   depth_path.string(), "BTC-PERPETUAL", "0", "active_l2", "1",
+                                                   "prorata"};
+        const auto l2_with = [&](std::initializer_list<const char*> extra, AppConfig& cfg, std::string& error) {
+            std::vector<std::string> tokens = base_tokens;
+            for (const char* flag : extra) tokens.emplace_back(flag);
+            return parse_with(std::move(tokens), cfg, error);
+        };
+        // D1: NES's current shape (reduce_only_exit true, no wind_down keys) parses, warns, and does not refuse.
+        {
+            AppConfig cfg;
+            std::string error;
+            assert(l2_with({}, cfg, error));
+            assert(!cfg.reduce_only_exit && cfg.warnings.empty());
+            AppConfig inert;
+            std::string inert_error;
+            assert(l2_with({"--reduce-only-exit"}, inert, inert_error));
+            assert(inert.reduce_only_exit);
+            assert(inert.warnings.size() == 1u);
+            assert(inert.warnings[0].find("reduce-only-exit") != std::string::npos);
+            assert(inert.warnings[0].find("inert") != std::string::npos);
+            AppConfig active;
+            std::string active_error;
+            assert(l2_with({"--reduce-only-exit", "--wind-down-end=23:59", "--wind-down-skew-minutes=1"},
+                           active, active_error));
+            assert(active.reduce_only_exit && active.warnings.empty());
+        }
+        {
+            const auto rejects = [&](std::initializer_list<const char*> extra, const char* needle) {
+                AppConfig refused;
+                std::string error;
+                assert(!l2_with(extra, refused, error));
+                assert(error.find(needle) != std::string::npos);
+            };
+            // Partial wind-down configurations are refused by name; only the complete clock activates reduce_only_exit.
+            rejects({"--reduce-only-exit", "--wind-down-end=23:59"}, "wind-down-skew-minutes");
+            rejects({"--reduce-only-exit", "--wind-down-skew-minutes=1"}, "wind-down-end");
+            // D2: bps or a schedule-row skew without a clock is no longer a silent no-op.
+            rejects({"--as-skew-bps=10"}, "as-skew-bps");
+            rejects({"--as-skew-bps=10", "--session-start=00:01"}, "as-skew-bps");
+            rejects({"--as-skew-bps=10", "--wind-down-end=23:59"}, "as-skew-bps");
+            rejects({"--as-skew-bps=10", "--session-start=12:00", "--wind-down-end=12:00"}, "as-skew-bps");
+            rejects({"--schedule=00:00-24:00,active,100000000,500000000,3,10"}, "schedule row skew");
+            rejects({"--inventory-shift-ticks=2"}, "--inventory-shift-ticks");
+        }
+        {
+            AppConfig off;
+            std::string error;
+            assert(l2_with({"--as-skew-bps=0"}, off, error));
+            assert(off.as_skew_bps == 0.0);
+            AppConfig sched_steady;
+            std::string sched_steady_error;
+            assert(l2_with({"--schedule=00:00-24:00,active,100000000,500000000,3,10", "--as-skew-steady"},
+                           sched_steady, sched_steady_error));
+            assert(sched_steady.as_skew_steady);
+            AppConfig sched_clock;
+            std::string sched_clock_error;
+            assert(l2_with({"--schedule=00:00-24:00,active,100000000,500000000,3,10", "--session-start=00:00",
+                            "--wind-down-end=23:59"},
+                           sched_clock, sched_clock_error));
+            assert(sched_clock.session_start_minute == 0.0);
+            // D3: the legacy shift is accepted on the strategy that owns it.
+            std::vector<std::string> legacy{"toy_quant", "l2_replay", trades_path.string(), depth_path.string(),
+                                            "BTC-PERPETUAL", "0", "inventory_aware_l2", "1", "prorata",
+                                            "--inventory-shift-ticks=2"};
+            AppConfig legacy_cfg;
+            std::string legacy_error;
+            assert(parse_with(std::move(legacy), legacy_cfg, legacy_error));
+            assert(legacy_cfg.inventory_shift_ticks == 2.0);
+        }
+        // D5: the rung count defaults to the engine's 4; an explicit rung count still needs a depth cap.
+        {
+            AppConfig cfg;
+            std::string error;
+            assert(l2_with({}, cfg, error));
+            assert(cfg.depth_ladder_max == 4 && !cfg.depth_ladder_max_set);
+            AppConfig cap;
+            std::string cap_error;
+            assert(l2_with({"--max-depth-ratio=0.1"}, cap, cap_error));
+            assert(cap.depth_ladder_max == 4 && !cap.depth_ladder_max_set);
+            AppConfig explicit_rungs;
+            std::string explicit_error;
+            assert(l2_with({"--max-depth-ratio=0.1", "--depth-ladder-max=2"}, explicit_rungs, explicit_error));
+            assert(explicit_rungs.depth_ladder_max == 2 && explicit_rungs.depth_ladder_max_set);
+            AppConfig refused;
+            std::string refused_error;
+            assert(!l2_with({"--depth-ladder-max=2"}, refused, refused_error));
+            assert(refused_error.find("--depth-ladder-max") != std::string::npos);
         }
     }
 }

@@ -119,6 +119,11 @@ constexpr std::string_view kAsSkewPrefix = "--as-skew-bps=";
 constexpr std::string_view kSchedulePrefix = "--schedule=";
 constexpr std::string_view kRuntimeJsonPrefix = "--runtime-json=";
 constexpr std::string_view kSessionStartPrefix = "--session-start=";
+// The two generated flags that are tracked for explicit presence (D4/D5): their AppConfig defaults are the engine's
+// own (9.0 ticks/s, 4 rungs), so validation must know whether a run actually named the flag before refusing it as an
+// incomplete configuration.
+constexpr std::string_view kPauseTicksPrefix = "--pause-ticks-per-second=";
+constexpr std::string_view kDepthLadderMaxPrefix = "--depth-ladder-max=";
 constexpr std::string_view kTrendSignalPrefix = "--trend-signal=";
 constexpr std::string_view kTrendBurstPrefix = "--trend-burst=";
 // The reduction slice's boundary, as a fraction of the inventory cap.
@@ -687,6 +692,10 @@ bool parse_schedule(std::string_view text, std::vector<ScheduleRow>& rows, std::
 bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
 {
     if (argc == 2 && std::string(argv[1]) == "--help") return false;
+    // A reused AppConfig must not carry the previous parse's warnings or explicit-flag marks into this one.
+    cfg.warnings.clear();
+    cfg.pause_ticks_per_second_set = false;
+    cfg.depth_ladder_max_set = false;
 
     const std::string mode = argc >= 2 ? argv[1] : "csv";
     if (mode == "csv")
@@ -846,6 +855,13 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         for (int argument = first_optional_flag; argument < argc; ++argument)
         {
             const std::string flag = argv[argument];
+            // The two generated flags whose defaults are the engine's own values: record that the run named them, so
+            // the validation below can tell an explicit "0" or a defaulted 9.0 / 4 from an actual second ruler or an
+            // incomplete depth ladder (D4/D5).
+            if (flag.compare(0, kPauseTicksPrefix.size(), kPauseTicksPrefix) == 0)
+                cfg.pause_ticks_per_second_set = true;
+            if (flag.compare(0, kDepthLadderMaxPrefix.size(), kDepthLadderMaxPrefix) == 0)
+                cfg.depth_ladder_max_set = true;
             // The live keys that are flags are one generated table (`config/params_schema.yaml` ->
             // app_config_gen.h): a switch is matched whole, a value flag carries everything after `<flag>=`, and its
             // range check is the parser's own sentence. A refusal returns false, except where the hand-written branch
@@ -2470,7 +2486,10 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         // naming both would leave the run reading one of them silently -- a row whose threshold cannot be restated from
         // its own command line. Measured 2026-11-29: one tick is 5.26 bps on UP at 0.19 and 0.08 bps on a 6421-mid
         // instrument with a 0.5 tick, so the same number halts on ordinary noise on one and never on the other.
-        if (cfg.pause_ticks_per_second > 0.0 && cfg.pause_bps_per_second > 0.0)
+        // The tick threshold's default is the engine's 9.0 (D4 alignment), so "both" means both rulers were *named*
+        // positive: --pause-bps-per-second=60 alone is valid and takes the bps branch; an explicit tick 0 beside it is
+        // the off sentinel; naming tick 9 (or any positive tick) and bps positive is refused in either order.
+        if (cfg.pause_ticks_per_second_set && cfg.pause_ticks_per_second > 0.0 && cfg.pause_bps_per_second > 0.0)
         {
             error = "--pause-ticks-per-second and --pause-bps-per-second are one halt in two units: name one, because a "
                     "run has to say which ruler its number was measured on";
@@ -3094,6 +3113,14 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     "its adaptive_l2 alias";
             return false;
         }
+        // D3: the legacy inventory shift was accepted by every L2 strategy but only inventory_aware_l2 reads it; on
+        // active_l2/adaptive_l2 it was a silent no-op. Refuse it there rather than let a run believe it moved the quote.
+        if (cfg.inventory_shift_ticks > 0.0 && cfg.strategy_name != "inventory_aware_l2")
+        {
+            error = "--inventory-shift-ticks is the legacy inventory_aware_l2 quote shift: this strategy ignores it, "
+                    "so name --strategy inventory_aware_l2 or remove the flag";
+            return false;
+        }
         // The two state switches added 2026-11-26. Both configure a maker's own decision layer, so naming them on a
         // strategy that does not read them would leave two runs that differ only in a flag indistinguishable.
         const bool maker_with_state = cfg.strategy_name == "active_l2" ||
@@ -3222,6 +3249,16 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     "ends, so the clock it counts back from has to be named";
             return false;
         }
+        // D2: the A-S time-decay term is proportional to a clock. Steady sets tau=1; the finite form needs both a
+        // session start and a later wind-down end (00:00 is a real start, -1 is unset). A bps value or a non-zero
+        // schedule-row skew named without either would be a silent no-op, so it is refused by name.
+        const auto as_skew_clock_valid = [&]()
+        {
+            return cfg.as_skew_steady ||
+                   (cfg.session_start_minute >= 0.0 && cfg.wind_down_end_minute > 0.0 &&
+                    cfg.wind_down_end_minute > cfg.session_start_minute);
+        };
+        bool schedule_has_skew = false;
         if (!cfg.schedule.empty())
         {
             std::vector<ScheduleRow> rows;
@@ -3230,12 +3267,32 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 return false;
             }
             // The session applies the table at every view (`L2Session::apply_regime`), so a schedule is a real
-            // regime switch, not a flag a run would ignore. The remaining live pieces -- the HALTED lock, the runtime
-            // state JSON and the SIGHUP hot reload -- are the next Phase 5a increments and do not change the table's
-            // meaning here.
-
+            // regime switch, not a flag a run would ignore. A row's sixth field is the A-S skew in bps; it needs a
+            // clock, or the row's skew would join --as-skew-bps in being a silent no-op (D2).
+            for (const auto& row : rows)
+            {
+                if (row.skew_bps > 0.0)
+                {
+                    schedule_has_skew = true;
+                    if (!as_skew_clock_valid())
+                    {
+                        error = "--schedule row skew > 0 activates the A-S time-decay skew and needs a clock: "
+                                "--as-skew-steady (a 24/7 seat) or --session-start=HH:MM with a later --wind-down-end=HH:MM; "
+                                "0 on every row leaves the proportional inventory skew unchanged";
+                        return false;
+                    }
+                }
+            }
         }
-                if (cfg.wind_down_end_minute > 0.0 && cfg.wind_down_skew_minutes == 0 && cfg.as_skew_bps == 0.0)
+        if (cfg.as_skew_bps > 0.0 && !as_skew_clock_valid())
+        {
+            error = "--as-skew-bps activates the A-S time-decay skew and needs a clock: --as-skew-steady (constant tau) "
+                    "or --session-start=HH:MM with --wind-down-end=HH:MM later than the start (the finite-session form); "
+                    "without either the term would be a silent no-op (name a clock, or set the skew to 0 for none)";
+            return false;
+        }
+                if (cfg.wind_down_end_minute > 0.0 && cfg.wind_down_skew_minutes == 0 && cfg.as_skew_bps == 0.0 &&
+            !schedule_has_skew)
         {
             error = "--wind-down-end names when a wind-down ends and --wind-down-skew-minutes says how long it runs; "
                     "name both (or name --as-skew-bps, which reads the same clock for the time-decaying skew and needs no "
@@ -3254,6 +3311,18 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     "--wind-down-end; on its own it configures nothing";
             return false;
         }
+        // D1: --reduce-only-exit is the wind-down's taker leg and needs the wind-down's own clock (end + minutes).
+        // NES's profile carries reduce_only_exit: true with no wind_down keys; its current live behaviour is the inert
+        // quoting both sides quote, and the hard rule is that the next release does not change NES silently. So this
+        // is a visible, non-behavioural warning rather than a refusal or an activation; the partial wind-down forms
+        // (end alone, minutes alone) are already refused above by name, and a run with an explicit clock activates the
+        // existing reduce-only exit path.
+        if (cfg.reduce_only_exit && !(cfg.wind_down_skew_minutes > 0 && cfg.wind_down_end_minute > 0.0))
+        {
+            cfg.warnings.push_back(
+                "--reduce-only-exit is set without a wind-down clock (--wind-down-end and --wind-down-skew-minutes); "
+                "the reduce-only wind-down exit is inert and the run keeps NES's existing quoting behaviour");
+        }
         if (cfg.max_depth_ratio > 0.0 && !maker_with_state)
         {
             error = "--max-depth-ratio sizes a quote to the book the maker is quoting: it needs active_l2, adaptive_l2 "
@@ -3266,7 +3335,10 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     "book can absorb; name one";
             return false;
         }
-        if (cfg.depth_ladder_max > 0 && cfg.max_depth_ratio <= 0.0)
+        // D5: depth_ladder_max now defaults to the engine's own 4 rungs (aligned with the schema), so only an
+        // *explicit* flag without --max-depth-ratio is the incomplete-ladder refusal; an omitted flag is the engine's
+        // unchanged default and every recorded run keeps its 4-rung ceiling.
+        if (cfg.depth_ladder_max_set && cfg.depth_ladder_max > 0 && cfg.max_depth_ratio <= 0.0)
         {
             error = "--depth-ladder-max sets how many rungs the depth cap builds and needs --max-depth-ratio";
             return false;
