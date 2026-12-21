@@ -141,6 +141,8 @@ constexpr std::string_view kDynBudgetActivatePrefix = "--dyn-budget-activate=";
 constexpr std::string_view kDynBudgetActivateInvFracPrefix = "--dyn-budget-activate-inv-frac=";
 // Owner P1 skew curve (replay-only): the inventory skew's shape; linear is the recorded arithmetic.
 constexpr std::string_view kSkewCurvePrefix = "--skew-curve=";
+// Full-stack archetype glue (replay-only): zero only the proportional inventory shift, keeping the A-S term.
+constexpr std::string_view kLinearSkewOffPrefix = "--linear-skew-off";
 constexpr std::string_view kSkewPowerPrefix = "--skew-power=";
 constexpr std::string_view kSkewKneeFracPrefix = "--skew-knee-frac=";
 // The deep-band instruments: the exit-size reduction and the entry-side widening.
@@ -361,7 +363,8 @@ void print_usage(const char* executable)
                      "--skew-curve=linear|convex|stepped applies f(u) to the inventory ratio u = position/comfort in "
                      "the inventory shift (convex f(u)=sign(u)*|u|^P with --skew-power=P; stepped "
                      "f(u)=sign(u)*max(0,|u|-K)/(1-K) with --skew-knee-frac=K; linear f(u)=u), I3-aware via C_eff and "
-                     "refused outside l2_replay; "
+                     "refused outside l2_replay; --linear-skew-off (replay-only) zeroes only the proportional "
+                     "inventory shift and keeps the A-S time-decay term, with the comfort denominator unchanged; "
                      "--onesided-inventory-frac=F stops the adding side at F of the inventory cap; "
                      "--layer-gate-pos-frac=F (replay-only) skips the adding side's extra layers once "
                      "|position|/inventory_limit >= F while its primary quote stays, and the inventory-aging phases "
@@ -1980,6 +1983,34 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.skew_curve = value;
             }
+            else if (flag == "--linear-skew-off" ||
+                     flag.compare(0, kLinearSkewOffPrefix.size(), kLinearSkewOffPrefix) == 0)
+            {
+                // Replay-only glue: a bare switch (also accepts =1 / =0 for arms files); any other suffix is refused
+                // by name rather than read as truthy.
+                if (flag == "--linear-skew-off")
+                {
+                    cfg.linear_skew_off = true;
+                }
+                else if (flag.size() > kLinearSkewOffPrefix.size() && flag[kLinearSkewOffPrefix.size()] == '=')
+                {
+                    const std::string value = flag.substr(kLinearSkewOffPrefix.size() + 1);
+                    if (value == "1")
+                        cfg.linear_skew_off = true;
+                    else if (value == "0")
+                        cfg.linear_skew_off = false;
+                    else
+                    {
+                        error = "--linear-skew-off is a switch: name it bare, or --linear-skew-off=1 / =0";
+                        return false;
+                    }
+                }
+                else
+                {
+                    error = "--linear-skew-off is a switch: name it bare, or --linear-skew-off=1 / =0";
+                    return false;
+                }
+            }
             else if (flag.compare(0, kSkewPowerPrefix.size(), kSkewPowerPrefix) == 0)
             {
                 double power = 0.0;
@@ -3059,6 +3090,14 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     return false;
                 }
             }
+        }
+        // Full-stack archetype glue (replay-only): the flag zeroes only the proportional inventory shift and keeps the
+        // A-S term; it is not a live key, so it is refused outside l2_replay and on a recorded-order leg.
+        if (cfg.linear_skew_off && (cfg.mode != AppMode::L2Replay || cfg.live_orders))
+        {
+            error = "--linear-skew-off is replay-only: it separates the proportional and A-S skew terms on the l2 "
+                    "maker's target prices, and a live key does not carry it";
+            return false;
         }
         // Owner P1 (2026-12-20) merged rule: the two constraints on --target-notional-usd, no second size mode.
         // --own-share-cap=S_MAX is a fraction of the queue at or below 1, and it needs a target notional to cap; the

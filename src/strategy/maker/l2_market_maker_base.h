@@ -180,6 +180,9 @@ struct L2MarketMakerBaseConfig
         bool as_skew_steady{false};
         double as_skew_vol_scale_ref{0.0};
         bool as_skew_inward_round{false};
+        // Replay-only full-stack glue: zero only the proportional inventory shift (`skew_ratio * half_width`); the A-S
+        // term keeps `skew_ratio` and the comfort denominator (L0 unless --skew-limit). False leaves every recorded row.
+        bool linear_skew_off{false};
     };
 
     // The quote block: sizes, spreads, the tick, the refresh cadence, the layers and the amend policy -- how a quote is shaped once the signal says where.
@@ -1307,7 +1310,9 @@ class L2MarketMakerBase : public Strategy
         const double skew_ratio =
             iteration::skew_curve_value(inventory_ratio, config_.policy.skew_curve, config_.policy.skew_power,
                                         config_.policy.skew_knee_frac);
-        const double inventory_shift = skew_ratio * half_width;
+        // --linear-skew-off zeroes only the proportional term; `skew_ratio` is still computed for the A-S term below and
+        // the comfort denominator is unchanged (L0 unless --skew-limit), so the two shifts are separable by one flag.
+        const double inventory_shift = config_.risk.linear_skew_off ? 0.0 : skew_ratio * half_width;
         // The time-decaying half of the reservation price: Avellaneda-Stoikov's skew is `q*gamma*sigma^2*(T - t)`, and
         // folding the greeks into one bps figure leaves `inventory_ratio * as_skew_bps * remaining`. It is added to the
         // proportional shift above rather than replacing it, so a run that names neither knob behaves as every recorded row.
@@ -2930,7 +2935,7 @@ class L2MarketMakerBase : public Strategy
                               (config_.quote.multiplier > 0.0 ? config_.quote.multiplier : 1.0);
         const double pos_ct = upc > 0.0 ? static_cast<double>(position_) / upc : 0.0;
         if (pol.delta0_spread || pol.target_notional_usd > 0.0 || pol.own_share_cap > 0.0 ||
-            pol.skew_curve != iteration::SkewCurve::Linear)
+            pol.skew_curve != iteration::SkewCurve::Linear || config_.risk.linear_skew_off)
         {
             std::fprintf(stdout,
                          "[I1] ts=%llu price=%.6f tick_bps=%.4f sigma_short_bps=%.4f sigma_min_bps=%.4f sigma_warm=%d "
@@ -2941,7 +2946,7 @@ class L2MarketMakerBase : public Strategy
                          "q_med_samples_bid=%d q_med_samples_ask=%d q_med_fallback=%d room_bid_ct=%.2f "
                          "room_ask_ct=%.2f working_bid_ct=%.2f working_ask_ct=%.2f orders_per_side=%llu "
                          "share_bound=%d room_bound=%d inv_ratio=%.4f skew_ratio=%.4f skew_curve=%d skew_power=%.2f "
-                         "skew_knee_frac=%.2f\n",
+                         "skew_knee_frac=%.2f%s\n",
                          static_cast<unsigned long long>(ts), it_price_, it_tick_bps_, it_sigma_short_,
                          it_sigma_short_ * std::sqrt(60.0), it_sigma_warm_ ? 1 : 0, it_q_ct_, it_q_bid_, it_q_ask_,
                          it_as5_, it_eas_, it_delta0_bps_, it_delta0_ticks_, it_base_ticks_, it_size_ct_,
@@ -2951,7 +2956,8 @@ class L2MarketMakerBase : public Strategy
                          it_q_med_ask_, it_q_samples_bid_, it_q_samples_ask_, it_q_med_fallback_, it_room_bid_ct_,
                          it_room_ask_ct_, it_working_bid_ct_, it_working_ask_ct_,
                          static_cast<unsigned long long>(it_orders_per_side_), it_share_bound_, it_room_bound_,
-                         it_inv_ratio_, it_skew_ratio_, it_skew_curve_, it_skew_power_, it_skew_knee_frac_);
+                         it_inv_ratio_, it_skew_ratio_, it_skew_curve_, it_skew_power_, it_skew_knee_frac_,
+                         config_.risk.linear_skew_off ? " linear_skew_off=1" : "");
         }
         if (pol.l5_guard)
         {

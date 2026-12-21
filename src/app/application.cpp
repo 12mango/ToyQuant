@@ -233,6 +233,7 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .skew_curve = cfg_.skew_curve,
         .skew_power = cfg_.skew_power,
         .skew_knee_frac = cfg_.skew_knee_frac,
+        .linear_skew_off = cfg_.linear_skew_off,
         .delta0_spread = cfg_.delta0_spread,
         .l5_guard = cfg_.l5_guard,
         .l5_margin_bps = cfg_.l5_margin_bps,
