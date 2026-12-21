@@ -639,3 +639,30 @@ active is still checked.
 spent, stop building and recording opening orders, keep the existing exits reachable, hold the position, and make the
 session, its runtime state, the guard and the report say the same word (`adapter_cap`). A refusal that never reaches
 the wire is not a rejection the record can count.
+
+## 2026-12-21 -- a tool call without its required `description` failed before it ran
+
+**The tell.** The tool result read `Error: invalid arguments: missing required property "description"` and the command
+did not execute: no clock, no tape listing, no process state. The same call retried with a description then ran and
+answered in under a second. The error is cheap to retry and expensive to forget: it hit 12 times in one session.
+
+**Numbers and sequence.** **12 occurrences in one session's visible tool log** (2026-12-21, HKT): 3 during analysis
+reads (22:16-22:30), **8 in a 12-minute burst of clock/tape/field checks (23:23-23:35)** -- the retries at 23:23,
+23:29, 23:31, 23:33, 23:34 and 23:35 -- and **1 more while this rule was being written down** (23:37), which is the
+strongest evidence that the habit, not the intent, is the failure. None changed state; each cost a round trip and left the state read missing in
+the step where a fast decision was being made (tape arrival, run progress, field mapping). Earlier the same error
+appeared three times in the same session while checking engine fields, the repo/guard state and a frozen prereg.
+
+**Root cause.** The shell call was composed as "run this one-liner now" with only `command`; the tool schema requires
+both `description` and `command`. The trigger is the quick repeated poll -- clock, tape, process -- where the same
+short command is resent while the previous result is still being read. A validation error is not a failed command and
+not a retry prompt: the command never ran, so the evidence is absent rather than negative.
+
+**What changed.** A rule in `.clinerules` section 3: batch repeated state checks into one call; write `description`
+before `command`; count validation errors as failed calls in the wrap-up; a recurring missing field is a workflow
+defect with a case here. The 2026-12-21 session had no other cause: every one of the 12 calls was a `bash` call with
+`command` only.
+
+**Rule.** A tool call is composed with its schema's required fields before it leaves. A validation error is a failed
+call, never a retry prompt: the tell is `Error: invalid arguments: missing required property "<field>"` and the command
+never running; fix the habit, batch the polling, and count the error.

@@ -103,6 +103,14 @@ rule, that page the case.
 
 ## 3. Actions, commands and trial and error
 
+- **A tool call is composed with its schema's required fields, and a validation error is a failed call.** The shell
+  tool (`bash`) requires **`description`** (5-10 words, active voice) **and** `command`; write `description` first.
+  The tell is `Error: invalid arguments: missing required property "description"` -- the command never ran, so the
+  state read is missing and the round trip is spent. Measured 2026-12-21: **12 logged occurrences in one session**
+  (3 in the analysis reads, 8 in a 12-minute burst of clock/tape/field checks, and 1 while this rule was being written),
+  all from quick repeated one-liners composed with only `command`. Rule: batch repeated state checks (clock, tape, processes, files) into one call;
+  compose the required fields before sending; count validation errors as failed calls in the wrap-up; a recurring
+  missing field is a workflow defect and gets this rule plus its case in `docs/archive/workflow-history.md`.
 - **A new session boots with `tools/ops/resume.sh`, not with the tree.** It prints the state card (HEAD, origin, the
   handoff's block, the live seats, the private ledger's newest rows, the queue); `.handoff.md` is a card, and
   `docs/SESSION_START.md` maps each task to the one file and first command that owns it. A session that re-learns how
