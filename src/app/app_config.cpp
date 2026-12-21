@@ -2752,6 +2752,39 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             error = "--log-shadow-state appends after the five book-side queue columns; it needs --log-book-queue";
             return false;
         }
+        // D7: one half-width, one ruler. --quote-distance-bps is the base_spread_bps branch of target_prices; a
+        // delta0_spread run computes its half-width from delta0 first, so a quote_distance named beside it would be
+        // silently inert, and --base-spread-ticks is the same distance in tick units (the generated parser already
+        // refuses the base_spread_ticks/quote_distance pair; both guards are restated here so the rule is visible in
+        // one place and holds whichever order or mode the flags arrive in).
+        if (cfg.delta0_spread && cfg.base_spread_bps > 0.0)
+        {
+            error = "--delta0-spread sets the half-width from delta0 and takes precedence over --quote-distance-bps: "
+                    "name one ruler (remove --delta0-spread to use --quote-distance-bps, or remove "
+                    "--quote-distance-bps); a delta0 run carrying quote_distance would silently ignore it";
+            return false;
+        }
+        if (cfg.base_spread_ticks > 0.0 && cfg.base_spread_bps > 0.0)
+        {
+            error = "--base-spread-ticks and --quote-distance-bps set one distance in two units; name one";
+            return false;
+        }
+        // D6 policy: edge_cover_ticks >= 2 is owner-banned permanently (at two ticks and beyond the cover makes the
+        // quote one-sided with a catastrophic tail). Recorded E>=2 replay arms stay reproducible -- accept them in a
+        // plain replay with a visible warning -- while a live session or a live-order leg refuses by name; the live
+        // profile reader refuses it too. E in [0,2) is unchanged.
+        if (cfg.edge_cover_ticks >= 2.0)
+        {
+            if (cfg.mode == AppMode::WebSocket || cfg.live_orders)
+            {
+                error = "--edge-cover-ticks >= 2 is permanently owner-banned for live use: at two ticks and beyond "
+                        "the cover leaves the quote one-sided with a catastrophic tail; keep E in [0,2)";
+                return false;
+            }
+            cfg.warnings.push_back(
+                "--edge-cover-ticks >= 2 is permanently owner-banned for use; this replay is accepted only so "
+                "recorded E>=2 arms remain reproducible (do not promote it to live; keep E in [0,2))");
+        }
         // A recorded order leg replayed as the venue. It is the other half of the same opt-in: the file is what
         // `--record-orders` wrote, and the run is the session that wrote it. Two refusals follow from that -- a live
         // venue would be a second venue, and recording the replay would write a second file of the same session --
@@ -3365,10 +3398,14 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     "or inventory_aware_l2";
             return false;
         }
+        // D8: the depth cap and the fixed-step extra ladder are mutually exclusive quote ladders. The UP and NES live
+        // profiles carry --extra-layers=1, so --max-depth-ratio cannot be added to a live seat without dropping it
+        // to 0; make the incompatibility name both flags and the seating reason, and leave the ladder untouched.
         if (cfg.max_depth_ratio > 0.0 && cfg.extra_layers > 0)
         {
-            error = "--extra-layers and --max-depth-ratio both build a ladder -- one at a fixed step, one at a size the "
-                    "book can absorb; name one";
+            error = "--max-depth-ratio cannot be combined with --extra-layers: both build the extra quote ladder, and "
+                    "the live UP/NES profiles carry --extra-layers=1; name one (set --extra-layers=0 to use the depth "
+                    "cap, or remove --max-depth-ratio)";
             return false;
         }
         // D5: depth_ladder_max now defaults to the engine's own 4 rungs (aligned with the schema), so only an

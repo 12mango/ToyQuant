@@ -1010,4 +1010,115 @@ int main()
             assert(ws_cfg.linear_skew_off);
         }
     }
+
+    // D6-D8 guards (2026-12-21): D7 quote_distance_bps refuses delta0_spread and base_spread_ticks; D6 parses the five
+    // untested keys, keeps recorded E>=2 replay arms reproducible with a warning while refusing E>=2 on live/ws, and
+    // refuses malformed/negative values; D8 refuses max_depth_ratio with extra_layers>0 by name.
+    {
+        const auto parse_with = [&](std::vector<std::string> tokens, AppConfig& cfg, std::string& error) {
+            std::vector<char*> argv;
+            for (auto& token : tokens) argv.push_back(token.data());
+            return parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error);
+        };
+        const std::vector<std::string> base_tokens{"toy_quant", "l2_replay", trades_path.string(),
+                                                   depth_path.string(), "BTC-PERPETUAL", "0", "active_l2", "1",
+                                                   "prorata"};
+        const auto l2_with = [&](std::initializer_list<const char*> extra, AppConfig& cfg, std::string& error) {
+            std::vector<std::string> tokens = base_tokens;
+            for (const char* flag : extra) tokens.emplace_back(flag);
+            return parse_with(std::move(tokens), cfg, error);
+        };
+        // D7: the C1_as10 mix (quote_distance_bps, no delta0_spread, no base_spread_ticks) is accepted unchanged; the
+        // legacy delta0_spread + base_spread_ticks combination is also accepted; both ambiguous mixes are refused in
+        // either order with an error naming both flags.
+        {
+            AppConfig c1;
+            std::string error;
+            assert(l2_with({"--quote-distance-bps=15", "--linear-skew-off", "--as-skew-steady",
+                            "--schedule=00:00-24:00,active,100000000,500000000,3,10", "--pause-bps-per-second=100",
+                            "--advance-debounce-ms=5000"},
+                           c1, error));
+            assert(c1.base_spread_bps == 15.0 && c1.base_spread_ticks == 0.0 && !c1.delta0_spread);
+            AppConfig legacy;
+            std::string legacy_error;
+            assert(l2_with({"--delta0-spread", "--base-spread-ticks=3"}, legacy, legacy_error));
+            assert(legacy.delta0_spread && legacy.base_spread_ticks == 3.0 && legacy.base_spread_bps == 0.0);
+        }
+        for (const auto& combo : {std::pair<const char*, const char*>{"--delta0-spread", "--quote-distance-bps=15"},
+                                  {"--quote-distance-bps=15", "--delta0-spread"}})
+        {
+            AppConfig refused;
+            std::string error;
+            assert(!l2_with({combo.first, combo.second}, refused, error));
+            assert(error.find("--delta0-spread") != std::string::npos);
+            assert(error.find("--quote-distance-bps") != std::string::npos);
+        }
+        for (const auto& combo : {std::pair<const char*, const char*>{"--base-spread-ticks=3",
+                                                                     "--quote-distance-bps=15"},
+                                  {"--quote-distance-bps=15", "--base-spread-ticks=3"}})
+        {
+            AppConfig refused;
+            std::string error;
+            assert(!l2_with({combo.first, combo.second}, refused, error));
+            assert(error.find("--base-spread-ticks") != std::string::npos);
+            assert(error.find("--quote-distance-bps") != std::string::npos);
+            assert(error.find("two units") != std::string::npos);
+        }
+        // D6 parse: the five keys accept valid decimals; negative and non-numeric values are refused; E=1.5 is accepted
+        // on replay, while E>=2 is accepted only in a plain replay with an owner-ban warning (recorded arms remain
+        // reproducible) and refused by name on the live/ws path.
+        {
+            AppConfig valid;
+            std::string error;
+            assert(l2_with({"--min-spread-ticks=1.5", "--max-spread-ticks=4", "--edge-cover-ticks=1.5",
+                            "--reduce-only-offset-ticks=2.5", "--reduce-only-taker-after-s=1.5"},
+                           valid, error));
+            assert(valid.min_spread_ticks == 1.5 && valid.max_spread_ticks == 4.0 && valid.edge_cover_ticks == 1.5);
+            assert(valid.reduce_only_offset_ticks == 2.5 && valid.reduce_only_taker_after_s == 1.5);
+            AppConfig e2;
+            std::string e2_error;
+            assert(l2_with({"--edge-cover-ticks=2"}, e2, e2_error));
+            assert(e2.edge_cover_ticks == 2.0);
+            assert(e2.warnings.size() == 1u);
+            assert(e2.warnings[0].find("owner-banned") != std::string::npos);
+            assert(e2.warnings[0].find("edge-cover-ticks") != std::string::npos);
+        }
+        for (const char* bad : {"--min-spread-ticks=-1", "--min-spread-ticks=abc", "--max-spread-ticks=-1",
+                                "--max-spread-ticks=abc", "--edge-cover-ticks=-0.5", "--edge-cover-ticks=abc",
+                                "--reduce-only-offset-ticks=-1", "--reduce-only-offset-ticks=abc",
+                                "--reduce-only-taker-after-s=-1", "--reduce-only-taker-after-s=abc"})
+        {
+            AppConfig refused;
+            std::string bad_error;
+            assert(!l2_with({bad}, refused, bad_error));
+            assert(!bad_error.empty());
+        }
+        {
+            // E>=2 on the live/ws path is refused by name (the tracked profiles carry no edge_cover_ticks).
+            std::vector<std::string> ws{"toy_quant", "ws", "127.0.0.1:1", "BTC-PERPETUAL", "active_l2", "1",
+                                        "prorata", "--edge-cover-ticks=2"};
+            AppConfig ws_refused;
+            std::string ws_error;
+            assert(!parse_with(std::move(ws), ws_refused, ws_error));
+            assert(ws_error.find("--edge-cover-ticks") != std::string::npos);
+            assert(ws_error.find("owner-banned") != std::string::npos);
+        }
+        // D8: max_depth_ratio + extra_layers>0 is refused by name; extra_layers=0 makes it usable; the plain ladder
+        // (extra_layers=1, no depth cap) is unchanged.
+        {
+            AppConfig refused;
+            std::string error;
+            assert(!l2_with({"--extra-layers=1", "--max-depth-ratio=0.1"}, refused, error));
+            assert(error.find("--max-depth-ratio") != std::string::npos);
+            assert(error.find("--extra-layers") != std::string::npos);
+            AppConfig cap_only;
+            std::string cap_error;
+            assert(l2_with({"--extra-layers=0", "--max-depth-ratio=0.1"}, cap_only, cap_error));
+            assert(cap_only.max_depth_ratio == 0.1 && cap_only.extra_layers == 0);
+            AppConfig ladder_only;
+            std::string ladder_error;
+            assert(l2_with({"--extra-layers=1"}, ladder_only, ladder_error));
+            assert(ladder_only.extra_layers == 1 && ladder_only.max_depth_ratio == 0.0);
+        }
+    }
 }

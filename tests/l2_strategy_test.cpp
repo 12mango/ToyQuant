@@ -4783,4 +4783,160 @@ int main()
         }
     }
 
+    // D6 unit tests (2026-12-21): the five parsed keys with no prior strategy coverage.
+    // (1) min_spread_ticks / max_spread_ticks: the touch spread in ticks gates both sides; min is strict `<` and max is
+    // `>=`; the counters count the skipped views. A 1-tick book is refused by min=1.5 and max=1.0, a 2-tick book by
+    // min=2.5 and max=2.0, and the exact boundaries (min=1.0 on 1t, max=1.5 on 1t, min=2.0 on 2t, max=2.5 on 2t) quote.
+    {
+        const auto make = [&](double min_ticks, double max_ticks)
+        {
+            return L2MarketMakerBase(L2MarketMakerBaseConfig{
+                .risk = {.inventory_limit = 100},
+                .quote = {.order_size = 2, .base_spread = 1.0, .tick_size = 0.5, .min_spread_ticks = min_ticks,
+                          .max_spread_ticks = max_ticks},
+                .signal = {.signal_mode = L2SignalMode::Baseline},
+            });
+        };
+        const auto at = [&](double bid, double ask)
+        {
+            L2MarketView v = view;
+            v.ts = 5'000'000;
+            v.top.bid_price = bid;
+            v.top.ask_price = ask;
+            v.top.bid_size = 1'000'000;
+            v.top.ask_size = 1'000'000;
+            v.micro_price = 0.5 * (bid + ask);
+            return v;
+        };
+        const L2MarketView one_tick = at(100.0, 100.5);
+        const L2MarketView two_ticks = at(100.0, 101.0);
+        // min: strict <; exact boundary quotes.
+        {
+            L2MarketMakerBase ok = make(1.0, 0.0);
+            assert(ok.on_l2_market_view(one_tick).size() == 2u);
+            L2MarketMakerBase skip = make(1.5, 0.0);
+            assert(skip.on_l2_market_view(one_tick).empty());
+            assert(skip.min_spread_skips() == 1);
+            L2MarketMakerBase wide_ok = make(2.0, 0.0);
+            assert(wide_ok.on_l2_market_view(two_ticks).size() == 2u);
+            L2MarketMakerBase wide_skip = make(2.5, 0.0);
+            assert(wide_skip.on_l2_market_view(two_ticks).empty());
+            assert(wide_skip.min_spread_skips() == 1);
+        }
+        // max: >=; exact boundary is refused.
+        {
+            L2MarketMakerBase skip = make(0.0, 1.0);
+            assert(skip.on_l2_market_view(one_tick).empty());
+            assert(skip.max_spread_skips() == 1);
+            L2MarketMakerBase ok = make(0.0, 1.5);
+            assert(ok.on_l2_market_view(one_tick).size() == 2u);
+            L2MarketMakerBase skip2 = make(0.0, 2.0);
+            assert(skip2.on_l2_market_view(two_ticks).empty());
+            assert(skip2.max_spread_skips() == 1);
+            L2MarketMakerBase ok2 = make(0.0, 2.5);
+            assert(ok2.on_l2_market_view(two_ticks).size() == 2u);
+        }
+    }
+    // (2) edge_cover_ticks: required edge = fee + E (no measured markout); with a 2-tick quote distance around the
+    // reference, E=2.0 passes (strict <) and E=2.0001 refuses both sides and counts two edge_gate_skips. The parser
+    // policy (owner-banned E>=2 on live, warning-only on replay for reproducibility) is tested in l2_replay_test.
+    {
+        const auto make = [&](double edge_ticks)
+        {
+            return L2MarketMakerBase(L2MarketMakerBaseConfig{
+                .risk = {.inventory_limit = 100},
+                .quote = {.order_size = 2, .base_spread = 1.0, .tick_size = 0.5, .edge_cover_ticks = edge_ticks},
+                .signal = {.signal_mode = L2SignalMode::Baseline},
+            });
+        };
+        L2MarketView v = view;
+        v.ts = 5'000'000;
+        v.top.bid_price = 99.5;
+        v.top.ask_price = 100.5;
+        v.top.bid_size = 1'000'000;
+        v.top.ask_size = 1'000'000;
+        v.micro_price = 100.0;
+        L2MarketMakerBase pass = make(2.0);
+        assert(pass.on_l2_market_view(v).size() == 2u);  // quote distance 2t is not < required 2t
+        L2MarketMakerBase skip = make(2.0001);
+        assert(skip.on_l2_market_view(v).empty());
+        assert(skip.edge_gate_skips() == 2);
+        L2MarketMakerBase below = make(1.5);
+        assert(below.on_l2_market_view(v).size() == 2u);
+    }
+    // (3) reduce_only_offset_ticks: under the kill-reduce-only state the closing side is leaned in by the configured
+    // ticks; 2 ticks at tick 0.5 moves the close 1.0 lower than the offset-0 quote while the quantity stays clamped to
+    // the carried position. (kill_ts_ is armed from the last view; the offset path is not the taker path.)
+    {
+        const auto run_offset = [&](double offset_ticks)
+        {
+            L2MarketMakerBase maker(L2MarketMakerBaseConfig{
+                .risk = {.inventory_limit = 100, .reduce_only_offset_ticks = offset_ticks},
+                .quote = {.order_size = 10, .base_spread = 1.0, .tick_size = 0.5},
+                .signal = {.signal_mode = L2SignalMode::Baseline},
+            });
+            L2MarketView kill_view = view;
+            kill_view.ts = 5'000'000;
+            (void)maker.on_l2_market_view(kill_view);  // arms last_view_ts_ for the kill clock
+            maker.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.0, 3, 91});
+            maker.on_order_update(ExecutionReport{.order_id = 91,
+                                                  .side = exchange::Side::Buy,
+                                                  .exec_type = ExecType::Trade,
+                                                  .symbol = view.symbol.str(),
+                                                  .price = 6421.0,
+                                                  .quantity = 3,
+                                                  .owner = "MarketMaker"});
+            maker.set_kill_mode(KillMode::ReduceOnly);
+            kill_view.ts = 5'000'500;
+            return maker.on_l2_market_view(kill_view);
+        };
+        const auto base = run_offset(0.0);
+        const auto leaned = run_offset(2.0);
+        assert(base.size() == 1u && leaned.size() == 1u);
+        assert(base[0].side == Side::Sell && leaned[0].side == Side::Sell);
+        assert(base[0].reduce_only && leaned[0].reduce_only);
+        assert(base[0].quantity == 3 && leaned[0].quantity == 3);
+        assert(std::abs((base[0].price - leaned[0].price) - 1.0) < 1e-9);  // 2 ticks x 0.5
+        assert(leaned[0].time_in_force != TimeInForce::Ioc);
+    }
+    // (4) reduce_only_taker_after_s: strictly greater than the threshold after the kill latch arms; before/at the
+    // threshold the close is the passive offset quote (GTC), after it the close is an IOC at the touch (the bid for a
+    // long). Taker_after=0 leaves the offset path on (covered above).
+    {
+        L2MarketMakerBase maker(L2MarketMakerBaseConfig{
+            .risk = {.inventory_limit = 100, .reduce_only_offset_ticks = 1.0, .reduce_only_taker_after_s = 1.0},
+            .quote = {.order_size = 10, .base_spread = 1.0, .tick_size = 0.5},
+            .signal = {.signal_mode = L2SignalMode::Baseline},
+        });
+        L2MarketView kv = view;
+        // An epoch-scale millisecond clock (>= 1e11 reads as ms, clock_units_per_second = 1000), so 1.0 s is 1000
+        // units and the 500/1000/1500-unit steps below are 0.5/1.0/1.5 s. A small fixture clock (<1e8) is read as
+        // microseconds and would make these steps milliseconds.
+        kv.ts = 500'000'000'000;
+        (void)maker.on_l2_market_view(kv);  // last_view_ts_ = T, the kill_ts_ source
+        maker.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.0, 3, 92});
+        maker.on_order_update(ExecutionReport{.order_id = 92,
+                                              .side = exchange::Side::Buy,
+                                              .exec_type = ExecType::Trade,
+                                              .symbol = view.symbol.str(),
+                                              .price = 6421.0,
+                                              .quantity = 3,
+                                              .owner = "MarketMaker"});
+        maker.set_kill_mode(KillMode::ReduceOnly);  // kill_ts_ = T = 5'000'000 ms
+        kv.ts = 500'000'000'500;  // 0.5 s: passive
+        auto passive = maker.on_l2_market_view(kv);
+        assert(passive.size() == 1u && passive[0].side == Side::Sell);
+        assert(passive[0].time_in_force != TimeInForce::Ioc);
+        assert(passive[0].price > kv.top.bid_price);  // passive quote above the touch
+        kv.ts = 500'000'001'000;  // exactly 1.0 s: strict > means still passive
+        auto boundary = maker.on_l2_market_view(kv);
+        assert(boundary.size() == 1u && boundary[0].time_in_force != TimeInForce::Ioc);
+        kv.ts = 500'000'001'500;  // 1.5 s: taker armed, IOC at the touch
+        auto taker = maker.on_l2_market_view(kv);
+        assert(taker.size() == 1u && taker[0].side == Side::Sell);
+        assert(taker[0].reduce_only && !taker[0].post_only);
+        assert(taker[0].time_in_force == TimeInForce::Ioc);
+        assert(std::abs(taker[0].price - kv.top.bid_price) < 1e-9);
+        assert(taker[0].quantity == 3);
+    }
 }

@@ -434,6 +434,33 @@ def validate(values, source="<text>"):
         if both_positive:
             raise ValueError(f"{source}: engine.pause_ticks_per_second and engine.pause_bps_per_second are one halt "
                              f"on two rulers: name one, because the engine refuses a command line that names both")
+    # D7/D8/D6 live-profile guards: the engine enforces these at ExecStart, so a seat file carrying a silently inert
+    # or banned combination would pass `--check` and fail in a restart loop. Refuse them where the file is read.
+    def _live_number(key):
+        raw = values.get(key)
+        if raw is None:
+            return 0.0
+        try:
+            return float(str(raw).strip())
+        except ValueError:
+            return 0.0
+
+    quote_distance = _live_number(("engine", "quote_distance_bps"))
+    base_spread_ticks = _live_number(("engine", "base_spread_ticks"))
+    delta0_spread = _truthy(values.get(("engine", "delta0_spread"), "false"))
+    if quote_distance > 0.0 and delta0_spread:
+        raise ValueError(f"{source}: engine.delta0_spread sets the half-width from delta0 and takes precedence over "
+                         f"engine.quote_distance_bps: name one ruler (set delta0_spread: false to use "
+                         f"quote_distance_bps, or remove quote_distance_bps); delta0 would silently ignore it")
+    if quote_distance > 0.0 and base_spread_ticks > 0.0:
+        raise ValueError(f"{source}: engine.base_spread_ticks and engine.quote_distance_bps set one distance in two "
+                         f"units: name one")
+    if _live_number(("engine", "edge_cover_ticks")) >= 2.0:
+        raise ValueError(f"{source}: engine.edge_cover_ticks >= 2 is permanently owner-banned for live use: at two "
+                         f"ticks and beyond the cover leaves the quote one-sided with a catastrophic tail; keep E in [0,2)")
+    if _live_number(("engine", "max_depth_ratio")) > 0.0 and _live_number(("engine", "extra_layers")) > 0.0:
+        raise ValueError(f"{source}: engine.max_depth_ratio cannot be combined with engine.extra_layers: both build the "
+                         f"extra quote ladder, and the live UP/NES profiles carry extra_layers: 1; name one")
     return values
 
 
@@ -741,6 +768,27 @@ link:
         assert "one halt on two rulers" in str(error), str(error)
     else:
         raise AssertionError("both pause rulers were accepted")
+    # D7 (quote_distance_bps guards): the C1_as10 mix is accepted; delta0_spread + quote_distance_bps and
+    # base_spread_ticks + quote_distance_bps are refused by name where the file is read; the legacy delta0+ticks combo
+    # stays accepted. D6: edge_cover_ticks >= 2 is refused for a live profile. D8: max_depth_ratio + extra_layers refused.
+    validate({("engine", "quote_distance_bps"): "15", ("engine", "linear_skew_off"): "true",
+              ("engine", "as_skew_steady"): "true"})
+    validate({("engine", "delta0_spread"): "true", ("engine", "base_spread_ticks"): "3"})
+    validate({("engine", "edge_cover_ticks"): "1.5"})
+    for bad, needle in (
+        ({("engine", "delta0_spread"): "true", ("engine", "quote_distance_bps"): "15"}, "delta0_spread"),
+        ({("engine", "base_spread_ticks"): "3", ("engine", "quote_distance_bps"): "15"}, "base_spread_ticks"),
+        ({("engine", "edge_cover_ticks"): "2"}, "owner-banned"),
+        ({("engine", "edge_cover_ticks"): "3"}, "owner-banned"),
+        ({("engine", "max_depth_ratio"): "0.1", ("engine", "extra_layers"): "1"}, "max_depth_ratio"),
+    ):
+        try:
+            validate(bad)
+        except ValueError as error:
+            assert needle in str(error), (bad, str(error))
+        else:
+            raise AssertionError(f"{bad!r} was accepted")
+    validate({("engine", "max_depth_ratio"): "0.1", ("engine", "extra_layers"): "0"})
     for bad in ("window_overrides:\n  session_9.order_size: 1\n", "window_overrides:\n  session_1230.nope: 1\n"):
         try:
             parse(bad, "bad-window")
