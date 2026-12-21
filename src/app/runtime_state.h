@@ -48,6 +48,16 @@ struct RuntimeState
     // when the strategy does not run those rules.
     uint64_t jump_pauses{0};
     uint64_t advance_skips{0};
+    // The adapter's rate-bound refusals and the allowance windows the daily report reads on a scheduled ACTIVE->STANDBY
+    // close (no process-end `[VENUE]` line): cumulative since process start, per-beat delta, the adapter's rolling
+    // window and the local risk bucket's refill/burst. Appended after the older keys so a reader of the older file finds
+    // every key it knew in the same place; `venue_rate_limited` is the same counter the `[VENUE]` line prints as
+    // `rate_limited`, and `risk_orders_per_second`/`risk_order_burst` mirror `[RISK]`'s levers.
+    uint64_t venue_rate_limited{0};
+    uint64_t venue_rate_limited_delta{0};
+    uint64_t venue_orders_per_second{0};
+    double risk_orders_per_second{0.0};
+    uint64_t risk_order_burst{0};
 };
 
 // The JSON, one line: stable keys, no whitespace beyond the separators, so a shell check can read it and a diff reads.

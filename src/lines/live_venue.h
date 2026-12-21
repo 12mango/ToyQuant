@@ -171,6 +171,11 @@ class LiveVenue : public IMatchingEngine
     // The configured session budget, read by the runtime state and the heartbeat beside `orders_sent`.
     uint64_t max_orders() const { return config_.max_orders; }
 
+    // The configured rolling order window (`max_orders_per_second`), read with `counters().rate_limited` so a
+    // scheduled standby close can compute the adapter-rate allowance from the run's own facts (`[VENUE]` prints it
+    // as `orders_per_second`). 0 means the bound is off; the heartbeat carries it as `venue_orders_per_second`.
+    uint64_t max_orders_per_second() const { return config_.max_orders_per_second; }
+
     // The clock a report is stamped with when the frame carries no time, which is every frame: a venue
     // answers on its own clock and the wire has no field for the run's. A session recorded through this
     // adapter needs the stamp, because `RecordedVenue` releases each answer once the replay's clock passes

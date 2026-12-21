@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+#include "app/heartbeat.h"
+#include "app/runtime_state.h"
 #include "lines/live_venue.h"
 
 namespace
@@ -287,6 +289,7 @@ int main()
     {
         RecordingTransport wire;
         LiveVenue venue(wire, LiveVenueConfig{.max_orders_per_second = 2});
+        assert(venue.max_orders_per_second() == 2);
         uint64_t now_us = 1'000'000;
         venue.set_order_clock([&now_us] { return now_us; });
         venue.send_order(make_order(70, exchange::Side::Buy, 10.0, 1));
@@ -309,6 +312,57 @@ int main()
         assert(wire.frames.size() == 4);
         assert(venue.counters().rate_limited == 1);
         assert(venue.rejected_orders() == 1);
+    }
+
+    // The rate counter travels from the adapter into the heartbeat/runtime shape the daily report reads on a scheduled
+    // ACTIVE->STANDBY close: cumulative `venue_rate_limited`, the per-beat delta, the adapter window
+    // (`venue_orders_per_second`) and the local risk levers (`risk_orders_per_second`/`risk_order_burst`). Admission is
+    // unchanged: a close is still exempt and accepted orders still reach the wire exactly as before.
+    {
+        RecordingTransport wire;
+        LiveVenue venue(wire, LiveVenueConfig{.max_orders_per_second = 2});
+        uint64_t now_us = 1'000'000;
+        venue.set_order_clock([&now_us] { return now_us; });
+        venue.send_order(make_order(80, exchange::Side::Buy, 10.0, 1));
+        venue.send_order(make_order(81, exchange::Side::Buy, 10.0, 1));
+        venue.send_order(make_order(82, exchange::Side::Buy, 10.0, 1));
+        assert(wire.frames.size() == 2);
+        assert(venue.counters().rate_limited == 1);
+        assert(venue.rejected_orders() == 1);
+        assert(venue.max_orders_per_second() == 2);
+        // The session copies these three facts from the adapter and the run config; the shape is pinned here, and the
+        // per-beat delta is the same reset-safe difference the session computes (`refused_delta`'s shape).
+        HeartbeatTick tick;
+        tick.venue_rate_limited = venue.counters().rate_limited;
+        tick.venue_rate_limited_delta = venue.counters().rate_limited;
+        tick.venue_orders_per_second = venue.max_orders_per_second();
+        tick.risk_orders_per_second = 20.0;
+        tick.risk_order_burst = 4;
+        assert(format_heartbeat(tick, 60'000).find(
+                   "venue_rate_limited=1 venue_rate_limited_delta=1 venue_orders_per_second=2 "
+                   "risk_orders_per_second=20 risk_order_burst=4") != std::string::npos);
+        RuntimeState state;
+        state.venue_rate_limited = venue.counters().rate_limited;
+        state.venue_rate_limited_delta = tick.venue_rate_limited_delta;
+        state.venue_orders_per_second = venue.max_orders_per_second();
+        state.risk_orders_per_second = tick.risk_orders_per_second;
+        state.risk_order_burst = tick.risk_order_burst;
+        const std::string json = runtime_state_json(state);
+        assert(json.find("\"venue_rate_limited\":1") != std::string::npos);
+        assert(json.find("\"venue_rate_limited_delta\":1") != std::string::npos);
+        assert(json.find("\"venue_orders_per_second\":2") != std::string::npos);
+        assert(json.find("\"risk_orders_per_second\":20") != std::string::npos);
+        assert(json.find("\"risk_order_burst\":4") != std::string::npos);
+        // A close is still exempt and adds no rate refusal; another opening order in the same second is refused and
+        // moves the counter from 1 to 2 -- monotonic per process, and the admission path is untouched.
+        exchange::Order close = make_order(83, exchange::Side::Sell, 10.0, 1);
+        close.reduce_only = true;
+        venue.send_order(close);
+        assert(wire.frames.size() == 3);
+        assert(venue.counters().rate_limited == 1);
+        venue.send_order(make_order(84, exchange::Side::Buy, 10.0, 1));
+        assert(wire.frames.size() == 3);
+        assert(venue.counters().rate_limited == 2);
     }
 
     // The four replies a venue can send, mapped onto the reports the pipeline already consumes.

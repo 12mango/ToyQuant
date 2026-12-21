@@ -646,10 +646,13 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
     line omits one): the
     local bucket can release `max_orders_per_second + order_burst` orders in a rolled second while the adapter accepts
     `venue_orders_per_second`, so the excess is the number of orders one normal quote burst can lose. At the live
-    profiles (20/s, burst 4, adapter 20/s) the allowance is 4 -- one two-sided re-quote -- and more than that fails. A
-    pre-split `[VENUE]` line without the field, or no process-end `[VENUE]` line at all (a synthesized standby close),
-    is an explicit `n/a` with its reason, never a silent pass; the heartbeat's `refused_delta` remains the
-    between-beats storm guard.
+    profiles (20/s, burst 4, adapter 20/s) the allowance is 4 -- one two-sided re-quote -- and more than that fails.
+    A scheduled ACTIVE->STANDBY close has no process-end `[VENUE]` line; the boundary heartbeat carries the adapter's
+    counter (`venue_rate_limited`, its per-beat delta, and `venue_orders_per_second`/`risk_orders_per_second`/
+    `risk_order_burst`), and the clause stamps the window's sum of deltas against the same allowance. The real
+    `[VENUE]` line stays preferred when both are present. A pre-split `[VENUE]` line without the field, or a window
+    whose heartbeats carry no rate counter at all (an older binary/journal), is an explicit `n/a` with its reason,
+    never a silent pass; the heartbeat's `refused_delta` remains the between-beats storm guard.
     """
     def number(tag, name):
         found = [line for line in lines if tag in line]
@@ -826,10 +829,16 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
         or (residual is None and not reconciled))
     # The adapter's own rate refusals: the latest real `[VENUE]` line (a synthesized standby line is a rebuild, not a
     # stamp) against the configured burst headroom, from the `[RISK]` levers or the seat's yaml when a line omits one.
+    # A scheduled ACTIVE->STANDBY close has no process-end line; its boundary heartbeat carries the same counter, the
+    # window's per-beat deltas and the allowance windows, and the clause uses that stamp when no real line carries
+    # `rate_limited`. An older binary/journal carries neither, which stays an explicit n/a.
     real_venue_lines = [line for line in lines
                         if "[VENUE]" in line and "source=synthesized-standby" not in line
                         and "unverified=1" not in line]
-    real_venue_line = real_venue_lines[-1] if real_venue_lines else ""
+    real_venue_with_rate = [line for line in real_venue_lines
+                            if field_of(line, "rate_limited") not in ("", None)]
+    real_venue_line = real_venue_with_rate[-1] if real_venue_with_rate else (
+        real_venue_lines[-1] if real_venue_lines else "")
     latest_risk_line = next((line for line in reversed(lines) if "[RISK]" in line), "")
     yaml_rate_config = None
 
@@ -845,43 +854,83 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
             yaml_rate_config = seat_rate_limit_config()
         return yaml_rate_config.get(yaml_key)
 
+    def rate_allowance(window_rate, burst, limit):
+        """The allowance and the sentence that shows how it was computed."""
+        if window_rate is not None and window_rate <= 0.0:
+            return 0.0, "orders_per_second 0 (adapter rate off)"
+        if window_rate is not None and burst is not None and limit is not None:
+            expected = adapter_rate_burst_allowance(burst, limit, window_rate)
+            return expected, (f"expected burst = min(order_burst {burst:g}, max(0, max_orders_per_second "
+                              f"{limit:g} + order_burst {burst:g} - orders_per_second {window_rate:g})) = "
+                              f"{expected:g}")
+        missing = ", ".join(name for name, value in (("venue_orders_per_second", window_rate),
+                                                     ("order_burst", burst),
+                                                     ("max_orders_per_second", limit))
+                            if value is None)
+        return 0.0, f"strict zero: the burst allowance cannot be computed without {missing}"
+
     adapter_rate_ok = True
     adapter_rate_na = False
     adapter_rate_shown = ""
-    if not real_venue_line:
-        adapter_rate_na = True
-        adapter_rate_shown = ("n/a (no process-end [VENUE] line in the window; the adapter's rate counter is only "
-                              "stamped at a process end, and a synthesized standby close has none)")
-    else:
+    hb_rate = synth.get("venue_rate_limited")
+    venue_rate_limited = None
+    if real_venue_line:
         try:
             venue_rate_limited = float(field_of(real_venue_line, "rate_limited"))
         except (TypeError, ValueError):
             venue_rate_limited = None
-        if venue_rate_limited is None:
-            adapter_rate_na = True
-            adapter_rate_shown = "n/a (pre-split journal: the [VENUE] line carries no rate_limited)"
+    if venue_rate_limited is not None:
+        # A real process-end line is the stamp; it wins even when a heartbeat counter is also present.
+        window_rate = configured_rate_value("venue_orders_per_second", real_venue_line, "orders_per_second")
+        burst = configured_rate_value("order_burst", latest_risk_line, "order_burst")
+        limit = configured_rate_value("max_orders_per_second", latest_risk_line, "max_orders_per_second")
+        expected, allowance_note = rate_allowance(window_rate, burst, limit)
+        adapter_rate_ok = venue_rate_limited <= expected + 1e-9
+        adapter_rate_shown = (f"{venue_rate_limited:.0f} {'<=' if adapter_rate_ok else '>'} {expected:g} "
+                              f"(adapter rate_limited; {allowance_note})")
+    elif hb_rate is not None:
+        # A scheduled standby close: the boundary heartbeat's window count (sum of per-beat deltas, else the cumulative
+        # counter) against the same allowance. The run's own heartbeat carried the windows first; the [RISK] line or
+        # the seat's yaml is the fallback for a beat that omits one.
+        def heartbeat_or_config(synth_key, yaml_key, line, field_name):
+            value = synth.get(synth_key)
+            if value is not None:
+                try:
+                    return float(value)
+                except (TypeError, ValueError):
+                    pass
+            return configured_rate_value(yaml_key, line, field_name)
+
+        window_rate = heartbeat_or_config("venue_orders_per_second", "venue_orders_per_second",
+                                          real_venue_line, "orders_per_second")
+        burst = heartbeat_or_config("risk_order_burst", "order_burst", latest_risk_line, "order_burst")
+        limit = heartbeat_or_config("risk_orders_per_second", "max_orders_per_second",
+                                    latest_risk_line, "max_orders_per_second")
+        expected, allowance_note = rate_allowance(window_rate, burst, limit)
+        venue_rate_limited = float(hb_rate)
+        hb_cum = synth.get("venue_rate_limited_cumulative")
+        beats = synth.get("venue_rate_limited_beats") or 0
+        source = synth.get("venue_rate_source") or "heartbeat"
+        if source == "heartbeat_delta":
+            source_note = f"boundary heartbeat: sum of venue_rate_limited_delta over {beats} beat(s)"
         else:
-            window_rate = configured_rate_value("venue_orders_per_second", real_venue_line, "orders_per_second")
-            burst = configured_rate_value("order_burst", latest_risk_line, "order_burst")
-            limit = configured_rate_value("max_orders_per_second", latest_risk_line, "max_orders_per_second")
-            if window_rate is not None and window_rate <= 0.0:
-                expected = 0.0
-                allowance_note = "orders_per_second 0 (adapter rate off)"
-            elif window_rate is not None and burst is not None and limit is not None:
-                expected = adapter_rate_burst_allowance(burst, limit, window_rate)
-                allowance_note = (f"expected burst = min(order_burst {burst:g}, max(0, max_orders_per_second "
-                                  f"{limit:g} + order_burst {burst:g} - orders_per_second {window_rate:g})) = "
-                                  f"{expected:g}")
-            else:
-                expected = 0.0
-                missing = ", ".join(name for name, value in (("venue_orders_per_second", window_rate),
-                                                             ("order_burst", burst),
-                                                             ("max_orders_per_second", limit))
-                                    if value is None)
-                allowance_note = f"strict zero: the burst allowance cannot be computed without {missing}"
-            adapter_rate_ok = venue_rate_limited <= expected + 1e-9
-            adapter_rate_shown = (f"{venue_rate_limited:.0f} {'<=' if adapter_rate_ok else '>'} {expected:g} "
-                                  f"(adapter rate_limited; {allowance_note})")
+            source_note = "boundary heartbeat: cumulative venue_rate_limited (no per-beat delta; conservative)"
+        if hb_cum is not None:
+            source_note += f", cumulative {float(hb_cum):.0f}"
+        adapter_rate_ok = venue_rate_limited <= expected + 1e-9
+        adapter_rate_shown = (f"{venue_rate_limited:.0f} {'<=' if adapter_rate_ok else '>'} {expected:g} "
+                              f"(adapter rate_limited from the {source_note}; {allowance_note})")
+    elif real_venue_line:
+        adapter_rate_na = True
+        adapter_rate_shown = "n/a (pre-split journal: the [VENUE] line carries no rate_limited)"
+    elif synth.get("synthesized"):
+        adapter_rate_na = True
+        adapter_rate_shown = ("n/a (no process-end [VENUE] line in the window; the boundary heartbeat carries no "
+                              "venue_rate_limited counter -- older binary/journal)")
+    else:
+        adapter_rate_na = True
+        adapter_rate_shown = ("n/a (no process-end [VENUE] line in the window; the adapter's rate counter is only "
+                              "stamped at a process end, and a synthesized standby close has none)")
     clauses = [
         ("adapter_cap_refused", (cap_refused is not None and cap_refused <= 0.0) and not latch,
          f"{'latched' if latch else ('missing' if cap_refused is None else f'{cap_refused:.0f}')} == 0 "
@@ -1132,15 +1181,8 @@ def last_standby_time(lines, anchor):
     return max(stamps) if stamps else None
 
 
-def standby_heartbeat_of(lines, anchor, start_utc, end_utc):
-    """The boundary snapshot the engine printed: the last STANDBY heartbeat, else the last beat before the close.
-
-    A scheduled seat prints `state=standby` at the boundary (`00:00:25` for UP, `00:00:58` for NES on 2026-12-18) and
-    resumes `state=quoting` at `00:01`; a window whose close is ACTIVE->ACTIVE (the NES `00:01-06:00` and `06:00-09:00`
-    rows) has no standby beat, and its last beat before the edge is the truth the window has. The beat carries the
-    fields the bar reads and a session-end summary would have carried: `refused_by_adapter`, `max_orders`, `orders_sent`,
-    `position`, `risk_paused`, `kill_switch`.
-    """
+def heartbeats_in_window(lines, anchor, start_utc, end_utc):
+    """Every heartbeat stamped in `[start_utc, end_utc + grace]`, oldest first."""
     beats = []
     for line in lines:
         if "[HEARTBEAT]" not in line:
@@ -1148,6 +1190,29 @@ def standby_heartbeat_of(lines, anchor, start_utc, end_utc):
         stamp = journal_stamp(line, anchor)
         if stamp is not None and start_utc <= stamp <= end_utc + timedelta(seconds=SCAN_GRACE_S):
             beats.append((stamp, line))
+    return beats
+
+
+def heartbeat_number(line, name):
+    """A numeric heartbeat field, or None when the beat predates the field."""
+    try:
+        return float(field_of(line, name))
+    except (TypeError, ValueError):
+        return None
+
+
+def standby_heartbeat_of(lines, anchor, start_utc, end_utc):
+    """The boundary snapshot the engine printed: the last STANDBY heartbeat, else the last beat before the close.
+
+    A scheduled seat prints `state=standby` at the boundary (`00:00:25` for UP, `00:00:58` for NES on 2026-12-18) and
+    resumes `state=quoting` at `00:01`; a window whose close is ACTIVE->ACTIVE (the NES `00:01-06:00` and `06:00-09:00`
+    rows) has no standby beat, and its last beat before the edge is the truth the window has. The beat carries the
+    fields the bar reads and a session-end summary would have carried: `refused_by_adapter`, `max_orders`, `orders_sent`,
+    `position`, `risk_paused`, `kill_switch`; newer beats also carry the adapter rate counter (`venue_rate_limited` and
+    its per-beat delta) and the allowance windows (`venue_orders_per_second`, `risk_orders_per_second`,
+    `risk_order_burst`), which `standby_snapshot` turns into the standby-close stamp.
+    """
+    beats = heartbeats_in_window(lines, anchor, start_utc, end_utc)
     standby = [line for _, line in beats if "state=standby" in line or "regime=standby" in line]
     if standby:
         return standby[-1]
@@ -1378,10 +1443,12 @@ def standby_snapshot(seat, start_utc, end_utc, lines, tick=None):
     The snapshot is built only from real evidence in or around the window: the record slice (fill counts split by
     role, fees, realized result under the average-price method, capture ticks from each fill's own `mid`), the last
     heartbeat (`refused_by_adapter`, `max_orders`, `orders_sent`, `position`, `risk_paused`, `kill_switch`, `state`),
-    the `[WIND-DOWN]` line (`residual`, `closed`), and the post-boundary transition or beat that shows the position
-    flat. A window whose session began in an earlier window and whose end summary printed here is booked as the
-    window's record slice for its trade/money/execution facts (the summary's counters are the whole session's) while
-    the printed `[VENUE]`/`[RISK]`/`[RECON]` stay as the session's own end-state evidence.
+    its adapter rate counter and allowance windows when the binary carries them (`venue_rate_limited` and its per-beat
+    delta, `venue_orders_per_second`, `risk_orders_per_second`, `risk_order_burst`; absent on older binaries), the
+    `[WIND-DOWN]` line (`residual`, `closed`), and the post-boundary transition or beat that shows the position flat.
+    A window whose session began in an earlier window and whose end summary printed here is booked as the window's
+    record slice for its trade/money/execution facts (the summary's counters are the whole session's) while the printed
+    `[VENUE]`/`[RISK]`/`[RECON]` stay as the session's own end-state evidence.
 
     Returns None when the window's tail summarized itself (the normal timer seat). The dict carries the synthesized
     lines, the lines to keep, the `source` label (`synthesized-standby` or `mixed`) and what was and was not stamped, so
@@ -1459,10 +1526,36 @@ def standby_snapshot(seat, start_utc, end_utc, lines, tick=None):
     # `mixed`: printed session summaries stand beside a synthesized tail, or printed end-state lines stand beside a
     # record-sliced trade block. `synthesized-standby`: no printed session summary covered the window.
     source = "mixed" if last_pnl is not None else "synthesized-standby"
+    beats = heartbeats_in_window(lines, anchor, start_utc, end_utc)
     hb = standby_heartbeat_of(lines, anchor, start_utc, end_utc)
     hb_refused = field_of(hb, "refused_by_adapter") if hb else ""
     hb_orders = field_of(hb, "orders_sent") if hb else ""
     hb_max = field_of(hb, "max_orders") if hb else ""
+    # The adapter rate counter and the allowance windows, read from the window's heartbeats (newer binaries only). The
+    # per-beat deltas sum to the window's rate refusals even when one process spans several windows or a restart resets
+    # the cumulative counter; the cumulative value at the boundary beat is still carried for the cap split and the note.
+    # An older binary prints neither field, so both read None and the clause stays an explicit n/a.
+    rate_deltas = [value for _, line in beats
+                   for value in (heartbeat_number(line, "venue_rate_limited_delta"),) if value is not None]
+    rate_cumulatives = [value for _, line in beats
+                        for value in (heartbeat_number(line, "venue_rate_limited"),) if value is not None]
+    hb_venue_rate_cum = heartbeat_number(hb, "venue_rate_limited") if hb else (
+        rate_cumulatives[-1] if rate_cumulatives else None)
+    hb_venue_ops = next((value for _, line in reversed(beats)
+                         for value in (heartbeat_number(line, "venue_orders_per_second"),) if value is not None), None)
+    hb_risk_ops = next((value for _, line in reversed(beats)
+                        for value in (heartbeat_number(line, "risk_orders_per_second"),) if value is not None), None)
+    hb_risk_burst = next((value for _, line in reversed(beats)
+                          for value in (heartbeat_number(line, "risk_order_burst"),) if value is not None), None)
+    if rate_deltas:
+        hb_venue_rate = sum(rate_deltas)
+        hb_venue_rate_source = "heartbeat_delta"
+    elif rate_cumulatives:
+        hb_venue_rate = rate_cumulatives[-1]
+        hb_venue_rate_source = "heartbeat_cumulative"
+    else:
+        hb_venue_rate = None
+        hb_venue_rate_source = ""
     venue_line = ""
     if not replace_printed and hb and hb_refused not in ("", None):
         try:
@@ -1470,9 +1563,19 @@ def standby_snapshot(seat, start_utc, end_utc, lines, tick=None):
         except ValueError:
             refused = None
         if refused is not None:
+            # Split the adapter's refusals when the heartbeat carries the cumulative rate subset: the cap clause reads
+            # `cap_refused`, so an in-allowance rate refusal must not also be held against the session cap. The rate
+            # clause itself reads the window count (sum of deltas) from the synthesis dict, not from this line.
+            if hb_venue_rate_cum is not None:
+                tail_cap_refused = max(0.0, refused - hb_venue_rate_cum)
+                tail_rate = hb_venue_rate if hb_venue_rate is not None else 0.0
+                rate_field = f"rate_limited={tail_rate:.0f} cap_refused={tail_cap_refused:.0f} "
+            else:
+                rate_field = f"rate_limited=0 cap_refused={refused:.0f} "
+            ops_field = f" orders_per_second={hb_venue_ops:g}" if hb_venue_ops is not None else ""
             venue_line = (f"[VENUE] endpoint=synthesized-standby orders={hb_orders or 0} "
                           f"cancels={facts['cancels'] if facts else 0} refused_by_adapter={refused:.0f} "
-                          f"write_failures=0 rate_limited=0 cap_refused={refused:.0f} max_orders={hb_max or 0} "
+                          f"write_failures=0 {rate_field}max_orders={hb_max or 0}{ops_field} "
                           "source=synthesized-standby")
     if venue_line:
         synthesized.append(venue_line)
@@ -1509,6 +1612,16 @@ def standby_snapshot(seat, start_utc, end_utc, lines, tick=None):
         "capture": facts["capture_ticks"] if facts is not None else None,
         "capture_mids": facts["capture_mids"] if facts is not None else None,
         "heartbeat": hb,
+        # The standby-close adapter rate facts: the window count (sum of per-beat deltas when present, else the
+        # cumulative counter), the cumulative at the boundary, the configured allowance windows, and where the count
+        # came from. All None on an older binary; `verdict_of` then reports `n/a` as before.
+        "venue_rate_limited": hb_venue_rate,
+        "venue_rate_limited_cumulative": hb_venue_rate_cum,
+        "venue_rate_limited_beats": len(rate_deltas),
+        "venue_rate_source": hb_venue_rate_source,
+        "venue_orders_per_second": hb_venue_ops,
+        "risk_orders_per_second": hb_risk_ops,
+        "risk_order_burst": hb_risk_burst,
         "flat": flat,
         "wind_down": wind_down,
         "coverage": coverage,
@@ -2207,6 +2320,66 @@ def self_test():
                                                                         verdict_detail=said.split(" -- ")[0]))
         assert nes_subject.startswith("[LIVE]") and "0.23 U" in nes_subject, nes_subject
         assert "数据来源" in nes_body and "synthesized-standby" in nes_body and "n/a" in nes_body, nes_body
+        # The boundary heartbeat's adapter rate counter stamps a scheduled standby close (2026-12-21): the window count
+        # is the sum of the per-beat deltas, the cumulative counter splits cap from rate, and the allowance formula is
+        # the same min(B, max(0, R + B - V)) = 4 at the live profiles. An older heartbeat (the block above) has neither
+        # field and stays an explicit n/a; here 4 refusals pass and 5 fail only adapter_rate_limited.
+        def counter_heartbeat_lines(active_cum, active_delta, standby_cum, standby_delta, refused_standby):
+            out = []
+            for line in nes_lines:
+                if "[HEARTBEAT]" not in line:
+                    out.append(line)
+                    continue
+                if "state=standby" in line:
+                    line = line.replace("refused_by_adapter=0", f"refused_by_adapter={refused_standby}")
+                    line = line.replace("refused_delta=0", f"refused_delta={standby_delta}")
+                    cum, delta = standby_cum, standby_delta
+                else:
+                    cum, delta = active_cum, active_delta
+                line += (f" venue_rate_limited={cum} venue_rate_limited_delta={delta} "
+                         "venue_orders_per_second=20 risk_orders_per_second=20 risk_order_burst=4")
+                out.append(line)
+            return out
+
+        assert snap["venue_rate_limited"] is None and snap["venue_rate_source"] == "", snap
+        normal_counter = counter_heartbeat_lines(0, 0, 4, 4, 4)
+        snap_counter = standby_snapshot("nes", nes_start, nes_end, normal_counter, tick=0.0001)
+        report_counter = snap_counter["kept"] + snap_counter["lines"]
+        assert snap_counter["venue_rate_limited"] == 4, snap_counter
+        assert snap_counter["venue_rate_limited_cumulative"] == 4, snap_counter
+        assert snap_counter["venue_rate_limited_beats"] == 2, snap_counter
+        assert snap_counter["venue_rate_source"] == "heartbeat_delta", snap_counter
+        assert snap_counter["venue_orders_per_second"] == 20, snap_counter
+        assert snap_counter["risk_orders_per_second"] == 20 and snap_counter["risk_order_burst"] == 4, snap_counter
+        # The synthesized [VENUE] line splits the heartbeat's cumulative refusals: 4 rate refusals are not also held
+        # against the cap, so the normal close passes; the line carries the window's rate count and the adapter window.
+        assert any("rate_limited=4 cap_refused=0" in line and "orders_per_second=20" in line
+                   for line in report_counter), report_counter
+        said_counter = verdict_of(report_counter, continuous=True, shared_account=True, synthesis=snap_counter)
+        assert said_counter.startswith("verdict PASS"), said_counter
+        assert "adapter_rate_limited: 4 <= 4 (adapter rate_limited from the boundary heartbeat: sum of " in said_counter, said_counter
+        assert "over 2 beat(s), cumulative 4" in said_counter and "expected burst = min(order_burst 4" in said_counter, said_counter
+        assert "n/a: rate_limited, adapter_rate_limited" not in said_counter, said_counter
+        # One refusal above the allowance fails the clause; the cap clause still passes because the split is stamped.
+        over_counter = counter_heartbeat_lines(0, 0, 5, 5, 5)
+        snap_over_counter = standby_snapshot("nes", nes_start, nes_end, over_counter, tick=0.0001)
+        report_over_counter = snap_over_counter["kept"] + snap_over_counter["lines"]
+        said_over_counter = verdict_of(report_over_counter, continuous=True, shared_account=True,
+                                       synthesis=snap_over_counter)
+        assert said_over_counter.startswith("verdict FAIL (failed: adapter_rate_limited)"), said_over_counter
+        assert "adapter_rate_limited: 5 > 4" in said_over_counter, said_over_counter
+        assert "adapter_cap_refused" not in said_over_counter.split(" -- ")[0], said_over_counter
+        # A heartbeat that carries the cumulative counter but no per-beat delta falls back to the cumulative value
+        # (conservative for a multi-day process) and says so; it is not treated as a zero or an absent counter.
+        cumulative_only = [line.replace(" venue_rate_limited_delta=0", "")
+                           .replace(" venue_rate_limited_delta=4", "") for line in normal_counter]
+        snap_cumulative = standby_snapshot("nes", nes_start, nes_end, cumulative_only, tick=0.0001)
+        said_cumulative = verdict_of(snap_cumulative["kept"] + snap_cumulative["lines"], continuous=True,
+                                     shared_account=True, synthesis=snap_cumulative)
+        assert snap_cumulative["venue_rate_limited"] == 4, snap_cumulative
+        assert snap_cumulative["venue_rate_source"] == "heartbeat_cumulative", snap_cumulative
+        assert said_cumulative.startswith("verdict PASS"), said_cumulative
+        assert "no per-beat delta; conservative" in said_cumulative, said_cumulative
         # A printed session's rate-limited count over the bar still fails the clause: an N/A never hides a failure.
         hot = nes_lines + ["Dec 18 20:00:00 toyquant-test bash[1]: [RISK] fat_finger_bps=200 max_orders_per_second=20 "
                            "order_burst=4 fat_finger_rejections=0 rate_limited_orders=2500"]
@@ -2953,6 +3126,14 @@ def self_test():
     said = verdict_of(mixed_venue)
     assert said.startswith("verdict FAIL (failed: adapter_rate_limited)"), said
     assert "adapter_rate_limited: 5 > 4" in said, said
+    # The boundary-heartbeat stamp is a fallback: a real [VENUE] line carrying rate_limited still wins even when the
+    # synthesis dict carries a higher heartbeat counter.
+    heartbeat_shadow = {"venue_rate_limited": 5, "venue_rate_limited_cumulative": 5, "venue_rate_limited_beats": 1,
+                        "venue_rate_source": "heartbeat_delta", "venue_orders_per_second": 20,
+                        "risk_orders_per_second": 20, "risk_order_burst": 4}
+    said = verdict_of(rate_fixture(rate_limited=0), synthesis=heartbeat_shadow)
+    assert said.startswith("verdict PASS"), said
+    assert "adapter_rate_limited: 0 <= 4" in said and "adapter_rate_limited: 5" not in said, said
     # Missing pieces are explicit, never a silent pass: a pre-split [VENUE] line without rate_limited says n/a and
     # passes; a line with the field but no readable levers falls back to strict zero rather than a guessed allowance.
     pre_split = [line if "[VENUE]" not in line else

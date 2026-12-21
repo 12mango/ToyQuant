@@ -1377,7 +1377,8 @@ int main()
         assert(format_heartbeat(tick, 1234) ==
                "[HEARTBEAT] state=quoting quote_age_ms=1234 risk_pause=7 position=-11 fills=3 "
                "regime=active refused_by_adapter=0 refused_delta=0 risk_paused=0 kill_switch=0 "
-               "orders_sent=0 max_orders=0");
+               "orders_sent=0 max_orders=0 venue_rate_limited=0 venue_rate_limited_delta=0 "
+               "venue_orders_per_second=0 risk_orders_per_second=0 risk_order_burst=0");
 
         // A resting quote is not a pause; a quote whose cancel is outstanding is. A risk pause and the kill switch
         // share `blocked`; a refusal storm is its own `refusing` state; the adapter cap latch outranks a scheduled
@@ -1408,6 +1409,23 @@ int main()
         state.halted = true;
         assert(heartbeat_state_of(state) == HeartbeatState::Halted);
 
+        // The adapter-rate fields are appended facts: the line carries the cumulative counter, the per-beat delta and
+        // the three configured windows after `max_orders`, and the derived state is unchanged -- the storm test still
+        // reads `refused_delta` alone, so exposing the rate counter cannot alter admission or the state label.
+        HeartbeatTick rate_tick = tick;
+        rate_tick.venue_rate_limited = 12;
+        rate_tick.venue_rate_limited_delta = 3;
+        rate_tick.venue_orders_per_second = 20;
+        rate_tick.risk_orders_per_second = 20;
+        rate_tick.risk_order_burst = 4;
+        const std::string rate_line = format_heartbeat(rate_tick, 1234);
+        assert(rate_line.find("orders_sent=0 max_orders=0 venue_rate_limited=12 venue_rate_limited_delta=3 "
+                              "venue_orders_per_second=20 risk_orders_per_second=20 risk_order_burst=4") !=
+               std::string::npos);
+        assert(heartbeat_state_of(rate_tick) == HeartbeatState::Quoting);
+        rate_tick.refused_delta = 10;
+        assert(heartbeat_state_of(rate_tick) == HeartbeatState::Refusing);
+
         // Two beats of a fake clock: one line per interval, and the quote age moves with the last order that reached
         // the wire (`observe_quote`'s count), not with an adapter refusal.
         Heartbeat heartbeat(true, 0, 60'000);
@@ -1418,7 +1436,8 @@ int main()
         assert(heartbeat.beat(60'000, live_tick) ==
                "[HEARTBEAT] state=quoting quote_age_ms=60000 risk_pause=7 position=-11 fills=3 "
                "regime=active refused_by_adapter=0 refused_delta=0 risk_paused=0 kill_switch=0 "
-               "orders_sent=0 max_orders=0");
+               "orders_sent=0 max_orders=0 venue_rate_limited=0 venue_rate_limited_delta=0 "
+               "venue_orders_per_second=0 risk_orders_per_second=0 risk_order_burst=0");
         assert(!heartbeat.due(60'001));
         heartbeat.observe_quote(65'000, 1);
         live_tick.orders_sent = 1;
@@ -1427,7 +1446,8 @@ int main()
         assert(heartbeat.beat(120'000, live_tick) ==
                "[HEARTBEAT] state=quoting quote_age_ms=55000 risk_pause=7 position=-11 fills=3 "
                "regime=active refused_by_adapter=0 refused_delta=0 risk_paused=0 kill_switch=0 "
-               "orders_sent=1 max_orders=0");
+               "orders_sent=1 max_orders=0 venue_rate_limited=0 venue_rate_limited_delta=0 "
+               "venue_orders_per_second=0 risk_orders_per_second=0 risk_order_burst=0");
 
         // A replay constructs it disabled, and neither a tick nor a submission can print.
         Heartbeat replay(false, 0, 60'000);

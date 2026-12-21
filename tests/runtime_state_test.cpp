@@ -39,6 +39,13 @@ int main()
     // `risk_pause_count`, and `advance_skips` is the advance debounce's count.
     state.jump_pauses = 4;
     state.advance_skips = 9;
+    // The adapter rate-bound counter and the configured allowance windows: the daily report reads these on a
+    // scheduled standby close, where no process-end [VENUE] line exists.
+    state.venue_rate_limited = 6;
+    state.venue_rate_limited_delta = 2;
+    state.venue_orders_per_second = 20;
+    state.risk_orders_per_second = 20.0;
+    state.risk_order_burst = 4;
     const std::string json = runtime_state_json(state);
     assert(json.find("\"regime\":\"standby\"") != std::string::npos);
     assert(json.find("\"order_size\":10000000") != std::string::npos);
@@ -59,7 +66,14 @@ int main()
     // knew in the same order and a new reader sees the jump count apart from the aggregate risk pauses.
     assert(json.find("\"jump_pauses\":4") != std::string::npos);
     assert(json.find("\"advance_skips\":9") != std::string::npos);
-    assert(json.find("\"kill_switch\":false,\"jump_pauses\":4,\"advance_skips\":9}") != std::string::npos);
+    assert(json.find("\"venue_rate_limited\":6") != std::string::npos);
+    assert(json.find("\"venue_rate_limited_delta\":2") != std::string::npos);
+    assert(json.find("\"venue_orders_per_second\":20") != std::string::npos);
+    assert(json.find("\"risk_orders_per_second\":20") != std::string::npos);
+    assert(json.find("\"risk_order_burst\":4") != std::string::npos);
+    assert(json.find("\"kill_switch\":false,\"jump_pauses\":4,\"advance_skips\":9,"
+                    "\"venue_rate_limited\":6,\"venue_rate_limited_delta\":2,\"venue_orders_per_second\":20,"
+                    "\"risk_orders_per_second\":20,\"risk_order_burst\":4}") != std::string::npos);
     // The old keys keep their order and values: a reader of the pre-2026-12-18 file still finds them where it did.
     assert(json.find("\"halted\":true,\"depth_depletion_triggers_bid\":3") != std::string::npos);
     // The escape: a mode string can never break the one-line JSON.
