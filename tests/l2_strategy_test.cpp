@@ -3359,6 +3359,59 @@ int main()
         assert(close_ask > open_ask);  // the lean is against the long and relaxes as the session runs out
         assert(std::abs(ask_at(13 * 60 + 31, 0.0) - ask_at(15 * 60 + 29, 0.0)) < 1e-9);  // zero adds nothing
     }
+    // The finite-session clock at midnight: --session-start=00:00 is a valid UTC start and must bind, not be read as
+    // the unset value. A long position is leaned against at 00:30 (fraction ~0.98) and relaxes towards the 23:59 close;
+    // the -1 sentinel (no --session-start) leaves both reads equal; --as-skew-steady keeps the open lean at both ends.
+    {
+        const uint64_t day_ms = (1'794'834'900'007ULL / 86'400'000ULL) * 86'400'000ULL;
+        const auto ask_at = [&](double session_start_minute, bool steady, int minute_of_day)
+        {
+            L2MarketMakerBase maker(L2MarketMakerBaseConfig{
+                .risk = {
+                    .inventory_limit = 100,
+                    .wind_down_end_minute = 23.0 * 60.0 + 59.0,
+                    .as_skew_bps = 50.0,
+                    .session_start_minute = session_start_minute,
+                    .as_skew_steady = steady,
+                },
+                .quote = {
+                    .order_size = 1,
+                    .base_spread = 1.5,
+                    .tick_size = 0.5,
+                },
+                .signal = {
+                    .signal_mode = L2SignalMode::Baseline,
+                },
+            });
+            L2MarketView at;
+            at.symbol = view.symbol;
+            at.ts = day_ms + static_cast<uint64_t>(minute_of_day) * 60ULL * 1'000ULL;
+            at.top = view.top;
+            const auto open = maker.on_l2_market_view(at);
+            assert(open.size() == 2);
+            maker.on_order_submitted(StrategyOrder{open[0].side, at.symbol.str(), open[0].price, 1, 93});
+            maker.on_order_update(ExecutionReport{.order_id = 93,
+                                                  .side = exchange::Side::Buy,
+                                                  .exec_type = ExecType::Trade,
+                                                  .symbol = at.symbol.str(),
+                                                  .price = open[0].price,
+                                                  .quantity = 1,
+                                                  .owner = "MarketMaker"});
+            for (const auto& order : maker.on_l2_market_view(at))
+                if (order.side == Side::Sell) return order.price;
+            return 0.0;
+        };
+        const double open_ask = ask_at(0.0, false, 30);              // 00:30 UTC, start 00:00
+        const double close_ask = ask_at(0.0, false, 23 * 60 + 50);   // 23:50 UTC, close 23:59
+        assert(open_ask > 0.0 && close_ask > 0.0);
+        assert(close_ask > open_ask);  // the A-S lean is against the long at the open and relaxes at the close
+        const double no_clock_open = ask_at(-1.0, false, 30);
+        const double no_clock_close = ask_at(-1.0, false, 23 * 60 + 50);
+        assert(std::abs(no_clock_open - no_clock_close) < 1e-9);  // -1 is unset: no clock, no A-S shift
+        const double steady_open = ask_at(0.0, true, 30);
+        const double steady_close = ask_at(0.0, true, 23 * 60 + 50);
+        assert(std::abs(steady_open - steady_close) < 1e-9);  // constant tau ignores the clock
+    }
     // Phase 5a: the regime gate. Standby quotes nothing; the reduce-only keeps only the side that closes the carried
     // position; Active is the full quote the earlier blocks exercise. The gate sits in the public `quote`, so every
     // caller -- the replay and the live session -- sees the same state.

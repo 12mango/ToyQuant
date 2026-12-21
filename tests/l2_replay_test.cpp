@@ -722,4 +722,58 @@ int main()
             assert(bad_error.find("--jump-bps-per-tick") != std::string::npos);
         }
     }
+
+    // The A-S finite-session clock: the default session start is the -1 unset sentinel (not 0, so 00:00 can be a real
+    // midnight start); 00:00 parses to 0.0 and the finite form is accepted; 24:00 is refused for both clocks; and the
+    // last --session-start wins, which is why a trailing base --session-start=00:00 overrides an arm's 00:01.
+    {
+        const auto parse_with = [&](std::vector<std::string> tokens, AppConfig& cfg, std::string& error) {
+            std::vector<char*> argv;
+            for (auto& token : tokens) argv.push_back(token.data());
+            return parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error);
+        };
+        const std::vector<std::string> base_tokens{"toy_quant", "l2_replay", trades_path.string(),
+                                                   depth_path.string(), "BTC-PERPETUAL", "0", "active_l2", "1",
+                                                   "prorata"};
+        const auto l2_with = [&](std::initializer_list<const char*> extra, AppConfig& cfg, std::string& error) {
+            std::vector<std::string> tokens = base_tokens;
+            for (const char* flag : extra) tokens.emplace_back(flag);
+            return parse_with(std::move(tokens), cfg, error);
+        };
+        {
+            AppConfig cfg;
+            std::string error;
+            assert(l2_with({}, cfg, error));
+            assert(cfg.session_start_minute == -1.0);
+            assert(cfg.wind_down_end_minute == 0.0);
+            assert(cfg.as_skew_bps == 0.0 && !cfg.as_skew_steady);
+        }
+        {
+            AppConfig midnight;
+            std::string error;
+            assert(l2_with({"--as-skew-bps=10", "--session-start=00:00", "--wind-down-end=23:59"},
+                           midnight, error));
+            assert(midnight.as_skew_bps == 10.0);
+            assert(midnight.session_start_minute == 0.0);
+            assert(midnight.wind_down_end_minute == 23.0 * 60.0 + 59.0);
+            AppConfig steady;
+            std::string steady_error;
+            assert(l2_with({"--as-skew-bps=10", "--as-skew-steady"}, steady, steady_error));
+            assert(steady.as_skew_steady && steady.session_start_minute == -1.0);
+            AppConfig duplicate;
+            std::string duplicate_error;
+            assert(l2_with({"--as-skew-bps=10", "--session-start=00:01", "--wind-down-end=23:59",
+                            "--session-start=00:00"},
+                           duplicate, duplicate_error));
+            assert(duplicate.session_start_minute == 0.0);  // last occurrence wins
+        }
+        for (const char* bad : {"--session-start=24:00", "--session-start=00:60", "--session-start=abc",
+                                "--wind-down-end=24:00", "--wind-down-end=aa:bb"})
+        {
+            AppConfig refused;
+            std::string bad_error;
+            assert(!l2_with({bad}, refused, bad_error));
+            assert(!bad_error.empty());
+        }
+    }
 }
