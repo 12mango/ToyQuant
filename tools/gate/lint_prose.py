@@ -627,7 +627,13 @@ def main():
                         # in `docs/TOOLS.md` with the tool and its all-day amendment.
                         # `tools/ops/disk_guard.py`-style tool-owned flags: `--self-test-prune` is the prune mode's
                         # self-test, named in docs/TOOLS.md with the tool's maintenance half.
-                        "--floor-usd", "--cap-usd", "--force-maintenance", "--self-test-prune"}:
+                        # `tools/ops/space_guard.py` and `run_guarded.sh` own these: the reclaim apply/dry switch, the
+                        # alert delivery test and its simulated level, the heavy/light floor and strict-warn modes,
+                        # the no-reclaim/no-poly/no-popup test and selector switches. Named in docs/TOOLS.md and
+                        # docs/LIVE_OPS.md with the tools; they are operator/guard knobs, not engine flags.
+                        "--floor-usd", "--cap-usd", "--force-maintenance", "--self-test-prune",
+                        "--apply", "--test-alert", "--c-free-override-gb", "--light", "--strict-warn",
+                        "--heavy", "--no-reclaim", "--no-poly", "--no-popup", "--protect", "--desktop-dir"}:
             problems.append(f"{flag} is mentioned in a document and is not a flag the binary accepts")
     for model in sorted(models):
         if model not in text.lower():

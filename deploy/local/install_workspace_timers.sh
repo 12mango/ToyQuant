@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The workspace timers and services, as one installable command: the new-listing recorder (a systemd user unit), the
-# daily UP capture (00:00-15:30 UTC, 15.5 hours), the daily D-1 official-depth fetch (01:00 UTC) and, where the research
-# lane is present, the Polymarket capture (a supervised always-on service). They run on the *workspace*, not the live
-# host, and they were machine-local files under ~/.config/systemd/user until 2026-12-04 -- a new workspace would have
-# had to re-derive them.
+# daily UP capture (00:00-15:30 UTC, 15.5 hours), the daily D-1 official-depth fetch (01:00 UTC), the **project-wide
+# disk-space guard** (reclaim + C: alert every 10 min; 2026-12-21) and, where the research lane is present, the
+# Polymarket capture (a supervised always-on service). They run on the *workspace*, not the live host, and they were
+# machine-local files under ~/.config/systemd/user until 2026-12-04 -- a new workspace would have had to re-derive them.
 #
 # Why 00:00 and not 12:30 (measured 2026-12-05). The day-level filter's signal is the 24 h mid RV ending at the 12:30
 # UTC open. The official daily archive is published only at **00:17-00:31 UTC of the next day** (Last-Modified of
@@ -26,6 +26,9 @@ PYTHON=${PYTHON:-$(command -v python3)}
 UNIT_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 DATA_ROOT=$("$PYTHON" -c 'import sys; sys.path.insert(0, "tools/lib"); import roots; print(roots.data_dir())' 2>/dev/null || true)
 DATA_ROOT=${DATA_ROOT:-$ROOT/data}
+OUT_ROOT=$("$PYTHON" -c 'import sys; sys.path.insert(0, "tools/lib"); import roots; print(roots.out_dir())' 2>/dev/null || true)
+OUT_ROOT=${OUT_ROOT:-$ROOT/out}
+PYTHON_DIR=$(dirname "$PYTHON")
 CHECK=0
 [ "${1:-}" = "--check" ] && CHECK=1
 
@@ -47,6 +50,8 @@ dnacapture_timer=$UNIT_DIR/toyquant-dnacapture.timer
 depthfetch_service=$UNIT_DIR/toyquant-depthfetch.service
 depthfetch_timer=$UNIT_DIR/toyquant-depthfetch.timer
 polymarket_service=$UNIT_DIR/toyquant-polymarket.service
+space_guard_service=$UNIT_DIR/toyquant-space-guard.service
+space_guard_timer=$UNIT_DIR/toyquant-space-guard.timer
 # The Polymarket capture is a research-lane script and research/ is git-ignored: the unit is installed only where the
 # script is present, so a fresh clone without the research lane skips it instead of failing the installer.
 polymarket_script=$ROOT/research/polymarket_capture/capture.py
@@ -190,6 +195,46 @@ WantedBy=default.target
 UNIT
 }
 
+# The project-wide disk guard (2026-12-21). The old unit was Polymarket-pilot-only: it reclaimed the pilot's archived
+# cuts and logged C: free, while OKX research runs, orders/logs, worktrees and closed-line scan cuts grew the WSL VHDX
+# 475 -> 536 GB in four hours and no alert reached the owner. This unit runs the whole-project guard every 10 minutes:
+# safe reclaim, C: floor, Desktop/balloon/mail alert; the Polymarket reclaim is invoked inside it, so the pilot's
+# reclaim still runs. `--apply` is explicit so a hand-run without it is a dry run.
+render_space_guard_service() {
+  cat <<UNIT
+[Unit]
+Description=ToyQuant project-wide disk guard (safe reclaim + C: floor + owner alert; Polymarket reclaim kept)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=$ROOT
+Environment=HOME=$HOME
+Environment=PATH=$PYTHON_DIR:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=$PYTHON $ROOT/tools/ops/space_guard.py reclaim --apply --alert
+TimeoutStartSec=900
+StandardOutput=append:$OUT_ROOT/runtime/space_guard.timer.log
+StandardError=append:$OUT_ROOT/runtime/space_guard.timer.log
+UNIT
+}
+
+render_space_guard_timer() {
+  cat <<UNIT
+[Unit]
+Description=ToyQuant project-wide disk guard every 10 minutes (reclaim + C: alert; replaces the Polymarket-only timer)
+
+[Timer]
+OnCalendar=*:0/10
+Persistent=true
+RandomizedDelaySec=30
+Unit=toyquant-space-guard.service
+
+[Install]
+WantedBy=timers.target
+UNIT
+}
+
 self_test() {
   local failed=0 unit max tout label
   for pair in "UP:$UP_MAX_SECONDS:$UP_TIMEOUT_SECONDS:$(render_capture_service)" \
@@ -208,7 +253,17 @@ self_test() {
     fi
   done
   [ "$failed" = 0 ] || return 1
-  echo "install_workspace_timers self-test OK (UP $UP_MAX_SECONDS s < $UP_TIMEOUT_SECONDS s; DNA $DNA_MAX_SECONDS s < $DNA_TIMEOUT_SECONDS s, parsed from the rendered units)"
+  # The project-wide guard timer must exist in the rendered units and name a real tracked script; a timer pointing at
+  # the old research-lane-only script is exactly the 2026-12-21 failure.
+  local sg_timer sg_service
+  sg_timer=$(render_space_guard_timer)
+  sg_service=$(render_space_guard_service)
+  printf '%s\n' "$sg_timer" | grep -q '^OnCalendar=\*:0/10$' || { echo "self-test: the space guard timer is not every 10 min" >&2; failed=1; }
+  printf '%s\n' "$sg_timer" | grep -q '^Unit=toyquant-space-guard.service$' || { echo "self-test: the space guard timer names the wrong unit" >&2; failed=1; }
+  printf '%s\n' "$sg_service" | grep -q 'tools/ops/space_guard.py reclaim --apply --alert' || { echo "self-test: the space guard service does not run the project-wide guard" >&2; failed=1; }
+  [ -f "$ROOT/tools/ops/space_guard.py" ] || { echo "self-test: tools/ops/space_guard.py is absent" >&2; failed=1; }
+  [ "$failed" = 0 ] || return 1
+  echo "install_workspace_timers self-test OK (UP $UP_MAX_SECONDS s < $UP_TIMEOUT_SECONDS s; DNA $DNA_MAX_SECONDS s < $DNA_TIMEOUT_SECONDS s; project-wide space guard every 10 min, parsed from the rendered units)"
   return 0
 }
 
@@ -224,6 +279,8 @@ if [ "$CHECK" = 1 ]; then
   echo "# $depthfetch_timer"; render_depthfetch_timer
   if [ -f "$polymarket_script" ]; then echo "# $polymarket_service"; render_polymarket_service
   else echo "# $polymarket_service: skipped (the research-lane capture script is absent)"; fi
+  echo "# $space_guard_service"; render_space_guard_service
+  echo "# $space_guard_timer"; render_space_guard_timer
   exit 0
 fi
 
@@ -236,12 +293,15 @@ render_dnacapture_timer > "$dnacapture_timer"
 render_depthfetch_service > "$depthfetch_service"
 render_depthfetch_timer > "$depthfetch_timer"
 if [ -f "$polymarket_script" ]; then render_polymarket_service > "$polymarket_service"; fi
+render_space_guard_service > "$space_guard_service"
+render_space_guard_timer > "$space_guard_timer"
 systemctl --user daemon-reload
 systemctl --user enable --now toyquant-newlisting.service
 systemctl --user enable --now toyquant-upcapture.timer
 systemctl --user enable --now toyquant-dnacapture.timer
 systemctl --user enable --now toyquant-depthfetch.timer
 if [ -f "$polymarket_script" ]; then systemctl --user enable --now toyquant-polymarket.service; fi
+systemctl --user enable --now toyquant-space-guard.timer
 # `enable --now` on a timer that is already active keeps its old in-memory schedule: measured 2026-12-05, a rewritten
 # 00:00 UTC timer read `NEXT -` until it was restarted. A restart of the *timer* does not touch the capture already
 # running, which is what makes re-running this installer safe during the window.
@@ -249,12 +309,14 @@ systemctl --user restart toyquant-upcapture.timer
 # The DNA capture timer is restarted for the same reason; the running capture is untouched (a timer restart does not
 # stop the service it triggered).
 systemctl --user restart toyquant-dnacapture.timer
-# The same keep-the-old-schedule rule applies to the fetch timer.
+# The same keep-the-old-schedule rule applies to the fetch timer and the project-wide space guard (the old unit in
+# ~/.config/systemd/user was the Polymarket-only timer until 2026-12-21; restarting the timer does not run the service).
 systemctl --user restart toyquant-depthfetch.timer
-echo "install_workspace_timers: wrote $newlisting, $capture_service, $capture_timer, $dnacapture_service, $dnacapture_timer, $depthfetch_service, $depthfetch_timer; enabled"
+systemctl --user restart toyquant-space-guard.timer
+echo "install_workspace_timers: wrote $newlisting, $capture_service, $capture_timer, $dnacapture_service, $dnacapture_timer, $depthfetch_service, $depthfetch_timer, $space_guard_service, $space_guard_timer; enabled"
 if [ -f "$polymarket_script" ]; then
   echo "install_workspace_timers: wrote $polymarket_service (research lane present); enabled"
-  systemctl --user --no-pager status toyquant-newlisting.service toyquant-upcapture.timer toyquant-depthfetch.timer toyquant-polymarket.service 2>&1 | grep -E "^●|Active:|NEXT" || true
+  systemctl --user --no-pager status toyquant-newlisting.service toyquant-upcapture.timer toyquant-depthfetch.timer toyquant-polymarket.service toyquant-space-guard.timer 2>&1 | grep -E "^●|Active:|NEXT" || true
 else
   echo "install_workspace_timers: Polymarket service skipped (the research-lane capture script is absent)"
   systemctl --user --no-pager status toyquant-newlisting.service toyquant-upcapture.timer toyquant-depthfetch.timer 2>&1 | grep -E "^●|Active:|NEXT" || true

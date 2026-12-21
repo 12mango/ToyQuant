@@ -24,6 +24,28 @@ puts exempt units under "Service restarts being deferred"); a clean stop with no
 rows in `journal`. If the archive is absent (the host's notifier predates the archive), triage says so and falls back to
 the `.last` mail times; a deploy installs the notifier that writes it. A read runs the static predeploy only (a few seconds) rather than the 67-103 s of host self-tests a deploy pays.
 
+## When C: is filling / before a heavy run
+
+The workspace's project-wide disk guard runs every 10 minutes (`toyquant-space-guard.timer`, installed by
+`deploy/local/install_workspace_timers.sh`): it reclaims regenerable heavy run materials, keeps the Polymarket reclaim
+working, and alerts the owner when C: falls below 30 GB. The guard is the whole project's, not the Polymarket pilot's --
+the 2026-12-21 incident grew the WSL VHDX 475 -> 536 GB in four hours while C: fell to 4.4 GB and the old pilot-only
+timer neither reclaimed OKX artifacts nor alerted.
+
+| step | command | what it answers |
+|---|---|---|
+| is the guard alive? | `systemctl --user list-timers toyquant-space-guard.timer`; `tail -5 ~/tq-roots/out/runtime/space_guard.log` | next fire and the last C:/WSL/VHDX line (`C_free=`, `vhdx_alloc=`, `level=`) |
+| what is filling C:? | `python3 tools/ops/space_guard.py status --top` | C: free, WSL used/free, VHDX allocated vs apparent, and the largest `out/`, `windows/`, `cuts/` and data directories |
+| what would be reclaimed? | `python3 tools/ops/space_guard.py reclaim --dry-run` | every path the policy would delete and the GB (default is a dry run; `--apply` deletes) |
+| run a heavy batch safely | `bash tools/ops/run_guarded.sh --heavy -- <command>` | reclaim first when C: < 40 GB; OK >= 40 GB, WARN 30-40 GB, STOP HEAVY below 30 GB (refused, exit 75), EMERGENCY below 15 GB; `TQ_GUARD_FORCE=1` overrides a refusal loudly |
+| test the alert path | `python3 tools/ops/space_guard.py --test-alert` | a Windows Desktop `ToyQuant_SPACE_ALERT_TEST.txt`, a Windows balloon, an archive row in `space_guard_alerts.jsonl`, and mail if `deploy/notify.py`'s SMTP is configured |
+
+The guard protects `lat250` resume directories, the active OKX windows (`okx-archetypes`, `okx-p1-reanchor`,
+`okx-highprice-ev-fu2`, `okx-p0-hardcode-v2`, `okx-mech-fills`), `out/runtime`, live records, the 12-19..22 inputs,
+current-line cuts and all `data/v2`; it skips anything a live process holds open or that changed in the last 15 minutes.
+The WSL VHDX is sparse with discard, so freed blocks return to C: without a manual compact -- the apply line prints the
+before/after C: free and VHDX allocation. To change the policy, edit `tools/ops/space_guard_policy.json` and dry-run.
+
 ## Before the open (T-15 minutes)
 
 | check | command | what a pass looks like |
