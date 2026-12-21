@@ -48,8 +48,24 @@ from pathlib import Path
 ENV_FILE = os.environ.get("TOYQUANT_NOTIFY_ENV") or "/etc/toyquant/notify.env"
 # The host's live file is the second place, because the operator already keeps `SMTP_*` there: one file for the seat, the
 # venue key and the mail, and `ALERT_EMAIL_TO` is accepted as the recipient beside `NOTIFY_TO`.
-ENV_FILES = (ENV_FILE, "/etc/toyquant/live.env")
 ETC_DIR = Path(os.environ.get("TOYQUANT_ETC_DIR", "/etc/toyquant"))
+# The names load_settings reads from the environment and from the two operator files. Kept here so the self-test can
+# clear and restore exactly these names around its isolation block.
+SETTING_NAMES = ("SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM", "NOTIFY_TO", "ALERT_EMAIL_TO")
+
+
+def env_files():
+    """The two operator files load_settings reads, resolved at call time.
+
+    The first follows ENV_FILE (``TOYQUANT_NOTIFY_ENV`` at import, ``/etc/toyquant/notify.env`` by default); the
+    second follows ETC_DIR (``TOYQUANT_ETC_DIR``, ``/etc/toyquant`` by default). Resolving both at call time lets the
+    self-test point them at a nonexistent temp directory instead of reading the host's real notify.env/live.env and
+    asserting defaults against whatever credentials the operator installed there. A real run sees the same two paths
+    as before: ``ENV_FILE`` and ``/etc/toyquant/live.env``.
+    """
+    return (ENV_FILE, str(ETC_DIR / "live.env"))
+
+
 PROPERTIES = ("ActiveState", "SubState", "Result", "NRestarts", "ExecMainStatus")
 # One mail per failure episode, not one per restart attempt (measured 2026-12-04: five mails for one crash loop).
 COOLDOWN_SECONDS = float(os.environ.get("NOTIFY_COOLDOWN_SECONDS", "900"))
@@ -69,7 +85,7 @@ NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 
 def load_settings():
     """The SMTP settings from the environment, then from the two operator files. A name already set is never overridden."""
-    for path in ENV_FILES:
+    for path in env_files():
         try:
             with open(path) as handle:
                 for line in handle:
@@ -82,8 +98,7 @@ def load_settings():
             continue
         except PermissionError:
             print(f"notify: {path} is not readable by this user", file=sys.stderr)
-    settings = {name: os.environ.get(name, "") for name in
-                ("SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM", "NOTIFY_TO", "ALERT_EMAIL_TO")}
+    settings = {name: os.environ.get(name, "") for name in SETTING_NAMES}
     settings["NOTIFY_TO"] = settings["NOTIFY_TO"] or settings["ALERT_EMAIL_TO"]
     return settings
 
@@ -518,6 +533,8 @@ def self_test():
     import io
     import tempfile
 
+    original_env_file = ENV_FILE
+    original_settings = {name: os.environ.get(name) for name in SETTING_NAMES}
     state = {"ActiveState": "failed", "SubState": "failed", "Result": "exit-code", "NRestarts": "5",
              "ExecMainStatus": "1"}
     # A temporary seat: yaml with the cell and the shield, env with the instrument and ports.
@@ -608,11 +625,46 @@ def self_test():
     assert not should_send("toyquant-relay.service", now=1001.0)
     assert should_send("toyquant-relay.service", now=2000.0)
     assert should_send("toyquant-live.service", now=1001.0)
-    # Both operator files are consulted, and the recipient answers to two names.
-    assert ENV_FILES == (ENV_FILE, "/etc/toyquant/live.env"), ENV_FILES
-    os.environ.pop("NOTIFY_TO", None)
+    # Both operator files are consulted, and the recipient answers to two names. The paths resolve at call time from
+    # ENV_FILE and ETC_DIR: the self-test moves both to a nonexistent temp directory, so a real /etc/toyquant/notify.env
+    # or live.env installed on the host cannot turn this check into a false failure (nor can this check read it).
+    assert env_files() == (ENV_FILE, str(etc / "live.env")), env_files()
+    missing_dir = Path(tempfile.mkdtemp())
+    missing_notify = missing_dir / "notify.env"
+    missing_live = missing_dir / "live.env"
+    for name in SETTING_NAMES:
+        os.environ.pop(name, None)
     os.environ["ALERT_EMAIL_TO"] = "operator@example.com"
-    assert load_settings()["NOTIFY_TO"] == "operator@example.com", load_settings()
+    try:
+        globals()["ENV_FILE"] = str(missing_notify)
+        globals()["ETC_DIR"] = missing_dir
+        assert env_files() == (str(missing_notify), str(missing_live)), env_files()
+        assert not missing_notify.exists() and not missing_live.exists()
+        assert load_settings()["NOTIFY_TO"] == "operator@example.com", load_settings()
+        assert load_settings()["SMTP_HOST"] == "", load_settings()
+        # Positive checks that env_files() is what load_settings reads, in order: the second path alone supplies the
+        # recipient and SMTP host, and the first path's NOTIFY_TO wins beside the second's SMTP_HOST (setdefault).
+        missing_live.write_text("ALERT_EMAIL_TO=live@example.com\nSMTP_HOST=smtp.live.example\n")
+        for name in SETTING_NAMES:
+            os.environ.pop(name, None)
+        live = load_settings()
+        assert live["NOTIFY_TO"] == "live@example.com" and live["SMTP_HOST"] == "smtp.live.example", live
+        missing_notify.write_text("NOTIFY_TO=notify@example.com\n")
+        for name in SETTING_NAMES:
+            os.environ.pop(name, None)
+        both = load_settings()
+        assert both["NOTIFY_TO"] == "notify@example.com", both
+        assert both["SMTP_HOST"] == "smtp.live.example", both
+    finally:
+        # Restore the operator's notify path and environment; ETC_DIR stays the self-test's own seat directory, which
+        # the compose and main-path checks below read (it was a temp dir before this change too).
+        globals()["ENV_FILE"] = original_env_file
+        globals()["ETC_DIR"] = etc
+        for name, value in original_settings.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
     # The archive: one JSON object per line, UTF-8 with the emoji and Chinese kept readable, oldest first.
     archive_dir = Path(tempfile.mkdtemp())
