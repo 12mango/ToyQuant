@@ -23,6 +23,13 @@
 #   tools/ops/jobq.sh tail <name> [lines]
 #   tools/ops/jobq.sh stop       # finish the current job, then stop
 #
+# **The default C: floor guard.** Before a queued job starts, the runner calls `tools/ops/run_guarded.sh --heavy` as a
+# preflight when that wrapper exists (the project-wide disk guard: it reclaims when C: is below the trigger and refuses
+# below 30 GB, EMERGENCY below 15 GB). A refusal marks the job `blocked` and prints the guard's sentence in the runner
+# log instead of running into a full disk. `TQ_GUARD_FORCE=1 tools/ops/jobq.sh run` (or `run_guarded.sh --heavy --force
+# -- <command>` for a direct run) is the documented loud escape; `TQ_GUARD_NO_RECLAIM=1` checks without reclaiming. The
+# wrapper logs every check to `$TQ_OUT_DIR/runtime/space_guard_wrapper.log`.
+#
 # **The constraints are this machine's, measured 2026-11-29**: 8 cores, 15 GB of memory, and 6.0 GB free on `/tmp`'s
 # 7.7 GB tmpfs -- so the binding resource is the tmpfs, not the CPU, and one symbol's seven-day cut set is ~1.5 GB by the
 # gate's own note. Hence: **one job at a time** (a serial queue is the only shape that keeps two sweeps out of one cuts
@@ -177,6 +184,21 @@ cmd_run() {
       mv "$job" "$STATE/pending/$(basename "$job" .job).blocked" 2>/dev/null || true
       continue
     fi
+    # The project-wide C: floor (the guard the wrapper installs): `run_guarded.sh --heavy` reclaims when C: is under
+    # the trigger and refuses below 30 GB (EMERGENCY below 15 GB). Run it as a preflight before the job starts; a
+    # refusal (rc 75) marks the job blocked with the guard's own sentence instead of running into a full disk, the same
+    # shape as the `--needs-gb` refusal above. Only when the wrapper exists, so a tree without the guard still queues.
+    # Escape: `TQ_GUARD_FORCE=1` (proceeds loudly, the wrapper's own documented force), or call run_guarded directly
+    # with --force. The wrapper logs each check to `$TQ_OUT_DIR/runtime/space_guard_wrapper.log`.
+    if [ -f "$ROOT/tools/ops/run_guarded.sh" ]; then
+      local guard_out guard_rc=0
+      guard_out=$(bash "$ROOT/tools/ops/run_guarded.sh" --heavy -- true 2>&1) || guard_rc=$?
+      if [ "$guard_rc" -ne 0 ]; then
+        echo "jobq: blocked -- $name: space guard refused (rc=$guard_rc); clear C: space or set TQ_GUARD_FORCE=1 to override: $(printf '%s' "$guard_out" | tail -n 2 | tr '\n' ' ')"
+        mv "$job" "$STATE/pending/$(basename "$job" .job).blocked" 2>/dev/null || true
+        continue
+      fi
+    fi
     mv "$job" "$STATE/running/$(basename "$job")"
     job="$STATE/running/$(basename "$job")"
     date -u +%Y-%m-%dT%H:%MZ > "$STATE/$name.started"
@@ -317,7 +339,9 @@ cmd_self_test() {
     rm -rf "$scratch"
     return 1
   fi
-  JOBQ_ROOT=$scratch JOBQ_NICE=0 bash "$0" run --foreground > "$scratch/selftest.log" 2>&1
+  # Force C: free high for the normal path so the test does not depend on the host's free space; the default guard
+  # still runs (it exists in the tree) and passes.
+  SPACE_GUARD_C_FREE_OVERRIDE_GB=500 JOBQ_ROOT=$scratch JOBQ_NICE=0 bash "$0" run --foreground > "$scratch/selftest.log" 2>&1
   # The post-hook runs detached, so it is polled rather than assumed done with the queue.
   for _ in $(seq 1 100); do
     [ -f "$scratch/hooked.txt" ] && break
@@ -348,8 +372,50 @@ cmd_self_test() {
     rm -rf "$scratch"
     return 1
   }
-  rm -rf "$scratch"
-  echo "jobq self-test OK (duplicate refused, exits 0 and 7 recorded, the disk guard blocking, the post-hook run, the table rendered)"
+  # The default C: floor guard path: with C: forced to 5 GB (EMERGENCY), the wrapper refuses (rc 75/guard rc 30) and
+  # jobq marks the job blocked without running it; TQ_GUARD_FORCE=1 is the documented escape and lets a second job
+  # run loudly. Both go through the real run_guarded.sh + space_guard.py override, so the wiring is tested end to end.
+  local gscratch gstatus
+  gscratch=$(mktemp -d)
+  JOBQ_ROOT=$gscratch JOBQ_NICE=0 bash "$0" add guardblock --bar "blocked by the space guard" \
+    -- sh -c "echo ran > $gscratch/blocked.ran" > /dev/null
+  TQ_GUARD_NO_RECLAIM=1 SPACE_GUARD_C_FREE_OVERRIDE_GB=5 JOBQ_ROOT=$gscratch JOBQ_NICE=0 bash "$0" run --foreground > "$gscratch/guard.log" 2>&1
+  grep -q 'space guard refused' "$gscratch/guard.log" || {
+    echo "jobq self-test: the space-guard refusal was not reported:" >&2
+    cat "$gscratch/guard.log" >&2
+    rm -rf "$scratch" "$gscratch"
+    return 1
+  }
+  [ ! -e "$gscratch/blocked.ran" ] || {
+    echo "jobq self-test: a job refused by the space guard still ran" >&2
+    rm -rf "$scratch" "$gscratch"
+    return 1
+  }
+  gstatus=$(JOBQ_ROOT=$gscratch bash "$0" status 2>&1)
+  printf '%s' "$gstatus" | grep -q 'guardblock *blocked' || {
+    echo "jobq self-test: a space-guard-refused job is not marked blocked:" >&2
+    printf '%s\n' "$gstatus" >&2
+    rm -rf "$scratch" "$gscratch"
+    return 1
+  }
+  JOBQ_ROOT=$gscratch JOBQ_NICE=0 bash "$0" add guardforce --bar "forced past the space guard" \
+    -- sh -c "echo ran > $gscratch/forced.ran" > /dev/null
+  TQ_GUARD_FORCE=1 TQ_GUARD_NO_RECLAIM=1 SPACE_GUARD_C_FREE_OVERRIDE_GB=5 JOBQ_ROOT=$gscratch JOBQ_NICE=0 bash "$0" run --foreground > "$gscratch/force.log" 2>&1
+  [ -f "$gscratch/forced.ran" ] || {
+    echo "jobq self-test: TQ_GUARD_FORCE=1 did not let the job run:" >&2
+    cat "$gscratch/force.log" >&2
+    rm -rf "$scratch" "$gscratch"
+    return 1
+  }
+  gstatus=$(JOBQ_ROOT=$gscratch bash "$0" status 2>&1)
+  printf '%s' "$gstatus" | grep -q 'guardforce *done(0)' || {
+    echo "jobq self-test: the forced job did not finish done(0):" >&2
+    printf '%s\n' "$gstatus" >&2
+    rm -rf "$scratch" "$gscratch"
+    return 1
+  }
+  rm -rf "$scratch" "$gscratch"
+  echo "jobq self-test OK (duplicate refused, exits 0 and 7 recorded, the disk guard blocking, the space-guard refusal and TQ_GUARD_FORCE escape, the post-hook run, the table rendered)"
   return 0
 }
 
