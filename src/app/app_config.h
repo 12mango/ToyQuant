@@ -569,6 +569,10 @@ struct AppConfig
     // window's range in bps rather than in ticks, so one setting means the same thing across instruments and mid levels.
     // The parser refuses a run that names both rulers.
     double jump_bps = 0.0;
+    // From --jump-bps-per-tick: the tick-scaled ruler, `max(20, K * tick_bps)` bps on each view (the 20 bps floor is
+    // `ActiveL2MarketMakerConfig::kJumpFloorBps`), so K is a multiple of the instrument's tick and the floor keeps a
+    // small-tick instrument off ordinary noise. 0 leaves the fixed rulers; the parser refuses naming it with either.
+    double jump_bps_per_tick = 0.0;
     // The directional shield: a downward jump freezes only the bid and an upward one only the ask, so the other side
     // keeps quoting to catch the post-sweep refill. Off by default; it needs the window, a ruler and the cooldown.
     bool jump_directional = false;

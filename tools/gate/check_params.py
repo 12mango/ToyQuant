@@ -4,7 +4,8 @@
 A live parameter is written in four places -- a C++ flag, `live_config.py`'s allowlist, a markdown table and the host's
 `live.yaml` -- and every one of them validates a *value*. Three failures in one day were all *combinations*: a `$6` stop
 under a `$160` exposure cap it could not survive one window of, a seat with `extra_layers` off that was meant to run the
-cell's two-sided ladder, and a halt configured on two incompatible rulers. This tool is the machine half of the answer:
+cell's two-sided ladder, and a halt or a jump trigger configured on incompatible rulers. This tool is the machine half
+of the answer:
 
   * **the registry** (`config/param_registry.json`) is the one place a parameter's `quadrant`, `kind`, `authority`, `unit`
     and `evidence_ref` are written, and every key the live config can carry must appear in it;
@@ -24,7 +25,7 @@ cell's two-sided ladder, and a halt configured on two incompatible rulers. This 
     python3 tools/gate/check_params.py --self-test
 
 The invariants are arithmetic about a *file*, not about a *session*: they cannot know that the venue's book was thin or
-that the feed died. What they can do is refuse the four combinations this repository has actually shipped, and name the
+that the feed died. What they can do is refuse the five combinations this repository has actually shipped, and name the
 failure each one was written from.
 """
 import argparse
@@ -514,6 +515,9 @@ def invariants(values, equity, price, sigma, k, beta, ct_val):
     stop = number(values, ("engine", "kill_switch_loss_usd"))
     ticks = number(values, ("engine", "pause_ticks_per_second"))
     bps = number(values, ("engine", "pause_bps_per_second"))
+    jump_ticks = number(values, ("engine", "jump_ticks"))
+    jump_bps = number(values, ("engine", "jump_bps"))
+    jump_bps_per_tick = number(values, ("engine", "jump_bps_per_tick"))
 
     # The overshoot is the cap plus *every* resting clip behind it -- the primary quote and each extra layer, because the
     # engine's cap check reads the filled position and a sweep can take them all: measured on `w50b`, 69 contracts against
@@ -530,6 +534,11 @@ def invariants(values, equity, price, sigma, k, beta, ct_val):
     if ticks > 0.0 and bps > 0.0:
         problems.append("mutual exclusion: pause_ticks_per_second and pause_bps_per_second are both named -- one "
                         "threshold on two rulers is two rows that cannot be compared")
+    # The forced-flow trigger has three rulers too (ticks, bps and the tick-scaled formula): the parser refuses a
+    # command line naming two, so a profile naming two would only fail on the host; refuse it where the file is read.
+    if sum(value > 0.0 for value in (jump_ticks, jump_bps, jump_bps_per_tick)) > 1:
+        problems.append("mutual exclusion: jump_ticks, jump_bps and jump_bps_per_tick are one trigger on three "
+                        "rulers -- a profile names one")
     if cap > 0.0 and stop > 0.0:
         if equity > 0.0 and beta > 0.0 and stop > beta * equity + 1e-9:
             problems.append(f"stop clamp: stop {stop:.2f} is above beta_eq*E = {beta * equity:.2f} "
@@ -684,7 +693,7 @@ def seat_invariants(path: Path) -> list[str]:
 
 
 def self_test():
-    """A clean profile, and the five mutations that are exactly the failures this file was written from."""
+    """A clean profile, and the six mutations that are exactly the failures this file was written from."""
     clean = {("engine", "order_size"): "100000000", ("engine", "inventory_limit"): "500000000",
              ("engine", "extra_layers"): "1", ("engine", "order_burst"): "4",
              ("engine", "max_exposure_usd"): "160", ("engine", "kill_switch_loss_usd"): "24.9",
@@ -696,6 +705,7 @@ def self_test():
         ("the 120 cap", {("engine", "max_exposure_usd"): "120"}, "max_exposure_usd is 120.00"),
         ("the burst", {("engine", "order_burst"): "2"}, "below 2*(1+extra_layers)"),
         ("two rulers", {("engine", "pause_bps_per_second"): "31.6"}, "both named"),
+        ("three jump rulers", {("engine", "jump_bps"): "12", ("engine", "jump_bps_per_tick"): "1.5"}, "three rulers"),
         ("over beta", {("engine", "kill_switch_loss_usd"): "40"}, "above beta_eq*E"),
     )
     for name, mutation, needle in cases:
@@ -761,7 +771,7 @@ def self_test():
     specs = {"engine.x": {"quadrant": "boundary", "kind": "derived", "authority": "OWNER_ONLY", "unit": "usd",
                           "evidence_ref": "a row"}}
     assert any("derived_from" in problem for problem in schema_problems(specs)), schema_problems(specs)
-    print("check_params self-test OK (the clean profile passes, five mutations each name their invariant, and a derived "
+    print("check_params self-test OK (the clean profile passes, six mutations each name their invariant, and a derived "
           "dollar without a formula is refused)")
     return 0
 

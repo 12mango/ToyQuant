@@ -390,6 +390,21 @@ params:
     authority: AGENT_TUNABLE
     unit: bps
     evidence_ref: "the 2026-12-06 12-03 cooldown ablation"
+  engine.jump_bps_per_tick:
+    name: engine.jump_bps_per_tick
+    type: number
+    default: 0.0  # app_config.h: jump_bps_per_tick = 0.0
+    range: {exclusive_min: 0}  # app_config.cpp: "--jump-bps-per-tick must be a positive multiple of tick_bps (the threshold is max(20, K * tick_bps) bps)"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--jump-bps-per-tick"
+    cpp_field: jump_bps_per_tick
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: ratio
+    evidence_ref: "owner decision 2026-12-21 09:24 HKT (jump-dominant 00:31Z UP read: jump_pauses 509 vs advance_skips 1; replay jump20/jump30); k=1.5 provisional pending p1-replay sensitivity"
   engine.jump_cooldown_ms:
     name: engine.jump_cooldown_ms
     type: integer

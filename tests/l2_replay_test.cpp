@@ -2,6 +2,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <utility>
 #include <vector>
 
 #include "app/app_config.h"
@@ -652,6 +653,73 @@ int main()
             std::string error;
             assert(!parse_with(std::move(live), refused, error));
             assert(error.find("replay-only") != std::string::npos);
+        }
+    }
+
+    // The tick-scaled jump ruler (--jump-bps-per-tick=K, K>0): a live key on the active L2 maker, so it parses on
+    // l2_replay, on ws and beside --live-orders. A zero, negative or malformed K is refused, and it is mutually
+    // exclusive with the fixed --jump-bps and --jump-ticks rulers in either order -- one trigger names one ruler.
+    {
+        const auto parse_with = [&](std::vector<std::string> tokens, AppConfig& cfg, std::string& error) {
+            std::vector<char*> argv;
+            for (auto& token : tokens) argv.push_back(token.data());
+            return parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error);
+        };
+        const std::vector<std::string> base_tokens{"toy_quant", "l2_replay", trades_path.string(),
+                                                   depth_path.string(), "BTC-PERPETUAL", "0", "active_l2", "1",
+                                                   "prorata"};
+        const auto l2_with = [&](std::initializer_list<const char*> extra, AppConfig& cfg, std::string& error) {
+            std::vector<std::string> tokens = base_tokens;
+            for (const char* flag : extra) tokens.emplace_back(flag);
+            return parse_with(std::move(tokens), cfg, error);
+        };
+        {
+            AppConfig cfg;
+            std::string error;
+            assert(l2_with({}, cfg, error));
+            assert(cfg.jump_bps_per_tick == 0.0);  // off by default: the fixed rulers stand
+        }
+        {
+            AppConfig cfg;
+            std::string error;
+            assert(l2_with({"--jump-bps-per-tick=1.5"}, cfg, error));
+            assert(std::abs(cfg.jump_bps_per_tick - 1.5) < 1e-12);
+            // The formula pairs with the window and cooldown the UP profile carries, and with the live order leg.
+            AppConfig live;
+            std::string live_error;
+            assert(l2_with({"--jump-window-ms=1000", "--jump-bps-per-tick=1.5", "--jump-cooldown-ms=5000",
+                            "--live-orders", "--venue-endpoint=127.0.0.1:8766", "--venue-max-orders=100",
+                            "--venue-max-notional=50"},
+                           live, live_error));
+            assert(std::abs(live.jump_bps_per_tick - 1.5) < 1e-12);
+            assert(std::abs(live.venue_max_notional_usd - 50.0) < 1e-12);
+        }
+        {
+            // The ws rehearsal path takes the same key: it is a live key rather than a replay arm.
+            std::vector<std::string> ws{"toy_quant", "ws", "127.0.0.1:1", "BTC-PERPETUAL", "active_l2", "1",
+                                        "prorata", "--jump-bps-per-tick=1.5"};
+            AppConfig cfg;
+            std::string error;
+            assert(parse_with(std::move(ws), cfg, error));
+            assert(std::abs(cfg.jump_bps_per_tick - 1.5) < 1e-12);
+        }
+        for (const char* bad : {"--jump-bps-per-tick=0", "--jump-bps-per-tick=-1.5", "--jump-bps-per-tick=abc",
+                                "--jump-bps-per-tick="})
+        {
+            AppConfig refused;
+            std::string bad_error;
+            assert(!l2_with({bad}, refused, bad_error));
+            assert(bad_error.find("--jump-bps-per-tick") != std::string::npos);
+        }
+        for (const auto& combo : {std::pair<const char*, const char*>{"--jump-bps-per-tick=1.5", "--jump-bps=12"},
+                                  {"--jump-bps=12", "--jump-bps-per-tick=1.5"},
+                                  {"--jump-bps-per-tick=1.5", "--jump-ticks=2"},
+                                  {"--jump-ticks=2", "--jump-bps-per-tick=1.5"}})
+        {
+            AppConfig refused;
+            std::string bad_error;
+            assert(!l2_with({combo.first, combo.second}, refused, bad_error));
+            assert(bad_error.find("--jump-bps-per-tick") != std::string::npos);
         }
     }
 }

@@ -49,7 +49,24 @@ struct ActiveL2MarketMakerConfig
     // rather than in ticks, so one setting means the same thing across instruments and mid levels (the tick ruler drifts:
     // 2.28 ticks is 12 bps at 0.19 and 9 bps at 0.25). The parser refuses a run that names both rulers.
     double jump_bps{0.0};
+    // The tick-scaled jump ruler (owner decision 2026-12-21): when `jump_bps_per_tick > 0` the threshold on each view is
+    // `max(kJumpFloorBps, jump_bps_per_tick * tick_bps)` bps, where `tick_bps = tick_size / mid * 1e4` -- at least K ticks
+    // and never under 20 bps, so one multiplier means the same thing across instruments and mid levels while a small-tick
+    // instrument cannot trigger on ordinary noise. The parser refuses a run that names it with `jump_bps` or `jump_ticks`.
+    double jump_bps_per_tick{0.0};
     uint64_t jump_cooldown_ms{0};
+    // The floor of the tick-scaled jump threshold in bps: the first of the two bounds `max(20, K * tick_bps)` carries.
+    static constexpr double kJumpFloorBps = 20.0;
+
+    // The effective threshold of the tick-scaled ruler for one view's mid. A non-positive tick size or mid has no
+    // computable ruler and returns a negative sentinel, which neither `update_jump` nor `jump_range_active` treats as a
+    // trigger (both require a positive threshold before comparing): invalid data cannot arm a jump.
+    double jump_threshold_bps(double tick_size, double mid) const
+    {
+        if (!(jump_bps_per_tick > 0.0) || !(tick_size > 0.0) || !(mid > 0.0)) return -1.0;
+        return std::max(kJumpFloorBps, jump_bps_per_tick * tick_size / mid * 1.0e4);
+    }
+
     // The directional shield: instead of pulling both sides, a downward jump (the mid falls) freezes only the bid for the
     // cooldown and an upward jump only the ask, so the other side keeps quoting and can catch the post-sweep refill. The
     // freeze is per side and per trigger: a down-sweep does not overwrite an ask freeze and vice versa.
@@ -586,6 +603,13 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     // observable of the window's unit, and a test that cannot see it cannot pin the millisecond arithmetic.
     bool jump_range_active() const
     {
+        if (config_.jump_bps_per_tick > 0.0)
+        {
+            // The same threshold `update_jump` compares against, recomputed from the window's ending mid so the state
+            // and the pause trigger agree on one view's ruler.
+            const double threshold = config_.jump_threshold_bps(config_.base.quote.tick_size, jump_mid_);
+            return threshold > 0.0 && jump_range_bps_ >= threshold;
+        }
         if (config_.jump_bps > 0.0) return jump_range_bps_ >= config_.jump_bps;
         return config_.jump_ticks > 0.0 && jump_range_ticks_ >= config_.jump_ticks;
     }
@@ -650,7 +674,8 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     // kills the flow (0-1 fills)" was measured through that defect and is re-measured rather than quoted.
     void update_jump(const TopOfBook& top, uint64_t ts)
     {
-        if (config_.jump_window_ms == 0 || (config_.jump_ticks <= 0.0 && config_.jump_bps <= 0.0) || ts == 0)
+        if (config_.jump_window_ms == 0 ||
+            (config_.jump_ticks <= 0.0 && config_.jump_bps <= 0.0 && config_.jump_bps_per_tick <= 0.0) || ts == 0)
             return;
         if (top.bid_price <= 0.0 || top.ask_price <= 0.0 || config_.base.quote.tick_size <= 0.0) return;
         const uint64_t units = clock_units_per_second(ts);
@@ -671,9 +696,18 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         }
         jump_range_ticks_ = (high - low) / config_.base.quote.tick_size;
         const double mid_now = (top.bid_price + top.ask_price) / 2.0;
+        jump_mid_ = mid_now;
         jump_range_bps_ = mid_now > 0.0 ? (high - low) / mid_now * 1.0e4 : 0.0;
-        const bool triggered = config_.jump_bps > 0.0 ? jump_range_bps_ >= config_.jump_bps
-                                                      : jump_range_ticks_ >= config_.jump_ticks;
+        bool triggered = false;
+        if (config_.jump_bps_per_tick > 0.0)
+        {
+            const double threshold = config_.jump_threshold_bps(config_.base.quote.tick_size, mid_now);
+            triggered = threshold > 0.0 && jump_range_bps_ >= threshold;
+        }
+        else if (config_.jump_bps > 0.0)
+            triggered = jump_range_bps_ >= config_.jump_bps;
+        else
+            triggered = jump_range_ticks_ >= config_.jump_ticks;
         if (!triggered) return;
         // The state machine's drift clock: a trigger on either side opens the frozen 30 s window the base's
         // state-routed exit reads; it is recorded before the cooldown branches so a zero-cooldown detector still arms it.
@@ -810,8 +844,11 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     uint64_t ml_toxicity_triggers_ask_{0};
     // The range the last window held, in ticks: the state the toxicity switch reads, kept even when no cooldown is set.
     double jump_range_ticks_{0.0};
-    // The same range in bps of the current mid, the ruler `jump_bps` reads.
+    // The same range in bps of the current mid, the ruler `jump_bps` and the tick-scaled ruler read.
     double jump_range_bps_{0.0};
+    // The mid the last valid window ended at: the tick-scaled ruler recomputes its threshold against this mid so
+    // `jump_range_active` and the pause trigger compare on the same view's ruler.
+    double jump_mid_{0.0};
     uint64_t market_trades_{0};
     uint64_t valid_views_{0};
 };

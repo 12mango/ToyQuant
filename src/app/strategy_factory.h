@@ -204,6 +204,9 @@ struct StrategyFactoryConfig
     double jump_ticks = 0.0;
     uint64_t jump_cooldown_ms = 0;
     double jump_bps = 0.0;
+    // From --jump-bps-per-tick: the tick-scaled jump ruler `max(20, K * tick_bps)`; the parser refuses naming it with
+    // the fixed bps or tick rulers.
+    double jump_bps_per_tick = 0.0;
     bool jump_directional = false;
     bool jump_safe_reprice = false;
     double reduce_only_offset_ticks = 0.0;

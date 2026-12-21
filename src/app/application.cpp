@@ -322,6 +322,7 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .jump_ticks = cfg_.jump_ticks,
         .jump_cooldown_ms = cfg_.jump_cooldown_ms,
         .jump_bps = cfg_.jump_bps,
+        .jump_bps_per_tick = cfg_.jump_bps_per_tick,
         .jump_directional = cfg_.jump_directional,
         .jump_safe_reprice = cfg_.jump_safe_reprice,
         .reduce_only_offset_ticks = cfg_.reduce_only_offset_ticks,

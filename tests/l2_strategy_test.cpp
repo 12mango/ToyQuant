@@ -937,6 +937,122 @@ int main()
         }
     }
 
+    // The tick-scaled jump ruler (--jump-bps-per-tick=K, owner decision 2026-12-21): the threshold on each view is
+    // max(20, K * tick_bps) bps with tick_bps = tick_size / mid * 1e4. The floor is a named constant and the arithmetic
+    // is pinned at representative tick_bps; a non-positive mid or tick has no ruler and cannot arm a jump; and the
+    // pause trigger and jump_range_active() (the toxicity switch) agree because both compare against the same
+    // threshold on the same view's mid.
+    {
+        using Config = ActiveL2MarketMakerConfig;
+        assert(Config::kJumpFloorBps == 20.0);
+        const auto threshold_at = [](double tick_bps, double k)
+        {
+            Config config{};
+            config.jump_bps_per_tick = k;
+            const double tick = 0.0001;
+            // mid chosen so tick / mid * 1e4 == tick_bps (to the double's rounding).
+            return config.jump_threshold_bps(tick, tick / (tick_bps * 1.0e-4));
+        };
+        // Representative tick_bps: UP at a 0.035 mid (~28.3), a high-priced tick (~5.0), and the floor boundary at
+        // K * tick_bps = 20 (tick_bps = 20 / 1.5 = 13.333...).
+        assert(std::abs(threshold_at(28.3, 1.25) - 35.375) < 1e-9);
+        assert(std::abs(threshold_at(28.3, 1.5) - 42.45) < 1e-9);
+        assert(std::abs(threshold_at(28.3, 2.0) - 56.6) < 1e-9);
+        assert(std::abs(threshold_at(5.0, 1.5) - 20.0) < 1e-9);
+        assert(std::abs(threshold_at(13.333333333333334, 1.5) - 20.0) < 1e-9);
+        assert(std::abs(threshold_at(13.6, 1.5) - 20.4) < 1e-9);
+        // A ruler with an invalid multiplier, mid or tick has no threshold; the negative sentinel never triggers,
+        // because both readers require a positive threshold before comparing.
+        Config no_ruler{};
+        assert(no_ruler.jump_threshold_bps(0.0001, 0.035) < 0.0);  // multiplier 0 = legacies/off
+        no_ruler.jump_bps_per_tick = 1.5;
+        assert(no_ruler.jump_threshold_bps(0.0001, 0.0) < 0.0);
+        assert(no_ruler.jump_threshold_bps(0.0001, -0.035) < 0.0);
+        assert(no_ruler.jump_threshold_bps(0.0, 0.035) < 0.0);
+        assert(no_ruler.jump_threshold_bps(-0.0001, 0.035) < 0.0);
+        assert(no_ruler.jump_threshold_bps(0.0001, 0.035) > 0.0);
+
+        // One move against a 0.0353/0.0354 book with a 0.0001 tick: tick_bps is 28.29, so K=1.5 sets 42.4 bps; one tick
+        // is 28.2 bps (no trigger) and two ticks are 56.3 bps (trigger). With the cooldown armed the pause count fires
+        // exactly when the state is active, so the two agree.
+        const auto drive = [&](double bid, double ask, double ticks, double k, bool cooldown) -> std::pair<bool, uint64_t>
+        {
+            ActiveL2MarketMakerConfig config{};
+            config.base.risk.inventory_limit = 100;
+            config.base.quote.order_size = 2;
+            config.base.quote.base_spread = 1.0;
+            config.base.quote.tick_size = 0.0001;
+            config.base.signal.signal_mode = L2SignalMode::Baseline;
+            config.volatility_alpha = 0.0;
+            config.pause_after_ticks_per_second = 1.0e9;
+            config.jump_window_ms = 40;
+            config.jump_bps_per_tick = k;
+            config.jump_cooldown_ms = cooldown ? 75 : 0;
+            ActiveL2MarketMaker strategy(config);
+            L2MarketView calm = view;
+            calm.ts = 10'000'000;
+            calm.top.bid_price = bid;
+            calm.top.ask_price = ask;
+            strategy.on_l2_market_view(calm);
+            L2MarketView moved = calm;
+            moved.ts += 10'000;  // ten milliseconds on the fixture clock, inside the 40 ms window
+            moved.top.bid_price = bid + ticks * 0.0001;
+            moved.top.ask_price = ask + ticks * 0.0001;
+            strategy.on_l2_market_view(moved);
+            return {strategy.jump_range_active(), strategy.metrics().jump_pauses};
+        };
+        const auto one_tick = drive(0.0353, 0.0354, 1.0, 1.5, true);
+        assert(!one_tick.first && one_tick.second == 0);
+        const auto two_ticks = drive(0.0353, 0.0354, 2.0, 1.5, true);
+        assert(two_ticks.first && two_ticks.second == 1);
+        // The detector as a state (no cooldown): the range is active and visible, and no pause was counted.
+        const auto state_only = drive(0.0353, 0.0354, 2.0, 1.5, false);
+        assert(state_only.first && state_only.second == 0);
+        // The 20 bps floor: at a 0.2 mid (tick_bps 5.0) three ticks is 15.0 bps and five ticks is 24.9 bps; K=1.5 alone
+        // would set 7.5 bps and fire on the 3-tick move, so the floor is what holds it off.
+        const auto three_ticks_floor = drive(0.2, 0.2001, 3.0, 1.5, true);
+        assert(!three_ticks_floor.first && three_ticks_floor.second == 0);
+        const auto five_ticks_floor = drive(0.2, 0.2001, 5.0, 1.5, true);
+        assert(five_ticks_floor.first && five_ticks_floor.second == 1);
+
+        // Legacy rulers are unchanged when the tick-scaled ruler is off: one tick at the 0.0353 book is 28.2 bps, over
+        // the fixed 12 bps ruler, so the old setting still triggers where the new one does not.
+        ActiveL2MarketMakerConfig legacy_config{};
+        legacy_config.base.risk.inventory_limit = 100;
+        legacy_config.base.quote.order_size = 2;
+        legacy_config.base.quote.base_spread = 1.0;
+        legacy_config.base.quote.tick_size = 0.0001;
+        legacy_config.base.signal.signal_mode = L2SignalMode::Baseline;
+        legacy_config.volatility_alpha = 0.0;
+        legacy_config.pause_after_ticks_per_second = 1.0e9;
+        legacy_config.jump_window_ms = 40;
+        legacy_config.jump_bps = 12.0;
+        legacy_config.jump_cooldown_ms = 75;
+        ActiveL2MarketMaker legacy(legacy_config);
+        L2MarketView legacy_calm = view;
+        legacy_calm.ts = 10'000'000;
+        legacy_calm.top.bid_price = 0.0353;
+        legacy_calm.top.ask_price = 0.0354;
+        legacy.on_l2_market_view(legacy_calm);
+        L2MarketView legacy_moved = legacy_calm;
+        legacy_moved.ts += 10'000;
+        legacy_moved.top.bid_price += 0.0001;
+        legacy_moved.top.ask_price += 0.0001;
+        legacy.on_l2_market_view(legacy_moved);
+        assert(legacy.jump_range_active());
+        assert(legacy.metrics().jump_pauses == 1);
+
+        // No valid ruler is not a trigger: a strategy whose tick size is not positive reports inactive.
+        ActiveL2MarketMakerConfig no_tick_config{};
+        no_tick_config.base.quote.tick_size = 0.0;
+        no_tick_config.jump_window_ms = 40;
+        no_tick_config.jump_bps_per_tick = 1.5;
+        no_tick_config.jump_cooldown_ms = 75;
+        ActiveL2MarketMaker unarmed(no_tick_config);
+        assert(!unarmed.jump_range_active());
+        assert(unarmed.metrics().jump_pauses == 0);
+    }
+
     // The reduce-only kill mode (the 2026-12-10 P2 arm): the opening side is silent, the closing side is clamped to
     // the carried position (never a flip), and a flat position emits nothing -- the strategy layer of the loss latch,
     // with the pipeline's exits_only gate as the last line.

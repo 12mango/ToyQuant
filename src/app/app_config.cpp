@@ -305,8 +305,10 @@ void print_usage(const char* executable)
                      "--min-spread-ticks=N quotes only where the touch is at least N ticks wide, and "
                      "--max-spread-ticks=N quotes only where it is narrower than N; 0 leaves each of them at "
                      "the strategy's own setting. --jump-window-ms=N, --jump-ticks=T (or --jump-bps=B, the same "
-                     "trigger in basis points; name one ruler) and --jump-cooldown-ms=C pull the quotes when the mid "
-                     "moves T ticks inside N milliseconds and hold them off for C, while --jump-directional pulls only "
+                     "trigger in basis points, or --jump-bps-per-tick=K, the threshold max(20, K * tick_bps) bps with "
+                     "tick_bps = tick_size / mid * 1e4; name one ruler) and --jump-cooldown-ms=C pull the quotes when "
+                     "the mid moves past the ruler inside N milliseconds and hold them off for C, while "
+                     "--jump-directional pulls only "
                      "the side the sweep hit (a downward jump freezes the bid, an upward one the ask) so the other side "
                      "keeps quoting, while --jump-safe-reprice re-prices that safe side to the current fair on the view "
                      "that arms the freeze, and --kill-switch-reduce-only turns the loss latch into a reduce-only halt "
@@ -392,7 +394,7 @@ void print_usage(const char* executable)
                      "replay's engine moves the order in place, landing it at the back of the level it moves to, and "
                      "--amend-deadband-ticks=N is how far the target must move before that amend fires (2.0 by "
                      "default for the maker's retreat, 1.0 for the execution peg); --amend-on-toxicity amends only "
-                     "while the book is toxic -- the mid ranging --jump-ticks inside --jump-window-ms, or the flow "
+                     "while the book is toxic -- the mid ranging past the active jump ruler inside --jump-window-ms, or the flow "
                      "past --toxicity-imbalance=F -- and keeps the cancel path while it is calm; "
                      "--wind-down-skew-minutes=M with --wind-down-end=HH:MM (a UTC clock) walks the closing side in by "
                      "--wind-down-skew-ticks=T (one by default) over the last M minutes and stops the adding side, so "
@@ -2474,12 +2476,18 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     "run has to say which ruler its number was measured on";
             return false;
         }
-        // The same rule for the forced-flow trigger: ticks and bps are one threshold on two rulers, and naming both would
-        // leave the run silently reading one.
+        // The same rule for the forced-flow trigger: ticks, bps and the tick-scaled ruler are one threshold on three
+        // rulers, and naming two would leave the run silently reading one. The tick/bps pair keeps its own sentence.
         if (cfg.jump_ticks > 0.0 && cfg.jump_bps > 0.0)
         {
             error = "--jump-ticks and --jump-bps are one trigger in two units: name one, because a run has to say which "
                     "ruler its number was measured on";
+            return false;
+        }
+        if (cfg.jump_bps_per_tick > 0.0 && (cfg.jump_ticks > 0.0 || cfg.jump_bps > 0.0))
+        {
+            error = "--jump-bps-per-tick is the tick-scaled ruler and cannot be named with --jump-ticks or --jump-bps: "
+                    "name one ruler, because a run has to say which threshold it measured";
             return false;
         }
         // The second book. Three flags that only mean anything together: a symbol with no files to replay, or

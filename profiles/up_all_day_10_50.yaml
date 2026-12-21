@@ -14,7 +14,9 @@
 # worst day (-16.51) is worse.
 #
 # Everything else is the 20/100 profile's live flag set, unchanged (the jump cooldown, the #4 pre-warning, the
-# depth_noguard signal mode, the settle handover, the schedule's first-minute STANDBY).
+# depth_noguard signal mode, the settle handover, the schedule's first-minute STANDBY), except two owner decisions of
+# 2026-12-21 for the 12-22 00:00Z release: the jump trigger moves from the fixed 12 bps ruler to the tick-scaled
+# `max(20, K * tick_bps)` (K=1.5 provisional) and the link adds a 50 USD per-order notional backstop.
 
 engine:
   symbol: UP-USDT-SWAP
@@ -31,11 +33,16 @@ engine:
   # -16.62, directional -17.24, 5000 ms form -19.07 -- all significantly worse). The **stiffer jump cooldown** was
   # re-tested on the all-day seat by the 2026-12-09 P1 audit: on the blind 13-day OOS it turns UP from +0.007 to
   # +0.765 USD/day with 95.2% ordinary-day capture retention and Sharpe 0.01 -> 0.82 (IS also improves: +4.109 ->
-  # +5.084, worst-3 inventory -39%, max DD -36.8 -> -13.1). The owner authorised arming it on 2026-12-09; the values are
-  # the recorded live-style trigger (12 bps inside 1000 ms, 5000 ms cooldown). The retest and the retirement are both
-  # kept here because they measure different cells (all-day seat vs the 09-12 canary cell).
+  # +5.084, worst-3 inventory -39%, max DD -36.8 -> -13.1). The owner authorised arming it on 2026-12-09 with the
+  # recorded live-style trigger (12 bps inside 1000 ms, 5000 ms cooldown). The retest and the retirement are both kept
+  # here because they measure different cells (all-day seat vs the 09-12 canary cell).
+  # The ruler changed on the owner's 2026-12-21 09:24 HKT decision: the threshold on each view is
+  # max(20, K * tick_bps) bps with tick_bps = tick_size / mid * 1e4. The 2026-12-21 00:31Z UP read was jump-dominant
+  # (jump_pauses 509 against advance_skips 1): at a 0.035 mid one 0.0001 tick is ~28.6 bps, so the fixed 12 bps ruler
+  # was 0.42 tick and a one-tick move already triggered it. K=1.5 is provisional; it is a one-line change once the
+  # k in {1.25, 1.5, 2.0} replay sensitivity is read. The NES profile keeps the legacy `jump_bps: 12`.
   jump_window_ms: 1000
-  jump_bps: 12
+  jump_bps_per_tick: 1.5
   jump_cooldown_ms: 5000
   # The v2 #4 depth-depletion pre-warning (the locked 30/2t/300 cell): the top-five depth falling 30% inside 500 ms
   # retreats the affected side 2 ticks for 300 ms; the other side stays. The NES/DNA profiles keep it absent (0/off).
@@ -76,6 +83,11 @@ link:
   # loss kill (32 USD) stay the real backstops, and the schedule is unchanged. Read at process start.
   venue_max_orders: 200000
   venue_orders_per_second: 20
+  # The owner-approved add-runaway backstop for the 12-22 00:00Z release: an opening order whose notional is above
+  # 50 USD is refused by the adapter before the wire. Reduce-only closes are exempt (`src/lines/live_venue.cpp`), so
+  # the exit is never gated by it, and 50 USD sits well above a 10-contract clip (~3.4 USD at 0.034) while staying
+  # below the 132.8 USD exposure ceiling.
+  venue_max_notional: 50
 
 # The all-day table: a tiling of the UTC day, the engine's own units for the size pair (clip 20 = 200000000,
 # cap 100 = 1000000000), the base 3-tick spread and the base 0 bps skew. The first-minute STANDBY is the day boundary

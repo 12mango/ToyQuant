@@ -234,11 +234,15 @@ def seat_facts(seat):
     if inventory:
         facts["cap"] = round(inventory / units_per_contract, 1)
     jump_bps = engine_number("jump_bps")
-    if jump_bps:
+    jump_bps_per_tick = engine_number("jump_bps_per_tick")
+    if jump_bps or jump_bps_per_tick:
         window = engine_number("jump_window_ms") or 0
         cooldown = engine_number("jump_cooldown_ms") or 0
         direction = "单侧" if re.search(r"^[ \t]+jump_directional:[ \t]*true", text, re.MULTILINE) else "双向"
-        facts["jump"] = f"ON ({window:.0f}ms / {jump_bps:g}bps / {cooldown:.0f}ms, {direction})"
+        # The tick-scaled ruler is a multiplier with a 20 bps floor: report the formula, not an OFF shield, so the
+        # start mail of a seat that armed `--jump-bps-per-tick` (UP from 2026-12-22) does not read as disarmed.
+        ruler = f"{jump_bps:g}bps" if jump_bps else f"{jump_bps_per_tick:g}x tick_bps, floor 20bps"
+        facts["jump"] = f"ON ({window:.0f}ms / {ruler} / {cooldown:.0f}ms, {direction})"
     else:
         facts["jump"] = "OFF"
     return facts
@@ -535,6 +539,15 @@ def self_test():
     assert subject.startswith("[ToyQuant ✅] UP 启动 | 12/35 | 冷却盾: OFF"), subject
     for needle in ("UP-USDT-SWAP", "486.84", "2 bps", "127.0.0.1:8765", "127.0.0.1:8766", "clip 12 / cap 35"):
         assert needle in body, (needle, body)
+    # The tick-scaled jump ruler (owner decision 2026-12-21) reads as the formula, not OFF: the UP seat's live ruler
+    # from 2026-12-22 is `jump_bps_per_tick: 1.5` with no `jump_bps` line.
+    (etc / "live-formula.env").write_text("RELAY_INSTRUMENT=UP-USDT-SWAP\nRELAY_CONTRACT_SIZE=10\n")
+    (etc / "live-formula.yaml").write_text("engine:\n  symbol: UP-USDT-SWAP\n  order_size: 120000000\n"
+                                           "  inventory_limit: 350000000\n  jump_window_ms: 1000\n"
+                                           "  jump_bps_per_tick: 1.5\n  jump_cooldown_ms: 5000\n")
+    formula_subject, formula_body = compose_started("toyquant-live@formula", state, TAIL_STARTED, lines=5)
+    assert formula_subject.startswith("[ToyQuant ✅] FORMULA 启动 | 12/35 | 冷却盾: ON"), formula_subject
+    assert "冷却盾牌:  ON (1000ms / 1.5x tick_bps, floor 20bps / 5000ms, 双向)" in formula_body, formula_body
 
     # Rule 3: the failure mail puts the position in the subject and on its own line, and flags a naked one.
     subject, body = compose_failure("toyquant-live@dna.service", state, TAIL_FAILURE, lines=30)

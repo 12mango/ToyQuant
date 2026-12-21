@@ -300,6 +300,15 @@ PY
     *"engine_jump_bps=12"*) ;;
     *) echo "self-test: --facts did not read the engine jump keys" >&2; rm -rf "$scratch" "$scratch2"; return 1 ;;
   esac
+  # The tick-scaled jump ruler (owner decision 2026-12-21): a seat that names it instead of jump_bps must still report
+  # a jump fact, or the arming-state check would read a live jump cooldown as OFF.
+  printf 'engine:\n  symbol: UP-USDT-SWAP\n  jump_window_ms: 1000\n  jump_bps_per_tick: 1.5\n  jump_cooldown_ms: 5000\n' \
+    > "$scratch2/live-nes.yaml"
+  formula=$(ETC_DIR=$scratch2 bash "$0" --facts nes 2>&1)
+  case "$formula" in
+    *"engine_jump_bps_per_tick=1.5"*) ;;
+    *) echo "self-test: --facts did not read the tick-scaled jump ruler" >&2; rm -rf "$scratch" "$scratch2"; return 1 ;;
+  esac
   rm -rf "$scratch2"
   rm -rf "$scratch"
   # The live position check: `okx_probe spec` emits the venue's quoted `"ctVal": "10"`; the old sed read '?' and the
@@ -412,6 +421,7 @@ if [ "${1:-}" = "--facts" ]; then
   echo "engine_signal_mode=$(yaml_number "$cfg" signal_mode)"
   echo "engine_jump_window_ms=$(yaml_number "$cfg" jump_window_ms)"
   echo "engine_jump_bps=$(yaml_number "$cfg" jump_bps)"
+  echo "engine_jump_bps_per_tick=$(yaml_number "$cfg" jump_bps_per_tick)"
   echo "engine_jump_cooldown_ms=$(yaml_number "$cfg" jump_cooldown_ms)"
   echo "engine_base_spread_ticks=$(yaml_number "$cfg" base_spread_ticks)"
   echo "engine_order_size=$(yaml_number "$cfg" order_size)"
@@ -493,7 +503,7 @@ except Exception:
   # render's verification cannot see (found 2026-12-10: the #4 `depth-depletion-*` and `venue-max-orders` were
   # invisible while the seats carried them).
   flags=$(tr '\0' '\n' < "/proc/$pid/cmdline" \
-          | grep -E '^--(jump-window-ms|jump-bps|jump-cooldown-ms|order-size|inventory-limit|schedule|depth-depletion-pct|depth-depletion-ticks|depth-depletion-ttl-ms|venue-max-orders)=' \
+          | grep -E '^--(jump-window-ms|jump-bps|jump-bps-per-tick|jump-cooldown-ms|order-size|inventory-limit|schedule|depth-depletion-pct|depth-depletion-ticks|depth-depletion-ttl-ms|venue-max-orders|venue-max-notional)=' \
           | paste -sd' ' -) || flags=""
   echo "seat $seat pid $pid: ${flags:-none of the checked flags is on its command line}"
 done
