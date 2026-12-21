@@ -3448,6 +3448,79 @@ int main()
         const double steady_close = ask_at(0.0, true, 23 * 60 + 50);
         assert(std::abs(steady_open - steady_close) < 1e-9);  // constant tau ignores the clock
     }
+    // --linear-skew-off (full-stack archetype glue, replay-only): zeroes ONLY the proportional inventory shift
+    // (`skew_ratio * half_width`) and keeps the A-S term and the comfort denominator. A long position is leaned against
+    // by the proportional shift; with the flag the quote centre is at the fair (symmetric), and adding A-S leans it
+    // again at 5 vs 10 bps, with the 10-bps lean strictly stronger. Default false leaves the linear quote unchanged.
+    {
+        struct QuotePair
+        {
+            double bid;
+            double ask;
+        };
+        const auto quotes = [&](bool linear_off, double as_skew, bool stepped, uint64_t position_units)
+        {
+            L2MarketMakerBase maker(L2MarketMakerBaseConfig{
+                .risk = {
+                    .inventory_limit = 100,
+                    .as_skew_bps = as_skew,
+                    .as_skew_steady = as_skew > 0.0,
+                    .linear_skew_off = linear_off,
+                },
+                .quote = {
+                    .order_size = 1,
+                    .base_spread = 1.5,
+                    .tick_size = 0.5,
+                },
+                .signal = {
+                    .signal_mode = L2SignalMode::Baseline,
+                },
+                .policy = {
+                    .skew_curve = stepped ? iteration::SkewCurve::Stepped : iteration::SkewCurve::Linear,
+                    .skew_knee_frac = 0.5,
+                },
+            });
+            maker.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.0, position_units, 811});
+            maker.on_order_update(ExecutionReport{.order_id = 811,
+                                                  .side = exchange::Side::Buy,
+                                                  .exec_type = ExecType::Trade,
+                                                  .symbol = view.symbol.str(),
+                                                  .price = 6421.0,
+                                                  .quantity = position_units,
+                                                  .owner = "MarketMaker"});
+            const auto orders = maker.on_l2_market_view(view);
+            assert(orders.size() == 2u);
+            QuotePair out{0.0, 0.0};
+            for (const auto& order : orders)
+            {
+                if (order.side == Side::Buy) out.bid = order.price;
+                if (order.side == Side::Sell) out.ask = order.price;
+            }
+            assert(out.bid > 0.0 && out.ask > out.bid);
+            return out;
+        };
+        const QuotePair control = quotes(false, 0.0, false, 50);
+        const QuotePair flag_only = quotes(true, 0.0, false, 50);
+        // The proportional shift leans a long book down; the flag removes it, so both quotes sit higher and the two
+        // sides keep the same half-width around the fair.
+        assert(control.bid < flag_only.bid);
+        assert(control.ask < flag_only.ask);
+        assert(std::abs((flag_only.ask - flag_only.bid) - (control.ask - control.bid)) < 1e-9);
+        // A-S binds on top of the flag: 5 and 10 bps are different, and 10 leans the long position further down.
+        const QuotePair as5 = quotes(true, 5.0, false, 50);
+        const QuotePair as10 = quotes(true, 10.0, false, 50);
+        assert(as5.bid < flag_only.bid);
+        assert(as10.bid < as5.bid);
+        // The linear-on default is unchanged: naming the flag false is the same quote as leaving it out.
+        const QuotePair linear_explicit_off = quotes(false, 0.0, false, 50);
+        assert(std::abs(linear_explicit_off.bid - control.bid) < 1e-9);
+        assert(std::abs(linear_explicit_off.ask - control.ask) < 1e-9);
+        // With the stepped curve f(u) still shapes both terms: at u=0.8, f=0.6; the flag zeroes the proportional
+        // term while A-S keeps the 0.6 shape, so a 10-bps A-S still leans the long book below the flag-only quote.
+        const QuotePair step_only = quotes(true, 0.0, true, 80);
+        const QuotePair step_as10 = quotes(true, 10.0, true, 80);
+        assert(step_as10.bid < step_only.bid);
+    }
     // Phase 5a: the regime gate. Standby quotes nothing; the reduce-only keeps only the side that closes the carried
     // position; Active is the full quote the earlier blocks exercise. The gate sits in the public `quote`, so every
     // caller -- the replay and the live session -- sees the same state.

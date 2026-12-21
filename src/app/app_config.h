@@ -233,6 +233,10 @@ struct AppConfig
     std::string skew_curve = "linear";
     double skew_power = 2.0;
     double skew_knee_frac = 0.5;
+    // Replay-only full-stack glue: --linear-skew-off zeroes only the proportional inventory shift (`skew_ratio *
+    // half_width`), leaving the A-S time-decay term and the comfort denominator (L0 unless --skew-limit) untouched.
+    // False by default, so a run that does not name it is bit-identical to the recorded arithmetic.
+    bool linear_skew_off = false;
     // From --high-price-short-cap=price:frac: while the reference price is strictly above `price`, the sell side may
     // not take the position below -frac * inventory_limit. Both 0 (the default) leave every recorded run unchanged;
     // replay-only, so the live-key schema does not carry them.

@@ -226,6 +226,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         // The time-decaying skew: its size and the clock it counts down from, zero when the run names neither.
         base_config.risk.as_skew_bps = config.as_skew_bps;
         base_config.risk.session_start_minute = config.session_start_minute;
+        base_config.risk.linear_skew_off = config.linear_skew_off;
         // The depth cap: a size the book can absorb, and its rungs.
         base_config.quote.max_depth_ratio = config.max_depth_ratio;
         if (config.depth_ladder_max > 0) base_config.quote.depth_ladder_max = config.depth_ladder_max;
@@ -355,6 +356,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         // The time-decaying skew: its size and the clock it counts down from, zero when the run names neither.
         base_config.risk.as_skew_bps = config.as_skew_bps;
         base_config.risk.session_start_minute = config.session_start_minute;
+        base_config.risk.linear_skew_off = config.linear_skew_off;
         // The depth cap: no rung larger than a share of the displayed touch size, and a ladder for a larger quote.
         base_config.quote.max_depth_ratio = config.max_depth_ratio;
         if (config.depth_ladder_max > 0) base_config.quote.depth_ladder_max = config.depth_ladder_max;

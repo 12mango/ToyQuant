@@ -955,4 +955,58 @@ int main()
             assert(refused_error.find("--depth-ladder-max") != std::string::npos);
         }
     }
+
+    // --linear-skew-off (full-stack archetype glue, replay-only, default off): a bare switch that zeroes only the
+    // proportional inventory shift; =1/=0 accepted for arms files; malformed suffixes and ws/live runs are refused.
+    {
+        const auto parse_with = [&](std::vector<std::string> tokens, AppConfig& cfg, std::string& error) {
+            std::vector<char*> argv;
+            for (auto& token : tokens) argv.push_back(token.data());
+            return parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error);
+        };
+        const std::vector<std::string> base_tokens{"toy_quant", "l2_replay", trades_path.string(),
+                                                   depth_path.string(), "BTC-PERPETUAL", "0", "active_l2", "1",
+                                                   "prorata"};
+        const auto l2_with = [&](std::initializer_list<const char*> extra, AppConfig& cfg, std::string& error) {
+            std::vector<std::string> tokens = base_tokens;
+            for (const char* flag : extra) tokens.emplace_back(flag);
+            return parse_with(std::move(tokens), cfg, error);
+        };
+        {
+            AppConfig cfg;
+            std::string error;
+            assert(l2_with({}, cfg, error));
+            assert(!cfg.linear_skew_off);
+            AppConfig bare;
+            std::string bare_error;
+            assert(l2_with({"--linear-skew-off"}, bare, bare_error));
+            assert(bare.linear_skew_off);
+            AppConfig one;
+            std::string one_error;
+            assert(l2_with({"--linear-skew-off=1"}, one, one_error));
+            assert(one.linear_skew_off);
+            AppConfig zero;
+            std::string zero_error;
+            assert(l2_with({"--linear-skew-off=0"}, zero, zero_error));
+            assert(!zero.linear_skew_off);
+        }
+        for (const char* bad : {"--linear-skew-off=yes", "--linear-skew-off=true", "--linear-skew-off=",
+                                "--linear-skew-off=2", "--linear-skew-offx"})
+        {
+            AppConfig refused;
+            std::string bad_error;
+            assert(!l2_with({bad}, refused, bad_error));
+            assert(bad_error.find("--linear-skew-off") != std::string::npos);
+        }
+        {
+            // Replay-only: the ws rehearsal and a live-order run refuse it by name.
+            std::vector<std::string> ws{"toy_quant", "ws", "127.0.0.1:1", "BTC-PERPETUAL", "active_l2", "1",
+                                        "prorata", "--linear-skew-off"};
+            AppConfig ws_refused;
+            std::string ws_error;
+            assert(!parse_with(std::move(ws), ws_refused, ws_error));
+            assert(ws_error.find("replay-only") != std::string::npos);
+            assert(ws_error.find("--linear-skew-off") != std::string::npos);
+        }
+    }
 }
