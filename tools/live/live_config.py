@@ -762,6 +762,13 @@ link:
     # A false switch is absent, not `--post-only false`, which the engine does not accept.
     values[("engine", "post_only")] = "false"
     assert "--post-only" not in flags(values), flags(values)
+    # engine.linear_skew_off (87th key, owner C1_as10 deployment): a live switch, emitted bare when true and absent when
+    # false; the engine's own reader accepts it on the ws/live surface.
+    values[("engine", "linear_skew_off")] = "true"
+    assert "--linear-skew-off" in flags(values), flags(values)
+    values[("engine", "linear_skew_off")] = "false"
+    assert "--linear-skew-off" not in flags(values), flags(values)
+    del values[("engine", "linear_skew_off")]
     # The live order leg is one decision across five keys, and the coupling is checked here rather than on a host: the
     # engine refuses `--venue-endpoint` without `--live-orders`, which on a host is a unit that exits 1 and is restarted.
     values[("link", "venue_endpoint")] = "127.0.0.1:8766"

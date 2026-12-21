@@ -956,8 +956,9 @@ int main()
         }
     }
 
-    // --linear-skew-off (full-stack archetype glue, replay-only, default off): a bare switch that zeroes only the
-    // proportional inventory shift; =1/=0 accepted for arms files; malformed suffixes and ws/live runs are refused.
+    // --linear-skew-off (full-stack archetype glue, live key engine.linear_skew_off since 2026-12-21, default off):
+    // a bare switch that zeroes only the proportional inventory shift; =1/=0 accepted for arms files; malformed
+    // suffixes are refused, and the ws/live surface accepts the bare switch.
     {
         const auto parse_with = [&](std::vector<std::string> tokens, AppConfig& cfg, std::string& error) {
             std::vector<char*> argv;
@@ -999,14 +1000,14 @@ int main()
             assert(bad_error.find("--linear-skew-off") != std::string::npos);
         }
         {
-            // Replay-only: the ws rehearsal and a live-order run refuse it by name.
+            // Live key since the 2026-12-21 C1_as10 directive (engine.linear_skew_off, 87 keys): the ws/live surface
+            // accepts the bare switch; the replay-only refusal is gone.
             std::vector<std::string> ws{"toy_quant", "ws", "127.0.0.1:1", "BTC-PERPETUAL", "active_l2", "1",
                                         "prorata", "--linear-skew-off"};
-            AppConfig ws_refused;
+            AppConfig ws_cfg;
             std::string ws_error;
-            assert(!parse_with(std::move(ws), ws_refused, ws_error));
-            assert(ws_error.find("replay-only") != std::string::npos);
-            assert(ws_error.find("--linear-skew-off") != std::string::npos);
+            assert(parse_with(std::move(ws), ws_cfg, ws_error));
+            assert(ws_cfg.linear_skew_off);
         }
     }
 }

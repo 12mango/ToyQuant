@@ -1,0 +1,75 @@
+# The UP seat's C1_as10 profile: the full-stack archetype deployed on the owner's 2026-12-21 18:49 HKT directive.
+#
+# C1_as10 is the 250 s0t5 old82 archetype: quote_distance 15 bps (-> 2 ticks at a 0.034 mid; max(1, round(15 /
+# tick_bps)) floored at 2), advance debounce 5 s, L0 50, target 4.30, order_size 10 ct, the proportional inventory skew
+# OFF with the A-S 10 bps steady term kept, #4 depth-depletion OFF, l5 guard OFF (its live 0.034 EV is +14.96 bps, so
+# it is behaviourally inert there), pause speed 100 bps/s, jump k=1.5 formula, depth_noguard signal, refresh 1, one extra
+# layer, close-out 20 bps, venue_max_notional 50, max exposure 132.8, kill 32, settle residual s0t5.
+#
+# Why `linear_skew_off: true` + schedule row skew 10: the A-S term shares `skew_ratio = f(position/comfort)` and the
+# comfort denominator with the proportional shift, so turning the linear term off with a huge `--skew-limit` also kills
+# A-S. `linear_skew_off` zeroes only the proportional term; the schedule row's sixth field (10 bps) activates the A-S
+# term with `as_skew_steady: true` (the 24/7 constant tau; the finite-session clock is replay-CLI only). Comfort stays
+# L0 (50 ct) because no `skew_limit` is set.
+#
+# The schedule row's spread field stays 3 ticks because it is the seat's tiling convention; the quote geometry comes
+# from `quote_distance_bps: 15` (the `base_spread_bps` branch takes precedence over `base_spread` when `delta0_spread`
+# is off), which is verified at 2 ticks in the one-day replay before cutover.
+engine:
+  symbol: UP-USDT-SWAP
+  strategy: active_l2
+  signal_mode: depth_noguard
+  quote_distance_bps: 15      # C1_as10: max(2, round(15 / tick_bps)) ticks; 2 ticks at a 0.034 mid
+  refresh_price_ticks: 1
+  order_size: 100000000
+  inventory_limit: 500000000
+  extra_layers: 1
+  post_only: true
+  advance_debounce_ms: 5000   # C1_as10: 5 s advance debounce (was 40 s on up_all_day_10_50)
+  # Jump trigger: the tick-scaled ruler max(20, K * tick_bps) bps with K=1.5, cooldown 5000 ms (unchanged from the
+  # 2026-12-21 09:24 HKT owner decision; C1_as10 keeps k=1.5).
+  jump_window_ms: 1000
+  jump_bps_per_tick: 1.5
+  jump_cooldown_ms: 5000
+  # The v2 #4 depth-depletion pre-warning is OFF in C1_as10 (depth_depletion_* absent = 0).
+  # Speed halt: the bps ruler only (100 bps/s); no positive pause_ticks_per_second, so the bps branch is the one read.
+  pause_bps_per_second: 100
+  fat_finger_bps: 200
+  order_burst: 4
+  max_orders_per_second: 20
+  max_exposure_usd: 132.8
+  kill_switch_loss_usd: 32
+  settle_residual: true
+  settle_slippage_ticks: 0.0
+  close_out: true
+  close_out_cross_bps: 20
+  # no ws_seconds: the schedule is the clock (the 24/7 session ends only on SIGTERM).
+  record_orders: /var/lib/toyquant/live
+  log_queue_book: true  # log-only book-side queue columns in the order record (G0 2026-12-19 §5); no strategy/matching change
+  log_shadow_state: true  # log-only V1 shadow columns in the order record (okx-v1-shadow-2026-12-19); no strategy/matching change
+  target_notional_usd: 4.30  # I1 (owner-signed, 16:05Z 12-20): dimensionless per-order; clip=10 ct at current price
+  # C1_as10 skew: proportional inventory skew OFF, A-S 10 bps steady ON (schedule row skew=10 below), comfort L0 (50 ct).
+  linear_skew_off: true
+  as_skew_steady: true
+  # l5_guard is OFF in C1_as10 (absent = false); at the live 0.034 mid its EV is +14.96 bps so this is the tested arm.
+# environment: constant on this host, not a strategy decision
+  live_orders: true
+  starting_cash: venue
+link:
+  market_endpoint: 127.0.0.1:8765
+  venue_endpoint: 127.0.0.1:8766
+  order_latency_us: 100000
+  cancel_latency_us: 100000
+  # The session order cap: 200000 (owner 2026-12-18 live remediation), covers 3-4 weeks at 7,000-9,000 orders/day.
+  venue_max_orders: 200000
+  venue_orders_per_second: 20
+  # The 50 USD per-order notional backstop (owner 2026-12-21): opening orders above 50 USD are refused before the wire;
+  # reduce-only closes are exempt.
+  venue_max_notional: 50
+
+# The all-day table: a tiling of the UTC day in the engine's units. The first-minute STANDBY is the day boundary the
+# HALTED lock clears on; the day row carries A-S skew = 10 bps (with `as_skew_steady: true`). The row's spread field
+# stays 3 ticks; the C1_as10 half-width comes from `quote_distance_bps: 15`.
+schedule:
+  boundary: "00:00-00:01 standby 0 0 3 0"
+  day: "00:01-24:00 active 100000000 500000000 3 10"

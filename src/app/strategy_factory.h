@@ -63,7 +63,7 @@ struct StrategyFactoryConfig
     std::string skew_curve = "linear";
     double skew_power = 2.0;
     double skew_knee_frac = 0.5;
-    // Replay-only full-stack glue: zero only the proportional inventory shift; the A-S term stays active.
+    // Full-stack glue (live key engine.linear_skew_off): zero only the proportional inventory shift; A-S stays active.
     bool linear_skew_off = false;
     bool delta0_spread = false;
     bool l5_guard = false;

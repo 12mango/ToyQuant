@@ -180,8 +180,9 @@ struct L2MarketMakerBaseConfig
         bool as_skew_steady{false};
         double as_skew_vol_scale_ref{0.0};
         bool as_skew_inward_round{false};
-        // Replay-only full-stack glue: zero only the proportional inventory shift (`skew_ratio * half_width`); the A-S
-        // term keeps `skew_ratio` and the comfort denominator (L0 unless --skew-limit). False leaves every recorded row.
+        // Full-stack glue (live key engine.linear_skew_off): zero only the proportional inventory shift
+        // (`skew_ratio * half_width`); the A-S term keeps `skew_ratio` and the comfort denominator (L0 unless
+        // --skew-limit). False leaves every recorded row.
         bool linear_skew_off{false};
     };
 
