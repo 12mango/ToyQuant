@@ -407,6 +407,9 @@ def ledger_row(start_utc, end_utc, lines, groups, environment=None, source="jour
 # client-id collisions shown but not counted against it. A pre-split journal (no `venue_rejected` field) reports the
 # migration rather than inventing a number.
 BAR_REFUSED_SHARE = 0.20   # `venue_rejected` (the venue's own order rejections) against the attempts it refused
+# `[RISK] rate_limited_orders` is the engine's own token bucket; `[VENUE] rate_limited` is the adapter's rolling one-second
+# window and is judged against the configured burst headroom below, not against this bar. The two are different failures:
+# the first says the strategy asked faster than its own budget, the second says it asked faster than the adapter's window.
 BAR_RATE_LIMITED = 2000
 BAR_FILLS = 20
 # The fill floor scales with the window's length. The 20-fill floor was registered on the full-session windows (UP
@@ -430,6 +433,30 @@ def fill_bar_for(start_utc, end_utc):
 # type 8) and subtracts the exact signed cash from the break, so the allowance is only the fallback when that read is
 # unavailable; it is not the primary reconciliation.
 BAR_CONTINUOUS_EQUITY_BPS = 0.0010
+
+
+def adapter_rate_burst_allowance(order_burst, max_orders_per_second, venue_orders_per_second):
+    """The adapter rate refusals one normal quote burst can explain, from the three configured levers.
+
+    The engine's local token bucket (`--max-orders-per-second` / `--order-burst`) refills at `max_orders_per_second` and
+    holds at most `order_burst` tokens, so in any rolled second it can present up to
+    `max_orders_per_second + order_burst` opening orders. The adapter (`--venue-orders-per-second`) accepts
+    `venue_orders_per_second` in its own rolling second. The excess the local bucket can legitimately create over the
+    adapter's window is therefore `max(0, max_orders_per_second + order_burst - venue_orders_per_second)`; one quote
+    refresh is at most `order_burst` orders (`check_params` requires `order_burst >= 2 * (1 + extra_layers)`), so the
+    expected adapter refusals from one normal burst are `min(order_burst, excess)`.
+
+    At the live profiles (`venue_orders_per_second=20`, `max_orders_per_second=20`, `order_burst=4`) this is
+    `min(4, 20 + 4 - 20) = 4`: one whole two-sided re-quote may in principle lose its place to the adapter's window, and
+    more than that is not configured burstiness. When the local bucket cannot exceed the adapter window (e.g. an adapter
+    cap of 24 or more), the allowance is 0 and any adapter rate refusal is a red line. Non-positive inputs (an off
+    adapter or an off local bucket) give 0. A window with a different profile's levers carries the formula, not a fixed
+    count.
+    """
+    if order_burst <= 0.0 or max_orders_per_second <= 0.0 or venue_orders_per_second <= 0.0:
+        return 0.0
+    excess = max(0.0, max_orders_per_second + order_burst - venue_orders_per_second)
+    return min(order_burst, excess)
 
 
 def seat_close_out():
@@ -489,6 +516,31 @@ def seat_cap_units():
         if match:
             cap = max(cap, float(match.group(1)))
     return cap
+
+
+def seat_rate_limit_config():
+    """The seat's configured rate levers from its live yaml: the adapter's window and the local token bucket.
+
+    Keys: `venue_orders_per_second` (`link:`), `max_orders_per_second` and `order_burst` (`engine:`). These are the same
+    three numbers the engine echoes on `[VENUE] orders_per_second=` and `[RISK] max_orders_per_second= order_burst=`;
+    the filesystem read is the fallback for a journal line that omits one of them. Returns `{}` when the file is
+    unreadable or a key is absent, so the clause can say the allowance could not be computed instead of guessing it.
+    """
+    text = seat_live_yaml()
+    if text is None:
+        return {}
+    wanted = ("venue_orders_per_second", "max_orders_per_second", "order_burst")
+    values = {}
+    for line in text.splitlines():
+        key, _, value = line.partition(":")
+        key = key.strip()
+        if key not in wanted:
+            continue
+        try:
+            values[key] = float(value.split("#", 1)[0].strip())
+        except ValueError:
+            continue
+    return values
 
 
 def account_is_shared():
@@ -578,11 +630,26 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
     PASS, not an engine FAIL; the numbers stay, marked session-attributed/partial. And `synthesis` (from
     `standby_snapshot`) marks a window whose close is a scheduled boundary rather than a process end: a quantity that
     close does not stamp is an explicit N/A with its reason, never a silent pass, and a clause with a real failure
-    evidenced (a printed rate-limited count over the bar, a printed capture <= 0) still fails. The two N/A classes are
-    the local risk bucket's `rate_limited_orders` (the `[RISK]` line prints only at a process end; no beat or record row
-    carries that counter) and `capture` with no `mid` in the record (the quantity-weighted capture needs the mid, and
-    markout needs later mids a standby close never stores). A safety clause without a vouch -- no beat for the adapter
-    cap, no flat evidence for the residual -- prints `missing` and fails; the window does not pass on absence.
+    evidenced (a printed rate-limited count over the bar, a printed capture <= 0) still fails. The N/A classes are the
+    local risk bucket's `rate_limited_orders` (the `[RISK]` line prints only at a process end; no beat or record row
+    carries that counter), the adapter's own `[VENUE] rate_limited` (stamped only at a process end; a synthesized standby
+    `[VENUE]` line is a rebuild, not a stamp), and `capture` with no `mid` in the record (the quantity-weighted capture
+    needs the mid, and markout needs later mids a standby close never stores). A safety clause without a vouch -- no
+    beat for the adapter cap, no flat evidence for the residual -- prints `missing` and fails; the window does not pass
+    on absence.
+
+    **The adapter's own rate refusals (2026-12-21).** `[VENUE] rate_limited` is a different failure from the engine's
+    token bucket (`[RISK] rate_limited_orders`): it counts opening orders the adapter's rolling one-second window refused
+    once `venue_orders_per_second` were in flight. The clause reads the latest **real** `[VENUE]` line and allows the
+    configured burst headroom `min(order_burst, max(0, max_orders_per_second + order_burst -
+    venue_orders_per_second))` refusals **in the window** from the `[RISK]` line's levers (or the seat's live yaml when a
+    line omits one): the
+    local bucket can release `max_orders_per_second + order_burst` orders in a rolled second while the adapter accepts
+    `venue_orders_per_second`, so the excess is the number of orders one normal quote burst can lose. At the live
+    profiles (20/s, burst 4, adapter 20/s) the allowance is 4 -- one two-sided re-quote -- and more than that fails. A
+    pre-split `[VENUE]` line without the field, or no process-end `[VENUE]` line at all (a synthesized standby close),
+    is an explicit `n/a` with its reason, never a silent pass; the heartbeat's `refused_delta` remains the
+    between-beats storm guard.
     """
     def number(tag, name):
         found = [line for line in lines if tag in line]
@@ -707,10 +774,11 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
     position_recon_ok = any("[RECON]" in line and "at=end" in line and "position_break=" in line
                             and field_of(line, "position_break") in ("0", "0.0") and "status=ok" in line
                             for line in lines)
-    # The two refusal classes (2026-12-10 split): the adapter's own cap/quantity refusals and the venue's own order
-    # rejections (minus the restart-window client-id collisions, shown but not counted against the red line). The cap
-    # is a session budget, not a promise it never binds: a hit now latches the seat and ends its quoting (2026-12-18),
-    # so `adapter_cap_refused` fails on a latch even at zero refusals, and reads the explicit `[VENUE] cap_refused`
+    # The refusal classes (2026-12-10 split; the adapter's own rate bucket split out 2026-12-21): the adapter's cap
+    # refusals, the adapter's rate refusals (`adapter_rate_limited`, below) and the venue's own order rejections (minus
+    # the restart-window client-id collisions, shown but not counted against the red line). The cap is a session budget,
+    # not a promise it never binds: a hit now latches the seat and ends its quoting (2026-12-18), so
+    # `adapter_cap_refused` fails on a latch even at zero refusals, and reads the explicit `[VENUE] cap_refused`
     # field when the journal carries one (falling back to the old arithmetic for older runs).
     write_failures = number("[VENUE]", "write_failures") or 0.0
     adapter_rate_limited = number("[VENUE]", "rate_limited") or 0.0
@@ -756,10 +824,69 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
         (position_recon_ok and residual_units is not None and cap_units > 0.0
          and abs(residual_units) <= cap_units + 1e-9)
         or (residual is None and not reconciled))
+    # The adapter's own rate refusals: the latest real `[VENUE]` line (a synthesized standby line is a rebuild, not a
+    # stamp) against the configured burst headroom, from the `[RISK]` levers or the seat's yaml when a line omits one.
+    real_venue_lines = [line for line in lines
+                        if "[VENUE]" in line and "source=synthesized-standby" not in line
+                        and "unverified=1" not in line]
+    real_venue_line = real_venue_lines[-1] if real_venue_lines else ""
+    latest_risk_line = next((line for line in reversed(lines) if "[RISK]" in line), "")
+    yaml_rate_config = None
+
+    def configured_rate_value(yaml_key, line, field_name):
+        nonlocal yaml_rate_config
+        try:
+            value = float(field_of(line, field_name))
+        except (TypeError, ValueError):
+            value = None
+        if value is not None:
+            return value
+        if yaml_rate_config is None:
+            yaml_rate_config = seat_rate_limit_config()
+        return yaml_rate_config.get(yaml_key)
+
+    adapter_rate_ok = True
+    adapter_rate_na = False
+    adapter_rate_shown = ""
+    if not real_venue_line:
+        adapter_rate_na = True
+        adapter_rate_shown = ("n/a (no process-end [VENUE] line in the window; the adapter's rate counter is only "
+                              "stamped at a process end, and a synthesized standby close has none)")
+    else:
+        try:
+            venue_rate_limited = float(field_of(real_venue_line, "rate_limited"))
+        except (TypeError, ValueError):
+            venue_rate_limited = None
+        if venue_rate_limited is None:
+            adapter_rate_na = True
+            adapter_rate_shown = "n/a (pre-split journal: the [VENUE] line carries no rate_limited)"
+        else:
+            window_rate = configured_rate_value("venue_orders_per_second", real_venue_line, "orders_per_second")
+            burst = configured_rate_value("order_burst", latest_risk_line, "order_burst")
+            limit = configured_rate_value("max_orders_per_second", latest_risk_line, "max_orders_per_second")
+            if window_rate is not None and window_rate <= 0.0:
+                expected = 0.0
+                allowance_note = "orders_per_second 0 (adapter rate off)"
+            elif window_rate is not None and burst is not None and limit is not None:
+                expected = adapter_rate_burst_allowance(burst, limit, window_rate)
+                allowance_note = (f"expected burst = min(order_burst {burst:g}, max(0, max_orders_per_second "
+                                  f"{limit:g} + order_burst {burst:g} - orders_per_second {window_rate:g})) = "
+                                  f"{expected:g}")
+            else:
+                expected = 0.0
+                missing = ", ".join(name for name, value in (("venue_orders_per_second", window_rate),
+                                                             ("order_burst", burst),
+                                                             ("max_orders_per_second", limit))
+                                    if value is None)
+                allowance_note = f"strict zero: the burst allowance cannot be computed without {missing}"
+            adapter_rate_ok = venue_rate_limited <= expected + 1e-9
+            adapter_rate_shown = (f"{venue_rate_limited:.0f} {'<=' if adapter_rate_ok else '>'} {expected:g} "
+                                  f"(adapter rate_limited; {allowance_note})")
     clauses = [
         ("adapter_cap_refused", (cap_refused is not None and cap_refused <= 0.0) and not latch,
          f"{'latched' if latch else ('missing' if cap_refused is None else f'{cap_refused:.0f}')} == 0 "
          "(the adapter's session/quantity caps; zero inside the session budget, a hit latches the seat)"),
+        ("adapter_rate_limited", adapter_rate_ok, adapter_rate_shown),
         ("rate_limited", rate_pass, rate_shown),
         ("fills", fills is not None and fills >= bar_fills,
          f"{'missing' if fills is None else f'{fills:.0f}'} >= {bar_fills} ({fills_note})"),
@@ -834,7 +961,8 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
     # a full-journal PASS, and a reader of the mail or the ledger row has to be able to see which is which.
     suffix = ""
     if tail_synth:
-        na = [name for name, flag in (("rate_limited", rate_na), ("capture", capture_na)) if flag]
+        na = [name for name, flag in (("rate_limited", rate_na), ("capture", capture_na),
+                                      ("adapter_rate_limited", adapter_rate_na)) if flag]
         suffix = f" [source={synth.get('source', 'synthesized-standby')}" + (
             f"; n/a: {', '.join(na)}" if na else "") + "]"
     if failed == ["residual"] and residual_settled:
@@ -2061,6 +2189,8 @@ def self_test():
         said = verdict_of(report_lines, continuous=True, shared_account=True, synthesis=snap)
         assert said.startswith("verdict PASS"), said
         assert "source=synthesized-standby" in said and "n/a: rate_limited" in said, said
+        assert "adapter_rate_limited: n/a (no process-end [VENUE] line" in said, said
+        assert "n/a: rate_limited, adapter_rate_limited" in said, said
         assert "fills: 47 >= 20" in said and "0.958 > 0" in said and "re-derived from the order record" in said, said
         nes_row = ledger_row(nes_start, nes_end, report_lines,
                              {"account": {"equity": "968.98 USDT", "read_at": "2026-12-19T00:09Z"}}, source=snap["source"])
@@ -2122,6 +2252,8 @@ def self_test():
                                synthesis=snap_none)
         assert said_none.startswith("verdict FAIL (failed: fills, coverage)"), said_none
         assert "fills: missing" in said_none and "n/a: rate_limited, capture" in said_none, said_none
+        assert "adapter_rate_limited: n/a (no process-end [VENUE] line" in said_none, said_none
+        assert "n/a: rate_limited, capture, adapter_rate_limited" in said_none, said_none
         assert "coverage: no order-record slice for the window" in said_none, said_none
         # With no heartbeat either, the adapter-cap clause has nothing to vouch for it: it prints `missing` and fails.
         bare = [line for line in nes_lines if "[HEARTBEAT]" not in line]
@@ -2130,6 +2262,7 @@ def self_test():
                                synthesis=snap_bare)
         assert said_bare.startswith("verdict FAIL (failed: adapter_cap_refused, fills, coverage)"), said_bare
         assert "adapter_cap_refused: missing" in said_bare, said_bare
+        assert "adapter_rate_limited: n/a (no process-end [VENUE] line" in said_bare, said_bare
         # A zero-trade session: the record has an order but no fill, and the window must FAIL fills (0 >= 20), not skip.
         Path(empty_tmp, "live-nes_orders.csv").write_text(
             "seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,liquidity_role,fee,mid\n"
@@ -2760,6 +2893,89 @@ def self_test():
     assert "n/a (pre-split journal)" in said or True
     said = verdict_of(passing)
     assert "n/a (pre-split journal) < 20%" in said and said.startswith("verdict PASS"), said
+    # **The adapter's own rate refusals** (`[VENUE] rate_limited`, the `venue_orders_per_second` window): a different
+    # failure from the engine token bucket (`[RISK] rate_limited_orders`), judged against the configured burst headroom
+    # rather than the 2000 bar. Formula: min(order_burst, max(0, max_orders_per_second + order_burst -
+    # venue_orders_per_second)); at the live profiles (20/s, burst 4, adapter 20/s) that is 4 = one two-sided re-quote.
+    assert adapter_rate_burst_allowance(4, 20, 20) == 4.0
+    assert adapter_rate_burst_allowance(4, 20, 24) == 0.0
+    assert adapter_rate_burst_allowance(4, 10, 20) == 0.0
+    assert adapter_rate_burst_allowance(8, 20, 20) == 8.0
+    assert adapter_rate_burst_allowance(4, 20, 2) == 4.0
+    assert adapter_rate_burst_allowance(4, 20, 0) == 0.0
+    # The live yaml fallback for the three levers (used when a printed [VENUE]/[RISK] line omits one of them).
+    saved_rate_yaml = seat_live_yaml
+    try:
+        seat_live_yaml = lambda: ("engine:\n  max_orders_per_second: 20\n  order_burst: 4\n"
+                                  "link:\n  venue_orders_per_second: 20\n")
+        assert seat_rate_limit_config() == {"venue_orders_per_second": 20.0, "max_orders_per_second": 20.0,
+                                            "order_burst": 4.0}, seat_rate_limit_config()
+        # The same levers read from the yaml when the window's [RISK] line omits them: expected 4, so 5 fails.
+        yaml_levers = [line if "[VENUE]" not in line else
+                       "[VENUE] endpoint=a orders=100 cancels=50 refused_by_adapter=5 write_failures=0 cap_refused=0 "
+                       "orders_per_second=20 rate_limited=5" for line in passing]
+        said = verdict_of(yaml_levers)
+        assert said.startswith("verdict FAIL (failed: adapter_rate_limited)"), said
+        assert "expected burst = min(order_burst 4" in said, said
+    finally:
+        seat_live_yaml = saved_rate_yaml
+
+    def rate_fixture(rate_limited=0, orders_per_second=20, order_burst=4, max_orders_per_second=20):
+        return ([line if "[VENUE]" not in line else
+                 "[VENUE] endpoint=a orders=100 cancels=50 "
+                 f"refused_by_adapter={rate_limited:g} write_failures=0 cap_refused=0 "
+                 f"orders_per_second={orders_per_second:g} rate_limited={rate_limited:g}"
+                 for line in passing if "[RISK]" not in line]
+                + [f"[RISK] fat_finger_bps=50 max_orders_per_second={max_orders_per_second:g} "
+                   f"order_burst={order_burst:g} fat_finger_rejections=0 rate_limited_orders=3"])
+
+    said = verdict_of(rate_fixture())
+    assert said.startswith("verdict PASS"), said
+    assert "adapter_rate_limited: 0 <= 4" in said and "expected burst = min(order_burst 4" in said, said
+    # A normal burst of 4 adapter rate refusals is the configured headroom and passes; one more than one burst fails.
+    said = verdict_of(rate_fixture(rate_limited=4))
+    assert said.startswith("verdict PASS") and "adapter_rate_limited: 4 <= 4" in said, said
+    said = verdict_of(rate_fixture(rate_limited=5))
+    assert said.startswith("verdict FAIL (failed: adapter_rate_limited)"), said
+    assert "adapter_rate_limited: 5 > 4" in said, said
+    # A raised adapter window (24/s) absorbs the local bucket's full 24/s, so the allowance is 0 and even 1 fails.
+    said = verdict_of(rate_fixture(rate_limited=1, orders_per_second=24))
+    assert said.startswith("verdict FAIL (failed: adapter_rate_limited)"), said
+    assert "adapter_rate_limited: 1 > 0" in said, said
+    # A tight adapter (10/s against the 20/s local bucket) still allows one burst (min(4, 20 + 4 - 10) = 4).
+    said = verdict_of(rate_fixture(rate_limited=4, orders_per_second=10))
+    assert said.startswith("verdict PASS") and "adapter_rate_limited: 4 <= 4" in said, said
+    # A synthesized standby [VENUE] line is a rebuild, not a stamp: it cannot overwrite a real red line earlier in the
+    # window, and when it is the only [VENUE] line the clause is an explicit n/a (pass, named).
+    mixed_venue = rate_fixture(rate_limited=5) + [
+        "[VENUE] endpoint=synthesized-standby orders=0 cancels=0 refused_by_adapter=0 write_failures=0 "
+        "rate_limited=0 source=synthesized-standby"]
+    said = verdict_of(mixed_venue)
+    assert said.startswith("verdict FAIL (failed: adapter_rate_limited)"), said
+    assert "adapter_rate_limited: 5 > 4" in said, said
+    # Missing pieces are explicit, never a silent pass: a pre-split [VENUE] line without rate_limited says n/a and
+    # passes; a line with the field but no readable levers falls back to strict zero rather than a guessed allowance.
+    pre_split = [line if "[VENUE]" not in line else
+                 "[VENUE] endpoint=a orders=100 cancels=50 refused_by_adapter=0 write_failures=0 "
+                 "orders_per_second=20" for line in passing]
+    said = verdict_of(pre_split)
+    assert said.startswith("verdict PASS") and "adapter_rate_limited: n/a (pre-split journal" in said, said
+    saved_rate_yaml = seat_live_yaml
+    try:
+        seat_live_yaml = lambda: None
+        no_levers = [line if "[VENUE]" not in line else
+                     "[VENUE] endpoint=a orders=100 cancels=50 refused_by_adapter=0 write_failures=0 cap_refused=0 "
+                     "rate_limited=0" for line in passing]
+        said = verdict_of(no_levers)
+        assert said.startswith("verdict PASS"), said
+        assert "adapter_rate_limited: 0 <= 0" in said and "strict zero" in said, said
+        no_levers_over = [line.replace("rate_limited=0", "rate_limited=1").replace(
+            "refused_by_adapter=0", "refused_by_adapter=1") for line in no_levers]
+        said = verdict_of(no_levers_over)
+        assert said.startswith("verdict FAIL (failed: adapter_rate_limited)"), said
+        assert "adapter_rate_limited: 1 > 0" in said and "strict zero" in said, said
+    finally:
+        seat_live_yaml = saved_rate_yaml
     # The continuous (24/7) seat's split: a cross-day carry inside the cap and the unmodelled funding drift are the
     # shape's normal numbers -- the same journal that fails both as a windowed seat passes as a continuous one.
     continuous_lines = [

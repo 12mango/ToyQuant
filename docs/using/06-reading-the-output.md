@@ -11,7 +11,7 @@ mechanical rather than a matter of taste:
 | `[EXECUTION]` | `fill_rate`, `queue_ahead_consumed` | `fills=0` with a live book, or `strategy_position_mismatches>0` |
 | `[RISK]` | `fat_finger_rejections`, `rate_limited_orders` | any, unless the run was meant to trip that control |
 | `[RECON]` | `status`, and on a live run the position line's `position_break` | `break`: the statement and the account disagree, or the venue holds a quantity the ledger does not; `unknown` on a live line: the venue did not answer, or the two sides counted their quantity differently (`venue_units_per_coin`/`venue_coin` say how) |
-| `[VENUE]` | `reports`, `dropped`, `refused_by_adapter` | `dropped>0`, or `orders>0` with `reports=0`; `session_cap_reached=1` says the session cap is spent and latched; a `refused_by_adapter` close to the submission count says the adapter's own bound, not the venue, is what the run hit |
+| `[VENUE]` | `reports`, `dropped`, `refused_by_adapter` | `dropped>0`, or `orders>0` with `reports=0`; `session_cap_reached=1` says the session cap is spent and latched; a `refused_by_adapter` close to the submission count says the adapter's own bound, not the venue, is what the run hit; `rate_limited` is the part the adapter's 1 s rate window (`orders_per_second`) took -- the daily report allows at most the configured burst headroom (4 at the live profiles: order_burst 4, local 20/s, adapter 20/s) and fails `adapter_rate_limited` above it |
 
 > `[RISK]` prints only when `--fat-finger-bps` or `--max-orders-per-second` is named, and `[VENUE]` only on a run with a
 > venue leg. A live venue prints up to **five** `[RECON]` lines on the same run: the broker's statement against the
@@ -27,7 +27,12 @@ mechanical rather than a matter of taste:
 > `[VENUE]` also carries `duplicates`, an ending the adapter had already reported for that order -- the venue repeated
 > it, which a normal run never does, because the relay answers a cancel once, with the channel's state -- `rate_limited`,
 > the part of `refused_by_adapter` the rate bound took, `cap_refused` the part the session cap took,
-> `session_cap_reached` the cap's latch, and `orders_per_second`, the configured rate.
+> `session_cap_reached` the cap's latch, and `orders_per_second`, the configured rate. The daily report's
+> `adapter_rate_limited` clause is the adapter's rate half: `[RISK]`'s `rate_limited_orders` is the engine token bucket,
+> while `[VENUE] rate_limited` is the adapter's rolling 1 s window, stamped only at a process end; a normal quote burst
+> is `order_burst` orders (4 on the live profiles), the allowance is `min(order_burst, max(0, max_orders_per_second +
+> order_burst - venue_orders_per_second))` (4 at 20/s, burst 4, adapter 20/s), and a synthesized standby `[VENUE]` line
+> is `n/a` rather than a zero stamp.
 > The live heartbeat (`[HEARTBEAT]`, never a replay line) says why a seat is silent without conflating the reasons:
 > `state=blocked` is a risk pause or the kill switch (`risk_paused`/`kill_switch` say which), `state=refusing` is a
 > per-beat adapter refusal storm (`refused_delta`), and `state=adapter_cap` is the session order budget spent and
