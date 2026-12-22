@@ -113,7 +113,8 @@ rule, that page the case.
   missing field is a workflow defect and gets this rule plus its case in `docs/archive/workflow-history.md`.
   **The count is session-wide:** an agent spawned before the rule keeps the old copy of this file, so the lead
   relays the rule to the agents already running and counts their validation errors in the same ledger (measured:
-  after this rule the lead logged 0, one earlier-spawned analysis agent logged 3).
+  the lead logged 12 before the rule, 0 through 00:15 HKT and 1 at 06:21 HKT; one earlier-spawned analysis agent
+  logged 3 at 00:10-00:14 HKT and 1 more at ~00:23 HKT, reporting 2-4 later).
 - **A new session boots with `tools/ops/resume.sh`, not with the tree.** It prints the state card (HEAD, origin, the
   handoff's block, the live seats, the private ledger's newest rows, the queue); `.handoff.md` is a card, and
   `docs/SESSION_START.md` maps each task to the one file and first command that owns it. A session that re-learns how
