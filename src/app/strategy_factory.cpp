@@ -58,6 +58,7 @@ void apply_iteration_policy(L2MarketMakerBaseConfig& base, const InstrumentSpec*
         .target_notional_usd = config.target_notional_usd,
         .own_share_cap = config.own_share_cap,
         .q_med_window_sec = config.q_med_window_sec,
+        .usd_cap_k = config.usd_cap_k,
         .skew_curve = config.skew_curve == "convex" ? iteration::SkewCurve::Convex
                       : config.skew_curve == "stepped" ? iteration::SkewCurve::Stepped
                                                        : iteration::SkewCurve::Linear,
