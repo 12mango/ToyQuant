@@ -25,6 +25,10 @@ SERVICE_NAME=${SERVICE_NAME:-toyquant-live}
 RELAY_SERVICE_NAME=${RELAY_SERVICE_NAME:-toyquant-relay}
 PROGRAM=${PROGRAM:-/opt/toyquant/toy_quant}
 RELAY_PROGRAM=${RELAY_PROGRAM:-/opt/toyquant/tools/live/venue_relay.py}
+REPO_DIR=${REPO_DIR:-/opt/toyquant}
+# The pre-window seat check, reused in its `--linkage` mode: a usd_cap_k>0 seat's linked stop/exposure and soft-age
+# S/P coupling are read from `live-<seat>.yaml` here as well as before the window, so a bad install is named post-restart.
+SEAT_READY=${SEAT_READY:-$(dirname "$0")/seat_ready.py}
 # **The seats.** Every seat is an instance of the templated units (`toyquant-live@<seat>.service`,
 # `deploy/bootstrap_server.sh` enables one per line of `/etc/toyquant/seats`); the plain unit was seat 1 and is retired by
 # the fold. The list is asked of systemd's *active* units rather than read from the file, because the question this script
@@ -261,6 +265,15 @@ for seat_unit in $SEATS; do
     ok "seat $seat: active, one session process (pid $seat_pid), no restart"
   else
     fail "$seat_unit reports MainPID ${seat_pid:-0}, which is not a running $PROGRAM"
+  fi
+  if [ -f "$SEAT_READY" ]; then
+    if linkage_out=$(python3 "$SEAT_READY" --seat "$seat" --etc-dir "$ETC_DIR" --repo-dir "$REPO_DIR" --linkage 2>&1); then
+      ok "seat $seat: USD-cap/A1 linkage clean"
+    else
+      fail "seat $seat: USD-cap/A1 linkage check failed: $(printf '%s' "$linkage_out" | tr '\n' ' ')"
+    fi
+  else
+    fail "$SEAT_READY is missing: seat $seat's USD-cap/A1 linkage cannot be checked"
   fi
   seat_relay="toyquant-relay@$seat.service"
   if systemctl is-active --quiet "$seat_relay"; then

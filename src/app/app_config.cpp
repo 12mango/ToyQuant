@@ -155,17 +155,15 @@ constexpr std::string_view kExitStateTicksPrefix = "--exit-state-ticks=";
 constexpr std::string_view kExitStateFracPrefix = "--exit-state-frac=";
 constexpr std::string_view kEntryWidenTicksPrefix = "--entry-widen-ticks=";
 constexpr std::string_view kEntryWidenFracPrefix = "--entry-widen-frac=";
-// The inventory-conditional layer gate and the aging phases (replay-only, default off).
+// The inventory-conditional layer gate and the aging phases (replay-only, default off).  The add-stop clock
+// (--aging-add-stop-s), the A1 soft-age mode (--aging-add-stop-mode) and the clip taper (--clip-taper-p) are live keys
+// since ops/up-live-usd-cap and are parsed by the generated table; --aging-walk-s/--aging-taker-s stay replay-only.
 constexpr std::string_view kLayerGatePosFracPrefix = "--layer-gate-pos-frac=";
-constexpr std::string_view kAgingAddStopPrefix = "--aging-add-stop-s=";
-// A1 v3.1 soft-age substitute (replay-only, default hard): hard = existing T1 silence, soft = taper at age>=S.
-constexpr std::string_view kAgingAddStopModePrefix = "--aging-add-stop-mode=";
 constexpr std::string_view kAgingWalkPrefix = "--aging-walk-s=";
 constexpr std::string_view kAgingTakerPrefix = "--aging-taker-s=";
 constexpr std::string_view kAgingTakerSlicePrefix = "--aging-taker-slice-ct=";
 constexpr std::string_view kTakerFeeBpsPrefix = "--taker-fee-bps=";
-// M2a clip taper, M3 state-conditional active exit and M4 layer allocation (replay-only; frozen protocol §4-§6).
-constexpr std::string_view kClipTaperPrefix = "--clip-taper-p=";
+// M2a clip taper is a live key; M3 state-conditional active exit and M4 layer allocation remain replay-only.
 constexpr std::string_view kStateTakerUSafePrefix = "--state-taker-u-safe=";
 constexpr std::string_view kStateTakerTPrefix = "--state-taker-t=";
 constexpr std::string_view kStateTakerSliceFracPrefix = "--state-taker-slice-frac=";
@@ -175,9 +173,9 @@ constexpr std::string_view kStateTakerRvMultPrefix = "--state-taker-rv-mult=";
 constexpr std::string_view kStateTakerMoveTicksPrefix = "--state-taker-move-ticks=";
 constexpr std::string_view kStateTakerMoveWindowPrefix = "--state-taker-move-window-s=";
 constexpr std::string_view kLayerFracPrefix = "--layer-frac=";
-// Chain 1 USD-ized position cap (replay-only, default off): L_max,USD = K * --target-notional-usd, the contract cap
-// recomputed per view at the reference mid, and the linked session stop/exposure multipliers s and e.
-constexpr std::string_view kUsdCapKPrefix = "--usd-cap-k=";
+// Chain 1 USD-ized position cap (live key since ops/up-live-usd-cap, default off): L_max,USD = K * --target-notional-usd,
+// the contract cap recomputed per view at the reference mid.  The linked session stop/exposure multipliers s and e stay
+// frozen constants; their CLI overrides remain replay-only.
 constexpr std::string_view kUsdCapStopMultPrefix = "--usd-cap-stop-mult=";
 constexpr std::string_view kUsdCapExposureMultPrefix = "--usd-cap-exposure-mult=";
 // P1-1a closing-side give and P1-1b cancel in-flight adds (replay-only, default off): the two |position| hysteresis
@@ -900,8 +898,6 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         // an override without the cap is refused rather than silently doing nothing (the default equals the value).
         bool usd_cap_stop_mult_set = false;
         bool usd_cap_exposure_mult_set = false;
-        // A1 v3.1 soft-age mode: an explicitly named mode is replay-only even when it is "hard" (the default).
-        bool aging_add_stop_mode_set = false;
         for (int argument = first_optional_flag; argument < argc; ++argument)
         {
             const std::string flag = argv[argument];
@@ -1765,28 +1761,6 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.layer_gate_pos_frac = frac;
             }
-            else if (flag.compare(0, kAgingAddStopPrefix.size(), kAgingAddStopPrefix) == 0)
-            {
-                std::istringstream stream(flag.substr(kAgingAddStopPrefix.size()));
-                double seconds = 0.0;
-                if (!(stream >> seconds) || !(seconds > 0.0))
-                {
-                    error = "--aging-add-stop-s must be a positive number of seconds";
-                    return false;
-                }
-                cfg.aging_add_stop_s = seconds;
-            }
-            else if (flag.compare(0, kAgingAddStopModePrefix.size(), kAgingAddStopModePrefix) == 0)
-            {
-                const std::string mode = flag.substr(kAgingAddStopModePrefix.size());
-                if (mode != "hard" && mode != "soft")
-                {
-                    error = "--aging-add-stop-mode must be hard or soft (default hard = the existing age silence)";
-                    return false;
-                }
-                cfg.aging_add_stop_mode = mode;
-                aging_add_stop_mode_set = true;
-            }
             else if (flag.compare(0, kAgingWalkPrefix.size(), kAgingWalkPrefix) == 0)
             {
                 std::istringstream stream(flag.substr(kAgingWalkPrefix.size()));
@@ -1832,16 +1806,6 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 cfg.taker_fee_rate = bps / 1e4;
                 cfg.has_taker_fee_rate = true;
             }
-            else if (flag.compare(0, kUsdCapKPrefix.size(), kUsdCapKPrefix) == 0)
-            {
-                double k = 0.0;
-                if (!parse_double(flag.substr(kUsdCapKPrefix.size()), k) || !(k > 0.0))
-                {
-                    error = "--usd-cap-k must be a positive number K>0 (L_max,USD = K * --target-notional-usd)";
-                    return false;
-                }
-                cfg.usd_cap_k = k;
-            }
             else if (flag.compare(0, kUsdCapStopMultPrefix.size(), kUsdCapStopMultPrefix) == 0)
             {
                 double s = 0.0;
@@ -1863,17 +1827,6 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.usd_cap_exposure_mult = e;
                 usd_cap_exposure_mult_set = true;
-            }
-            else if (flag.compare(0, kClipTaperPrefix.size(), kClipTaperPrefix) == 0)
-            {
-                std::istringstream stream(flag.substr(kClipTaperPrefix.size()));
-                double p = 0.0;
-                if (!(stream >> p) || !(p > 0.0) || p > 8.0)
-                {
-                    error = "--clip-taper-p is a positive exponent (adding-side clip x (1-u)^p; 0 = off)";
-                    return false;
-                }
-                cfg.clip_taper_p = p;
             }
             else if (flag.compare(0, kStateTakerUSafePrefix.size(), kStateTakerUSafePrefix) == 0)
             {
@@ -3042,26 +2995,25 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             error = "--aging-taker-s must not be earlier than --aging-walk-s";
             return false;
         }
-        // A1 v3.1 soft-age substitute (replay-only, default hard): --aging-add-stop-mode=soft replaces the age>=S
-        // adding-side silence with m = clamp((1-u)^P, m_floor, 1), u = |position|/risk_limit() (normalized u under
-        // --usd-cap-k), P = --clip-taper-p and m_floor = min_order_quantity/base_clip via the min-lot clamp; m = 1 at
-        // age < S, no silence, closing side full. It needs --aging-add-stop-s=S>0; soft also needs --clip-taper-p=P>0.
-        // Explicit hard is accepted in replay only and equals the absent/default behaviour; both modes are refused
-        // outside l2_replay and with --live-orders like the other replay-only flags.
-        if (cfg.aging_add_stop_mode != "hard" || aging_add_stop_mode_set)
+        // A1 v3.1 soft-age mode (live key since ops/up-live-usd-cap; default hard = existing silence): soft replaces the
+        // age>=S adding-side silence with m = clamp((1-u)^P, m_floor, 1), u = |position|/risk_limit() (normalized u
+        // under --usd-cap-k), P = --clip-taper-p and m_floor = min_order_quantity/base_clip via the min-lot clamp; m=1
+        // at age<S, no silence, closing side full. Soft needs both --aging-add-stop-s>0 and --clip-taper-p>0; hard is
+        // the existing silence and needs nothing. The generated parser refuses an unknown mode by name; 0 on the
+        // numeric keys is their off sentinel on the live path too.
+        if (cfg.aging_add_stop_mode != "hard" && cfg.aging_add_stop_mode != "soft")
         {
-            if (cfg.mode != AppMode::L2Replay || cfg.live_orders)
-            {
-                error = "--aging-add-stop-mode is replay-only: the soft-age substitute is the replay arm's, and a "
-                        "live key does not carry it";
-                return false;
-            }
+            error = "--aging-add-stop-mode must be hard or soft";
+            return false;
+        }
+        if (cfg.aging_add_stop_mode == "soft")
+        {
             if (!(cfg.aging_add_stop_s > 0.0))
             {
-                error = "--aging-add-stop-mode needs --aging-add-stop-s=S>0 (the age threshold the mode acts on)";
+                error = "--aging-add-stop-mode=soft needs --aging-add-stop-s=S>0 (the age threshold the mode acts on)";
                 return false;
             }
-            if (cfg.aging_add_stop_mode == "soft" && !(cfg.clip_taper_p > 0.0))
+            if (!(cfg.clip_taper_p > 0.0))
             {
                 error = "--aging-add-stop-mode=soft needs --clip-taper-p=P>0 (the taper exponent (1-u)^P)";
                 return false;
@@ -3228,56 +3180,83 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             error = "--q-med-window-sec configures --own-share-cap and needs --own-share-cap=S_MAX";
             return false;
         }
-        // Chain 1 USD-ized position cap (replay-only, default off; task-7): --usd-cap-k=K>0 sets L_max,USD = K * N0
-        // with N0 = --target-notional-usd, and derives the linked session risk envelope kill_switch_loss_usd = s*K*N0
-        // and max_exposure_usd = e*K*N0 (defaults s=32/17.20, e=132.8/17.20, the 1x K=4 anchor). It is refused outside
-        // l2_replay and with --live-orders; it needs N0; an explicit contract cap (--inventory-limit) or explicit
-        // session risk limits (--kill-switch-loss-usd/--max-exposure-usd) are refused as ambiguous pairings (the
-        // multipliers --usd-cap-stop-mult/--usd-cap-exposure-mult change the ratios instead), and the multipliers need
-        // --usd-cap-k. The schedule-row cap is overridden by the USD cap on every view (the strategy recomputes
-        // L0_eff from K*N0 and the reference mid); no profile carries this replay-only flag.
+        // Chain 1 USD-ized position cap (live key since ops/up-live-usd-cap, default off; task-7/22): --usd-cap-k=K>0
+        // sets L_max,USD = K * N0 with N0 = --target-notional-usd, and derives the linked session risk envelope
+        // kill_switch_loss_usd = s*K*N0 and max_exposure_usd = e*K*N0 (s=32/17.20, e=132.8/17.20, the 1x K=4 anchor).
+        // It is accepted on l2_replay and ws/live; it needs N0. An explicit --inventory-limit is refused as a CLI
+        // ambiguity (the live reader omits it when usd_cap_k>0; the schedule-row cap is overridden by L0_ct(P)). The
+        // linked limits may be named explicitly (a live profile carries both): they are accepted only when equal to
+        // s*K*N0 / e*K*N0 within 0.01 and refused otherwise naming both values; absent, they are derived. The multiplier
+        // overrides --usd-cap-stop-mult/--usd-cap-exposure-mult are replay-only and need K>0.
         {
-            const bool usd_cap_named = cfg.usd_cap_k > 0.0 || usd_cap_stop_mult_set || usd_cap_exposure_mult_set;
-            if (usd_cap_named)
+            const bool usd_mult_set = usd_cap_stop_mult_set || usd_cap_exposure_mult_set;
+            if (usd_mult_set)
             {
                 if (cfg.mode != AppMode::L2Replay || cfg.live_orders)
                 {
-                    error = "--usd-cap-k/--usd-cap-stop-mult/--usd-cap-exposure-mult are replay-only: the USD-ized cap "
-                            "is the replay arm's, and a live key does not carry it";
+                    error = "--usd-cap-stop-mult/--usd-cap-exposure-mult are replay-only: the live path uses the frozen "
+                            "s=1.860465/e=7.720930 ratios";
                     return false;
                 }
-                if ((usd_cap_stop_mult_set || usd_cap_exposure_mult_set) && !(cfg.usd_cap_k > 0.0))
+                if (!(cfg.usd_cap_k > 0.0))
                 {
                     error = "--usd-cap-stop-mult/--usd-cap-exposure-mult configure --usd-cap-k and need "
                             "--usd-cap-k=K>0";
                     return false;
                 }
-                if (cfg.usd_cap_k > 0.0)
+            }
+            if (cfg.usd_cap_k > 0.0)
+            {
+                if (!is_l2_family)
                 {
-                    if (!(cfg.target_notional_usd > 0.0))
-                    {
-                        error = "--usd-cap-k needs --target-notional-usd=USD>0 as N0 (L_max,USD = K * N0)";
-                        return false;
-                    }
-                    if (cfg.inventory_limit_override > 0)
-                    {
-                        error = "--usd-cap-k and --inventory-limit are two position caps; name one (--usd-cap-k "
-                                "replaces the contract cap for replay, and the schedule-row cap is ignored)";
-                        return false;
-                    }
-                    if (cfg.kill_switch_loss_usd > 0.0 || cfg.max_exposure_usd > 0.0)
-                    {
-                        error = "--usd-cap-k derives --kill-switch-loss-usd = s*K*N0 and --max-exposure-usd = e*K*N0; "
-                                "do not also name --kill-switch-loss-usd/--max-exposure-usd (use --usd-cap-stop-mult/"
-                                "--usd-cap-exposure-mult to change the ratios)";
-                        return false;
-                    }
-                    const double l_max_usd = iteration::usd_cap_l_max_usd(cfg.usd_cap_k, cfg.target_notional_usd);
-                    cfg.kill_switch_loss_usd =
-                        iteration::usd_cap_linked_loss_usd(l_max_usd, cfg.usd_cap_stop_mult);
-                    cfg.max_exposure_usd =
-                        iteration::usd_cap_linked_exposure_usd(l_max_usd, cfg.usd_cap_exposure_mult);
+                    error = "--usd-cap-k is the l2 maker's USD-ized position cap; it needs l2_replay or ws";
+                    return false;
                 }
+                if (!(cfg.target_notional_usd > 0.0))
+                {
+                    error = "--usd-cap-k needs --target-notional-usd=USD>0 as N0 (L_max,USD = K * N0)";
+                    return false;
+                }
+                if (cfg.inventory_limit_override > 0)
+                {
+                    error = "--usd-cap-k and --inventory-limit are two position caps; name one (the live reader omits "
+                            "--inventory-limit when usd_cap_k>0, and the schedule-row cap is overridden by L0_ct(P))";
+                    return false;
+                }
+                const double l_max_usd = iteration::usd_cap_l_max_usd(cfg.usd_cap_k, cfg.target_notional_usd);
+                const double want_stop = iteration::usd_cap_linked_loss_usd(l_max_usd, cfg.usd_cap_stop_mult);
+                const double want_cap = iteration::usd_cap_linked_exposure_usd(l_max_usd, cfg.usd_cap_exposure_mult);
+                auto number_text = [](double value) {
+                    std::ostringstream text;
+                    text << value;
+                    return text.str();
+                };
+                if (cfg.kill_switch_loss_usd > 0.0)
+                {
+                    if (std::abs(cfg.kill_switch_loss_usd - want_stop) > 0.01)
+                    {
+                        error = "--usd-cap-k derives kill_switch_loss_usd = s*K*N0 = " + number_text(want_stop) +
+                                " (K=" + number_text(cfg.usd_cap_k) + ", N0=" + number_text(cfg.target_notional_usd) +
+                                ", s=1.860465); --kill-switch-loss-usd=" + number_text(cfg.kill_switch_loss_usd) +
+                                " disagrees (must match within 0.01)";
+                        return false;
+                    }
+                }
+                else
+                    cfg.kill_switch_loss_usd = want_stop;
+                if (cfg.max_exposure_usd > 0.0)
+                {
+                    if (std::abs(cfg.max_exposure_usd - want_cap) > 0.01)
+                    {
+                        error = "--usd-cap-k derives max_exposure_usd = e*K*N0 = " + number_text(want_cap) +
+                                " (K=" + number_text(cfg.usd_cap_k) + ", N0=" + number_text(cfg.target_notional_usd) +
+                                ", e=7.720930); --max-exposure-usd=" + number_text(cfg.max_exposure_usd) +
+                                " disagrees (must match within 0.01)";
+                        return false;
+                    }
+                }
+                else
+                    cfg.max_exposure_usd = want_cap;
             }
         }
         if (!cfg.paper_broker &&

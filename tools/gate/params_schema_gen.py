@@ -368,6 +368,9 @@ def render(rows):
 # rather than strict `from_chars`, and three refusals the branch records and then keeps parsing. They are pinned here,
 # in one place, because the schema carries a type and a range but not an extraction.
 FLAG_UINT_STREAM = frozenset({"engine.depth_ladder_max", "engine.wind_down_skew_minutes"})
+# `--usd-cap-k` keeps the strict full-spelling double reader its replay branch had (`4abc` is refused, not read as 4);
+# every other generated double keeps the historical `stream >>` form.
+FLAG_STRICT_DOUBLE = frozenset({"engine.usd_cap_k"})
 FLAG_NON_FATAL = frozenset({"engine.amend_deadband_ticks", "engine.pause_ticks_per_second",
                             "engine.pause_bps_per_second"})
 # `--ws-seconds` was the one branch that streamed straight into the member, so a value that parses but is refused
@@ -739,6 +742,15 @@ def render_cpp(rows):
         "    return static_cast<bool>(stream >> result);",
         "}",
         "",
+        "inline bool parse_double_value(std::string_view text, double& result)",
+        "{",
+        "    if (text.empty()) return false;",
+        "    const char* begin = text.data();",
+        "    const char* end = begin + text.size();",
+        "    const auto parsed = std::from_chars(begin, end, result);",
+        "    return parsed.ec == std::errc{} && parsed.ptr == end;",
+        "}",
+        "",
         "inline constexpr std::array<LiveFlag, " + str(len(keys)) + "> kLiveFlags = {{",
     ]
     value_flags = []
@@ -811,6 +823,17 @@ def render_cpp(rows):
         if kind == "switch":
             out.append(f"        cfg.{field} = true;")
         elif kind == "string":
+            # A string flag's `values` range is its allowlist: a hand-written closed set (e.g. hard|soft) is checked
+            # here, where it is refused by name, so a profile cannot hand the engine an unknown mode.
+            allowed_values = row.get("range", {}).get("values")
+            if allowed_values:
+                message = _refusal(key, comments)
+                mismatches = " && ".join(f"value != {_cpp_literal(str(v))}" for v in allowed_values)
+                out.append(f"        if ({mismatches})")
+                out.append("        {")
+                out.append(f"            error = {_cpp_literal(message)};")
+                out.append(f"            return {result};")
+                out.append("        }")
             out.append(f"        cfg.{field} = std::string(value);")
         else:
             if guard is not None:
@@ -874,7 +897,8 @@ def render_cpp(rows):
                     declaration = "        uint64_t parsed = 0;"
                     assignment = f"        cfg.{field} = static_cast<decltype(cfg.{field})>(parsed);"
                 else:
-                    failure = "!stream_double(value, parsed)"
+                    failure = ("!parse_double_value(value, parsed)" if key in FLAG_STRICT_DOUBLE
+                               else "!stream_double(value, parsed)")
                     declaration = "        double parsed = 0.0;"
                     assignment = f"        cfg.{field} = parsed;"
                 condition = failure + "".join(" || " + check for check in _range_checks(key, row))

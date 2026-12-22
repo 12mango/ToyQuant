@@ -6,6 +6,20 @@
     "quadrant": "efficacy",
     "unit": "milliseconds"
   },
+  "engine.aging_add_stop_mode": {
+    "authority": "OWNER_ONLY",
+    "evidence_ref": "A1 v3.1 Chain 3 SK2 soft-age; owner 2026-12-22 20:52 HKT",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "switch"
+  },
+  "engine.aging_add_stop_s": {
+    "authority": "OWNER_ONLY",
+    "evidence_ref": "A1 v3.1 Chain 3 SK1/SK2 age600; owner 2026-12-22 20:52 HKT",
+    "kind": "independent",
+    "quadrant": "boundary",
+    "unit": "seconds"
+  },
   "engine.amend_deadband_ticks": {
     "authority": "AGENT_TUNABLE",
     "evidence_ref": "none",
@@ -47,6 +61,13 @@
     "kind": "independent",
     "quadrant": "efficacy",
     "unit": "ticks"
+  },
+  "engine.clip_taper_p": {
+    "authority": "OWNER_ONLY",
+    "evidence_ref": "A1 v3.1 size-skew M2a p=2 prior (okx_c1as10_sizeskew prereg v3.1)",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "ratio"
   },
   "engine.close_out": {
     "authority": "OWNER_ONLY",
@@ -519,6 +540,14 @@
     "kind": "independent",
     "quadrant": "physical",
     "unit": "usd"
+  },
+  "engine.usd_cap_k": {
+    "authority": "OWNER_ONLY",
+    "derived_from": "L_max,USD = K*N0 (N0=engine.target_notional_usd); kill_switch_loss_usd=1.860465*L_max; max_exposure_usd=7.720930*L_max; 1x anchor K=4, N0=4.30 -> L_max 17.20, stop 32, exposure 132.80",
+    "evidence_ref": "Chain 1 Stage-2 decision (okx-chain1-calib-prereg-2026-12-22.md); live-enablement review okx-up-live-clearance-2026-12-23.md \u00a74.2",
+    "kind": "derived",
+    "quadrant": "boundary",
+    "unit": "ratio"
   },
   "engine.wind_down_adverse_bps": {
     "authority": "OWNER_ONLY",

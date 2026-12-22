@@ -66,6 +66,80 @@ def engine_symbol(path: Path) -> str:
     return match.group(1).strip().strip("'\"") if match else ""
 
 
+def engine_fields(path: Path) -> dict[str, str]:
+    """The `engine:` block's scalar fields (a plain line read; live_config.py is the full reader and authority)."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    block = text.split("engine:", 1)[1] if "engine:" in text else text
+    fields: dict[str, str] = {}
+    for line in block.splitlines():
+        if not line.startswith((" ", "\t")):
+            continue
+        code = line.split("#", 1)[0].strip()
+        key, colon, value = code.partition(":")
+        if not colon or not key or not value.strip():
+            continue
+        fields.setdefault(key.strip(), value.strip().strip("'\""))
+    return fields
+
+
+USD_CAP_STOP_MULT = 32.0 / 17.20
+USD_CAP_EXPOSURE_MULT = 132.8 / 17.20
+
+
+def _number_field(fields: dict[str, str], key: str) -> float | None:
+    try:
+        return float(fields[key])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def usd_cap_linkage_problems(seat: str, etc: Path) -> list[str]:
+    """The Chain 1 / A1 live-enablement linkage of one seat's installed config, read from `live-<seat>.yaml`.
+
+    When `engine.usd_cap_k > 0` the profile must declare the linked envelope (`kill_switch_loss_usd = s*K*N0`,
+    `max_exposure_usd = e*K*N0`, `target_notional_usd > 0`); the same 0.01 tolerance as `app_config.cpp` and
+    `live_config.validate` applies, and a mismatch names the file and both values. `aging_add_stop_mode=soft` needs
+    `aging_add_stop_s > 0` and `clip_taper_p > 0`. A seat without the key (every seat today) is clean.
+    """
+    cfg = etc / f"live-{seat}.yaml"
+    if not cfg.is_file():
+        return [f"{cfg} is missing: the seat's installed engine config cannot be checked for a USD-ized cap"]
+    fields = engine_fields(cfg)
+    problems: list[str] = []
+    mode = fields.get("aging_add_stop_mode")
+    if mode is not None:
+        if mode not in ("hard", "soft"):
+            problems.append(f"{cfg}: aging_add_stop_mode={mode!r} is not hard or soft")
+        elif mode == "soft":
+            for key in ("aging_add_stop_s", "clip_taper_p"):
+                value = _number_field(fields, key)
+                if value is None or value <= 0.0:
+                    problems.append(f"{cfg}: aging_add_stop_mode=soft needs {key} > 0, got {fields.get(key)!r} "
+                                    f"(the age threshold and the taper exponent)")
+    k = _number_field(fields, "usd_cap_k")
+    if k is not None and k > 0.0:
+        n0 = _number_field(fields, "target_notional_usd")
+        if n0 is None or n0 <= 0.0:
+            problems.append(f"{cfg}: usd_cap_k={k:g} needs target_notional_usd > 0 as N0, got "
+                            f"{fields.get('target_notional_usd')!r}")
+        else:
+            l_max = k * n0
+            for key, want, formula, mult in (
+                    ("kill_switch_loss_usd", USD_CAP_STOP_MULT * l_max, "s*K*N0", "s=1.860465"),
+                    ("max_exposure_usd", USD_CAP_EXPOSURE_MULT * l_max, "e*K*N0", "e=7.720930")):
+                declared = _number_field(fields, key)
+                if declared is None:
+                    problems.append(f"{cfg}: usd_cap_k={k:g} needs {key} = {formula} = {want:.2f} "
+                                    f"(K={k:g}, N0={n0:g}, {mult}); it is missing")
+                elif abs(declared - want) > 0.01:
+                    problems.append(f"{cfg}: {key}={declared:g} != {formula} = {want:.2f} "
+                                    f"(usd_cap_k={k:g}, target_notional_usd={n0:g}, {mult}); must match within 0.01")
+    return problems
+
+
 def venue_inst_code(instrument: str, spec_file: Path | None) -> tuple[str, str]:
     """The venue's instIdCode for the instrument. Returns (code, "") or ("", why-not) -- an unreadable spec is a skip."""
     if spec_file is not None:
@@ -140,6 +214,9 @@ def check(seat: str, etc: Path, repo: Path, floors_path: Path, spec_file: Path |
     if not merged.get("WINDOW_START") or not merged.get("WINDOW_STOP"):
         warnings.append(f"{etc / f'live-{seat}.env'} names no WINDOW_START/WINDOW_STOP; the bootstrap would write no "
                         f"drop-in and the existing timers are what fire")
+    # 4b. the Chain 1 / A1 live-enablement linkage: usd_cap_k > 0 must declare sqrt-linked stop/exposure and a positive
+    # N0; soft mode needs the age threshold and the taper exponent. A bad profile is refused before the window opens.
+    problems.extend(usd_cap_linkage_problems(seat, etc))
     # 5. the instrument code: a code inherited from the shared file is another seat's fact, and the venue applies the
     # matching instrument's price limit -- 2026-12-06, 148 refusals with UP's band behind a DNA symbol
     spec_code, why = venue_inst_code(instrument, spec_file) if instrument else ("", "no instrument named")
@@ -172,6 +249,9 @@ def main() -> int:
     ap.add_argument("--floors", default="")
     ap.add_argument("--spec-file", default="")
     ap.add_argument("--report", action="store_true", help="print one table row and exit 0 whatever the verdict")
+    ap.add_argument("--linkage", action="store_true",
+                    help="check only the usd_cap_k / A1 linkage of the installed live-<seat>.yaml (no network, no env); "
+                         "used by check_health.sh")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
     if args.self_test:
@@ -180,6 +260,14 @@ def main() -> int:
         print("seat_ready: --seat is required (or --self-test)", file=sys.stderr)
         return 2
     etc, repo = Path(args.etc_dir), Path(args.repo_dir)
+    if args.linkage:
+        linkage = usd_cap_linkage_problems(args.seat, etc)
+        for problem in linkage:
+            print(f"seat_ready: {problem}", file=sys.stderr)
+        if linkage:
+            return BAD
+        print(f"seat_ready: seat={args.seat} linkage=clean")
+        return READY
     floors = Path(args.floors) if args.floors else repo / "config" / "liquidity_floors.json"
     code, problems, facts = check(args.seat, etc, repo, floors, Path(args.spec_file) if args.spec_file else None)
     for problem in problems:
@@ -192,6 +280,7 @@ def main() -> int:
 
 
 def self_test() -> int:
+    import subprocess
     import tempfile
 
     with tempfile.TemporaryDirectory() as scratch:
@@ -225,6 +314,53 @@ def self_test() -> int:
         (etc / "live-x.yaml").write_text("engine:\n  symbol: Y-USDT-SWAP\n", encoding="utf-8")
         code, problems, _ = check("x", etc, scratch, etc / "floors.json", spec)
         assert code == BAD and any("one seat, two instruments" in p for p in problems), (code, problems)
+        # Chain 1 / A1 live-enablement linkage: a usd_cap_k seat must declare the linked stop/exposure and N0; a
+        # mismatch names the file and both values, soft needs S and P, and a seat without the key is clean.
+        (etc / "floors.json").write_text('{"X-USDT-SWAP": 50000}', encoding="utf-8")
+        (etc / "live-x.yaml").write_text(
+            "engine:\n  symbol: X-USDT-SWAP\n  target_notional_usd: 4.30\n  usd_cap_k: 12\n"
+            "  kill_switch_loss_usd: 96\n  max_exposure_usd: 398.4\n  aging_add_stop_s: 600\n"
+            "  clip_taper_p: 2\n  aging_add_stop_mode: soft\n  max_orders_per_second: 8\n", encoding="utf-8")
+        assert usd_cap_linkage_problems("x", etc) == [], usd_cap_linkage_problems("x", etc)
+        code, problems, _ = check("x", etc, scratch, etc / "floors.json", spec)
+        assert code == READY, (code, problems)
+        (etc / "live-x.yaml").write_text(
+            "engine:\n  symbol: X-USDT-SWAP\n  target_notional_usd: 4.30\n  usd_cap_k: 12\n"
+            "  kill_switch_loss_usd: 32\n  max_exposure_usd: 398.4\n", encoding="utf-8")
+        bad_link = usd_cap_linkage_problems("x", etc)
+        assert any("kill_switch_loss_usd=32" in p and "96" in p and "live-x.yaml" in p for p in bad_link), bad_link
+        (etc / "live-x.yaml").write_text(
+            "engine:\n  symbol: X-USDT-SWAP\n  target_notional_usd: 4.30\n  usd_cap_k: 12\n"
+            "  kill_switch_loss_usd: 96\n  max_exposure_usd: 132.8\n", encoding="utf-8")
+        bad_link = usd_cap_linkage_problems("x", etc)
+        assert any("max_exposure_usd=132.8" in p and "398.4" in p for p in bad_link), bad_link
+        (etc / "live-x.yaml").write_text(
+            "engine:\n  symbol: X-USDT-SWAP\n  target_notional_usd: 4.30\n  usd_cap_k: 12\n"
+            "  kill_switch_loss_usd: 96\n  max_exposure_usd: 398.4\n  aging_add_stop_mode: soft\n",
+            encoding="utf-8")
+        bad_link = usd_cap_linkage_problems("x", etc)
+        assert any("aging_add_stop_s" in p for p in bad_link) and any("clip_taper_p" in p for p in bad_link), bad_link
+        (etc / "live-x.yaml").write_text(
+            "engine:\n  symbol: X-USDT-SWAP\n  target_notional_usd: 0\n  usd_cap_k: 12\n"
+            "  kill_switch_loss_usd: 96\n  max_exposure_usd: 398.4\n", encoding="utf-8")
+        assert any("target_notional_usd" in p for p in usd_cap_linkage_problems("x", etc)), "missing N0 accepted"
+        # --linkage mode: clean and mismatched configs, no network/spec needed.
+        (etc / "live-x.yaml").write_text(
+            "engine:\n  symbol: X-USDT-SWAP\n  target_notional_usd: 4.30\n  usd_cap_k: 12\n"
+            "  kill_switch_loss_usd: 96\n  max_exposure_usd: 132.8\n", encoding="utf-8")
+        out = subprocess.run([sys.executable, __file__, "--seat", "x", "--etc-dir", str(etc), "--linkage"],
+                             capture_output=True, text=True)
+        assert out.returncode == BAD and "398.4" in out.stderr, (out.returncode, out.stderr)
+        (etc / "live-x.yaml").write_text(
+            "engine:\n  symbol: X-USDT-SWAP\n  target_notional_usd: 4.30\n  usd_cap_k: 8\n"
+            "  kill_switch_loss_usd: 64\n  max_exposure_usd: 265.6\n", encoding="utf-8")
+        out = subprocess.run([sys.executable, __file__, "--seat", "x", "--etc-dir", str(etc), "--linkage"],
+                             capture_output=True, text=True)
+        assert out.returncode == READY and "linkage=clean" in out.stdout, (out.returncode, out.stdout, out.stderr)
+        (etc / "live-x.yaml").write_text("engine:\n  symbol: X-USDT-SWAP\n  max_exposure_usd: 10\n", encoding="utf-8")
+        assert check("x", etc, scratch, etc / "floors.json", spec)[0] == READY
+        # Restore the mixed-venue defect the tail of this self-test asserts (the unit contract below).
+        (etc / "live-x.yaml").write_text("engine:\n  symbol: Y-USDT-SWAP\n", encoding="utf-8")
         # an unreadable spec is a skip, not a defect, and it names the reason
         code, problems, _ = check("x", etc, scratch, etc / "floors.json", scratch / "absent.json")
         assert code == SKIP and any("could not be read" in p for p in problems), (code, problems)
