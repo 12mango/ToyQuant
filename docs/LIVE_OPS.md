@@ -92,6 +92,29 @@ when the fills are older than the archive.
 5. Enable the timer **last**, and only after the probe above passed. Between
    windows `deploy/activate.sh` starts nothing: the window timer starts the session.
 
+### The exposure ceiling: declared in the profile, or derived from share
+
+`deploy/install_profile.sh` writes the installed `max_exposure_usd` from one of two owners,
+named by the seat env's `EXPOSURE_CAP_SOURCE` (the shared `live.env` is the fallback; the
+default is `share`):
+
+| value | ceiling written to `/etc/toyquant/live-<seat>.yaml` | when |
+|---|---|---|
+| `share` (default) | `round(equity x EXPOSURE_SHARE, 2)` read at install; the profile's `max_exposure_usd` is replaced | a leverage-share backstop seat (the 2026-12-06 split) |
+| `profile` | the tracked profile's `max_exposure_usd` verbatim; no equity is read and `EXPOSURE_SHARE` is named as ignored | a seat whose ceiling is a declared risk envelope |
+
+Under `profile` the equity is a feasibility bound, not a formula for the ceiling: the stop must
+fit `0.07 x E` (equity floor `stop / 0.07`), the ceiling sum must fit both
+`max_total_ceiling_usd` and `1.5 x E`, and the concurrent peak must fit `E`. The share in
+`config/seats_risk.json` is the manifest ceiling over the stated equity; the manifest and the
+profile must carry the same ceiling. `tools/gate/check_params.py --seats` audits that chain (it
+names a stale share without failing), and `--usd-cap-k K` holds a seat to it as a problem: it
+checks the USD-ized position cap `L_max,USD = K x N0` (`N0 = engine.target_notional_usd`) with
+its linked `kill_switch_loss_usd = s x L_max` and `max_exposure_usd = e x L_max`
+(`s = 1.860465`, `e = 7.720930`), and prints `[USD-CAP]` with the equity floor, the top-up and
+the account bounds. Do not arm a seat whose profile declares that cap until the engine's live
+reader carries it and the check is clean; the replay flag refuses `--live-orders`.
+
 ## Emergency halt
 
 | step | command | the state it leaves |

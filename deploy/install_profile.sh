@@ -8,6 +8,10 @@
 #   sudo bash /opt/toyquant/deploy/install_profile.sh 1 /tmp/toyquant-profile.yaml   # seat 1: live.yaml/live.env
 #   bash deploy/install_profile.sh --self-test
 #
+# The ceiling it writes comes from the seat env's EXPOSURE_CAP_SOURCE: `share` (default, the 2026-12-06 split:
+# equity x EXPOSURE_SHARE, which replaces the profile's max_exposure_usd) or `profile` (the profile's declared
+# max_exposure_usd kept verbatim; no equity read; EXPOSURE_SHARE named as ignored). See docs/LIVE_OPS.md.
+#
 # Why it is not `--ops seat`: that writer renders a seat from the template and a spec (instrument, ports, ceiling). A
 # profile is the whole file -- the window clocks, the halt, the layers -- and the only things that change between a
 # profile and the running seat are which file the unit reads, the size the live mark derives, and the seat's own
@@ -104,14 +108,46 @@ sys.exit(1)
 PY
     ) || { echo "install_profile: could not read $symbol's mark; refusing to install a limit derived at another mark" >&2; return 1; }
   fi
-  # The owner's 2026-12-06 model: the ceiling is 45 % of the account's USDT equity read at install time (the static 160
-  # is retired), and the inventory is the smaller of the profile's own limit and the ceiling's room at the mark -- with no
-  # ladder deduction: the ladder's resting clips are inside the inventory limit, and the engine's own max_exposure check
-  # is the overshoot guarantee (check_params still holds the peak to the ceiling).
-  if [ -n "${TOYQUANT_PROFILE_EQUITY:-}" ]; then
-    equity=$TOYQUANT_PROFILE_EQUITY
+  # The ceiling has one owner, named by the seat env's EXPOSURE_CAP_SOURCE (the shared env is the fallback; `share` is
+  # the default, so a host that names nothing keeps the 2026-12-06 model):
+  #   share   -- the owner's 2026-12-06 model: ceiling = equity x EXPOSURE_SHARE read at install time, replacing the
+  #              profile's max_exposure_usd; the inventory is the smaller of the profile's own limit and the ceiling's
+  #              room at the mark -- with no ladder deduction: the ladder's resting clips are inside the inventory
+  #              limit, and the engine's own max_exposure check is the overshoot guarantee (check_params still holds
+  #              the peak to the ceiling).
+  #   profile -- the tracked profile's max_exposure_usd is the declared ceiling and is kept verbatim; the equity is a
+  #              feasibility input (stop <= beta*E, sum(ceilings) <= 1.5*E), not a formula for the ceiling, so the
+  #              install does not read it. EXPOSURE_SHARE is ignored and named in the line the install prints.
+  # The second mode exists because the first silently replaced a declared Chain 1 envelope with a leverage share:
+  # 2026-12-21, profile 132.8 installed as 398.01 = 970.76 x 0.41 while the tree's seat share is 0.13416.
+  profile_cap=$(python3 - "$READER" "$profile" <<'PY'
+import sys
+sys.path.insert(0, __import__("os").path.dirname(sys.argv[1]))
+import live_config as lc
+values = lc.parse(open(sys.argv[2], encoding="utf-8").read(), sys.argv[2])
+print(values.get(("engine", "max_exposure_usd"), ""))
+PY
+)
+  [ -n "$profile_cap" ] || { echo "install_profile: $profile names no engine.max_exposure_usd; the ceiling needs one declaration" >&2; return 1; }
+  cap_source=$(sed -n 's/^EXPOSURE_CAP_SOURCE=//p' "$(seat_env "$seat")" 2>/dev/null | tail -1)
+  [ -n "$cap_source" ] || cap_source=$(sed -n 's/^EXPOSURE_CAP_SOURCE=//p' "$ETC_DIR/live.env" 2>/dev/null | tail -1)
+  [ -n "$cap_source" ] || cap_source=share
+  case "$cap_source" in
+    share|profile) ;;
+    *) echo "install_profile: EXPOSURE_CAP_SOURCE='$cap_source' is not share or profile; the seat env names the ceiling's owner" >&2; return 1 ;;
+  esac
+  # The per-seat share (the owner's 2026-12-06 split): the seat's env names it, the shared file is the fallback, and
+  # 0.45 is the single-seat default for a host that has not split yet. In `profile` mode it is named and ignored.
+  share=$(sed -n 's/^EXPOSURE_SHARE=//p' "$(seat_env "$seat")" 2>/dev/null | tail -1)
+  [ -n "$share" ] || share=$(sed -n 's/^EXPOSURE_SHARE=//p' "$ETC_DIR/live.env" 2>/dev/null | tail -1)
+  if [ "$cap_source" = profile ]; then
+    # A declared ceiling: keep the profile's value verbatim and read no equity; EXPOSURE_SHARE is reported, not used.
+    cap=$profile_cap
   else
-    equity=$(python3 - "$PROBE" "$RUNUSER" "$SERVICE_USER" <<'PY'
+    if [ -n "${TOYQUANT_PROFILE_EQUITY:-}" ]; then
+      equity=$TOYQUANT_PROFILE_EQUITY
+    else
+      equity=$(python3 - "$PROBE" "$RUNUSER" "$SERVICE_USER" <<'PY'
 import json, subprocess, sys
 probe, runner, user = sys.argv[1], sys.argv[2], sys.argv[3]
 cmd = ([runner, "-u", user, "--"] if runner else []) + ["python3", probe, "equity"]
@@ -121,14 +157,11 @@ try:
 except Exception as error:  # noqa: BLE001 -- the message is the point
     sys.exit(f"install_profile: could not read the account equity: {error}")
 PY
-    ) || { echo "install_profile: the account equity is unavailable; refusing a limit derived at another equity" >&2; return 1; }
+      ) || { echo "install_profile: the account equity is unavailable; refusing a limit derived at another equity" >&2; return 1; }
+    fi
+    [ -n "$share" ] || share=0.45
+    cap=$(python3 -c 'import sys; print(round(float(sys.argv[1])*float(sys.argv[2]), 2))' "$equity" "$share") || return 1
   fi
-  # The per-seat share (the owner's 2026-12-06 split): the seat's env names it, the shared file is the fallback, and
-  # 0.45 is the single-seat default for a host that has not split yet.
-  share=$(sed -n 's/^EXPOSURE_SHARE=//p' "$(seat_env "$seat")" 2>/dev/null | tail -1)
-  [ -n "$share" ] || share=$(sed -n 's/^EXPOSURE_SHARE=//p' "$ETC_DIR/live.env" 2>/dev/null | tail -1)
-  [ -n "$share" ] || share=0.45
-  cap=$(python3 -c 'import sys; print(round(float(sys.argv[1])*float(sys.argv[2]), 2))' "$equity" "$share") || return 1
   limit=$(python3 - "$READER" "$profile" "$mark" "$ct_val" "$cap" <<'PY'
 import math, sys
 sys.path.insert(0, __import__("os").path.dirname(sys.argv[1]))
@@ -173,7 +206,11 @@ PY
     chgrp "$OWNER_GROUP" "$DERIVED" && chmod 0640 "$DERIVED" || { rm -f "$DERIVED"; DERIVED=""; return 1; }
   fi
   check "$DERIVED" || { rm -f "$DERIVED"; DERIVED=""; return 1; }
-  echo "install_profile: inventory_limit=$limit max_exposure_usd=$cap derived at mark=$mark (ctVal=$ct_val, equity=$equity, share=$share, no ladder deduction)"
+  if [ "$cap_source" = profile ]; then
+    echo "install_profile: inventory_limit=$limit max_exposure_usd=$cap derived at mark=$mark (ctVal=$ct_val, source=profile, profile_max_exposure_usd=$profile_cap, share_ignored=${share:-none}, no ladder deduction)"
+  else
+    echo "install_profile: inventory_limit=$limit max_exposure_usd=$cap derived at mark=$mark (ctVal=$ct_val, equity=$equity, share=$share, source=share, profile_max_exposure_usd=$profile_cap, no ladder deduction)"
+  fi
 }
 
 apply() {  # apply <seat> <profile>
@@ -227,6 +264,35 @@ self_test() {
   grep -q 'share=0.40' "$scratch/out40.txt" || { echo "self-test: the seat share was not read" >&2; cat "$scratch/out40.txt" >&2; rm -rf "$scratch"; return 1; }
   printf 'RELAY_CONTRACT_SIZE=10\n' > "$scratch/live-testseat.env"
   grep -q 'inventory_limit=100000000 max_exposure_usd=225.0 derived at mark=0.3339' "$scratch/out.txt" || { echo "self-test: the limit was not derived at the mark" >&2; cat "$scratch/out.txt" >&2; rm -rf "$scratch"; return 1; }
+  # A declared ceiling: EXPOSURE_CAP_SOURCE=profile keeps the profile's max_exposure_usd verbatim (200, not 500 x 0.41 =
+  # 205), reads no equity (the probe is unreachable here and no TOYQUANT_PROFILE_EQUITY is set) and names the ignored
+  # share instead of silently replacing the declaration; the inventory limit still derives at the mark.
+  printf 'RELAY_CONTRACT_SIZE=10\nEXPOSURE_SHARE=0.41\nEXPOSURE_CAP_SOURCE=profile\n' > "$scratch/live-testseat.env"
+  ETC_DIR=$scratch OWNER_GROUP= RUNUSER= READER="$(dirname "$0")/../tools/live/live_config.py" \
+    TOYQUANT_PROFILE_MARK=0.3339 bash "$0" testseat "$scratch/good.yaml" > "$scratch/out_profile.txt" 2>&1
+  status=$?
+  [ "$status" -eq 0 ] || { echo "self-test: the profile-sourced ceiling run exited $status" >&2; cat "$scratch/out_profile.txt" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'inventory_limit=100000000 max_exposure_usd=200 derived at mark=0.3339' "$scratch/out_profile.txt" || { echo "self-test: the profile's ceiling was not kept" >&2; cat "$scratch/out_profile.txt" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'source=profile' "$scratch/out_profile.txt" || { echo "self-test: the profile ceiling's source was not named" >&2; cat "$scratch/out_profile.txt" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'share_ignored=0.41' "$scratch/out_profile.txt" || { echo "self-test: the ignored share was not named" >&2; cat "$scratch/out_profile.txt" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'equity=' "$scratch/out_profile.txt" && { echo "self-test: the profile-sourced ceiling read the equity" >&2; cat "$scratch/out_profile.txt" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'max_exposure_usd: 200$' "$scratch/live-testseat.yaml" || { echo "self-test: the profile's ceiling did not reach the installed file" >&2; cat "$scratch/live-testseat.yaml" | head -45 >&2; rm -rf "$scratch"; return 1; }
+  # The same declaration without EXPOSURE_SHARE: nothing to ignore, same ceiling.
+  printf 'RELAY_CONTRACT_SIZE=10\nEXPOSURE_CAP_SOURCE=profile\n' > "$scratch/live-testseat.env"
+  ETC_DIR=$scratch OWNER_GROUP= RUNUSER= READER="$(dirname "$0")/../tools/live/live_config.py" \
+    TOYQUANT_PROFILE_MARK=0.3339 bash "$0" testseat "$scratch/good.yaml" > "$scratch/out_profile2.txt" 2>&1
+  [ $? -eq 0 ] || { echo "self-test: the profile-sourced ceiling without a share exited non-zero" >&2; cat "$scratch/out_profile2.txt" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'max_exposure_usd=200 derived at mark=0.3339' "$scratch/out_profile2.txt" || { echo "self-test: the share-less profile ceiling was not kept" >&2; cat "$scratch/out_profile2.txt" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'share_ignored=none' "$scratch/out_profile2.txt" || { echo "self-test: a share-less profile mode did not say none" >&2; cat "$scratch/out_profile2.txt" >&2; rm -rf "$scratch"; return 1; }
+  # An unknown cap source is refused by name and never reaches the target.
+  printf 'RELAY_CONTRACT_SIZE=10\nEXPOSURE_CAP_SOURCE=equity\n' > "$scratch/live-testseat.env"
+  ETC_DIR=$scratch OWNER_GROUP= RUNUSER= READER="$(dirname "$0")/../tools/live/live_config.py" \
+    TOYQUANT_PROFILE_MARK=0.3339 bash "$0" testseat "$scratch/good.yaml" > "$scratch/out_capsrc.txt" 2>&1
+  [ $? -ne 0 ] || { echo "self-test: an unknown EXPOSURE_CAP_SOURCE was accepted" >&2; cat "$scratch/out_capsrc.txt" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'EXPOSURE_CAP_SOURCE' "$scratch/out_capsrc.txt" || { echo "self-test: the unknown cap source was not named" >&2; cat "$scratch/out_capsrc.txt" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'max_exposure_usd: 200$' "$scratch/live-testseat.yaml" || { echo "self-test: a refused cap source touched the target" >&2; cat "$scratch/live-testseat.yaml" | head -45 >&2; rm -rf "$scratch"; return 1; }
+  # The no-room mark below runs in the default share mode again.
+  printf 'RELAY_CONTRACT_SIZE=10\n' > "$scratch/live-testseat.env"
   # Seat 1 is the plain unit's pair: the install must land on `live.yaml`, which `toyquant-live.service` reads, and read
   # the contract size from `live.env` -- never write a `live-1.yaml` that no unit reads.
   cp "$(dirname "$0")/../config/live.example.yaml" "$scratch/seat1.yaml"
@@ -254,7 +320,7 @@ self_test() {
   # The file the unit reads must still be the good one after the refusal restored it.
   grep -q 'not_a_key' "$scratch/live-testseat.yaml" && { echo "self-test: the refused profile reached the target" >&2; rm -rf "$scratch"; return 1; }
   rm -rf "$scratch"
-  echo "install_profile self-test OK (the limit derived at the mark, the seat record prefix overlaid, 0640 installed, seat 1 lands on live.yaml, a no-room mark refused, a bad profile refused and the target restored)"
+  echo "install_profile self-test OK (the limit derived at the mark, the seat record prefix overlaid, 0640 installed, seat 1 lands on live.yaml, a declared profile ceiling kept with its ignored share, an unknown cap source refused, a no-room mark refused, a bad profile refused and the target restored)"
 }
 
 if [ "${1:-}" = "--self-test" ]; then self_test; exit $?; fi

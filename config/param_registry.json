@@ -303,7 +303,7 @@
   },
   "engine.max_exposure_usd": {
     "authority": "OWNER_ONLY",
-    "derived_from": "floor(equity * the seat's share) at install time (install_profile.sh reads EXPOSURE_SHARE; the owner's 2026-12-06 split in config/seats_risk.json: UP 0.40x + DNA 0.20x of 486.84)",
+    "derived_from": "floor(equity * the seat's share) at install time when EXPOSURE_CAP_SOURCE=share (install_profile.sh reads EXPOSURE_SHARE; the owner's 2026-12-06 split in config/seats_risk.json: UP 0.40x + DNA 0.20x of 486.84); the tracked profile's max_exposure_usd is authoritative, kept verbatim and read with no equity, when the seat env names EXPOSURE_CAP_SOURCE=profile (a declared risk envelope: --usd-cap-k K sets e*K*N0 with e=7.720930 and stop=s*K*N0 with s=1.860465)",
     "evidence_ref": "owner decision 2026-12-06 (the 0.40/0.20 split; the tail is the kill switch); ROADMAP 2026-11-30 (the overshoot invariant)",
     "kind": "derived",
     "quadrant": "boundary",
