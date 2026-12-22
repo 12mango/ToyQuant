@@ -348,6 +348,86 @@ int main()
         assert(near(iteration::skew_curve_value(0.5, SkewCurve::Convex, 0.5, 0.5), 0.5, 1e-12));
     }
 
+    // 3e. Chain 1 USD-ized cap (replay-only, default off): L_max,USD = K*N0, the per-view contract cap
+    // L0_ct(P) = max(1, floor(K*N0/(P*ctVal))) at the reference mid P, and the linked session risk envelope.
+    {
+        const double n0 = 4.30;
+        const double ct = 10.0;  // UP: 10 tokens per contract
+        // Anchor: K=4 -> L_max,USD = 17.20 and 50 ct at P=0.0344 (the exact-50 anchor); K=8 -> 100, K=12 -> 150.
+        assert(near(iteration::usd_cap_l_max_usd(4.0, n0), 17.20, 1e-12));
+        assert(iteration::usd_cap_contracts(4.0, n0, 0.0344, ct) == 50);
+        assert(iteration::usd_cap_contracts(8.0, n0, 0.0344, ct) == 100);
+        assert(iteration::usd_cap_contracts(12.0, n0, 0.0344, ct) == 150);
+        // Measured 0.034 frame mids: 0.03575 -> 48 ct, 0.03675 -> 46 ct; 0.034 and 0.03415 -> 50 ct.
+        assert(iteration::usd_cap_contracts(4.0, n0, 0.03575, ct) == 48);
+        assert(iteration::usd_cap_contracts(4.0, n0, 0.03675, ct) == 46);
+        assert(iteration::usd_cap_contracts(4.0, n0, 0.034, ct) == 50);
+        assert(iteration::usd_cap_contracts(4.0, n0, 0.03415, ct) == 50);
+        // Regime caps: old75 mid 0.1919 -> 8/17/26 ct; 7w mid 0.0772 -> 22/44/66 ct; 0.034-frame mid 0.036 ->
+        // 47/95/143 ct (floor, never rounded up past L_max,USD).
+        assert(iteration::usd_cap_contracts(4.0, n0, 0.1919, ct) == 8);
+        assert(iteration::usd_cap_contracts(8.0, n0, 0.1919, ct) == 17);
+        assert(iteration::usd_cap_contracts(12.0, n0, 0.1919, ct) == 26);
+        assert(iteration::usd_cap_contracts(4.0, n0, 0.0772, ct) == 22);
+        assert(iteration::usd_cap_contracts(8.0, n0, 0.0772, ct) == 44);
+        assert(iteration::usd_cap_contracts(12.0, n0, 0.0772, ct) == 66);
+        assert(iteration::usd_cap_contracts(4.0, n0, 0.036, ct) == 47);
+        assert(iteration::usd_cap_contracts(8.0, n0, 0.036, ct) == 95);
+        assert(iteration::usd_cap_contracts(12.0, n0, 0.036, ct) == 143);
+        // Floor and max(1, ...): a price so high the USD cap is below one contract still leaves one contract; a
+        // non-positive or missing input is off/zero rather than a division.
+        assert(iteration::usd_cap_contracts(4.0, n0, 100.0, ct) == 1);
+        assert(iteration::usd_cap_contracts(4.0, n0, 0.0, ct) == 0);
+        assert(iteration::usd_cap_contracts(0.0, n0, 0.0344, ct) == 0);
+        assert(iteration::usd_cap_contracts(4.0, 0.0, 0.0344, ct) == 0);
+        assert(iteration::usd_cap_contracts(4.0, n0, 0.0344, 0.0) == 0);
+        assert(iteration::usd_cap_l_max_usd(4.0, 0.0) == 0.0);
+        // Linked risk envelope: 1x K=4 -> stop 32.00 and exposure 132.80 exactly; 2x -> 64/265.6; 3x -> 96/398.4.
+        assert(near(iteration::kUsdCapAnchorLMaxUsd, 17.20, 1e-12));
+        assert(near(iteration::kUsdCapStopMult, 32.0 / 17.20, 1e-15));
+        assert(near(iteration::kUsdCapExposureMult, 132.8 / 17.20, 1e-15));
+        const double l4 = iteration::usd_cap_l_max_usd(4.0, n0);
+        const double l8 = iteration::usd_cap_l_max_usd(8.0, n0);
+        const double l12 = iteration::usd_cap_l_max_usd(12.0, n0);
+        assert(near(iteration::usd_cap_linked_loss_usd(l4, iteration::kUsdCapStopMult), 32.0, 1e-12));
+        assert(near(iteration::usd_cap_linked_exposure_usd(l4, iteration::kUsdCapExposureMult), 132.80, 1e-12));
+        assert(near(iteration::usd_cap_linked_loss_usd(l8, iteration::kUsdCapStopMult), 64.0, 1e-12));
+        assert(near(iteration::usd_cap_linked_exposure_usd(l8, iteration::kUsdCapExposureMult), 265.60, 1e-12));
+        assert(near(iteration::usd_cap_linked_loss_usd(l12, iteration::kUsdCapStopMult), 96.0, 1e-12));
+        assert(near(iteration::usd_cap_linked_exposure_usd(l12, iteration::kUsdCapExposureMult), 398.40, 1e-12));
+        // Overrides replace the ratios only; the anchor L_max is unchanged.
+        assert(near(iteration::usd_cap_linked_loss_usd(l4, 2.0), 34.40, 1e-12));
+        assert(near(iteration::usd_cap_linked_exposure_usd(l4, 5.0), 86.00, 1e-12));
+    }
+
+    // 3f. A1 v3.1 soft-age taper arithmetic: m = (1-u)^P at representative u and the clip_taper_quantity rounding
+    // (lot floor + min-lot clamp = m_floor = min_order_quantity/base_clip, never above the untapered clip).
+    {
+        // One clip at K=12 -> u = 1/12, m = (11/12)^2 = 0.840278; K=8 -> u = 1/8, m = (7/8)^2 = 0.765625.
+        assert(near(iteration::clip_taper_factor(1.0 / 12.0, 2.0), 0.8402777777777778, 1e-12));
+        assert(near(iteration::clip_taper_factor(1.0 / 8.0, 2.0), 0.765625, 1e-12));
+        assert(near(iteration::clip_taper_factor(0.0, 2.0), 1.0, 1e-12));
+        assert(near(iteration::clip_taper_factor(0.5, 2.0), 0.25, 1e-12));
+        assert(near(iteration::clip_taper_factor(0.8, 2.0), 0.04, 1e-12));
+        assert(near(iteration::clip_taper_factor(1.0, 2.0), 0.0, 1e-12));
+        assert(near(iteration::clip_taper_factor(0.5, 1.0), 0.5, 1e-12));
+        assert(near(iteration::clip_taper_factor(2.0, 2.0), 0.0, 1e-12));  // u > 1 clamped
+        // 13-ct base clip: K12/u=1/12 -> 13*0.840278 = 10.92 ct -> floor lot 10 ct; K8/u=1/8 -> 13*0.765625 = 9.95 ct
+        // -> 9 ct.  High-u: u=0.5 -> 13*0.25 = 3.25 ct -> 3 ct; u=0.8 -> 0.52 ct -> floor 0 -> min-lot 1 ct.
+        assert(iteration::clip_taper_quantity(130'000'000, 1.0 / 12.0, 2.0, 1e7, 10'000'000) == 100'000'000);
+        assert(iteration::clip_taper_quantity(130'000'000, 1.0 / 8.0, 2.0, 1e7, 10'000'000) == 90'000'000);
+        assert(iteration::clip_taper_quantity(130'000'000, 0.5, 2.0, 1e7, 10'000'000) == 30'000'000);
+        assert(iteration::clip_taper_quantity(130'000'000, 0.8, 2.0, 1e7, 10'000'000) == 10'000'000);
+        // m_floor = min_lot/base_clip: at a 13-ct clip 1/13 = 0.077 (binds at u > 0.723), at 12 ct 1/12 = 0.083 (u >
+        // 0.711), at the old75 2-ct clip 1/2 = 0.50 (u > 0.293).  The floor is one lot and never above the base clip.
+        assert(iteration::clip_taper_quantity(130'000'000, 0.72, 2.0, 1e7, 10'000'000) == 10'000'000);
+        assert(iteration::clip_taper_quantity(120'000'000, 0.72, 2.0, 1e7, 10'000'000) == 10'000'000);
+        assert(iteration::clip_taper_quantity(20'000'000, 0.40, 2.0, 1e7, 10'000'000) == 10'000'000);
+        // Zero stays zero; a quantity already below the minimum is not raised above itself.
+        assert(iteration::clip_taper_quantity(0, 0.5, 2.0, 1e7, 10'000'000) == 0);
+        assert(iteration::clip_taper_quantity(5'000'000, 0.5, 2.0, 1e7, 10'000'000) == 5'000'000);
+    }
+
     // -------------------------------------------------------------------------------------------------
     // 4. I3 pure arithmetic: s, L_eff/C_eff rounding, bounds, only-tightens and the no-deadlock guards.
     // -------------------------------------------------------------------------------------------------
@@ -851,6 +931,285 @@ int main()
             assert(near(short_lin.first, 0.0450, 1e-9) && near(short_lin.second, 0.0471, 1e-9));
         }
 
+        // 6c3. Chain 1 USD-ized cap at the strategy (replay-only, default off; --usd-cap-k=K): anchor quote
+        // equivalence at P=0.0344/K=4 (50 ct cap, 13 ct clip == the contract-base target-notional quote), the cap
+        // recomputed from the view mid, room-lock enforcement so |position| cannot pass L0_ct(P), and the A-S
+        // comfort following the effective cap unless --skew-limit decouples it.
+        {
+            const auto side_qty = [](const std::vector<StrategyOrder>& orders, Side side) -> uint64_t {
+                for (const auto& o : orders)
+                    if (o.side == side) return o.quantity;
+                return 0;
+            };
+            const auto side_price = [](const std::vector<StrategyOrder>& orders, Side side) -> double {
+                for (const auto& o : orders)
+                    if (o.side == side) return o.price;
+                return 0.0;
+            };
+            // (a) Anchor equivalence on the flat quote: K=4/N0=4.30 at P=0.0344 -> L0=50 ct, clip 13 ct; the
+            // target-notional contract-base config (50 ct cap, same N0, no USD cap) produces the same two orders.
+            {
+                L2MarketMakerBaseConfig usd = okx_config();
+                usd.policy.target_notional_usd = 4.30;
+                usd.policy.usd_cap_k = 4.0;
+                L2MarketMakerBase s(usd);
+                const auto orders = s.on_l2_market_view(make_view(0.0343, 0.0345, 8'000'000));
+                assert(orders.size() == 2u);
+                assert(side_qty(orders, Side::Buy) == 13 * kContract);
+                assert(side_qty(orders, Side::Sell) == 13 * kContract);
+                L2MarketMakerBaseConfig base = okx_config();  // 50 ct contract cap, target-notional only
+                base.policy.target_notional_usd = 4.30;
+                L2MarketMakerBase b(base);
+                const auto base_orders = b.on_l2_market_view(make_view(0.0343, 0.0345, 8'000'000));
+                assert(base_orders.size() == orders.size());
+                for (std::size_t i = 0; i < orders.size(); ++i)
+                {
+                    assert(orders[i].side == base_orders[i].side);
+                    assert(near(orders[i].price, base_orders[i].price, 1e-12));
+                    assert(orders[i].quantity == base_orders[i].quantity);
+                }
+            }
+            // (b) The cap is recomputed from each view's own mid: at position 45 ct, P=0.0344 -> L0=50, room 5 ->
+            // the adding buy clips to 5 ct; at P=0.036 -> L0=47, room 2 -> 2 ct. The closing sell is never locked.
+            {
+                auto with_position = [&](int64_t pos_ct, double bid, double ask, uint64_t ts) {
+                    L2MarketMakerBaseConfig c = okx_config();
+                    c.policy.target_notional_usd = 4.30;
+                    c.policy.usd_cap_k = 4.0;
+                    L2MarketMakerBase s(c);
+                    (void)s.on_l2_market_view(make_view(bid, ask, ts - 1000));
+                    s.on_order_submitted(StrategyOrder{Side::Buy, kSym, 0.034,
+                                                       static_cast<uint64_t>(pos_ct) * kContract, 900});
+                    s.on_order_update(ExecutionReport{
+                        .order_id = 900,
+                        .side = exchange::Side::Buy,
+                        .exec_type = ExecType::Trade,
+                        .symbol = kSym,
+                        .price = 0.034,
+                        .quantity = static_cast<uint64_t>(pos_ct) * kContract,
+                        .owner = "MarketMaker"});
+                    return s.on_l2_market_view(make_view(bid, ask, ts));
+                };
+                const auto at_anchor = with_position(45, 0.0343, 0.0345, 8'001'000);
+                assert(side_qty(at_anchor, Side::Buy) == 5 * kContract);
+                assert(side_qty(at_anchor, Side::Sell) > 0u);
+                const auto at_036 = with_position(45, 0.0359, 0.0361, 8'002'000);
+                assert(side_qty(at_036, Side::Buy) == 2 * kContract);
+            }
+            // (c) Cap enforcement: filling every adding-side quote each view stops at |position| == L0_ct(P) and
+            // never passes it -- anchor 50 ct, 0.036-frame mid 47 ct, old75 mid 0.1919 -> 8 ct; both sides; K=8 ->
+            // 100 ct and K=12 -> 150 ct at the anchor.
+            {
+                const auto fill_to_cap = [&](double k, double bid, double ask, Side add_side,
+                                             int max_views) -> uint64_t {
+                    L2MarketMakerBaseConfig c = okx_config();
+                    c.policy.target_notional_usd = 4.30;
+                    c.policy.usd_cap_k = k;
+                    L2MarketMakerBase s(c);
+                    uint64_t next_id = 1;
+                    uint64_t ts = 8'100'000;
+                    int64_t pos = 0;
+                    int64_t max_abs = 0;
+                    for (int view = 0; view < max_views; ++view)
+                    {
+                        ts += 1000;
+                        const auto orders = s.on_l2_market_view(make_view(bid, ask, ts));
+                        int64_t view_added = 0;
+                        for (const auto& o : orders)
+                        {
+                            if (o.side != add_side) continue;
+                            StrategyOrder sent = o;
+                            sent.order_id = next_id++;
+                            s.on_order_submitted(sent);
+                            s.on_order_update(ExecutionReport{
+                                .order_id = sent.order_id,
+                                .side = add_side == Side::Buy ? exchange::Side::Buy : exchange::Side::Sell,
+                                .exec_type = ExecType::Trade,
+                                .symbol = std::string(kSym),
+                                .price = sent.price,
+                                .quantity = sent.quantity,
+                                .owner = "MarketMaker"});
+                            view_added += static_cast<int64_t>(sent.quantity);
+                        }
+                        pos += view_added;
+                        max_abs = std::max(max_abs, pos < 0 ? -pos : pos);
+                        if (view_added == 0) break;  // the adding side is silent at the cap
+                    }
+                    return static_cast<uint64_t>(max_abs);
+                };
+                assert(fill_to_cap(4.0, 0.0343, 0.0345, Side::Buy, 12) == 50 * kContract);
+                assert(fill_to_cap(4.0, 0.0343, 0.0345, Side::Sell, 12) == 50 * kContract);
+                assert(fill_to_cap(4.0, 0.0359, 0.0361, Side::Buy, 12) == 47 * kContract);
+                assert(fill_to_cap(4.0, 0.1918, 0.1920, Side::Buy, 20) == 8 * kContract);
+                assert(fill_to_cap(8.0, 0.0343, 0.0345, Side::Buy, 20) == 100 * kContract);
+                assert(fill_to_cap(12.0, 0.0343, 0.0345, Side::Buy, 30) == 150 * kContract);
+            }
+            // (d) A-S comfort follows the effective cap by default: at 45 ct and P=0.036 the USD cap's comfort is
+            // L0=47 ct (u=45/47) so the A-S-shifted add quote sits two ticks lower than the 50-ct contract base
+            // (u=0.9); an explicit --skew-limit=50 ct decouples the comfort and reproduces the contract-base quote.
+            {
+                const auto skew_add_bid = [&](bool use_usd, bool set_skew_limit) {
+                    L2MarketMakerBaseConfig c = okx_config();
+                    c.policy.target_notional_usd = 4.30;
+                    if (use_usd) c.policy.usd_cap_k = 4.0;
+                    c.quote.base_spread = 20 * kTick;  // wide enough that the A-S shift is not clamped at the touch
+                    c.risk.as_skew_bps = 1000.0;       // 100 bps at full inventory: a visible tick shift
+                    c.risk.as_skew_steady = true;
+                    c.risk.linear_skew_off = true;     // isolate the A-S term; the comfort denominator is the test
+                    if (set_skew_limit) c.risk.skew_limit = 500'000'000;
+                    L2MarketMakerBase s(c);
+                    (void)s.on_l2_market_view(make_view(0.0359, 0.0361, 8'200'000));
+                    s.on_order_submitted(StrategyOrder{Side::Buy, kSym, 0.036, 45 * kContract, 901});
+                    s.on_order_update(ExecutionReport{
+                        .order_id = 901,
+                        .side = exchange::Side::Buy,
+                        .exec_type = ExecType::Trade,
+                        .symbol = kSym,
+                        .price = 0.036,
+                        .quantity = 45 * kContract,
+                        .owner = "MarketMaker"});
+                    return s.on_l2_market_view(make_view(0.0359, 0.0361, 8'201'000));
+                };
+                const auto capped = skew_add_bid(true, false);
+                const auto contract = skew_add_bid(false, false);
+                const auto decoupled = skew_add_bid(true, true);
+                const double capped_bid = side_price(capped, Side::Buy);
+                const double contract_bid = side_price(contract, Side::Buy);
+                const double decoupled_bid = side_price(decoupled, Side::Buy);
+                // u=45/47 vs u=45/50: shift 0.0034468 vs 0.0032400 -> floor tick 0.0305 vs 0.0307.
+                assert(near(contract_bid, 0.0307, 1e-9));
+                assert(near(capped_bid, 0.0305, 1e-9));
+                assert(near(decoupled_bid, contract_bid, 1e-9));
+            }
+        }
+
+        // 6c4. A1 v3.1 size-skew at the strategy (replay-only; SK1/SK2): hard = continuous (1-u)^2 taper on every add
+        // plus adding-side silence at age>=S; soft = m=1 at age<S, m=clamp((1-u)^2, min_lot/base_clip, 1) at
+        // age>=S, no silence, closing full; u = |position|/risk_limit() = normalized |q|*P*ctVal/(K*N0) under
+        // --usd-cap-k=K. P=0.0344 -> K=12 L0=150 ct, K=8 L0=100 ct, 13-ct base clip.
+        {
+            const auto side_qty = [](const std::vector<StrategyOrder>& orders, Side side) -> uint64_t {
+                for (const auto& o : orders)
+                    if (o.side == side) return o.quantity;
+                return 0;
+            };
+            // Seed a long position of `pos_units` at the first view, then quote `age_s` seconds later.
+            const auto quote_at_age = [&](double k, double pos_units, double age_s, const std::string& mode,
+                                          double taper_p, double stop_s, int64_t fixed_cap = 0) {
+                L2MarketMakerBaseConfig c = okx_config();
+                if (fixed_cap > 0)
+                    c.risk.inventory_limit = fixed_cap;
+                else
+                    c.policy.usd_cap_k = k;
+                c.policy.target_notional_usd = 4.30;
+                c.risk.aging_add_stop_s = stop_s;
+                c.risk.aging_add_stop_mode = mode;
+                c.risk.clip_taper_p = taper_p;
+                L2MarketMakerBase s(c);
+                const uint64_t t0 = 8'000'000ULL;
+                (void)s.on_l2_market_view(make_view(0.0343, 0.0345, t0));
+                const uint64_t qty = static_cast<uint64_t>(pos_units);
+                s.on_order_submitted(StrategyOrder{Side::Buy, kSym, 0.0344, qty, 950});
+                s.on_order_update(ExecutionReport{.order_id = 950,
+                                                  .side = exchange::Side::Buy,
+                                                  .exec_type = ExecType::Trade,
+                                                  .symbol = kSym,
+                                                  .price = 0.0344,
+                                                  .quantity = qty,
+                                                  .owner = "MarketMaker"});
+                const uint64_t ts = t0 + static_cast<uint64_t>(std::llround(age_s * 1.0e6));
+                return s.on_l2_market_view(make_view(0.0343, 0.0345, ts));
+            };
+            const double ct = static_cast<double>(kContract);
+            // (a) One-clip u at K=12/K=8: 12.5 ct -> u=1/12 (m=0.840278) -> 13-ct clip tapers to 10 ct; u=1/8
+            // (m=0.765625) -> 9 ct; at age 599 s (<S) m=1 so the add stays 13 ct; closing side always 13 ct.
+            {
+                const auto k12_old = quote_at_age(12.0, 12.5 * ct, 601.0, "soft", 2.0, 600.0);
+                assert(side_qty(k12_old, Side::Buy) == 10 * kContract);
+                assert(side_qty(k12_old, Side::Sell) == 13 * kContract);
+                const auto k8_old = quote_at_age(8.0, 12.5 * ct, 601.0, "soft", 2.0, 600.0);
+                assert(side_qty(k8_old, Side::Buy) == 9 * kContract);
+                assert(side_qty(k8_old, Side::Sell) == 13 * kContract);
+                const auto k12_young = quote_at_age(12.0, 12.5 * ct, 599.0, "soft", 2.0, 600.0);
+                assert(side_qty(k12_young, Side::Buy) == 13 * kContract);  // age<S: m=1, no taper
+                assert(side_qty(k12_young, Side::Sell) == 13 * kContract);
+            }
+            // (b) High-u and min-lot floor (K=12, L0=150 ct): pos 75 ct -> u=0.5, m=0.25 -> 3 ct; pos 120 ct ->
+            // u=0.8, m=0.04 -> 0.52 ct -> one lot (1 ct); the closing side stays 13 ct.
+            {
+                const auto mid_u = quote_at_age(12.0, 75 * ct, 601.0, "soft", 2.0, 600.0);
+                assert(side_qty(mid_u, Side::Buy) == 3 * kContract);
+                assert(side_qty(mid_u, Side::Sell) == 13 * kContract);
+                const auto hi_u = quote_at_age(12.0, 120 * ct, 601.0, "soft", 2.0, 600.0);
+                assert(side_qty(hi_u, Side::Buy) == 1 * kContract);
+                assert(side_qty(hi_u, Side::Sell) == 13 * kContract);
+            }
+            // (c) SK1 hard = taper at every age + silence at age>=S: K=12 at 12.5 ct -> age 10 s adds 10 ct;
+            // age 601 s adds nothing; closing 13 ct.  Default mode (no string set) == explicit hard.
+            {
+                const auto sk1_young = quote_at_age(12.0, 12.5 * ct, 10.0, "hard", 2.0, 600.0);
+                assert(side_qty(sk1_young, Side::Buy) == 10 * kContract);
+                assert(side_qty(sk1_young, Side::Sell) == 13 * kContract);
+                const auto sk1_old = quote_at_age(12.0, 12.5 * ct, 601.0, "hard", 2.0, 600.0);
+                assert(side_qty(sk1_old, Side::Buy) == 0u);
+                assert(side_qty(sk1_old, Side::Sell) == 13 * kContract);
+                L2MarketMakerBaseConfig def = okx_config();
+                def.policy.usd_cap_k = 12.0;
+                def.policy.target_notional_usd = 4.30;
+                def.risk.aging_add_stop_s = 600.0;
+                def.risk.clip_taper_p = 2.0;
+                assert(def.risk.aging_add_stop_mode == "hard");
+                L2MarketMakerBase sd(def);
+                const uint64_t t0 = 8'000'000ULL;
+                (void)sd.on_l2_market_view(make_view(0.0343, 0.0345, t0));
+                const uint64_t qty = static_cast<uint64_t>(12.5 * ct);
+                sd.on_order_submitted(StrategyOrder{Side::Buy, kSym, 0.0344, qty, 951});
+                sd.on_order_update(ExecutionReport{.order_id = 951,
+                                                   .side = exchange::Side::Buy,
+                                                   .exec_type = ExecType::Trade,
+                                                   .symbol = kSym,
+                                                   .price = 0.0344,
+                                                   .quantity = qty,
+                                                   .owner = "MarketMaker"});
+                const auto def_old = sd.on_l2_market_view(make_view(0.0343, 0.0345, t0 + 601'000'000ULL));
+                assert(side_qty(def_old, Side::Buy) == 0u);
+                assert(side_qty(def_old, Side::Sell) == 13 * kContract);
+            }
+            // (d) u is normalized to L0_eff: same 12.5-ct position at P=0.0344, taper p=2, soft age 601 s:
+            //  - K=12 (L0=150) -> u=1/12 -> 10 ct;  - fixed 50-ct base -> u=0.25, m=0.5625 -> 13*0.5625=7.31 -> 7 ct.
+            // (This is why the K=8/12 arms must be read on the normalized-u basis, not the old 50-ct denominator.)
+            {
+                const auto fixed = quote_at_age(0.0, 12.5 * ct, 601.0, "soft", 2.0, 600.0, 500'000'000);
+                assert(side_qty(fixed, Side::Buy) == 7 * kContract);
+                const auto k12 = quote_at_age(12.0, 12.5 * ct, 601.0, "soft", 2.0, 600.0);
+                assert(side_qty(k12, Side::Buy) == 10 * kContract);
+            }
+            // (e) Short side symmetric: position -120 ct at K=12 -> adding sell tapers to 1 ct, closing buy full 13 ct.
+            {
+                L2MarketMakerBaseConfig c = okx_config();
+                c.policy.usd_cap_k = 12.0;
+                c.policy.target_notional_usd = 4.30;
+                c.risk.aging_add_stop_s = 600.0;
+                c.risk.aging_add_stop_mode = "soft";
+                c.risk.clip_taper_p = 2.0;
+                L2MarketMakerBase s(c);
+                const uint64_t t0 = 8'000'000ULL;
+                (void)s.on_l2_market_view(make_view(0.0343, 0.0345, t0));
+                const uint64_t qty = static_cast<uint64_t>(120 * ct);
+                s.on_order_submitted(StrategyOrder{Side::Sell, kSym, 0.0345, qty, 952});
+                s.on_order_update(ExecutionReport{.order_id = 952,
+                                                  .side = exchange::Side::Sell,
+                                                  .exec_type = ExecType::Trade,
+                                                  .symbol = kSym,
+                                                  .price = 0.0345,
+                                                  .quantity = qty,
+                                                  .owner = "MarketMaker"});
+                const auto o = s.on_l2_market_view(make_view(0.0343, 0.0345, t0 + 601'000'000ULL));
+                assert(side_qty(o, Side::Sell) == 1 * kContract);
+                assert(side_qty(o, Side::Buy) == 13 * kContract);
+            }
+        }
+
         // 6d. I2 L5 guard: at 0.20 (EV -4.58) the adding side is silent; the reducing side keeps quoting; flat is
         // fully dark; at 0.04 (EV +13) both sides quote again; add-side resting quotes are cancelled.
         {
@@ -1226,6 +1585,204 @@ int main()
             std::vector<char*> argv;
             for (auto& a : argv_s) argv.push_back(a.data());
             assert(!parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error));
+        }
+    }
+
+    // -------------------------------------------------------------------------------------------------
+    // 10. Chain 1 parser (replay-only, default off): --usd-cap-k=K with N0=--target-notional-usd, the linked
+    //     stop/exposure derivation and its multiplier overrides, and the refusals (K<=0, missing N0, ambiguous
+    //     pairings, multipliers without K, non-replay / --live-orders).
+    // -------------------------------------------------------------------------------------------------
+    {
+        const std::vector<std::string> base{"toy_quant", "l2_replay", "/tmp/tq_iter_trades.csv",
+                                            "/tmp/tq_iter_depth.jsonl", "UP-USDT-SWAP", "0", "active_l2", "1",
+                                            "prorata"};
+        auto parse = [&](std::vector<std::string> extra, AppConfig& cfg, std::string& error) {
+            std::vector<std::string> all = base;
+            all.insert(all.end(), extra.begin(), extra.end());
+            std::vector<char*> argv;
+            argv.reserve(all.size());
+            for (auto& a : all) argv.push_back(a.data());
+            return parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error);
+        };
+        // Off by default: no usd-cap state and the two risk limits stay at their configured (0) values.
+        {
+            AppConfig cfg;
+            std::string error;
+            assert(parse({}, cfg, error));
+            assert(cfg.usd_cap_k == 0.0);
+            assert(near(cfg.usd_cap_stop_mult, 32.0 / 17.20, 1e-15));
+            assert(near(cfg.usd_cap_exposure_mult, 132.8 / 17.20, 1e-15));
+            assert(cfg.kill_switch_loss_usd == 0.0 && cfg.max_exposure_usd == 0.0);
+        }
+        // Anchor K=4/N0=4.30: L_max,USD=17.20 -> linked stop $32.00 and exposure $132.80 exactly.
+        {
+            AppConfig cfg;
+            std::string error;
+            assert(parse({"--usd-cap-k=4", "--target-notional-usd=4.30"}, cfg, error));
+            assert(near(cfg.usd_cap_k, 4.0, 1e-12));
+            assert(near(cfg.kill_switch_loss_usd, 32.0, 1e-9));
+            assert(near(cfg.max_exposure_usd, 132.80, 1e-9));
+        }
+        // 2x / 3x: K=8 -> 64 / 265.6; K=12 -> 96 / 398.4.
+        {
+            AppConfig k8;
+            std::string e8;
+            assert(parse({"--usd-cap-k=8", "--target-notional-usd=4.30"}, k8, e8));
+            assert(near(k8.kill_switch_loss_usd, 64.0, 1e-9));
+            assert(near(k8.max_exposure_usd, 265.60, 1e-9));
+            AppConfig k12;
+            std::string e12;
+            assert(parse({"--usd-cap-k=12", "--target-notional-usd=4.30"}, k12, e12));
+            assert(near(k12.kill_switch_loss_usd, 96.0, 1e-9));
+            assert(near(k12.max_exposure_usd, 398.40, 1e-9));
+        }
+        // Multiplier overrides replace s/e only.
+        {
+            AppConfig cfg;
+            std::string error;
+            assert(parse({"--usd-cap-k=4", "--target-notional-usd=4.30", "--usd-cap-stop-mult=2",
+                          "--usd-cap-exposure-mult=5"}, cfg, error));
+            assert(near(cfg.usd_cap_stop_mult, 2.0, 1e-12));
+            assert(near(cfg.usd_cap_exposure_mult, 5.0, 1e-12));
+            assert(near(cfg.kill_switch_loss_usd, 34.40, 1e-9));
+            assert(near(cfg.max_exposure_usd, 86.00, 1e-9));
+        }
+        // Refusals by name.
+        const auto refused = [&](std::vector<std::string> extra, const char* needle) {
+            AppConfig cfg;
+            std::string error;
+            const bool ok = parse(std::move(extra), cfg, error);
+            assert(!ok);
+            assert(error.find(needle) != std::string::npos);
+        };
+        refused({"--usd-cap-k=0", "--target-notional-usd=4.30"}, "--usd-cap-k");
+        refused({"--usd-cap-k=-1", "--target-notional-usd=4.30"}, "--usd-cap-k");
+        refused({"--usd-cap-k=abc", "--target-notional-usd=4.30"}, "--usd-cap-k");
+        refused({"--usd-cap-k=4abc", "--target-notional-usd=4.30"}, "--usd-cap-k");
+        refused({"--usd-cap-k=", "--target-notional-usd=4.30"}, "--usd-cap-k");
+        refused({"--usd-cap-k=4"}, "--target-notional-usd");  // N0 missing
+        refused({"--usd-cap-k=4", "--target-notional-usd=4.30", "--inventory-limit=500000000"}, "--inventory-limit");
+        refused({"--usd-cap-k=4", "--target-notional-usd=4.30", "--kill-switch-loss-usd=32"},
+                "--kill-switch-loss-usd");
+        refused({"--usd-cap-k=4", "--target-notional-usd=4.30", "--max-exposure-usd=132.8"},
+                "--max-exposure-usd");
+        refused({"--target-notional-usd=4.30", "--usd-cap-stop-mult=2"}, "--usd-cap-k");
+        refused({"--target-notional-usd=4.30", "--usd-cap-exposure-mult=5"}, "--usd-cap-k");
+        refused({"--usd-cap-k=4", "--target-notional-usd=4.30", "--usd-cap-stop-mult=0"}, "--usd-cap-stop-mult");
+        refused({"--usd-cap-k=4", "--target-notional-usd=4.30", "--usd-cap-exposure-mult=-1"},
+                "--usd-cap-exposure-mult");
+        refused({"--usd-cap-k=4", "--target-notional-usd=4.30", "--usd-cap-stop-mult=abc"}, "--usd-cap-stop-mult");
+        // Replay-only: refused with --live-orders and on the ws surface.
+        {
+            AppConfig live;
+            std::string error;
+            assert(!parse({"--usd-cap-k=4", "--target-notional-usd=4.30", "--live-orders",
+                           "--venue-endpoint=127.0.0.1:8768", "--venue-max-orders=100"}, live, error));
+            assert(error.find("replay-only") != std::string::npos);
+        }
+        {
+            std::vector<std::string> ws{"toy_quant", "ws", "127.0.0.1:1", "UP-USDT-SWAP", "active_l2", "1",
+                                        "prorata", "--usd-cap-k=4", "--target-notional-usd=4.30"};
+            std::vector<char*> argv;
+            for (auto& a : ws) argv.push_back(a.data());
+            AppConfig cfg;
+            std::string error;
+            assert(!parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error));
+            assert(error.find("replay-only") != std::string::npos);
+        }
+    }
+
+    // -------------------------------------------------------------------------------------------------
+    // 11. A1 v3.1 soft-age parser (replay-only, default hard): --aging-add-stop-mode=hard|soft; soft needs
+    //     --aging-add-stop-s>0 and --clip-taper-p>0; explicit mode needs S; refused outside l2_replay/--live-orders.
+    // -------------------------------------------------------------------------------------------------
+    {
+        const std::vector<std::string> base{"toy_quant", "l2_replay", "/tmp/tq_iter_trades.csv",
+                                            "/tmp/tq_iter_depth.jsonl", "UP-USDT-SWAP", "0", "active_l2", "1",
+                                            "prorata"};
+        auto parse = [&](std::vector<std::string> extra, AppConfig& cfg, std::string& error) {
+            std::vector<std::string> all = base;
+            all.insert(all.end(), extra.begin(), extra.end());
+            std::vector<char*> argv;
+            argv.reserve(all.size());
+            for (auto& a : all) argv.push_back(a.data());
+            return parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error);
+        };
+        // Default: hard, aging off; absent/off is the pre-existing behaviour.
+        {
+            AppConfig cfg;
+            std::string error;
+            assert(parse({}, cfg, error));
+            assert(cfg.aging_add_stop_mode == "hard" && cfg.aging_add_stop_s == 0.0);
+        }
+        // Soft accepts with S>0 and P>0; hard accepts with S>0 alone; SK1's existing-flag stack parses.
+        {
+            AppConfig soft;
+            std::string e1;
+            assert(parse({"--usd-cap-k=12", "--target-notional-usd=4.30", "--aging-add-stop-s=600",
+                          "--clip-taper-p=2", "--aging-add-stop-mode=soft"}, soft, e1));
+            assert(soft.aging_add_stop_mode == "soft" && soft.aging_add_stop_s == 600.0 &&
+                   soft.clip_taper_p == 2.0 && soft.usd_cap_k == 12.0);
+            AppConfig hard;
+            std::string e2;
+            assert(parse({"--aging-add-stop-s=600", "--aging-add-stop-mode=hard"}, hard, e2));
+            assert(hard.aging_add_stop_mode == "hard" && hard.aging_add_stop_s == 600.0);
+            AppConfig sk1;
+            std::string e3;
+            assert(parse({"--usd-cap-k=8", "--target-notional-usd=4.30", "--clip-taper-p=2",
+                          "--aging-add-stop-s=600"}, sk1, e3));
+            assert(sk1.aging_add_stop_mode == "hard" && sk1.clip_taper_p == 2.0 && sk1.aging_add_stop_s == 600.0);
+        }
+        // Refusals by name.
+        const auto refused = [&](std::vector<std::string> extra, const char* needle) {
+            AppConfig cfg;
+            std::string error;
+            const bool ok = parse(std::move(extra), cfg, error);
+            assert(!ok);
+            assert(error.find(needle) != std::string::npos);
+        };
+        refused({"--aging-add-stop-mode=soft", "--clip-taper-p=2"}, "--aging-add-stop-s");
+        refused({"--aging-add-stop-mode=soft", "--aging-add-stop-s=600"}, "--clip-taper-p");
+        refused({"--aging-add-stop-mode=hard"}, "--aging-add-stop-s");
+        refused({"--aging-add-stop-s=600", "--clip-taper-p=2", "--aging-add-stop-mode=maybe"},
+                "--aging-add-stop-mode");
+        refused({"--aging-add-stop-s=600", "--aging-add-stop-mode="}, "--aging-add-stop-mode");
+        // Replay-only: refused with --live-orders and on the ws surface (for both hard and soft).
+        {
+            AppConfig live;
+            std::string error;
+            assert(!parse({"--aging-add-stop-s=600", "--clip-taper-p=2", "--aging-add-stop-mode=soft",
+                           "--live-orders", "--venue-endpoint=127.0.0.1:8768", "--venue-max-orders=100"},
+                          live, error));
+            assert(error.find("replay-only") != std::string::npos);
+        }
+        {
+            AppConfig live;
+            std::string error;
+            assert(!parse({"--aging-add-stop-s=600", "--aging-add-stop-mode=hard", "--live-orders",
+                           "--venue-endpoint=127.0.0.1:8768", "--venue-max-orders=100"}, live, error));
+            assert(error.find("replay-only") != std::string::npos);
+        }
+        for (bool soft : {true, false})
+        {
+            std::vector<std::string> ws{"toy_quant", "ws", "127.0.0.1:1", "UP-USDT-SWAP", "active_l2", "1",
+                                        "prorata", "--aging-add-stop-s=600"};
+            if (soft)
+            {
+                ws.push_back("--clip-taper-p=2");
+                ws.push_back("--aging-add-stop-mode=soft");
+            }
+            else
+            {
+                ws.push_back("--aging-add-stop-mode=hard");
+            }
+            std::vector<char*> argv;
+            for (auto& a : ws) argv.push_back(a.data());
+            AppConfig cfg;
+            std::string error;
+            assert(!parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error));
+            assert(error.find("replay-only") != std::string::npos);
         }
     }
 

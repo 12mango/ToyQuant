@@ -56,6 +56,8 @@ struct StrategyFactoryConfig
     // The Phase-0 I1/I2/I3 policy (default off; okx-iteration-plan-2026-12-19.md): the target-notional size, the
     // delta0 half-spread, the L5 per-fill EV guard and its margin/capture, and the vol-scaled cap/comfort budget.
     double target_notional_usd = 0.0;
+    // Chain 1 USD-ized cap (replay-only, default off): --usd-cap-k=K>0, L_max,USD = K * target_notional_usd.
+    double usd_cap_k = 0.0;
     // Owner P1 merged rule: the thin-book own-share cap and its rolling-median window (default off).
     double own_share_cap = 0.0;
     double q_med_window_sec = 60.0;
@@ -87,6 +89,8 @@ struct StrategyFactoryConfig
     double aging_walk_s = 0.0;
     double aging_taker_s = 0.0;
     uint64_t aging_taker_slice_ct = 0;
+    // A1 v3.1 soft-age substitute (--aging-add-stop-mode=hard|soft, replay-only, default hard = existing silence).
+    std::string aging_add_stop_mode = "hard";
     // M2a clip taper, M3 state-conditional active exit and M4 layer allocation (offline re-design; replay-only, default off).
     double clip_taper_p = 0.0;
     double state_taker_u_safe = 0.0;

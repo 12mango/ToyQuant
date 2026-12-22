@@ -58,6 +58,7 @@ void apply_iteration_policy(L2MarketMakerBaseConfig& base, const InstrumentSpec*
         .target_notional_usd = config.target_notional_usd,
         .own_share_cap = config.own_share_cap,
         .q_med_window_sec = config.q_med_window_sec,
+        .usd_cap_k = config.usd_cap_k,
         .skew_curve = config.skew_curve == "convex" ? iteration::SkewCurve::Convex
                       : config.skew_curve == "stepped" ? iteration::SkewCurve::Stepped
                                                        : iteration::SkewCurve::Linear,
@@ -182,6 +183,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.onesided_inventory_frac = config.onesided_inventory_frac;
         base_config.risk.layer_gate_pos_frac = config.layer_gate_pos_frac;
         base_config.risk.aging_add_stop_s = config.aging_add_stop_s;
+        base_config.risk.aging_add_stop_mode = config.aging_add_stop_mode;
         base_config.risk.aging_walk_s = config.aging_walk_s;
         base_config.risk.aging_taker_s = config.aging_taker_s;
         base_config.risk.aging_taker_slice_ct = config.aging_taker_slice_ct;
@@ -310,6 +312,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.onesided_inventory_frac = config.onesided_inventory_frac;
         base_config.risk.layer_gate_pos_frac = config.layer_gate_pos_frac;
         base_config.risk.aging_add_stop_s = config.aging_add_stop_s;
+        base_config.risk.aging_add_stop_mode = config.aging_add_stop_mode;
         base_config.risk.aging_walk_s = config.aging_walk_s;
         base_config.risk.aging_taker_s = config.aging_taker_s;
         base_config.risk.aging_taker_slice_ct = config.aging_taker_slice_ct;

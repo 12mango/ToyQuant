@@ -172,6 +172,9 @@ struct AppConfig
     double aging_walk_s = 0.0;
     double aging_taker_s = 0.0;
     uint64_t aging_taker_slice_ct = 0;
+    // From --aging-add-stop-mode=hard|soft (replay-only, default hard = the existing silence): soft replaces the
+    // age>=S adding-side silence with the A1 v3.1 taper m=clamp((1-u)^P, min_lot/base_clip, 1), u=|position|/L0_eff.
+    std::string aging_add_stop_mode = "hard";
     // M2a clip taper (--clip-taper-p, replay-only): adding-side clip x (1-|position|/L0)^p; closing side 100%; 0 = off.
     double clip_taper_p = 0.0;
     // M3 state-conditional active exit (--state-taker-*, replay-only; frozen protocol §5): enter when |position|/L0 >=
@@ -207,6 +210,13 @@ struct AppConfig
     // --l5-margin-bps, --l5-capture-ticks), and the vol-scaled cap and skew comfort (--dyn-budget,
     // --dyn-budget-vol-ref-bps, --dyn-budget-lo, --dyn-budget-hi). Off by default; no profile carries them.
     double target_notional_usd = 0.0;
+    // Chain 1 USD-ized position cap (replay-only, default off; `--usd-cap-k=K`): L_max,USD = K * target_notional_usd,
+    // with the contract cap recomputed from the reference mid on every view. The linked session risk envelope is
+    // kill_switch_loss_usd = s * L_max,USD and max_exposure_usd = e * L_max,USD, with the 1x K=4 ratios
+    // s = 32/17.20 and e = 132.8/17.20; `--usd-cap-stop-mult`/`--usd-cap-exposure-mult` override s/e. Off at 0.
+    double usd_cap_k = 0.0;
+    double usd_cap_stop_mult = 32.0 / 17.20;
+    double usd_cap_exposure_mult = 132.8 / 17.20;
     // Owner P1 (2026-12-20) merged rule on the I1 target-notional path: --own-share-cap=S_MAX (a fraction in
     // (0,1]; 0 = off; thin-book cap clip <= S_MAX * q_med) and --q-med-window-sec=W (the rolling-median window, 60 s
     // default; needs the cap).  The room lock (clip <= L0 - |position| on the adding side) rides with the cap.
