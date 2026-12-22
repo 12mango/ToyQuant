@@ -64,6 +64,11 @@ struct L2MarketMakerBaseConfig
         double aging_walk_s{0.0};
         double aging_taker_s{0.0};
         uint64_t aging_taker_slice_ct{0};
+        // A1 v3.1 soft-age substitute (replay-only, default "hard"): "hard" is the existing T1 silence; "soft" replaces
+        // the age>=S adding-side silence with the taper m = clamp((1-u)^P, m_floor, 1) where u = |position|/risk_limit()
+        // (under --usd-cap-k the normalized u = |q|*P*ctVal/(K*N0)), P = clip_taper_p and m_floor = min_order_quantity /
+        // base_clip enforced by the existing min-lot clamp; m = 1 at age < S, no silence, closing side unchanged/full.
+        std::string aging_add_stop_mode{"hard"};
         // M2a clip taper (--clip-taper-p=P, replay-only): adding-side clip x (1-u)^p, u=|position|/L0; closing side 100%;
         // room/share unchanged; min lot respected. Zero = off (every recorded run).
         double clip_taper_p{0.0};
@@ -2065,8 +2070,12 @@ class L2MarketMakerBase : public Strategy
                 sell_quantity = 0;
         }
         // Inventory aging, T1 (--aging-add-stop-s): after T1 seconds without a reduction the adding side goes silent,
-        // the closing side keeps working. Zero leaves the recorded quotes unchanged.
-        if (config_.risk.aging_add_stop_s > 0.0 && aging_age_seconds() >= config_.risk.aging_add_stop_s)
+        // the closing side keeps working. Zero leaves the recorded quotes unchanged.  The A1 v3.1 soft-age substitute
+        // (--aging-add-stop-mode=soft) replaces this silence with the age-gated taper below (adding side stays quoted,
+        // closing side unchanged); hard is the existing silence exactly.
+        const bool aging_soft = config_.risk.aging_add_stop_mode == "soft";
+        if (!aging_soft && config_.risk.aging_add_stop_s > 0.0 &&
+            aging_age_seconds() >= config_.risk.aging_add_stop_s)
         {
             if (position_ > 0)
                 buy_quantity = 0;
@@ -2238,25 +2247,29 @@ class L2MarketMakerBase : public Strategy
         // M2a continuous clip taper (--clip-taper-p=P, replay-only): the adding side's clip x (1-u)^p, u=|position|/L0; the
         // closing side stays 100%; room/share calculations are unchanged and the result respects the min lot. u=0 (flat)
         // leaves both sides unchanged; a tapered quantity below the minimum is raised to the minimum (never above base).
+        // A1 v3.1 soft-age substitute (--aging-add-stop-mode=soft): the same taper is applied only once age >= S, with
+        // m = clamp((1-u)^P, m_floor, 1) and m = 1 at age < S; the adding side is not silenced and the closing side stays
+        // full. u = |position|/risk_limit() is the normalized |q|*P*ctVal/(K*N0) under --usd-cap-k; the min-lot clamp is
+        // m_floor = min_order_quantity/base_clip. Hard (default) keeps the continuous M2a taper exactly as before.
         if (config_.risk.clip_taper_p > 0.0 && position_ != 0 && risk_limit() > 0)
         {
-            const double u = std::min(1.0, std::abs(static_cast<double>(position_)) /
-                                               static_cast<double>(risk_limit()));
-            const double factor = std::pow(1.0 - u, config_.risk.clip_taper_p);
-            // The clip is quoted in whole contracts: floor the tapered quantity to the contract grid (units_per_contract),
-            // never below the venue minimum and never above Base. (tests use upc = 1, so the grid is 1 unit there.)
-            const double upc = config_.quote.units_per_contract > 0.0 ? config_.quote.units_per_contract : 1.0;
-            const uint64_t lot = std::max<uint64_t>(1, static_cast<uint64_t>(std::llround(upc)));
-            const uint64_t min_q = config_.quote.min_order_quantity;
-            const auto taper = [&](uint64_t q) -> uint64_t
+            const bool taper_active = !aging_soft || (config_.risk.aging_add_stop_s > 0.0 &&
+                                                      aging_age_seconds() >= config_.risk.aging_add_stop_s);
+            if (taper_active)
             {
-                if (q == 0) return 0;
-                uint64_t t = (static_cast<uint64_t>(std::floor(static_cast<double>(q) * factor)) / lot) * lot;
-                if (t < min_q) t = std::min(q, min_q);
-                return t;
-            };
-            if (position_ > 0) buy_quantity = taper(buy_quantity);
-            else sell_quantity = taper(sell_quantity);
+                const double u = std::min(1.0, std::abs(static_cast<double>(position_)) /
+                                                   static_cast<double>(risk_limit()));
+                // The clip is quoted in whole contracts: floor the tapered quantity to the contract grid
+                // (units_per_contract), never below the venue minimum and never above Base. (tests use upc = 1, so
+                // the grid is 1 unit there.)
+                const double upc = config_.quote.units_per_contract > 0.0 ? config_.quote.units_per_contract : 1.0;
+                if (position_ > 0)
+                    buy_quantity = iteration::clip_taper_quantity(buy_quantity, u, config_.risk.clip_taper_p, upc,
+                                                                  config_.quote.min_order_quantity);
+                else
+                    sell_quantity = iteration::clip_taper_quantity(sell_quantity, u, config_.risk.clip_taper_p, upc,
+                                                                   config_.quote.min_order_quantity);
+            }
         }
         // The prices come from the one function that computes them, and every gate below reads them without moving
         // them: the closing side, the clamp outside the touch and the neutral quote are inside `target_prices`.

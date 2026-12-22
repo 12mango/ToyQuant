@@ -217,6 +217,29 @@ inline double sample_median(std::vector<double> values)
     return n % 2 == 1 ? values[n / 2] : 0.5 * (values[n / 2 - 1] + values[n / 2]);
 }
 
+// M2a clip taper (--clip-taper-p=P) and the A1 v3.1 soft-age substitute (--aging-add-stop-mode=soft): the adding-side
+// quantity is multiplied by factor = (1-u)^P with u = |position|/L0 clamped to [0, 1] (under --usd-cap-k,
+// u = |q|*P*ctVal/(K*N0), i.e. |q|/L0_ct(P)), floored to the contract lot, raised to the venue minimum (never above
+// the untapered quantity) and never zero unless the input was zero. The minimum clamp is the engine min-lot floor
+// m_floor = min_order_quantity/base_clip: no separate constant is introduced and the effective factor is at least
+// one lot. The existing continuous taper calls this with the same arithmetic it always used.
+inline double clip_taper_factor(double u, double p)
+{
+    const double clamped = std::min(1.0, std::max(0.0, u));
+    return std::pow(1.0 - clamped, std::max(0.0, p));
+}
+
+inline uint64_t clip_taper_quantity(uint64_t quantity, double u, double p, double upc, uint64_t min_order_quantity)
+{
+    if (quantity == 0) return 0;
+    const double factor = clip_taper_factor(u, p);
+    const double units = upc > 0.0 ? upc : 1.0;
+    const uint64_t lot = std::max<uint64_t>(1, static_cast<uint64_t>(std::llround(units)));
+    uint64_t t = (static_cast<uint64_t>(std::floor(static_cast<double>(quantity) * factor)) / lot) * lot;
+    if (t < min_order_quantity) t = std::min(quantity, min_order_quantity);
+    return t;
+}
+
 // Owner P1 (2026-12-20) merged clip rule on the I1 target-notional path:
 //   clip = min(target_notional_contracts, floor_lot(S_MAX * q_med), room)
 // per side, in contracts.  `target_ct` is the I1 target-notional clip (already lot-rounded and >= min, or 0);
