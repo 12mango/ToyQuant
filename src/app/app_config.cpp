@@ -158,6 +158,8 @@ constexpr std::string_view kEntryWidenFracPrefix = "--entry-widen-frac=";
 // The inventory-conditional layer gate and the aging phases (replay-only, default off).
 constexpr std::string_view kLayerGatePosFracPrefix = "--layer-gate-pos-frac=";
 constexpr std::string_view kAgingAddStopPrefix = "--aging-add-stop-s=";
+// A1 v3.1 soft-age substitute (replay-only, default hard): hard = existing T1 silence, soft = taper at age>=S.
+constexpr std::string_view kAgingAddStopModePrefix = "--aging-add-stop-mode=";
 constexpr std::string_view kAgingWalkPrefix = "--aging-walk-s=";
 constexpr std::string_view kAgingTakerPrefix = "--aging-taker-s=";
 constexpr std::string_view kAgingTakerSlicePrefix = "--aging-taker-slice-ct=";
@@ -404,7 +406,11 @@ void print_usage(const char* executable)
                      "--layer-gate-pos-frac=F (replay-only) skips the adding side's extra layers once "
                      "|position|/inventory_limit >= F while its primary quote stays, and the inventory-aging phases "
                      "(replay-only) work the carried position on the age since the last reduction: --aging-add-stop-s=S "
-                     "silences the adding side after S s, --aging-walk-s=S walks the closing side in by --hold-skew-ticks "
+                     "silences the adding side after S s, --aging-add-stop-mode=hard|soft (replay-only, default hard = "
+                     "that silence) makes soft replace the age>=S silence with the A1 v3.1 taper "
+                     "m=clamp((1-u)^P, min_lot/base_clip, 1) on the adding side (u=|position|/L0_eff, normalized u "
+                     "under --usd-cap-k; P=--clip-taper-p; m=1 at age<S; no silence; closing side full; soft needs "
+                     "--aging-add-stop-s>0 and --clip-taper-p>0), --aging-walk-s=S walks the closing side in by --hold-skew-ticks "
                      "after S s, --aging-taker-s=S sends reduce-only IOC taker slices at the touch after S s of at most "
                      "--aging-taker-slice-ct contracts (0 = the whole room), filled at the taker fee (--taker-fee-bps=R "
                      "overrides the venue's taker rate for a sensitivity run); the attack/defence offline-re-design arms are "
@@ -894,6 +900,8 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         // an override without the cap is refused rather than silently doing nothing (the default equals the value).
         bool usd_cap_stop_mult_set = false;
         bool usd_cap_exposure_mult_set = false;
+        // A1 v3.1 soft-age mode: an explicitly named mode is replay-only even when it is "hard" (the default).
+        bool aging_add_stop_mode_set = false;
         for (int argument = first_optional_flag; argument < argc; ++argument)
         {
             const std::string flag = argv[argument];
@@ -1767,6 +1775,17 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     return false;
                 }
                 cfg.aging_add_stop_s = seconds;
+            }
+            else if (flag.compare(0, kAgingAddStopModePrefix.size(), kAgingAddStopModePrefix) == 0)
+            {
+                const std::string mode = flag.substr(kAgingAddStopModePrefix.size());
+                if (mode != "hard" && mode != "soft")
+                {
+                    error = "--aging-add-stop-mode must be hard or soft (default hard = the existing age silence)";
+                    return false;
+                }
+                cfg.aging_add_stop_mode = mode;
+                aging_add_stop_mode_set = true;
             }
             else if (flag.compare(0, kAgingWalkPrefix.size(), kAgingWalkPrefix) == 0)
             {
@@ -3022,6 +3041,31 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         {
             error = "--aging-taker-s must not be earlier than --aging-walk-s";
             return false;
+        }
+        // A1 v3.1 soft-age substitute (replay-only, default hard): --aging-add-stop-mode=soft replaces the age>=S
+        // adding-side silence with m = clamp((1-u)^P, m_floor, 1), u = |position|/risk_limit() (normalized u under
+        // --usd-cap-k), P = --clip-taper-p and m_floor = min_order_quantity/base_clip via the min-lot clamp; m = 1 at
+        // age < S, no silence, closing side full. It needs --aging-add-stop-s=S>0; soft also needs --clip-taper-p=P>0.
+        // Explicit hard is accepted in replay only and equals the absent/default behaviour; both modes are refused
+        // outside l2_replay and with --live-orders like the other replay-only flags.
+        if (cfg.aging_add_stop_mode != "hard" || aging_add_stop_mode_set)
+        {
+            if (cfg.mode != AppMode::L2Replay || cfg.live_orders)
+            {
+                error = "--aging-add-stop-mode is replay-only: the soft-age substitute is the replay arm's, and a "
+                        "live key does not carry it";
+                return false;
+            }
+            if (!(cfg.aging_add_stop_s > 0.0))
+            {
+                error = "--aging-add-stop-mode needs --aging-add-stop-s=S>0 (the age threshold the mode acts on)";
+                return false;
+            }
+            if (cfg.aging_add_stop_mode == "soft" && !(cfg.clip_taper_p > 0.0))
+            {
+                error = "--aging-add-stop-mode=soft needs --clip-taper-p=P>0 (the taper exponent (1-u)^P)";
+                return false;
+            }
         }
         // Attack/defence offline re-design arms (M2a/M3/M4; replay-only, default off; frozen protocol §4-§6).
         if ((cfg.clip_taper_p > 0.0 || cfg.state_taker_u_safe > 0.0 || cfg.layer_frac > 0.0) && !is_l2_family)

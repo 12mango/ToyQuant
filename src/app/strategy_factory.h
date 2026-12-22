@@ -89,6 +89,8 @@ struct StrategyFactoryConfig
     double aging_walk_s = 0.0;
     double aging_taker_s = 0.0;
     uint64_t aging_taker_slice_ct = 0;
+    // A1 v3.1 soft-age substitute (--aging-add-stop-mode=hard|soft, replay-only, default hard = existing silence).
+    std::string aging_add_stop_mode = "hard";
     // M2a clip taper, M3 state-conditional active exit and M4 layer allocation (offline re-design; replay-only, default off).
     double clip_taper_p = 0.0;
     double state_taker_u_safe = 0.0;

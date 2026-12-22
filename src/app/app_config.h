@@ -172,6 +172,9 @@ struct AppConfig
     double aging_walk_s = 0.0;
     double aging_taker_s = 0.0;
     uint64_t aging_taker_slice_ct = 0;
+    // From --aging-add-stop-mode=hard|soft (replay-only, default hard = the existing silence): soft replaces the
+    // age>=S adding-side silence with the A1 v3.1 taper m=clamp((1-u)^P, min_lot/base_clip, 1), u=|position|/L0_eff.
+    std::string aging_add_stop_mode = "hard";
     // M2a clip taper (--clip-taper-p, replay-only): adding-side clip x (1-|position|/L0)^p; closing side 100%; 0 = off.
     double clip_taper_p = 0.0;
     // M3 state-conditional active exit (--state-taker-*, replay-only; frozen protocol §5): enter when |position|/L0 >=

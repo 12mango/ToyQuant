@@ -252,6 +252,7 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .aging_walk_s = cfg_.aging_walk_s,
         .aging_taker_s = cfg_.aging_taker_s,
         .aging_taker_slice_ct = cfg_.aging_taker_slice_ct,
+        .aging_add_stop_mode = cfg_.aging_add_stop_mode,
         .clip_taper_p = cfg_.clip_taper_p,
         .state_taker_u_safe = cfg_.state_taker_u_safe,
         .state_taker_t = cfg_.state_taker_t,
