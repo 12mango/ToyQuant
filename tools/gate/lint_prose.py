@@ -292,6 +292,11 @@ def main():
                         # `tools/gate/check_params.py`'s seat mode: the tree's 1.0x authority is the tool's
                         # (`check_params.py --seats`), not an engine flag; a document naming it describes the gate.
                         "--seats",
+                        # `tools/gate/check_params.py`'s USD-cap check (the Chain 1 declaration: L_max = K*N0 and its
+                        # linked stop/exposure). It is the gate's flag here; the engine accepts the same spelling only
+                        # on the unmerged `research/chain1-calib` branch, so this entry can be dropped once that flag
+                        # reaches the binary.
+                        "--usd-cap-k",
                         # The sweep's cut cache and its disk guard, and the cell's halt passthrough: three flags of the
                         # measurement tools rather than of the engine. `--cuts`/`--min-free-gb` are
                         # `okx_maker_baseline.py`'s (where the cuts go, and how much free space refuses a run), and
