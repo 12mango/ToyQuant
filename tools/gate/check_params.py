@@ -535,6 +535,12 @@ def invariants(values, equity, price, sigma, k, beta, ct_val):
     peak_size = size
     if target_notional > 0.0 and price > 0.0 and ct_val > 0.0:
         peak_size = max(size, target_notional / (price * ct_val))
+    usd_cap_k = number(values, ("engine", "usd_cap_k"))
+    if usd_cap_k > 0.0 and target_notional > 0.0 and price > 0.0 and ct_val > 0.0:
+        # Chain 1 live cap: the effective cap is L0_ct(P) = max(1, floor(K*N0/(P*ctVal))) at the reference price, not
+        # the profile's inventory_limit placeholder (the live reader omits that flag when usd_cap_k > 0), so the ladder
+        # peak is L0_ct + (1 + extra_layers) * effective clip.
+        limit = float(max(1, int(usd_cap_k * target_notional / (price * ct_val) + 1e-9)))
     peak_contracts = limit + (1 + layers) * peak_size
     peak_usd = peak_contracts * ct_val * price
     if cap > 0.0 and peak_usd > cap + 1e-9:
@@ -852,6 +858,21 @@ def usd_cap_checks(values, k, equity, beta=0.07, seats_path=None, profile_path="
             for problem in seat_manifest_problems(matched, data["seats"][matched], risk_equity, seats_dir=seats_dir,
                                                   root=root):
                 problems.append(f"usd-cap: {problem}")
+            # The seat's declared peak must cover the Chain 1 ladder at its mark: L0_ct + (1+layers)*target clip.
+            risk_row = data["seats"][matched]
+            mark = float(risk_row.get("mark") or 0.0)
+            seat_ct = float(risk_row.get("ct_val") or 0.0)
+            if mark > 0.0 and seat_ct > 0.0 and n0 > 0.0:
+                effective_cap = max(1, int(k * n0 / (mark * seat_ct) + 1e-9))
+                clip_ct = int(n0 / (mark * seat_ct) + 0.5)
+                expected_peak = effective_cap + (1 + int(number(values, ("engine", "extra_layers")))) * clip_ct
+                declared_peak = int(float(risk_row.get("peak_contracts") or 0.0) + 0.5)
+                if declared_peak < expected_peak - 1:
+                    problems.append(
+                        f"usd-cap: config/seats_risk.json seat {matched} peak_contracts {declared_peak} is below the "
+                        f"Chain 1 peak {expected_peak} ct at mark {mark:g} (L0_ct {effective_cap} + "
+                        f"(1+extra_layers)*clip {clip_ct}); the 1.0x peak would be understated -- re-derive it under the "
+                        f"A4 guard")
         policy = yaml.safe_load(Path(policy_path or ACCOUNT_POLICY).read_text()) or {}
         budget = float(policy.get("max_total_ceiling_usd") or 0.0)
         ratio = float(policy.get("max_ceiling_to_equity") or 0.0)
@@ -1039,6 +1060,46 @@ def self_test():
         cmanifest = usd_cap_checks(k12, 12.0, 1371.43, seats_path=chain_path, profile_path="profiles/a.yaml",
                                   seats_dir=seats_dir, root=root, policy_path=policy)[0]
         assert any("ceiling 132.80 != e*L_max = 398.40" in p for p in cmanifest), cmanifest
+    # Chain 1 live key auto-read: invariants uses L0_ct(P) as the effective cap (the inventory_limit placeholder is not
+    # a cap), and usd_cap_checks holds the seat's peak_contracts to L0_ct + (1+extra_layers)*clip.
+    import tempfile
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        (root / "config" / "seats").mkdir(parents=True)
+        (root / "profiles").mkdir()
+        profile = root / "profiles" / "up_v2_c1.yaml"
+        profile.write_text(
+            "engine:\n  symbol: UP-USDT-SWAP\n  strategy: active_l2\n  target_notional_usd: 4.30\n"
+            "  usd_cap_k: 12\n  extra_layers: 1\n"
+            "  order_size: 100000000\n  inventory_limit: 50000000000\n  kill_switch_loss_usd: 96\n"
+            "  max_exposure_usd: 398.4\n  aging_add_stop_s: 600\n  clip_taper_p: 2\n"
+            "  aging_add_stop_mode: soft\nlink:\n  market_endpoint: 127.0.0.1:8765\n", encoding="utf-8")
+        values = load_profile_values([str(profile)])
+        assert invariants(values, 1371.43, 0.0344, 0.07455, 2.0, 0.07, 10.0) == [], \
+            invariants(values, 1371.43, 0.0344, 0.07455, 2.0, 0.07, 10.0)
+        (root / "config" / "seats" / "up.yaml").write_text(
+            "ceiling: 398.4\nprofile: profiles/up_v2_c1.yaml\n", encoding="utf-8")
+        seats = root / "config" / "seats_risk.json"
+        base = {"equity_usd": 1371.43, "seats": {"up": {
+            "share": 398.4 / 1371.43, "peak_contracts": 176, "mark": 0.0344, "ct_val": 10.0,
+            "window": {"start": "00:00", "stop": "24:00"}}}}
+        seats.write_text(json.dumps(base), encoding="utf-8")
+        policy = root / "config" / "account_policy.yaml"
+        policy.write_text("max_total_ceiling_usd: 2057.14\nmax_ceiling_to_equity: 1.5\n", encoding="utf-8")
+        args = dict(seats_path=seats, profile_path="profiles/up_v2_c1.yaml",
+                    seats_dir=root / "config" / "seats", root=root, policy_path=policy)
+        probs, summary = usd_cap_checks(values, 12.0, 1371.43, 0.07, **args)
+        assert probs == [], probs
+        assert abs(summary["stop"] - 96.0) < 1e-9 and abs(summary["exposure"] - 398.4) < 1e-9, summary
+        stale = json.loads(json.dumps(base))
+        stale["seats"]["up"]["peak_contracts"] = 70
+        seats.write_text(json.dumps(stale), encoding="utf-8")
+        probs, _ = usd_cap_checks(values, 12.0, 1371.43, 0.07, **args)
+        assert any("peak_contracts 70" in p and "176" in p for p in probs), probs
+        bad = load_profile_values([str(profile)])
+        bad[("engine", "kill_switch_loss_usd")] = "32"
+        probs, _ = usd_cap_checks(bad, 12.0, 1371.43, 0.07, **args)
+        assert any("kill_switch_loss_usd 32.00" in p and "96.00" in p for p in probs), probs
     # A derived money parameter with no formula is how a dollar figure outlives the derivation that sized it.
     specs = {"engine.x": {"quadrant": "boundary", "kind": "derived", "authority": "OWNER_ONLY", "unit": "usd",
                           "evidence_ref": "a row"}}
@@ -1141,14 +1202,24 @@ def main(argv):
         if args.profile:
             values = load_profile_values(args.profile)
             extra += invariants(values, args.equity, args.price, args.sigma, args.k, args.beta, args.ct_val)
-            if args.usd_cap_k != 0.0:
-                if args.usd_cap_k < 0.0:
-                    extra.append("usd-cap: --usd-cap-k must be > 0 (K is a positive multiplier on N0)")
-                else:
-                    chain_problems, chain_summary = usd_cap_checks(
-                        values, args.usd_cap_k, args.equity, args.beta, seats_path=Path(args.seats),
-                        profile_path=args.profile[-1])
-                    extra += chain_problems
+            profile_k = number(values, ("engine", "usd_cap_k"))
+            k = args.usd_cap_k if args.usd_cap_k != 0.0 else profile_k
+            if args.usd_cap_k != 0.0 and profile_k > 0.0 and abs(args.usd_cap_k - profile_k) > 1e-9:
+                extra.append(f"usd-cap: --usd-cap-k {args.usd_cap_k:g} and profile engine.usd_cap_k {profile_k:g} "
+                             f"disagree")
+            if args.usd_cap_k < 0.0:
+                extra.append("usd-cap: --usd-cap-k must be > 0 (K is a positive multiplier on N0)")
+            elif k > 0.0:
+                seats_equity = 0.0
+                try:
+                    seats_equity = float(json.loads(Path(args.seats).read_text())["equity_usd"])
+                except (OSError, KeyError, ValueError, json.JSONDecodeError):
+                    seats_equity = 0.0
+                cap_equity = args.equity if args.equity > 0.0 else seats_equity
+                chain_problems, chain_summary = usd_cap_checks(
+                    values, k, cap_equity, args.beta, seats_path=Path(args.seats),
+                    profile_path=args.profile[-1])
+                extra += chain_problems
         elif args.usd_cap_k != 0.0:
             extra.append("usd-cap: --usd-cap-k needs --profile (the declaration to validate)")
         for problem in extra:
@@ -1180,12 +1251,16 @@ def main(argv):
     if args.profile:
         values = load_profile_values(args.profile)
         problems += invariants(values, args.equity, args.price, args.sigma, args.k, args.beta, args.ct_val)
-        if args.usd_cap_k != 0.0:
-            if args.usd_cap_k < 0.0:
-                problems.append("usd-cap: --usd-cap-k must be > 0 (K is a positive multiplier on N0)")
-            else:
-                chain_problems, chain_summary = usd_cap_checks(values, args.usd_cap_k, args.equity, args.beta)
-                problems += chain_problems
+        profile_k = number(values, ("engine", "usd_cap_k"))
+        k = args.usd_cap_k if args.usd_cap_k != 0.0 else profile_k
+        if args.usd_cap_k != 0.0 and profile_k > 0.0 and abs(args.usd_cap_k - profile_k) > 1e-9:
+            problems.append(f"usd-cap: --usd-cap-k {args.usd_cap_k:g} and profile engine.usd_cap_k {profile_k:g} "
+                            f"disagree")
+        if args.usd_cap_k < 0.0:
+            problems.append("usd-cap: --usd-cap-k must be > 0 (K is a positive multiplier on N0)")
+        elif k > 0.0:
+            chain_problems, chain_summary = usd_cap_checks(values, k, args.equity, args.beta)
+            problems += chain_problems
     elif args.usd_cap_k != 0.0:
         problems.append("usd-cap: --usd-cap-k needs --profile (the declaration to validate)")
     for problem in problems:

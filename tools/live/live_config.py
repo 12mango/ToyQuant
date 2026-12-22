@@ -264,6 +264,34 @@ WS_REFUSED = _DERIVED["ws_refused"]
 REQUIRES = _DERIVED["requires"]
 REQUIRED_WITH = _DERIVED["required_with"]
 
+# A profile that writes a default value must produce the same command line as one that omits it: the engine treats
+# 0 (usd_cap_k/aging_add_stop_s/clip_taper_p) and `hard` (aging_add_stop_mode) as off/default, so the reader does not
+# emit them. This keeps a defaults-writing profile from handing the engine an argv that differs from the arm it names.
+DEFAULT_OFF = {("engine", "usd_cap_k"): "zero", ("engine", "aging_add_stop_s"): "zero",
+               ("engine", "clip_taper_p"): "zero", ("engine", "aging_add_stop_mode"): "hard"}
+
+
+def _off_value(name, value) -> bool:
+    """Whether this key carries its default/off value (0 for the numerics, `hard` for the mode)."""
+    rule = DEFAULT_OFF.get(name)
+    if rule is None:
+        return False
+    text = str(value).strip()
+    if rule == "zero":
+        try:
+            return float(text) == 0.0
+        except ValueError:
+            return False
+    return text == rule
+
+
+def _positive(values, pair) -> bool:
+    """A numeric key is 'on' when present and > 0 (a missing/zero key is off)."""
+    try:
+        return float(str(values.get(pair, "0")).strip()) > 0.0
+    except ValueError:
+        return False
+
 
 def _window_minutes(session: str, source="<text>") -> int:
     """`session_HHMM` -> the window's start in UTC minutes; a malformed name is refused where it is read."""
@@ -365,10 +393,38 @@ def validate(values, source="<text>"):
     if refused:
         pair = next(name for name in WS_REFUSED if f"{name[0]}.{name[1]}" in refused)
         raise ValueError(f"{source}: {', '.join(refused)} cannot be part of a live file: {WS_REFUSED[pair]}")
-    named = [key for key, dependency in REQUIRES.items() if _pair(key) in values
-             and not _truthy(values.get(_pair(dependency), "false"))]
+    named = []
+    for key, dependency in REQUIRES.items():
+        if _pair(key) not in values:
+            continue
+        dep_row = SCHEMA_ROWS.get(dependency, {})
+        dep_value = values.get(_pair(dependency))
+        # A boolean dependency is 'on' when truthy (the venue leg); a numeric one (usd_cap_k -> target_notional_usd)
+        # is satisfied when > 0; any other only when present. A 0/off dependent key does not demand its dependency.
+        if dep_row.get("type") == "boolean":
+            satisfied = _truthy(dep_value if dep_value is not None else "false")
+        elif dep_row.get("type") in ("number", "integer"):
+            try:
+                satisfied = float(str(dep_value).strip()) > 0.0 if dep_value is not None else False
+            except ValueError:
+                satisfied = False
+        else:
+            satisfied = dep_value is not None
+        dependent_row = SCHEMA_ROWS.get(key, {})
+        if dependent_row.get("type") in ("number", "integer"):
+            try:
+                if float(str(values.get(_pair(key), "0")).strip()) <= 0.0:
+                    continue
+            except ValueError:
+                pass
+        if not satisfied:
+            named.append(key)
     if named:
         dependency = REQUIRES[named[0]]
+        dep_row = SCHEMA_ROWS.get(dependency, {})
+        if dep_row.get("type") in ("number", "integer"):
+            raise ValueError(f"{source}: {', '.join(named)} needs {dependency} > 0 (part of "
+                             f"{FLAGS[_pair(dependency)]}): add `{dependency}: <value>`, or remove {', '.join(named)}")
         raise ValueError(f"{source}: {', '.join(named)} is part of {FLAGS[_pair(dependency)]}: add `{dependency}: true`, "
                          f"or remove the venue keys (the engine refuses an endpoint that reaches no venue)")
     for dependency in dict.fromkeys(REQUIRED_WITH.values()):
@@ -434,6 +490,57 @@ def validate(values, source="<text>"):
         if both_positive:
             raise ValueError(f"{source}: engine.pause_ticks_per_second and engine.pause_bps_per_second are one halt "
                              f"on two rulers: name one, because the engine refuses a command line that names both")
+    # Chain 1 live-enablement keys (ops/up-live-usd-cap): the numeric arms are non-negative, the soft-age mode is an
+    # allowlist, and a usd_cap_k seat declares its linked envelope (stop = s*K*N0, exposure = e*K*N0 within 0.01) --
+    # refused here, where the unit's ExecStartPre and the install/profile gate read the file, not on the host.
+    for name in ("engine.usd_cap_k", "engine.aging_add_stop_s", "engine.clip_taper_p"):
+        if _pair(name) in values:
+            try:
+                numeric = float(str(values[_pair(name)]).strip())
+            except ValueError:
+                raise ValueError(f"{source}: {name} is a number, got {values[_pair(name)]!r}")
+            if numeric < 0.0:
+                raise ValueError(f"{source}: {name} must not be negative (0 = off), got {values[_pair(name)]!r}")
+            if name == "engine.clip_taper_p" and numeric > 8.0:
+                raise ValueError(f"{source}: {name} must be at most 8 (the engine refuses a larger taper exponent), "
+                                 f"got {values[_pair(name)]!r}")
+    mode = values.get(("engine", "aging_add_stop_mode"))
+    if mode is not None:
+        if str(mode).strip() not in ("hard", "soft"):
+            raise ValueError(f"{source}: engine.aging_add_stop_mode must be hard or soft, got {mode!r}")
+        if str(mode).strip() == "soft":
+            for name in ("engine.aging_add_stop_s", "engine.clip_taper_p"):
+                try:
+                    positive = float(str(values.get(_pair(name), "0")).strip()) > 0.0
+                except ValueError:
+                    positive = False
+                if not positive:
+                    raise ValueError(f"{source}: engine.aging_add_stop_mode=soft needs {name} > 0 "
+                                     f"(the age threshold and the taper exponent)")
+    usd_cap = values.get(("engine", "usd_cap_k"))
+    if usd_cap is not None:
+        try:
+            k = float(str(usd_cap).strip())
+        except ValueError:
+            k = 0.0
+        if k > 0.0:
+            n0 = float(str(values.get(("engine", "target_notional_usd"), "0")).strip())
+            s, e = 32.0 / 17.20, 132.8 / 17.20
+            l_max = k * n0
+            want_stop, want_cap = s * l_max, e * l_max
+            for key, want, formula in (("engine.kill_switch_loss_usd", want_stop, "s*K*N0"),
+                                       ("engine.max_exposure_usd", want_cap, "e*K*N0")):
+                raw = values.get(_pair(key))
+                if raw is None:
+                    raise ValueError(f"{source}: engine.usd_cap_k={k:g} needs {key} = {formula} = {want:.2f} "
+                                     f"(K={k:g}, N0={n0:.2f}); a live profile declares both linked limits")
+                try:
+                    declared = float(str(raw).strip())
+                except ValueError:
+                    raise ValueError(f"{source}: {key} is a number, got {raw!r}")
+                if abs(declared - want) > 0.01:
+                    raise ValueError(f"{source}: {key}={declared:.2f} disagrees with engine.usd_cap_k={k:g}: "
+                                     f"{formula} = {want:.2f} (K={k:g}, N0={n0:.2f}); must match within 0.01")
     return values
 
 
@@ -497,7 +604,7 @@ def _flag_arguments(values, skip=()):
     for name in sorted(FLAGS):
         if name not in values or name in POSITIONAL or name in POSITIONAL_OPTIONAL:
             continue
-        if name in skip:
+        if name in skip or _off_value(name, values[name]):
             continue
         value = values[name]
         if name in SWITCHES:
@@ -534,6 +641,10 @@ def flags(values):
     """The engine's arguments, one a line: the positionals first, then `--name=value` -- the two forms the parser reads.
     A switch is a bare flag when true and absent when false."""
     validate(values)
+    # A usd_cap_k seat's cap is recomputed per view as L0_ct(P) = K*N0/(P*ctVal); the profile's inventory_limit is only
+    # the install_profile/fallback placeholder, so the reader does not pass it as `--inventory-limit` (the engine
+    # refuses the CLI pairing and the schedule-row cap is overridden by the USD cap). Off (K=0) the old argv stands.
+    skip = (("engine", "inventory_limit"),) if _positive(values, ("engine", "usd_cap_k")) else ()
     rows = schedule_rows(values) if any(section == "schedule" for section, _ in values) else []
     if rows:
         # The schedule supersedes the single `engine.order_size`/`inventory_limit` pair: the flags carry the table as
@@ -541,12 +652,11 @@ def flags(values):
         serialized = ";".join(
             f"{s // 60:02d}:{s % 60:02d}-{e // 60:02d}:{e % 60:02d},{m},{c},{k},{sp},{sk}"
             for s, e, m, c, k, sp, sk in rows)
-        return [values[name] for name in POSITIONAL] +                [values[name] for name in POSITIONAL_OPTIONAL if name in values] +                [f"--schedule={serialized}"] + _flag_arguments(values, skip=("engine.order_size",
-                                                                            "engine.inventory_limit"))
+        return [values[name] for name in POSITIONAL] +                [values[name] for name in POSITIONAL_OPTIONAL if name in values] +                [f"--schedule={serialized}"] + _flag_arguments(values, skip=skip)
     arguments = [values[name] for name in POSITIONAL]
     # The optional positionals come straight after the strategy and before any flag, because that is the order `ws` reads.
     arguments.extend(values[name] for name in POSITIONAL_OPTIONAL if name in values)
-    arguments.extend(_flag_arguments(values))
+    arguments.extend(_flag_arguments(values, skip=skip))
     return arguments
 
 
@@ -931,6 +1041,67 @@ schedule:
             pass
         else:
             raise AssertionError("a missing config was accepted")
+    # Chain 1 / A1 v3.1 live enablement: the four live keys emit flags, the defaults are not emitted, a usd_cap_k seat
+    # omits --inventory-limit (with or without a schedule), and the linked envelope / soft coupling are refused by name
+    # where the file is read.
+    a1 = {("link", "market_endpoint"): "127.0.0.1:8765", ("engine", "symbol"): "UP-USDT-SWAP",
+          ("engine", "strategy"): "active_l2",
+          ("engine", "target_notional_usd"): "4.30", ("engine", "usd_cap_k"): "12",
+          ("engine", "kill_switch_loss_usd"): "96", ("engine", "max_exposure_usd"): "398.4",
+          ("engine", "inventory_limit"): "500000000", ("engine", "aging_add_stop_s"): "600",
+          ("engine", "clip_taper_p"): "2", ("engine", "aging_add_stop_mode"): "soft"}
+    validate(a1)
+    a1_flags = flags(a1)
+    for expected in ("--usd-cap-k=12", "--kill-switch-loss-usd=96", "--max-exposure-usd=398.4",
+                     "--aging-add-stop-s=600", "--clip-taper-p=2", "--aging-add-stop-mode=soft"):
+        assert expected in a1_flags, (expected, a1_flags)
+    assert "--inventory-limit=500000000" not in a1_flags, a1_flags
+    a1_sched = dict(a1)
+    a1_sched[("schedule", "day")] = "00:00-24:00 active 100000000 500000000 3 10"
+    a1_sched[("engine", "as_skew_steady")] = "true"
+    sched_flags = flags(a1_sched)
+    assert "--inventory-limit=500000000" not in sched_flags, sched_flags
+    assert any(f.startswith("--schedule=") for f in sched_flags), sched_flags
+    # A defaults-writing profile produces the same argv as one that omits the default keys.
+    base_pos = {("link", "market_endpoint"): "127.0.0.1:8765", ("engine", "symbol"): "UP-USDT-SWAP",
+                ("engine", "strategy"): "active_l2"}
+    defaults = {**base_pos, ("engine", "usd_cap_k"): "0", ("engine", "aging_add_stop_s"): "0",
+                ("engine", "clip_taper_p"): "0", ("engine", "aging_add_stop_mode"): "hard"}
+    assert flags(defaults) == flags(base_pos)
+    assert not any(f.startswith(("--usd-cap-k", "--aging-add-stop", "--clip-taper-p")) for f in flags(defaults))
+
+    def refuses(candidate, needle):
+        try:
+            validate(candidate)
+        except ValueError as error:
+            assert needle in str(error), (needle, str(error))
+        else:
+            raise AssertionError(f"{needle!r} was accepted")
+
+    base_a1 = {key: value for key, value in a1.items()
+               if key not in (("engine", "kill_switch_loss_usd"), ("engine", "max_exposure_usd"))}
+    refuses(base_a1, "kill_switch_loss_usd")
+    refuses({**a1, ("engine", "kill_switch_loss_usd"): "32"}, "kill_switch_loss_usd")
+    refuses({**a1, ("engine", "max_exposure_usd"): "132.8"}, "max_exposure_usd")
+    refuses({**a1, ("engine", "target_notional_usd"): "0"}, "target_notional_usd")
+    refuses({**a1, ("engine", "aging_add_stop_mode"): "maybe"}, "aging_add_stop_mode")
+    refuses({key: value for key, value in a1.items() if key != ("engine", "aging_add_stop_s")}, "aging_add_stop_s")
+    refuses({key: value for key, value in a1.items() if key != ("engine", "clip_taper_p")}, "clip_taper_p")
+    refuses({**a1, ("engine", "usd_cap_k"): "-1"}, "usd_cap_k")
+    refuses({**a1, ("engine", "clip_taper_p"): "9"}, "clip_taper_p")
+    # The four keys are profile/install-only: `--set` refuses each by name (live_tunable: false).
+    import tempfile as _tempfile
+    with _tempfile.TemporaryDirectory() as _tmp:
+        _cfg = Path(_tmp) / "live.yaml"
+        _cfg.write_text("engine:\n  symbol: UP-USDT-SWAP\n  strategy: active_l2\n", encoding="utf-8")
+        for assignment in ("engine.usd_cap_k=12", "engine.aging_add_stop_s=600",
+                           "engine.clip_taper_p=2", "engine.aging_add_stop_mode=soft"):
+            try:
+                set_key(str(_cfg), assignment)
+            except ValueError as error:
+                assert "is the operator's" in str(error), (assignment, str(error))
+            else:
+                raise AssertionError(f"set_key accepted {assignment}")
     print("self-test OK")
     return 0
 

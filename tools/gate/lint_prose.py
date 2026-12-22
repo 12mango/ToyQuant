@@ -292,11 +292,6 @@ def main():
                         # `tools/gate/check_params.py`'s seat mode: the tree's 1.0x authority is the tool's
                         # (`check_params.py --seats`), not an engine flag; a document naming it describes the gate.
                         "--seats",
-                        # `tools/gate/check_params.py`'s USD-cap check (the Chain 1 declaration: L_max = K*N0 and its
-                        # linked stop/exposure). It is the gate's flag here; the engine accepts the same spelling only
-                        # on the unmerged `research/chain1-calib` branch, so this entry can be dropped once that flag
-                        # reaches the binary.
-                        "--usd-cap-k",
                         # The sweep's cut cache and its disk guard, and the cell's halt passthrough: three flags of the
                         # measurement tools rather than of the engine. `--cuts`/`--min-free-gb` are
                         # `okx_maker_baseline.py`'s (where the cuts go, and how much free space refuses a run), and
@@ -305,6 +300,9 @@ def main():
                         # The admission ruler's four: which file is the baseline, which are candidates, which fill
                         # floor, and the risk ruler's gamma. All four are `tools/study/window_admission.py`'s.
                         "--baseline", "--candidate", "--kind", "--gamma",
+                        # `tools/live/live_config.py --set` (the operator's key editor) and `deploy/seat_ready.py
+                        # --linkage` (its pre-window/check_health linkage mode) are tool flags, not engine flags.
+                        "--set", "--linkage",
                         # `deploy/start_seat.sh`'s repair-only switch: it fixes the two files' identity and reports,
                         # and starts nothing -- the action's dry half, named in the tool's own inventory line.
                         "--no-start",

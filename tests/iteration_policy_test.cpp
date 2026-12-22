@@ -1210,6 +1210,39 @@ int main()
             }
         }
 
+        // 6c5. Live path: --usd-cap-k=12 with a schedule-row cap of 50 ct (500000000) uses the per-view
+        // L0_ct(P)=150 at 0.0344 (the row's cap is overridden), so a 60-ct position is not silenced and its add is
+        // tapered (u=60/150=0.4 -> m=0.36 -> 13*0.36=4.68 -> 4 ct); a 50-ct row cap would have silenced the adding side.
+        {
+            const auto side_qty = [](const std::vector<StrategyOrder>& orders, Side side) -> uint64_t {
+                for (const auto& o : orders)
+                    if (o.side == side) return o.quantity;
+                return 0;
+            };
+            L2MarketMakerBaseConfig c = okx_config();
+            c.policy.usd_cap_k = 12.0;
+            c.policy.target_notional_usd = 4.30;
+            c.risk.aging_add_stop_s = 600.0;
+            c.risk.aging_add_stop_mode = "soft";
+            c.risk.clip_taper_p = 2.0;
+            L2MarketMakerBase s(c);
+            s.set_regime(RegimeMode::Active, 100'000'000, 500'000'000, 3.0, 10.0);
+            const uint64_t t0 = 8'000'000ULL;
+            (void)s.on_l2_market_view(make_view(0.0343, 0.0345, t0));
+            const uint64_t qty = static_cast<uint64_t>(60 * kContract);
+            s.on_order_submitted(StrategyOrder{Side::Buy, kSym, 0.0344, qty, 960});
+            s.on_order_update(ExecutionReport{.order_id = 960,
+                                              .side = exchange::Side::Buy,
+                                              .exec_type = ExecType::Trade,
+                                              .symbol = kSym,
+                                              .price = 0.0344,
+                                              .quantity = qty,
+                                              .owner = "MarketMaker"});
+            const auto o = s.on_l2_market_view(make_view(0.0343, 0.0345, t0 + 601'000'000ULL));
+            assert(side_qty(o, Side::Buy) == 4 * kContract);
+            assert(side_qty(o, Side::Sell) == 13 * kContract);
+        }
+
         // 6d. I2 L5 guard: at 0.20 (EV -4.58) the adding side is silent; the reducing side keeps quoting; flat is
         // fully dark; at 0.04 (EV +13) both sides quote again; add-side resting quotes are cancelled.
         {
@@ -1548,7 +1581,8 @@ int main()
             const auto r = parse({"--clip-taper-p=1"});
             assert(r.first && r.second.clip_taper_p == 1.0);
             assert(parse({"--clip-taper-p=2"}).first);
-            assert(!parse({"--clip-taper-p=0"}).first);
+            const auto off = parse({"--clip-taper-p=0"});
+            assert(off.first && off.second.clip_taper_p == 0.0);  // 0 = off (live key, 0-default emission safe)
             assert(!parse({"--clip-taper-p=-1"}).first);
             assert(!parse({"--clip-taper-p=9"}).first);
         }
@@ -1648,6 +1682,19 @@ int main()
             assert(near(cfg.kill_switch_loss_usd, 34.40, 1e-9));
             assert(near(cfg.max_exposure_usd, 86.00, 1e-9));
         }
+        // Explicit linked limits are accepted iff equal to s*K*N0 / e*K*N0 within 0.01 (a live profile carries both);
+        // absent -> derived.  --usd-cap-k=0 is the off sentinel (0 default; accepted on the live path too).
+        {
+            AppConfig equal;
+            std::string ee;
+            assert(parse({"--usd-cap-k=12", "--target-notional-usd=4.30", "--kill-switch-loss-usd=96",
+                          "--max-exposure-usd=398.4"}, equal, ee));
+            assert(near(equal.kill_switch_loss_usd, 96.0, 1e-9) && near(equal.max_exposure_usd, 398.40, 1e-9));
+            AppConfig off;
+            std::string oe;
+            assert(parse({"--usd-cap-k=0"}, off, oe));
+            assert(off.usd_cap_k == 0.0 && off.kill_switch_loss_usd == 0.0 && off.max_exposure_usd == 0.0);
+        }
         // Refusals by name.
         const auto refused = [&](std::vector<std::string> extra, const char* needle) {
             AppConfig cfg;
@@ -1656,16 +1703,15 @@ int main()
             assert(!ok);
             assert(error.find(needle) != std::string::npos);
         };
-        refused({"--usd-cap-k=0", "--target-notional-usd=4.30"}, "--usd-cap-k");
         refused({"--usd-cap-k=-1", "--target-notional-usd=4.30"}, "--usd-cap-k");
         refused({"--usd-cap-k=abc", "--target-notional-usd=4.30"}, "--usd-cap-k");
         refused({"--usd-cap-k=4abc", "--target-notional-usd=4.30"}, "--usd-cap-k");
         refused({"--usd-cap-k=", "--target-notional-usd=4.30"}, "--usd-cap-k");
         refused({"--usd-cap-k=4"}, "--target-notional-usd");  // N0 missing
         refused({"--usd-cap-k=4", "--target-notional-usd=4.30", "--inventory-limit=500000000"}, "--inventory-limit");
-        refused({"--usd-cap-k=4", "--target-notional-usd=4.30", "--kill-switch-loss-usd=32"},
+        refused({"--usd-cap-k=12", "--target-notional-usd=4.30", "--kill-switch-loss-usd=32"},
                 "--kill-switch-loss-usd");
-        refused({"--usd-cap-k=4", "--target-notional-usd=4.30", "--max-exposure-usd=132.8"},
+        refused({"--usd-cap-k=12", "--target-notional-usd=4.30", "--max-exposure-usd=132.8"},
                 "--max-exposure-usd");
         refused({"--target-notional-usd=4.30", "--usd-cap-stop-mult=2"}, "--usd-cap-k");
         refused({"--target-notional-usd=4.30", "--usd-cap-exposure-mult=5"}, "--usd-cap-k");
@@ -1673,29 +1719,58 @@ int main()
         refused({"--usd-cap-k=4", "--target-notional-usd=4.30", "--usd-cap-exposure-mult=-1"},
                 "--usd-cap-exposure-mult");
         refused({"--usd-cap-k=4", "--target-notional-usd=4.30", "--usd-cap-stop-mult=abc"}, "--usd-cap-stop-mult");
-        // Replay-only: refused with --live-orders and on the ws surface.
+        // A mismatch names both values (declared and derived).
+        {
+            AppConfig cfg;
+            std::string error;
+            assert(!parse({"--usd-cap-k=12", "--target-notional-usd=4.30", "--kill-switch-loss-usd=32"}, cfg, error));
+            assert(error.find("96") != std::string::npos && error.find("32") != std::string::npos);
+            AppConfig cfg2;
+            std::string e2;
+            assert(!parse({"--usd-cap-k=12", "--target-notional-usd=4.30", "--max-exposure-usd=132.8"}, cfg2, e2));
+            assert(e2.find("398.4") != std::string::npos && e2.find("132.8") != std::string::npos);
+        }
+        // Live/ws: --usd-cap-k is a live key; explicit equal limits are accepted, a mismatch or a CLI multiplier is
+        // refused with --live-orders; the ws surface takes the key too.
         {
             AppConfig live;
             std::string error;
-            assert(!parse({"--usd-cap-k=4", "--target-notional-usd=4.30", "--live-orders",
-                           "--venue-endpoint=127.0.0.1:8768", "--venue-max-orders=100"}, live, error));
-            assert(error.find("replay-only") != std::string::npos);
+            assert(parse({"--usd-cap-k=12", "--target-notional-usd=4.30", "--kill-switch-loss-usd=96",
+                          "--max-exposure-usd=398.4", "--live-orders", "--venue-endpoint=127.0.0.1:8768",
+                          "--venue-max-orders=100"}, live, error));
+            assert(live.usd_cap_k == 12.0 && live.live_orders);
+            assert(near(live.kill_switch_loss_usd, 96.0, 1e-9) && near(live.max_exposure_usd, 398.40, 1e-9));
+            AppConfig mismatch;
+            std::string me;
+            assert(!parse({"--usd-cap-k=12", "--target-notional-usd=4.30", "--max-exposure-usd=132.8",
+                           "--live-orders", "--venue-endpoint=127.0.0.1:8768", "--venue-max-orders=100"},
+                          mismatch, me));
+            assert(me.find("398.4") != std::string::npos && me.find("132.8") != std::string::npos);
+            AppConfig mult;
+            std::string multe;
+            assert(!parse({"--usd-cap-k=12", "--target-notional-usd=4.30", "--usd-cap-stop-mult=2",
+                           "--live-orders", "--venue-endpoint=127.0.0.1:8768", "--venue-max-orders=100"},
+                          mult, multe));
+            assert(multe.find("replay-only") != std::string::npos);
         }
         {
             std::vector<std::string> ws{"toy_quant", "ws", "127.0.0.1:1", "UP-USDT-SWAP", "active_l2", "1",
-                                        "prorata", "--usd-cap-k=4", "--target-notional-usd=4.30"};
+                                        "prorata", "--usd-cap-k=12", "--target-notional-usd=4.30",
+                                        "--kill-switch-loss-usd=96", "--max-exposure-usd=398.4"};
             std::vector<char*> argv;
             for (auto& a : ws) argv.push_back(a.data());
             AppConfig cfg;
             std::string error;
-            assert(!parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error));
-            assert(error.find("replay-only") != std::string::npos);
+            assert(parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error));
+            assert(cfg.usd_cap_k == 12.0 && cfg.mode == AppMode::WebSocket);
+            assert(near(cfg.kill_switch_loss_usd, 96.0, 1e-9) && near(cfg.max_exposure_usd, 398.40, 1e-9));
         }
     }
 
     // -------------------------------------------------------------------------------------------------
-    // 11. A1 v3.1 soft-age parser (replay-only, default hard): --aging-add-stop-mode=hard|soft; soft needs
-    //     --aging-add-stop-s>0 and --clip-taper-p>0; explicit mode needs S; refused outside l2_replay/--live-orders.
+    // 11. A1 v3.1 soft-age parser (live key since ops/up-live-usd-cap; default hard; 0 = off for the numerics):
+    //     --aging-add-stop-mode=hard|soft; soft needs --aging-add-stop-s>0 and --clip-taper-p>0; hard needs nothing;
+    //     all four keys are accepted on ws/live (not replay-only).
     // -------------------------------------------------------------------------------------------------
     {
         const std::vector<std::string> base{"toy_quant", "l2_replay", "/tmp/tq_iter_trades.csv",
@@ -1709,14 +1784,19 @@ int main()
             for (auto& a : all) argv.push_back(a.data());
             return parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error);
         };
-        // Default: hard, aging off; absent/off is the pre-existing behaviour.
+        // Default: hard, aging off, taper off, usd cap off; 0 on the numeric keys is their off sentinel.
         {
             AppConfig cfg;
             std::string error;
             assert(parse({}, cfg, error));
-            assert(cfg.aging_add_stop_mode == "hard" && cfg.aging_add_stop_s == 0.0);
+            assert(cfg.aging_add_stop_mode == "hard" && cfg.aging_add_stop_s == 0.0 &&
+                   cfg.clip_taper_p == 0.0 && cfg.usd_cap_k == 0.0);
+            AppConfig zeros;
+            std::string ze;
+            assert(parse({"--aging-add-stop-s=0", "--clip-taper-p=0", "--usd-cap-k=0"}, zeros, ze));
+            assert(zeros.aging_add_stop_s == 0.0 && zeros.clip_taper_p == 0.0 && zeros.usd_cap_k == 0.0);
         }
-        // Soft accepts with S>0 and P>0; hard accepts with S>0 alone; SK1's existing-flag stack parses.
+        // Soft accepts with S>0 and P>0; hard accepts with S>0 or alone; SK1's existing-flag stack parses.
         {
             AppConfig soft;
             std::string e1;
@@ -1728,13 +1808,17 @@ int main()
             std::string e2;
             assert(parse({"--aging-add-stop-s=600", "--aging-add-stop-mode=hard"}, hard, e2));
             assert(hard.aging_add_stop_mode == "hard" && hard.aging_add_stop_s == 600.0);
+            AppConfig hard_off;
+            std::string e0;
+            assert(parse({"--aging-add-stop-mode=hard"}, hard_off, e0));  // hard is the default; no S needed
+            assert(hard_off.aging_add_stop_mode == "hard" && hard_off.aging_add_stop_s == 0.0);
             AppConfig sk1;
             std::string e3;
             assert(parse({"--usd-cap-k=8", "--target-notional-usd=4.30", "--clip-taper-p=2",
                           "--aging-add-stop-s=600"}, sk1, e3));
             assert(sk1.aging_add_stop_mode == "hard" && sk1.clip_taper_p == 2.0 && sk1.aging_add_stop_s == 600.0);
         }
-        // Refusals by name.
+        // Refusals by name: an unknown mode, soft without S or P, and out-of-range numeric values.
         const auto refused = [&](std::vector<std::string> extra, const char* needle) {
             AppConfig cfg;
             std::string error;
@@ -1744,25 +1828,29 @@ int main()
         };
         refused({"--aging-add-stop-mode=soft", "--clip-taper-p=2"}, "--aging-add-stop-s");
         refused({"--aging-add-stop-mode=soft", "--aging-add-stop-s=600"}, "--clip-taper-p");
-        refused({"--aging-add-stop-mode=hard"}, "--aging-add-stop-s");
+        refused({"--aging-add-stop-mode=soft", "--aging-add-stop-s=600", "--clip-taper-p=0"}, "--clip-taper-p");
         refused({"--aging-add-stop-s=600", "--clip-taper-p=2", "--aging-add-stop-mode=maybe"},
                 "--aging-add-stop-mode");
         refused({"--aging-add-stop-s=600", "--aging-add-stop-mode="}, "--aging-add-stop-mode");
-        // Replay-only: refused with --live-orders and on the ws surface (for both hard and soft).
+        refused({"--aging-add-stop-s=-1"}, "--aging-add-stop-s");
+        refused({"--clip-taper-p=-1"}, "--clip-taper-p");
+        refused({"--clip-taper-p=9"}, "--clip-taper-p");
+        // Live/ws: the A1 keys are live keys; soft and hard are accepted on ws and with --live-orders.
         {
             AppConfig live;
             std::string error;
-            assert(!parse({"--aging-add-stop-s=600", "--clip-taper-p=2", "--aging-add-stop-mode=soft",
+            assert(parse({"--usd-cap-k=12", "--target-notional-usd=4.30", "--aging-add-stop-s=600",
+                          "--clip-taper-p=2", "--aging-add-stop-mode=soft", "--kill-switch-loss-usd=96",
+                          "--max-exposure-usd=398.4", "--live-orders", "--venue-endpoint=127.0.0.1:8768",
+                          "--venue-max-orders=100"}, live, error));
+            assert(live.aging_add_stop_mode == "soft" && live.live_orders);
+            AppConfig live_bad;
+            std::string be;
+            // Soft still needs S and P on the live path (missing S is refused, not silently off).
+            assert(!parse({"--clip-taper-p=2", "--aging-add-stop-mode=soft",
                            "--live-orders", "--venue-endpoint=127.0.0.1:8768", "--venue-max-orders=100"},
-                          live, error));
-            assert(error.find("replay-only") != std::string::npos);
-        }
-        {
-            AppConfig live;
-            std::string error;
-            assert(!parse({"--aging-add-stop-s=600", "--aging-add-stop-mode=hard", "--live-orders",
-                           "--venue-endpoint=127.0.0.1:8768", "--venue-max-orders=100"}, live, error));
-            assert(error.find("replay-only") != std::string::npos);
+                          live_bad, be));
+            assert(be.find("--aging-add-stop-s") != std::string::npos);
         }
         for (bool soft : {true, false})
         {
@@ -1781,8 +1869,9 @@ int main()
             for (auto& a : ws) argv.push_back(a.data());
             AppConfig cfg;
             std::string error;
-            assert(!parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error));
-            assert(error.find("replay-only") != std::string::npos);
+            assert(parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error));
+            assert(cfg.mode == AppMode::WebSocket &&
+                   cfg.aging_add_stop_mode == (soft ? "soft" : "hard"));
         }
     }
 

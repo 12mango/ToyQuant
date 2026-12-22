@@ -108,12 +108,33 @@ fit `0.07 x E` (equity floor `stop / 0.07`), the ceiling sum must fit both
 `max_total_ceiling_usd` and `1.5 x E`, and the concurrent peak must fit `E`. The share in
 `config/seats_risk.json` is the manifest ceiling over the stated equity; the manifest and the
 profile must carry the same ceiling. `tools/gate/check_params.py --seats` audits that chain (it
-names a stale share without failing), and `--usd-cap-k K` holds a seat to it as a problem: it
-checks the USD-ized position cap `L_max,USD = K x N0` (`N0 = engine.target_notional_usd`) with
-its linked `kill_switch_loss_usd = s x L_max` and `max_exposure_usd = e x L_max`
-(`s = 1.860465`, `e = 7.720930`), and prints `[USD-CAP]` with the equity floor, the top-up and
-the account bounds. Do not arm a seat whose profile declares that cap until the engine's live
-reader carries it and the check is clean; the replay flag refuses `--live-orders`.
+names a stale share without failing), and the Chain 1 USD-ized cap is a live declaration since
+`ops/up-live-usd-cap`: `engine.usd_cap_k` (`K`, `OWNER_ONLY`, profile/install-only -- not
+`--set`-tunable) with `engine.target_notional_usd` (`N0`), and the linked
+`kill_switch_loss_usd = s x K x N0` and `max_exposure_usd = e x K x N0` (`s = 1.860465`,
+`e = 7.720930`). The live reader (`tools/live/live_config.py`) emits the cap flags, omits
+`--inventory-limit` (the profile's `inventory_limit` is only the install/fallback placeholder;
+the engine recomputes `L0_ct(P) = max(1, floor(K x N0 / (P x ctVal)))` each view), and refuses a
+profile whose linked stop/exposure disagrees with `s*K*N0`/`e*K*N0` by more than `0.01`; the
+engine accepts an explicit `--kill-switch-loss-usd`/`--max-exposure-usd` under `--usd-cap-k` only
+on the same `0.01` equality and refuses a mismatch naming both values. `check_params --profile`
+(no `--usd-cap-k` needed) or `--seats` reads `engine.usd_cap_k` automatically: it checks the
+linked envelope, the equity floor/top-up, the manifest/profile/share chain and a seat's
+`peak_contracts` against `L0_ct + (1+extra_layers)*clip`, and prints `[USD-CAP]`.
+`deploy/seat_ready.py` (pre-window, and its `--linkage` mode called by `deploy/check_health.sh`)
+refuses an installed `live-<seat>.yaml` whose linked stop/exposure/`target_notional_usd` is
+missing or disagrees. The A1 v3.1 size-skew keys `engine.aging_add_stop_s` (0 = off, `age600` =
+600), `engine.clip_taper_p` (0 = off; SK1/SK2 p=2) and `engine.aging_add_stop_mode` (`hard`
+default / `soft` = SK2; soft needs S>0 and P>0) are live keys on the same profile/install basis.
+Do not arm a seat whose profile declares that cap until `check_params` and the pre-window
+`seat_ready` check are clean and the installed `max_exposure_usd` equals the declared ceiling.
+Cutover order for a USD-cap seat is **deploy first** (the shipped binary, `live_config.py`,
+`params_schema.yaml` and `seat_ready`/`check_health` must carry the new keys; a deploy leaves
+running sessions alone and its health check finds the old `live-<seat>.yaml` without
+`usd_cap_k` clean), then `--ops set-env --seat <s> --key EXPOSURE_CAP_SOURCE --value profile`,
+`--ops profile --seat <s> --profile <the v2 profile>`, and `--ops restart --seat <s>`. Rollback
+after the deploy is the env/profile plus a restart (C1_as10's default argv is byte-identical),
+not a script revert.
 
 ## Emergency halt
 
