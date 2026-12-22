@@ -107,6 +107,13 @@ def usd_cap_linkage_problems(seat: str, etc: Path) -> list[str]:
     cfg = etc / f"live-{seat}.yaml"
     if not cfg.is_file():
         return [f"{cfg} is missing: the seat's installed engine config cannot be checked for a USD-ized cap"]
+    # An existing but unreadable file must fail closed: `engine_fields` returns {} on OSError, which would read as "no
+    # usd_cap_k" and pass silently when this runs as a non-root account (root can still read root:root 0600).
+    try:
+        cfg.read_text(encoding="utf-8")
+    except OSError as error:
+        return [f"{cfg} is not readable ({type(error).__name__}: {error}): the USD-cap/A1 linkage cannot be checked "
+                f"for a USD-ized cap"]
     fields = engine_fields(cfg)
     problems: list[str] = []
     mode = fields.get("aging_add_stop_mode")
@@ -359,6 +366,21 @@ def self_test() -> int:
         assert out.returncode == READY and "linkage=clean" in out.stdout, (out.returncode, out.stdout, out.stderr)
         (etc / "live-x.yaml").write_text("engine:\n  symbol: X-USDT-SWAP\n  max_exposure_usd: 10\n", encoding="utf-8")
         assert check("x", etc, scratch, etc / "floors.json", spec)[0] == READY
+        # An existing but unreadable config fails closed (a non-root `--linkage`/health run must not read it as clean).
+        import os
+        (etc / "live-x.yaml").write_text(
+            "engine:\n  symbol: X-USDT-SWAP\n  target_notional_usd: 4.30\n  usd_cap_k: 12\n"
+            "  kill_switch_loss_usd: 96\n  max_exposure_usd: 398.4\n", encoding="utf-8")
+        (etc / "live-x.yaml").chmod(0o000)
+        try:
+            if os.geteuid() != 0:
+                bad_read = usd_cap_linkage_problems("x", etc)
+                assert any("not readable" in p and "live-x.yaml" in p for p in bad_read), bad_read
+                unread = subprocess.run([sys.executable, __file__, "--seat", "x", "--etc-dir", str(etc), "--linkage"],
+                                        capture_output=True, text=True)
+                assert unread.returncode == BAD and "not readable" in unread.stderr, (unread.returncode, unread.stderr)
+        finally:
+            (etc / "live-x.yaml").chmod(0o644)
         # Restore the mixed-venue defect the tail of this self-test asserts (the unit contract below).
         (etc / "live-x.yaml").write_text("engine:\n  symbol: Y-USDT-SWAP\n", encoding="utf-8")
         # an unreadable spec is a skip, not a defect, and it names the reason

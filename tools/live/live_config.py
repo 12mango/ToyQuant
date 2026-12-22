@@ -501,6 +501,9 @@ def validate(values, source="<text>"):
                 raise ValueError(f"{source}: {name} is a number, got {values[_pair(name)]!r}")
             if numeric < 0.0:
                 raise ValueError(f"{source}: {name} must not be negative (0 = off), got {values[_pair(name)]!r}")
+            if name == "engine.clip_taper_p" and numeric > 8.0:
+                raise ValueError(f"{source}: {name} must be at most 8 (the engine refuses a larger taper exponent), "
+                                 f"got {values[_pair(name)]!r}")
     mode = values.get(("engine", "aging_add_stop_mode"))
     if mode is not None:
         if str(mode).strip() not in ("hard", "soft"):
@@ -1085,6 +1088,7 @@ schedule:
     refuses({key: value for key, value in a1.items() if key != ("engine", "aging_add_stop_s")}, "aging_add_stop_s")
     refuses({key: value for key, value in a1.items() if key != ("engine", "clip_taper_p")}, "clip_taper_p")
     refuses({**a1, ("engine", "usd_cap_k"): "-1"}, "usd_cap_k")
+    refuses({**a1, ("engine", "clip_taper_p"): "9"}, "clip_taper_p")
     # The four keys are profile/install-only: `--set` refuses each by name (live_tunable: false).
     import tempfile as _tempfile
     with _tempfile.TemporaryDirectory() as _tmp:

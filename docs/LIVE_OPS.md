@@ -128,6 +128,13 @@ missing or disagrees. The A1 v3.1 size-skew keys `engine.aging_add_stop_s` (0 = 
 default / `soft` = SK2; soft needs S>0 and P>0) are live keys on the same profile/install basis.
 Do not arm a seat whose profile declares that cap until `check_params` and the pre-window
 `seat_ready` check are clean and the installed `max_exposure_usd` equals the declared ceiling.
+Cutover order for a USD-cap seat is **deploy first** (the shipped binary, `live_config.py`,
+`params_schema.yaml` and `seat_ready`/`check_health` must carry the new keys; a deploy leaves
+running sessions alone and its health check finds the old `live-<seat>.yaml` without
+`usd_cap_k` clean), then `--ops set-env --seat <s> --key EXPOSURE_CAP_SOURCE --value profile`,
+`--ops profile --seat <s> --profile <the v2 profile>`, and `--ops restart --seat <s>`. Rollback
+after the deploy is the env/profile plus a restart (C1_as10's default argv is byte-identical),
+not a script revert.
 
 ## Emergency halt
 
