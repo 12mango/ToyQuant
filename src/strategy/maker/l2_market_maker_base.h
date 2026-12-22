@@ -2608,7 +2608,12 @@ class L2MarketMakerBase : public Strategy
         it_keep_skew_ = false;
         it_inv_frac_ = 0.0;
         it_q_over_l0_ = 0.0;
-        it_p1_on_ = pol.own_share_cap > 0.0 && pol.target_notional_usd > 0.0;
+        it_l_max_usd_ = 0.0;
+        it_l0_ct_ = 0.0;
+        // The I1 merged rule's room lock rides with the thin-book cap; Chain 1 (`--usd-cap-k`) turns it on too, so
+        // |position| + same-side working + new clip <= L0_ct(P) is preserved (the cap is then enforced, not only
+        // gated at the boundary). With --own-share-cap off and --usd-cap-k off this is the old target-notional path.
+        it_p1_on_ = pol.target_notional_usd > 0.0 && (pol.own_share_cap > 0.0 || pol.usd_cap_k > 0.0);
         it_own_share_cap_ = pol.own_share_cap;
         it_q_med_window_sec_ = pol.q_med_window_sec;
         it_clip_target_ct_ = 0.0;
@@ -2644,6 +2649,28 @@ class L2MarketMakerBase : public Strategy
         // (10 for UP/DNA/NES, 100 for OL) and multiplier is 1; the futures' multiplier is the USD-per-price-point one.
         const double ct_val = (config_.quote.contract_size > 0.0 ? config_.quote.contract_size : 1.0) *
                               (config_.quote.multiplier > 0.0 ? config_.quote.multiplier : 1.0);
+        // Chain 1 USD-ized cap (replay-only, default off): L_max,USD = K*N0 and the per-view contract cap
+        // L0_ct(P) = max(1, floor(K*N0/(P*ctVal))) at the reference mid P the I1 clip also reads (causal, no
+        // look-ahead). L0_eff feeds risk_limit() and the A-S comfort (unless an explicit --skew-limit decouples it),
+        // so the hard cap, clip taper, room lock, gates and the A-S ratio all share one denominator. With the flag off
+        // the base is the configured contract cap and nothing below changes.
+        int64_t l0_base_units = config_.risk.inventory_limit;
+        int64_t c0_base_units = config_.risk.skew_limit > 0 ? config_.risk.skew_limit : config_.risk.inventory_limit;
+        double usd_cap_l0_ct = 0.0;
+        if (pol.usd_cap_k > 0.0 && pol.target_notional_usd > 0.0 && ref_price > 0.0 && ct_val > 0.0)
+        {
+            const int64_t l0_ct = iteration::usd_cap_contracts(pol.usd_cap_k, pol.target_notional_usd, ref_price,
+                                                              ct_val);
+            if (l0_ct > 0)
+            {
+                l0_base_units = static_cast<int64_t>(std::llround(static_cast<double>(l0_ct) * upc));
+                c0_base_units = config_.risk.skew_limit > 0 ? config_.risk.skew_limit : l0_base_units;
+                eff_limit_ = l0_base_units;
+                eff_comfort_ = c0_base_units;
+                usd_cap_l0_ct = static_cast<double>(l0_ct);
+                it_l_max_usd_ = iteration::usd_cap_l_max_usd(pol.usd_cap_k, pol.target_notional_usd);
+            }
+        }
         const double sigma_short = shadow_ != nullptr ? shadow_->sigma_short_bps(symbol) : 0.0;
         const bool sigma_warm = sigma_short > 0.0;
         const double rv15 = shadow_ != nullptr ? shadow_->rv15_bps_min(symbol) : 0.0;
@@ -2710,21 +2737,20 @@ class L2MarketMakerBase : public Strategy
         if (pol.dyn_budget)
         {
             dyn_active_ = true;
-            l0_ct = config_.risk.inventory_limit > 0 ? static_cast<double>(config_.risk.inventory_limit) / upc : 0.0;
+            l0_ct = l0_base_units > 0 ? static_cast<double>(l0_base_units) / upc : 0.0;
             // C0 = the seat's own dyn-off skew comfort (skew_limit when set, else the inventory cap: UP 50, NES 50,
             // DNA 147), so the budget only ever TIGHTENS the comfort: at s >= 1 C_eff = C0 (unchanged), and below
             // that C_eff = round(C0*s) (DNA at s=0.5 -> 74).  With the budget on z = q/C_eff; with it off,
-            // position_ratio keeps the same configured comfort.
-            c0_ct = (config_.risk.skew_limit > 0 ? static_cast<double>(config_.risk.skew_limit)
-                                                 : static_cast<double>(config_.risk.inventory_limit)) /
-                    upc;
+            // position_ratio keeps the same configured comfort.  With Chain 1 on, L0/C0 are the USD-derived cap and
+            // its comfort (both already in l0_base_units / c0_base_units).
+            c0_ct = static_cast<double>(c0_base_units) / upc;
             // Line-C condition arms (replay-only; defaults = the always-on behaviour).  `activate=inventory`:
             // active only when rv15 > sigma_ref AND |position|/L0 >= inv_frac, else s = 1 (L_eff = L0,
             // C_eff = C0).  `keep_skew_at_l0`: the skew denominator stays at the configured comfort (C_eff = C0; for
             // UP z = q/50 = q/L0) while only L_eff scales.  q is the signed position in contracts, L0 the cap.
-            const double q_over_l0 = config_.risk.inventory_limit > 0
+            const double q_over_l0 = l0_base_units > 0
                                          ? static_cast<double>(position_) /
-                                               static_cast<double>(config_.risk.inventory_limit)
+                                               static_cast<double>(l0_base_units)
                                          : 0.0;
             it_inv_frac_ = pol.dyn_budget_activate_inv_frac;
             it_q_over_l0_ = q_over_l0;
@@ -2734,9 +2760,9 @@ class L2MarketMakerBase : public Strategy
             {
                 const bool vol_ok = rv15_warm && rv15 > pol.dyn_budget_vol_ref_bps;
                 const bool deep_ok =
-                    config_.risk.inventory_limit > 0 &&
+                    l0_base_units > 0 &&
                     std::abs(static_cast<double>(position_)) >=
-                        pol.dyn_budget_activate_inv_frac * static_cast<double>(config_.risk.inventory_limit);
+                        pol.dyn_budget_activate_inv_frac * static_cast<double>(l0_base_units);
                 active = vol_ok && deep_ok;
             }
             it_i3_active_ = active;
@@ -2898,7 +2924,7 @@ class L2MarketMakerBase : public Strategy
         it_rv15_ = rv15;
         it_sigma_warm_ = sigma_warm;
         it_rv15_warm_ = rv15_warm;
-        it_l0_ct_ = l0_ct;
+        it_l0_ct_ = l0_ct > 0.0 ? l0_ct : usd_cap_l0_ct;
         it_leff_ct_ = l_eff_ct;
         it_c0_ct_ = c0_ct;
         it_ceff_ct_ = c_eff_ct;
@@ -2914,10 +2940,11 @@ class L2MarketMakerBase : public Strategy
         const auto& pol = config_.policy;
         if (!pol.any()) return;
         const int silent_flag = l5_silent_ ? 1 : 0;
+        const bool cap_changed = pol.usd_cap_k > 0.0 && it_l0_ct_ != it_last_l0_ct_;
         const bool changed = it_delta0_ticks_ != it_last_i1_ticks_ || silent_flag != it_last_silent_ ||
                              it_leff_ct_ != it_last_leff_ || it_ceff_ct_ != it_last_ceff_ ||
                              eff_clip_ != it_last_clip_ || eff_clip_buy_ != it_last_clip_buy_ ||
-                             eff_clip_sell_ != it_last_clip_sell_;
+                             eff_clip_sell_ != it_last_clip_sell_ || cap_changed;
         const uint64_t ts = last_view_ts_;
         const bool heartbeat = it_last_log_ts_ == 0 || (ts > 0 && ts >= it_last_log_ts_ + 60000);
         if (!placed && !changed && !heartbeat) return;
@@ -2928,6 +2955,7 @@ class L2MarketMakerBase : public Strategy
         it_last_silent_ = silent_flag;
         it_last_leff_ = it_leff_ct_;
         it_last_ceff_ = it_ceff_ct_;
+        it_last_l0_ct_ = it_l0_ct_;
         it_last_clip_ = eff_clip_;
         it_last_clip_buy_ = eff_clip_buy_;
         it_last_clip_sell_ = eff_clip_sell_;
@@ -2936,8 +2964,11 @@ class L2MarketMakerBase : public Strategy
                               (config_.quote.multiplier > 0.0 ? config_.quote.multiplier : 1.0);
         const double pos_ct = upc > 0.0 ? static_cast<double>(position_) / upc : 0.0;
         if (pol.delta0_spread || pol.target_notional_usd > 0.0 || pol.own_share_cap > 0.0 ||
-            pol.skew_curve != iteration::SkewCurve::Linear || config_.risk.linear_skew_off)
+            pol.skew_curve != iteration::SkewCurve::Linear || config_.risk.linear_skew_off || pol.usd_cap_k > 0.0)
         {
+            char cap_suffix[96] = "";
+            if (pol.usd_cap_k > 0.0)
+                std::snprintf(cap_suffix, sizeof(cap_suffix), " l_max_usd=%.4f L0_ct=%.2f", it_l_max_usd_, it_l0_ct_);
             std::fprintf(stdout,
                          "[I1] ts=%llu price=%.6f tick_bps=%.4f sigma_short_bps=%.4f sigma_min_bps=%.4f sigma_warm=%d "
                          "q_ct=%.2f q_bid_ct=%.2f q_ask_ct=%.2f as5_q_bps=%.3f e_as_bps=%.3f delta0_bps=%.3f "
@@ -2947,7 +2978,7 @@ class L2MarketMakerBase : public Strategy
                          "q_med_samples_bid=%d q_med_samples_ask=%d q_med_fallback=%d room_bid_ct=%.2f "
                          "room_ask_ct=%.2f working_bid_ct=%.2f working_ask_ct=%.2f orders_per_side=%llu "
                          "share_bound=%d room_bound=%d inv_ratio=%.4f skew_ratio=%.4f skew_curve=%d skew_power=%.2f "
-                         "skew_knee_frac=%.2f%s\n",
+                         "skew_knee_frac=%.2f%s%s\n",
                          static_cast<unsigned long long>(ts), it_price_, it_tick_bps_, it_sigma_short_,
                          it_sigma_short_ * std::sqrt(60.0), it_sigma_warm_ ? 1 : 0, it_q_ct_, it_q_bid_, it_q_ask_,
                          it_as5_, it_eas_, it_delta0_bps_, it_delta0_ticks_, it_base_ticks_, it_size_ct_,
@@ -2958,7 +2989,7 @@ class L2MarketMakerBase : public Strategy
                          it_room_ask_ct_, it_working_bid_ct_, it_working_ask_ct_,
                          static_cast<unsigned long long>(it_orders_per_side_), it_share_bound_, it_room_bound_,
                          it_inv_ratio_, it_skew_ratio_, it_skew_curve_, it_skew_power_, it_skew_knee_frac_,
-                         config_.risk.linear_skew_off ? " linear_skew_off=1" : "");
+                         config_.risk.linear_skew_off ? " linear_skew_off=1" : "", cap_suffix);
         }
         if (pol.l5_guard)
         {
@@ -3021,6 +3052,8 @@ class L2MarketMakerBase : public Strategy
     bool it_rv15_warm_{false};
     double it_s_{1.0};
     double it_l0_ct_{0.0};
+    // Chain 1 USD cap (replay-only): L_max,USD = K*N0, logged in [I1] as `l_max_usd` when --usd-cap-k is on.
+    double it_l_max_usd_{0.0};
     double it_leff_ct_{0.0};
     double it_c0_ct_{0.0};
     double it_ceff_ct_{0.0};
@@ -3067,6 +3100,7 @@ class L2MarketMakerBase : public Strategy
     int it_last_silent_{-1};
     double it_last_leff_{-1.0};
     double it_last_ceff_{-1.0};
+    double it_last_l0_ct_{-1.0};
     uint64_t it_last_clip_{0};
     uint64_t it_last_clip_buy_{0};
     uint64_t it_last_clip_sell_{0};

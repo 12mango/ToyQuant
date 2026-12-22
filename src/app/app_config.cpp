@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
@@ -16,6 +17,7 @@
 #include <vector>
 #include <system_error>
 
+#include "exchange/iteration_policy.h"
 #include "utils/stage_profiler.h"
 
 #ifndef PROJECT_ROOT_DIR
@@ -171,6 +173,11 @@ constexpr std::string_view kStateTakerRvMultPrefix = "--state-taker-rv-mult=";
 constexpr std::string_view kStateTakerMoveTicksPrefix = "--state-taker-move-ticks=";
 constexpr std::string_view kStateTakerMoveWindowPrefix = "--state-taker-move-window-s=";
 constexpr std::string_view kLayerFracPrefix = "--layer-frac=";
+// Chain 1 USD-ized position cap (replay-only, default off): L_max,USD = K * --target-notional-usd, the contract cap
+// recomputed per view at the reference mid, and the linked session stop/exposure multipliers s and e.
+constexpr std::string_view kUsdCapKPrefix = "--usd-cap-k=";
+constexpr std::string_view kUsdCapStopMultPrefix = "--usd-cap-stop-mult=";
+constexpr std::string_view kUsdCapExposureMultPrefix = "--usd-cap-exposure-mult=";
 // P1-1a closing-side give and P1-1b cancel in-flight adds (replay-only, default off): the two |position| hysteresis
 // pairs in contracts and the closing-side distance in ticks.
 constexpr std::string_view kCloseGiveCtOnPrefix = "--close-give-ct-on=";
@@ -243,6 +250,19 @@ bool parse_unsigned(const std::string& value, uint64_t& result)
     const char* end = begin + value.size();
     const auto parsed = std::from_chars(begin, end, result);
     return parsed.ec == std::errc{} && parsed.ptr == end;
+}
+
+// A finite double that consumes the whole spelling: `--usd-cap-k=4abc` is refused rather than read as 4.
+bool parse_double(const std::string& value, double& result)
+{
+    if (value.empty()) return false;
+    std::istringstream stream(value);
+    double parsed = 0.0;
+    if (!(stream >> parsed)) return false;
+    stream >> std::ws;
+    if (!stream.eof() || !std::isfinite(parsed)) return false;
+    result = parsed;
+    return true;
 }
 
 bool parse_time_in_force(const std::string& value, TimeInForce& result)
@@ -339,7 +359,20 @@ void print_usage(const char* executable)
                      "in basis points of the reference price -- max(2, round(D / tick_bps)) ticks, the same "
                      "economic distance on every instrument; the Phase-0 iteration policy (default off, no profile "
                      "carries it): --target-notional-usd=USD sizes a quote as round(USD/(P x ctVal)) contracts "
-                     "clipped to lot/min; the P1 merged rule (owner 2026-12-20; default off) adds two constraints on "
+                     "clipped to lot/min; the Chain 1 USD-ized cap (replay-only, default off): --usd-cap-k=K>0 sets "
+                     "L_max,USD = K*N0 with N0 = --target-notional-usd>0, recomputes the contract cap per view at the "
+                     "reference mid P = (bid+ask)/2 as L0_ct(P) = max(1, floor(K*N0/(P*ctVal))) (ctVal = 10 on UP, "
+                     "P the view mid the I1 clip reads; no look-ahead), feeds it to every risk_limit() consumer (hard "
+                     "cap, clip taper u, room lock, onesided/layer/entry-widen/state-taker gates, and the A-S comfort "
+                     "unless --skew-limit names a separate comfort), and turns the I1 room lock on so |position| + "
+                     "same-side working + new clip <= L0_ct(P); it also derives kill_switch_loss_usd = s*K*N0 and "
+                     "max_exposure_usd = e*K*N0 with --usd-cap-stop-mult/--usd-cap-exposure-mult (defaults "
+                     "32/17.20 = 1.860465 and 132.8/17.20 = 7.720930, reproducing $32/$132.80 at K=4), is refused "
+                     "outside l2_replay and with --live-orders, needs --target-notional-usd>0, refuses "
+                     "--inventory-limit and explicit --kill-switch-loss-usd/--max-exposure-usd as ambiguous pairings "
+                     "(the schedule-row cap is ignored while --usd-cap-k is on), and appends l_max_usd and L0_ct to "
+                     "the [I1] line; absent/off is bit-identical to the contract cap; the P1 merged rule "
+                     "(owner 2026-12-20; default off) adds two constraints on "
                      "that path, no second size mode: --own-share-cap=S_MAX (a fraction in (0,1]) caps the clip at "
                      "S_MAX * q_med, q_med the per-side rolling median of the displayed queue ahead at the candidate "
                      "quote price over the trailing --q-med-window-sec=W seconds (default 60; warm once >=3 samples "
@@ -857,6 +890,10 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             target = count;
             return true;
         };
+        // Chain 1's two multiplier overrides are only meaningful with --usd-cap-k: remember whether they were named so
+        // an override without the cap is refused rather than silently doing nothing (the default equals the value).
+        bool usd_cap_stop_mult_set = false;
+        bool usd_cap_exposure_mult_set = false;
         for (int argument = first_optional_flag; argument < argc; ++argument)
         {
             const std::string flag = argv[argument];
@@ -1775,6 +1812,38 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.taker_fee_rate = bps / 1e4;
                 cfg.has_taker_fee_rate = true;
+            }
+            else if (flag.compare(0, kUsdCapKPrefix.size(), kUsdCapKPrefix) == 0)
+            {
+                double k = 0.0;
+                if (!parse_double(flag.substr(kUsdCapKPrefix.size()), k) || !(k > 0.0))
+                {
+                    error = "--usd-cap-k must be a positive number K>0 (L_max,USD = K * --target-notional-usd)";
+                    return false;
+                }
+                cfg.usd_cap_k = k;
+            }
+            else if (flag.compare(0, kUsdCapStopMultPrefix.size(), kUsdCapStopMultPrefix) == 0)
+            {
+                double s = 0.0;
+                if (!parse_double(flag.substr(kUsdCapStopMultPrefix.size()), s) || !(s > 0.0))
+                {
+                    error = "--usd-cap-stop-mult must be a positive number s (kill_switch_loss_usd = s * K * N0)";
+                    return false;
+                }
+                cfg.usd_cap_stop_mult = s;
+                usd_cap_stop_mult_set = true;
+            }
+            else if (flag.compare(0, kUsdCapExposureMultPrefix.size(), kUsdCapExposureMultPrefix) == 0)
+            {
+                double e = 0.0;
+                if (!parse_double(flag.substr(kUsdCapExposureMultPrefix.size()), e) || !(e > 0.0))
+                {
+                    error = "--usd-cap-exposure-mult must be a positive number e (max_exposure_usd = e * K * N0)";
+                    return false;
+                }
+                cfg.usd_cap_exposure_mult = e;
+                usd_cap_exposure_mult_set = true;
             }
             else if (flag.compare(0, kClipTaperPrefix.size(), kClipTaperPrefix) == 0)
             {
@@ -3114,6 +3183,58 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         {
             error = "--q-med-window-sec configures --own-share-cap and needs --own-share-cap=S_MAX";
             return false;
+        }
+        // Chain 1 USD-ized position cap (replay-only, default off; task-7): --usd-cap-k=K>0 sets L_max,USD = K * N0
+        // with N0 = --target-notional-usd, and derives the linked session risk envelope kill_switch_loss_usd = s*K*N0
+        // and max_exposure_usd = e*K*N0 (defaults s=32/17.20, e=132.8/17.20, the 1x K=4 anchor). It is refused outside
+        // l2_replay and with --live-orders; it needs N0; an explicit contract cap (--inventory-limit) or explicit
+        // session risk limits (--kill-switch-loss-usd/--max-exposure-usd) are refused as ambiguous pairings (the
+        // multipliers --usd-cap-stop-mult/--usd-cap-exposure-mult change the ratios instead), and the multipliers need
+        // --usd-cap-k. The schedule-row cap is overridden by the USD cap on every view (the strategy recomputes
+        // L0_eff from K*N0 and the reference mid); no profile carries this replay-only flag.
+        {
+            const bool usd_cap_named = cfg.usd_cap_k > 0.0 || usd_cap_stop_mult_set || usd_cap_exposure_mult_set;
+            if (usd_cap_named)
+            {
+                if (cfg.mode != AppMode::L2Replay || cfg.live_orders)
+                {
+                    error = "--usd-cap-k/--usd-cap-stop-mult/--usd-cap-exposure-mult are replay-only: the USD-ized cap "
+                            "is the replay arm's, and a live key does not carry it";
+                    return false;
+                }
+                if ((usd_cap_stop_mult_set || usd_cap_exposure_mult_set) && !(cfg.usd_cap_k > 0.0))
+                {
+                    error = "--usd-cap-stop-mult/--usd-cap-exposure-mult configure --usd-cap-k and need "
+                            "--usd-cap-k=K>0";
+                    return false;
+                }
+                if (cfg.usd_cap_k > 0.0)
+                {
+                    if (!(cfg.target_notional_usd > 0.0))
+                    {
+                        error = "--usd-cap-k needs --target-notional-usd=USD>0 as N0 (L_max,USD = K * N0)";
+                        return false;
+                    }
+                    if (cfg.inventory_limit_override > 0)
+                    {
+                        error = "--usd-cap-k and --inventory-limit are two position caps; name one (--usd-cap-k "
+                                "replaces the contract cap for replay, and the schedule-row cap is ignored)";
+                        return false;
+                    }
+                    if (cfg.kill_switch_loss_usd > 0.0 || cfg.max_exposure_usd > 0.0)
+                    {
+                        error = "--usd-cap-k derives --kill-switch-loss-usd = s*K*N0 and --max-exposure-usd = e*K*N0; "
+                                "do not also name --kill-switch-loss-usd/--max-exposure-usd (use --usd-cap-stop-mult/"
+                                "--usd-cap-exposure-mult to change the ratios)";
+                        return false;
+                    }
+                    const double l_max_usd = iteration::usd_cap_l_max_usd(cfg.usd_cap_k, cfg.target_notional_usd);
+                    cfg.kill_switch_loss_usd =
+                        iteration::usd_cap_linked_loss_usd(l_max_usd, cfg.usd_cap_stop_mult);
+                    cfg.max_exposure_usd =
+                        iteration::usd_cap_linked_exposure_usd(l_max_usd, cfg.usd_cap_exposure_mult);
+                }
+            }
         }
         if (!cfg.paper_broker &&
             (cfg.broker_reject_every > 0 || cfg.broker_partial_every > 0 || cfg.broker_drop_every > 0 ||

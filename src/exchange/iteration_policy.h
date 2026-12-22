@@ -44,6 +44,9 @@ against the profile's expected numbers:
               hard layer is untouched.
   * TargetNotional: contracts = round(TargetNotional / (P*ct_val)), clipped to [lot, min] (min_order_quantity) and to
               the lot grid; no upper clip unless the instrument names one.
+  * Chain 1 USD cap (replay-only, default off): --usd-cap-k=K sets L_max,USD = K*TargetNotional and the contract cap
+              L0_ct(P) = max(1, floor(K*TargetNotional/(P*ct_val))) at the view's reference mid P; the linked session
+              stop/exposure are s*L_max,USD and e*L_max,USD with s=32/17.20, e=132.8/17.20 (the 1x K=4 anchor).
 */
 namespace iteration
 {
@@ -103,6 +106,12 @@ struct PolicyConfig
     // the old one; a normal replay or live session evaluates it, a recorded-leg --replay-orders run refuses it.
     double own_share_cap{0.0};
     double q_med_window_sec{60.0};
+    // Chain 1 (replay-only, default off): `--usd-cap-k=K` (K > 0) makes the position cap USD-ized,
+    // L_max,USD = K * target_notional_usd (N0), with the contract cap recomputed from the reference mid on every view
+    // (usd_cap_contracts below). It overrides the contract-unit inventory cap and turns the I1 room lock on so
+    // |position| + same-side working + new clip <= L0_ct(P). 0 = off: the configured contract cap and every
+    // recorded run are unchanged.
+    double usd_cap_k{0.0};
     // Owner P1 (2026-12-20) skew curve: replay-only, default linear (the recorded arithmetic); see SkewCurve above.
     SkewCurve skew_curve{SkewCurve::Linear};
     double skew_power{2.0};
@@ -125,7 +134,7 @@ struct PolicyConfig
     [[nodiscard]] bool any() const
     {
         return delta0_spread || target_notional_usd > 0.0 || own_share_cap > 0.0 || skew_curve != SkewCurve::Linear ||
-               l5_guard || dyn_budget;
+               l5_guard || dyn_budget || usd_cap_k > 0.0;
     }
 };
 
@@ -302,5 +311,44 @@ inline int64_t target_notional_contracts(double target_usd, double price, double
     contracts = std::max(contracts, std::max<int64_t>(1, min_contracts));
     if (max_contracts > 0) contracts = std::min(contracts, max_contracts);
     return contracts;
+}
+
+// Chain 1 USD-ized position cap (replay-only, default off; `--usd-cap-k=K` + `--target-notional-usd=N0`):
+//   L_max,USD = K * N0
+//   L0_ct(P)  = max(1, floor(K * N0 / (P * ct_val)))
+// P is the view's reference mid 0.5*(bid+ask) -- the same price the I1 clip reads -- so the conversion is causal
+// (no look-ahead) and the cap moves with the mid. ct_val is the instrument's contract size in tokens (UP: 10, i.e.
+// 1 ct = 10 tokens = 1e7 engine units). Flooring keeps the contract cap at or below L_max,USD; the 1e-9 epsilon only
+// absorbs a binary division landing a hair under an integer at the exact boundary (K=4, N0=4.30, P=0.0344 -> 50).
+inline double usd_cap_l_max_usd(double k, double n0)
+{
+    if (!(k > 0.0) || !(n0 > 0.0)) return 0.0;
+    return k * n0;
+}
+
+inline int64_t usd_cap_contracts(double k, double n0, double price, double ct_val)
+{
+    if (!(k > 0.0) || !(n0 > 0.0) || !(price > 0.0) || !(ct_val > 0.0)) return 0;
+    const double raw = (k * n0) / (price * ct_val);
+    return std::max<int64_t>(1, static_cast<int64_t>(std::floor(raw + 1e-9)));
+}
+
+// The linked session risk envelope (Chain 1): the 1x live anchor is K=4, N0=4.30 -> L_max,USD=17.20, stop $32 and
+// exposure $132.80 (the 1x declared tree values), so s = 32/17.20 and e = 132.8/17.20. At K=4 those reproduce the
+// 1x values exactly; the overrides `--usd-cap-stop-mult`/`--usd-cap-exposure-mult` replace s/e.
+inline constexpr double kUsdCapAnchorLMaxUsd = 17.20;
+inline constexpr double kUsdCapStopMult = 32.0 / kUsdCapAnchorLMaxUsd;
+inline constexpr double kUsdCapExposureMult = 132.8 / kUsdCapAnchorLMaxUsd;
+
+inline double usd_cap_linked_loss_usd(double l_max_usd, double stop_mult)
+{
+    if (!(l_max_usd > 0.0) || !(stop_mult > 0.0)) return 0.0;
+    return l_max_usd * stop_mult;
+}
+
+inline double usd_cap_linked_exposure_usd(double l_max_usd, double exposure_mult)
+{
+    if (!(l_max_usd > 0.0) || !(exposure_mult > 0.0)) return 0.0;
+    return l_max_usd * exposure_mult;
 }
 }  // namespace iteration

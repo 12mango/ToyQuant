@@ -228,6 +228,7 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .base_spread_ticks_override = cfg_.base_spread_ticks,
         .base_spread_bps = cfg_.base_spread_bps,
         .target_notional_usd = cfg_.target_notional_usd,
+        .usd_cap_k = cfg_.usd_cap_k,
         .own_share_cap = cfg_.own_share_cap,
         .q_med_window_sec = cfg_.q_med_window_sec,
         .skew_curve = cfg_.skew_curve,
