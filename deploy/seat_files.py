@@ -449,11 +449,15 @@ def self_test():
         assert env_text.count("RELAY_MARKET_LISTEN=") == 1, env_text
         assert env_text.count("EXPOSURE_SHARE=") == 1, env_text
         # The whole-host facts: an existing seat 1 ceiling and a port another seat holds. The budget is the account
-        # policy's max_total_ceiling_usd (config/account_policy.yaml), not the template's example 200.
-        (Path(etc) / "live.yaml").write_text("engine:\n  symbol: UP-USDT-SWAP\n  max_exposure_usd: 700\n")
+        # policy's max_total_ceiling_usd (config/account_policy.yaml), not the template's example 200 -- read it here
+        # rather than spelling 750: the owner moved the write-time absolute to 1.5 x E on 2026-12-23 (750 -> 2956.14),
+        # and a self-test that hardcodes the old literal refuses a correct policy.
+        budget = account_budget(str(repo))
+        high = budget - 50          # a seat-1 ceiling close to the budget; +40 stays inside it
+        (Path(etc) / "live.yaml").write_text(f"engine:\n  symbol: UP-USDT-SWAP\n  max_exposure_usd: {high:.2f}\n")
         (Path(etc) / "live.env").write_text("RELAY_MARKET_LISTEN=127.0.0.1:8765\nRELAY_ORDER_LISTEN=127.0.0.1:8766\n")
         (Path(etc) / "live-other.env").write_text("RELAY_MARKET_LISTEN=127.0.0.1:8769\n")
-        for extra, needle in ((dict(good, max_exposure_usd="100"), "sum to 800"),      # 700 + 100 > 750
+        for extra, needle in ((dict(good, max_exposure_usd="100"), f"sum to {high + 100:g}"),      # high + 100 > budget
                               (dict(good, max_exposure_usd="40", market_port="8769"), "already live-other.env's")):
             try:
                 install(etc, str(repo), "nes", extra)
@@ -461,12 +465,12 @@ def self_test():
                 assert needle in str(error), (needle, str(error))
             else:
                 raise AssertionError(f"seat_files accepted {extra} against the host's files")
-        # 700 + 40 is inside the policy's 750, so this one is written.
+        # high + 40 is inside the policy budget, so this one is written.
         install(etc, str(repo), "nes", dict(good, max_exposure_usd="40"))
         assert "nes" in (Path(etc) / "seats").read_text()
         (Path(etc) / "live.yaml").unlink()
         for spec, needle in ((dict(good, market_port="8765"), "already live.env's"),
-                             (dict(good, max_exposure_usd="800"), "may not exceed"),
+                             (dict(good, max_exposure_usd=f"{budget + 50:.2f}"), "may not exceed"),
                              (dict(good, instrument="nes"), "not a venue perpetual"),
                              (dict(good, market_port="8768"), "both")):
             try:
@@ -482,8 +486,9 @@ def self_test():
         else:
             raise AssertionError("seat_files accepted a key that is not a seat's")
         # A config with no env beside it is a retired seat's leftover, not a seat: it must not spend the budget
-        # (2026-12-07: the host's /etc/toyquant/live-1.yaml was one). The 900 would refuse this 100 ceiling if counted.
-        (Path(etc) / "live-orphan.yaml").write_text("engine:\n  max_exposure_usd: 900\n")
+        # (2026-12-07: the host's /etc/toyquant/live-1.yaml was one). The orphan ceiling (just over the budget)
+        # would refuse this 100 ceiling if it were counted.
+        (Path(etc) / "live-orphan.yaml").write_text(f"engine:\n  max_exposure_usd: {budget + 40:.2f}\n")
         install(etc, str(repo), "nes", dict(good, max_exposure_usd="100"))
         (Path(etc) / "live-orphan.yaml").unlink()
     # The active-seat budget (2026-12-09): a retired seat's pair and the folded plain unit's config are not claims.
@@ -493,11 +498,13 @@ def self_test():
         (etc_fold / "seats").write_text("nes\n")
         (etc_fold / "live-up.yaml").write_text("engine:\n  max_exposure_usd: 100\n")
         (etc_fold / "live-up.env").write_text("RELAY_INSTRUMENT=NES-USDT-SWAP\n")
-        (etc_fold / "live.yaml").write_text("engine:\n  max_exposure_usd: 900\n")     # the folded plain unit
+        fold_budget = account_budget(str(repo))
+        big = f"{fold_budget + 40:.2f}"
+        (etc_fold / "live.yaml").write_text(f"engine:\n  max_exposure_usd: {big}\n")     # the folded plain unit
         (etc_fold / "live.env").write_text("RELAY_API_KEY=secret\n")
-        (etc_fold / "live-retired.yaml").write_text("engine:\n  max_exposure_usd: 900\n")  # a retired named seat
+        (etc_fold / "live-retired.yaml").write_text(f"engine:\n  max_exposure_usd: {big}\n")  # a retired named seat
         (etc_fold / "live-retired.env").write_text("RELAY_INSTRUMENT=NES-USDT-SWAP\n")
-        # 900 + 900 would refuse; only the active up (100) and the rendered nes (100) count: 200 <= 750.
+        # big + big would refuse; only the active up (100) and the rendered nes (100) count: 200 <= the budget.
         install(str(etc_fold), str(repo), "nes", dict(good, max_exposure_usd="100"))
         assert (etc_fold / "live-nes.yaml").exists()
         # The same two files with live-up.yaml gone: the plain pair counts again (a pre-fold host), so the sum refuses.
