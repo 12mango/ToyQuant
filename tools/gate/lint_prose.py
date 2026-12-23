@@ -300,9 +300,10 @@ def main():
                         # The admission ruler's four: which file is the baseline, which are candidates, which fill
                         # floor, and the risk ruler's gamma. All four are `tools/study/window_admission.py`'s.
                         "--baseline", "--candidate", "--kind", "--gamma",
-                        # `tools/live/live_config.py --set` (the operator's key editor) and `deploy/seat_ready.py
-                        # --linkage` (its pre-window/check_health linkage mode) are tool flags, not engine flags.
-                        "--set", "--linkage",
+                        # `tools/live/live_config.py --set` (the operator's key editor), `deploy/seat_ready.py
+                        # --linkage` (its pre-window/check_health linkage mode) and the engine-decouple conflict lint
+                        # (`live_config.py`/`check_params.py --conflicts`) are tool flags, not engine flags.
+                        "--set", "--linkage", "--conflicts",
                         # `deploy/start_seat.sh`'s repair-only switch: it fixes the two files' identity and reports,
                         # and starts nothing -- the action's dry half, named in the tool's own inventory line.
                         "--no-start",

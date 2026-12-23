@@ -47,10 +47,13 @@ import live_config as lc  # noqa: E402  (the allowlist and the parser, one imple
 
 REGISTRY = ROOT / "config" / "param_registry.json"
 SCHEMA = ROOT / "config" / "params_schema.yaml"
-FIELDS = ("quadrant", "kind", "authority", "unit", "evidence_ref")
+FIELDS = ("quadrant", "kind", "authority", "unit", "evidence_ref", "okx_status")
+# Optional lifecycle/role fields: present only when the key needs them (conditional role or cold/deprecated re-open).
+OPTIONAL_FIELDS = ("applies_when", "reopen_conditions")
 QUADRANTS = ("physical", "analytic", "boundary", "efficacy")
 KINDS = ("independent", "derived")
 AUTHORITIES = ("OWNER_ONLY", "AGENT_TUNABLE", "SYSTEM")
+OKX_STATUSES = ("active", "cold", "deprecated")
 # A derived key whose unit is money must name its formula: otherwise the materialised dollar is the only record of how it
 # was arrived at, which is exactly how a `$6` outlived the cap it was sized against.
 MONEY_UNITS = ("usd",)
@@ -77,13 +80,25 @@ def schema_problems(specs):
             problems.append(f"{key}: unit is empty; a value with no unit is a number without a ruler")
         if not str(spec["evidence_ref"]).strip():
             problems.append(f"{key}: evidence_ref is empty; a parameter change needs an anchor or it is a guess")
-        extra = sorted(set(spec) - set(FIELDS) - {"derived_from"})
+        extra = sorted(set(spec) - set(FIELDS) - set(OPTIONAL_FIELDS) - {"derived_from"})
         if extra:
             problems.append(f"{key}: {', '.join(extra)} is in the registry and the schema has no field for it, so the "
                             f"runtime would never see it")
         if spec["kind"] == "derived" and spec["unit"] in MONEY_UNITS and not spec.get("derived_from"):
             problems.append(f"{key}: kind=derived in {spec['unit']} without `derived_from`: the formula, not the dollar, "
                             f"is the parameter")
+        # Engine-decouple Phase A lifecycle metadata: okx_status is the mechanism's current state (active / cold /
+        # deprecated); a cold or deprecated key must say what would re-open it, and a conditional key must state the
+        # role/precedence the conflict lint enforces.
+        status = spec.get("okx_status")
+        if status not in OKX_STATUSES:
+            problems.append(f"{key}: okx_status {status!r} is not one of {', '.join(OKX_STATUSES)}")
+        if status in ("cold", "deprecated") and not str(spec.get("reopen_conditions") or "").strip():
+            problems.append(f"{key}: okx_status={status} needs `reopen_conditions` (what would bring it back)")
+        if status == "active" and str(spec.get("reopen_conditions") or "").strip():
+            problems.append(f"{key}: an active key should not carry `reopen_conditions`")
+        if spec.get("applies_when") is not None and not str(spec.get("applies_when") or "").strip():
+            problems.append(f"{key}: applies_when is empty; drop the field or state the role/precedence")
     return problems
 
 
@@ -232,7 +247,7 @@ def schema_structure(rows, specs):
             if row.get(field) != runtime_row.get(field):
                 problems.append(f"schema: {key}: {field} is {row.get(field)!r} here and "
                                 f"{runtime_row.get(field)!r} to live_config's reader")
-        for field in FIELDS:
+        for field in FIELDS + OPTIONAL_FIELDS:
             if row.get(field) != specs[key].get(field):
                 problems.append(f"schema: {key}: {field} is {row.get(field)!r}, the registry says "
                                 f"{specs[key].get(field)!r}")
@@ -1144,13 +1159,33 @@ def self_test():
         seats.write_text(json.dumps(base), encoding="utf-8")
         (root / "config" / "seats" / "up.yaml").write_text(
             "ceiling: 398.4\nprofile: profiles/up_v2_c1.yaml\n", encoding="utf-8")
+    # engine-decouple Phase A conflict lint: the legal tracked profiles have zero errors/warnings; a silent override, an
+    # ignored inventory cap and a deprecated key each name themselves. (nes_v2 is the R6 package and may be untracked.)
+    for legal in ("profiles/up_v2_c1.yaml", "profiles/up_v2_c2.yaml", "profiles/nes_v1.yaml"):
+        if (ROOT / legal).is_file():
+            values = load_profile_values([legal])
+            result = lc.profile_conflicts(values, legal)
+            assert not result["errors"] and not result["warnings"], (legal, result)
+    conflict = load_profile_values(["profiles/up_v2_c1.yaml"])
+    conflict[("engine", "base_spread_ticks")] = "3"
+    result = lc.profile_conflicts(conflict, "<conflict>")
+    assert any("two units" in e for e in result["errors"]), result
+    conflict = load_profile_values(["profiles/up_v2_c1.yaml"])
+    conflict[("engine", "inventory_limit")] = "190000000"
+    result = lc.profile_conflicts(conflict, "<conflict>")
+    assert any("ignored under usd_cap_k" in e for e in result["errors"]), result
+    conflict = load_profile_values(["profiles/up_v2_c1.yaml"])
+    conflict[("engine", "inventory_shift_ticks")] = "5"
+    result = lc.profile_conflicts(conflict, "<conflict>")
+    assert any("deprecated" in e for e in result["errors"]), result
     # A derived money parameter with no formula is how a dollar figure outlives the derivation that sized it.
     specs = {"engine.x": {"quadrant": "boundary", "kind": "derived", "authority": "OWNER_ONLY", "unit": "usd",
-                          "evidence_ref": "a row"}}
+                          "evidence_ref": "a row", "okx_status": "cold", "reopen_conditions": "a row"}}
     assert any("derived_from" in problem for problem in schema_problems(specs)), schema_problems(specs)
     print("check_params self-test OK (the clean profile passes, six mutations each name their invariant, the target-notional "
-          "clip, the USD-ized cap declaration and the ceiling/share chain are pinned, and a derived dollar without a "
-          "formula is refused)")
+          "clip, the USD-ized cap declaration and the ceiling/share chain are pinned, a derived dollar without a "
+          "formula is refused, and the conflict lint passes the legal profiles and names a silent override, an ignored "
+          "inventory cap and a deprecated key)")
     return 0
 
 
@@ -1212,7 +1247,30 @@ def main(argv):
     parser.add_argument("--schema", action="store_true",
                         help="prove config/params_schema.yaml against the C++ defaults and parse branches, the registry and "
                              "the runtime reader")
+    parser.add_argument("--conflicts", action="store_true",
+                        help="engine-decouple conflict lint over --profile YAML: one distance/ruler, inert USD-cap "
+                             "placeholders, cold reduce_only_exit, deprecated keys and overlapping guards; exits 1 on "
+                             "errors or warnings (the legal profiles have none; annotations are informational)")
     args = parser.parse_args(argv)
+    if args.conflicts:
+        if not args.profile:
+            parser.error("--conflicts needs --profile YAML")
+        total_errors = total_warnings = total_annotations = 0
+        for path in args.profile:
+            values = load_profile_values([path])
+            result = lc.profile_conflicts(values, path)
+            for message in result["errors"]:
+                print(f"CONFLICT error: {message}")
+            for message in result["warnings"]:
+                print(f"CONFLICT warning: {message}")
+            for message in result["annotations"]:
+                print(f"CONFLICT annotation: {message}")
+            total_errors += len(result["errors"])
+            total_warnings += len(result["warnings"])
+            total_annotations += len(result["annotations"])
+        print(f"[CONFLICTS] profiles={len(args.profile)} errors={total_errors} warnings={total_warnings} "
+              f"annotations={total_annotations}")
+        return 1 if (total_errors or total_warnings) else 0
     if args.seats:
         timeline = seat_timeline(Path(args.seats))
         for name in sorted(timeline["peaks"]):

@@ -39,10 +39,14 @@ HEADER = ROOT / "src" / "app" / "app_config.h"
 CPP = ROOT / "src" / "app" / "app_config.cpp"
 
 REGISTRY_FIELDS = ("quadrant", "kind", "authority", "unit", "evidence_ref")
+# Engine-decouple Phase A lifecycle metadata: every key carries `okx_status` (active/cold/deprecated); cold/deprecated
+# keys carry `reopen_conditions`; conditional keys carry `applies_when` (the role/precedence the conflict lint reads).
+OKX_FIELDS = ("okx_status", "applies_when", "reopen_conditions")
 # The fields one row carries, in the order the file writes them. The first block is declared here; the rest is derived.
 ROW_FIELDS = ("name", "type", "default", "range", "group", "live_tunable", "live_required", "position", "flag",
               "cpp_field", "live_refused", "requires", "required_with",
-              "quadrant", "kind", "authority", "unit", "evidence_ref", "derived_from")
+              "quadrant", "kind", "authority", "unit", "evidence_ref", "derived_from",
+              "okx_status", "applies_when", "reopen_conditions")
 
 INTEGER_TYPES = ("uint64_t", "int64_t", "std::size_t", "size_t", "uint16_t", "int")
 TYPE_MAP = {
@@ -261,6 +265,9 @@ def build():
             "unit": specs[key]["unit"],
             "evidence_ref": specs[key]["evidence_ref"],
             "derived_from": specs[key].get("derived_from"),
+            "okx_status": specs[key].get("okx_status"),
+            "applies_when": specs[key].get("applies_when"),
+            "reopen_conditions": specs[key].get("reopen_conditions"),
             "_default_source": f"app_config.h: {cpp_field} = {fields[cpp_field]['literal']}"
                                if fields[cpp_field]["literal"] is not None
                                else f"app_config.h: {cpp_field} (default-constructed empty)",
@@ -352,6 +359,9 @@ def render(rows):
             lines.append(f"    {field}: {scalar(row[field])}")
         if row["derived_from"]:
             lines.append(f"    derived_from: {scalar(row['derived_from'])}")
+        for field in OKX_FIELDS:
+            if row.get(field):
+                lines.append(f"    {field}: {scalar(row[field])}")
     return "\n".join(lines) + "\n"
 
 
