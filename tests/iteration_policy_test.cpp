@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -1872,6 +1873,313 @@ int main()
             assert(parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error));
             assert(cfg.mode == AppMode::WebSocket &&
                    cfg.aging_add_stop_mode == (soft ? "soft" : "hard"));
+        }
+    }
+
+
+    // -------------------------------------------------------------------------------------------------
+    // 12. NES native Phase 0: aging clocks (tick-scale / diffusion / activity) and the ∫u dt budget.
+    // -------------------------------------------------------------------------------------------------
+    {
+        // 12a. Pure arithmetic: distance-scaling, diffusion tau, activity rate, budget factor/quantity/tick rate.
+        assert(near(iteration::aging_effective_distance_bps(15.0, 3.0), 15.0, 1e-9));   // 5 ticks
+        assert(near(iteration::aging_effective_distance_bps(15.0, 10.0), 20.0, 1e-9));  // round(1.5)=2 ticks
+        assert(near(iteration::aging_tick_scaled_tau_s(600, 15, 30, 1800, false), 1200.0, 1e-9));
+        assert(near(iteration::aging_tick_scaled_tau_s(600, 15, 30, 1800, true), 600.0 * std::sqrt(2.0), 1e-9));
+        assert(near(iteration::aging_tick_scaled_tau_s(600, 15, 10, 1800, false), 600.0, 1e-9));  // max(1, ratio)
+        assert(near(iteration::aging_tick_scaled_tau_s(600, 15, 60, 900, false), 900.0, 1e-9));   // tau_max cap
+        assert(near(iteration::aging_diffusion_tau_s(1.0, 15.0, 15.0, 60.0, 1800.0), 60.0, 1e-9));
+        assert(near(iteration::aging_diffusion_tau_s(1.0, 30.0, 10.0, 60.0, 1800.0), 540.0, 1e-9));  // 60*9
+        assert(near(iteration::aging_diffusion_tau_s(1.0, 15.0, 0.0, 60.0, 1800.0), 300.0, 1e-9));   // warmup
+        assert(near(iteration::aging_diffusion_tau_s(1.0, 15.0, 1.0, 60.0, 1800.0), 1800.0, 1e-9));  // clamp high
+        assert(near(iteration::activity_clock_rate(0.0, 0.0, 0.25, 4.0), 0.25, 1e-9));    // dead book -> lo
+        assert(near(iteration::activity_clock_rate(100.0, 100.0, 0.25, 4.0), 1.0, 1e-9));
+        assert(near(iteration::activity_clock_rate(500.0, 100.0, 0.25, 4.0), 4.0, 1e-9));  // clamp hi
+        assert(near(iteration::activity_clock_rate(10.0, 100.0, 0.25, 4.0), 0.25, 1e-9));  // clamp lo
+        assert(near(iteration::activity_clock_rate(50.0, 0.0, 0.25, 4.0), 4.0, 1e-9));     // burst, no median
+        assert(near(iteration::aging_budget_factor(0.0, 600.0, 2.0), 1.0, 1e-12));
+        assert(near(iteration::aging_budget_factor(300.0, 600.0, 2.0), 0.75, 1e-12));
+        assert(near(iteration::aging_budget_factor(600.0, 600.0, 2.0), 0.0, 1e-12));
+        assert(near(iteration::aging_budget_factor(700.0, 600.0, 2.0), 0.0, 1e-12));
+        assert(near(iteration::aging_budget_tick_rate(15.0, 30.0, false), 0.5, 1e-9));
+        assert(near(iteration::aging_budget_tick_rate(15.0, 30.0, true), 1.0 / std::sqrt(2.0), 1e-9));
+        assert(near(iteration::aging_budget_tick_rate(15.0, 10.0, false), 1.0, 1e-9));
+        const double upc = static_cast<double>(kContract);
+        // 10 ct base clip: b=300/600 (p=2) -> m=0.75 -> 7.5 -> 8 ct (nearest contract); 2-ct floor wins at b=290/300;
+        // hard seal at b>=B; a vanishing taper clamps to the venue minimum (1 ct).
+        assert(iteration::aging_budget_quantity(10 * kContract, 300.0, 600.0, 2.0, 0.0, upc, 1 * kContract) ==
+               8 * kContract);
+        assert(iteration::aging_budget_quantity(10 * kContract, 290.0, 300.0, 2.0, 2.0, upc, 1 * kContract) ==
+               2 * kContract);
+        assert(iteration::aging_budget_quantity(10 * kContract, 600.0, 600.0, 2.0, 0.0, upc, 1 * kContract) == 0);
+        assert(iteration::aging_budget_quantity(10 * kContract, 595.0, 600.0, 2.0, 0.0, upc, 1 * kContract) ==
+               1 * kContract);
+    }
+    {
+        const auto side_qty = [](const std::vector<StrategyOrder>& orders, Side side) -> uint64_t {
+            for (const auto& o : orders)
+                if (o.side == side) return o.quantity;
+            return 0;
+        };
+        const uint64_t t0 = 1'000'000'000ULL;  // fixture clock: microseconds (clock_units_per_second -> 1e6)
+        // Seed a 25-ct long at t0 (u = 25/50 = 0.5; base clip 10 ct; closing 10 ct).
+        const auto open_long = [&](L2MarketMakerBase& s, uint64_t order_id) {
+            (void)s.on_l2_market_view(make_view(0.0343, 0.0345, t0));
+            const uint64_t qty = 25 * kContract;
+            s.on_order_submitted(StrategyOrder{Side::Buy, kSym, 0.0344, qty, order_id});
+            s.on_order_update(ExecutionReport{.order_id = order_id,
+                                              .side = exchange::Side::Buy,
+                                              .exec_type = ExecType::Trade,
+                                              .symbol = kSym,
+                                              .price = 0.0344,
+                                              .quantity = qty,
+                                              .owner = "MarketMaker"});
+        };
+        // 12b. Budget, wall clock, p=2: t0+600 -> b=300 -> m=0.75 -> 8 ct; t0+1200 -> b=600 -> hard seal (add 0,
+        // closing full 10 ct); a 5-ct reduction at that view resets the anchor, so t0+1210 adds again (b=4).
+        {
+            L2MarketMakerBaseConfig c = okx_config();
+            c.risk.aging_budget_u_s = 600.0;
+            c.risk.aging_budget_taper_p = 2.0;
+            c.risk.aging_budget_clock = "wall";
+            L2MarketMakerBase s(c);
+            open_long(s, 970);
+            auto o = s.on_l2_market_view(make_view(0.0343, 0.0345, t0 + 600'000'000ULL));
+            assert(side_qty(o, Side::Buy) == 8 * kContract);
+            assert(side_qty(o, Side::Sell) == 10 * kContract);
+            o = s.on_l2_market_view(make_view(0.0343, 0.0345, t0 + 1200'000'000ULL));
+            assert(side_qty(o, Side::Buy) == 0);
+            assert(side_qty(o, Side::Sell) == 10 * kContract);
+            s.on_order_submitted(StrategyOrder{Side::Sell, kSym, 0.0344, 5 * kContract, 971});
+            s.on_order_update(ExecutionReport{.order_id = 971,
+                                              .side = exchange::Side::Sell,
+                                              .exec_type = ExecType::Trade,
+                                              .symbol = kSym,
+                                              .price = 0.0344,
+                                              .quantity = 5 * kContract,
+                                              .owner = "MarketMaker"});
+            o = s.on_l2_market_view(make_view(0.0343, 0.0345, t0 + 1210'000'000ULL));
+            assert(side_qty(o, Side::Buy) == 10 * kContract);
+            assert(side_qty(o, Side::Sell) == 10 * kContract);
+        }
+        // 12c. Budget taper-min in contracts: B_u=300, t0+580 -> b=290, m=0.0656 -> 0.66 ct -> 1 ct; a 2-ct floor
+        // keeps 2 ct.
+        {
+            L2MarketMakerBaseConfig c = okx_config();
+            c.risk.aging_budget_u_s = 300.0;
+            c.risk.aging_budget_taper_p = 2.0;
+            c.risk.aging_budget_taper_min = 2.0;
+            L2MarketMakerBase s(c);
+            open_long(s, 972);
+            auto o = s.on_l2_market_view(make_view(0.0343, 0.0345, t0 + 580'000'000ULL));
+            assert(side_qty(o, Side::Buy) == 2 * kContract);
+            assert(side_qty(o, Side::Sell) == 10 * kContract);
+        }
+        // 12d. Budget, activity clock: a dead book runs at lo=0.25 (b=150 at t0+1200 -> m=0.9375 -> 9 ct, not the
+        // wall seal); a burst on a quiet book (short 400 vs median bucket 100 -> r=4) gives b=0.5*120*4=240 at
+        // t0+120 -> m=0.84 -> 8 ct.
+        {
+            const auto open_burst = [&](bool burst) {
+                L2MarketMakerBaseConfig c = okx_config();
+                c.risk.aging_budget_u_s = 600.0;
+                c.risk.aging_budget_clock = "activity";
+                c.risk.aging_activity_short_s = 60.0;
+                c.risk.aging_activity_median_s = 300.0;
+                c.risk.aging_activity_lo = 0.25;
+                c.risk.aging_activity_hi = 4.0;
+                L2MarketMakerBase s(c);
+                open_long(s, 973);
+                const auto trade = [&](uint64_t ts, uint64_t qty) {
+                    MarketTrade tr;
+                    tr.ts = ts;
+                    tr.price = 1.0;
+                    tr.quantity = qty;
+                    tr.aggressor_side = Side::Buy;
+                    s.on_market_trade(tr);
+                };
+                if (burst)
+                {
+                    // quiet 100 per bucket at t0-70/-10/+50/+110/+170 s; the short window (t0+140..t0+200 for the
+                    // t0+200 view; here t0+60..t0+120 for the t0+120 view) holds 400.
+                    trade(t0 - 70'000'000ULL, 100);
+                    trade(t0 - 10'000'000ULL, 100);
+                    trade(t0 + 50'000'000ULL, 100);
+                    trade(t0 + 90'000'000ULL, 400);  // short window for the t0+120 view
+                    return s.on_l2_market_view(make_view(0.0343, 0.0345, t0 + 120'000'000ULL));
+                }
+                return s.on_l2_market_view(make_view(0.0343, 0.0345, t0 + 1200'000'000ULL));
+            };
+            auto dead = open_burst(false);
+            assert(side_qty(dead, Side::Buy) == 9 * kContract);
+            assert(side_qty(dead, Side::Sell) == 10 * kContract);
+            auto hot = open_burst(true);
+            assert(side_qty(hot, Side::Buy) == 8 * kContract);
+            assert(side_qty(hot, Side::Sell) == 10 * kContract);
+        }
+        // 12e. Activity clock scales the aging add-stop: with aging_add_stop_s=100 and pos 25 ct at t0+200 s, a dead
+        // book (r=0.25 -> age 50 s) keeps the add; a quiet book (r=1.0 -> age 200 s) hard-seals it; closing full.
+        {
+            const auto at_200 = [&](bool quiet) {
+                L2MarketMakerBaseConfig c = okx_config();
+                c.risk.aging_add_stop_s = 100.0;
+                c.risk.aging_add_stop_mode = "hard";
+                c.risk.aging_add_stop_clock = "activity";
+                c.risk.aging_activity_short_s = 60.0;
+                c.risk.aging_activity_median_s = 300.0;
+                L2MarketMakerBase s(c);
+                open_long(s, 974);
+                if (quiet)
+                {
+                    for (uint64_t ts : {t0 - 70'000'000ULL, t0 - 10'000'000ULL, t0 + 50'000'000ULL,
+                                        t0 + 110'000'000ULL, t0 + 170'000'000ULL})
+                    {
+                        MarketTrade tr;
+                        tr.ts = ts;
+                        tr.price = 1.0;
+                        tr.quantity = 100;
+                        tr.aggressor_side = Side::Buy;
+                        s.on_market_trade(tr);
+                    }
+                }
+                return s.on_l2_market_view(make_view(0.0343, 0.0345, t0 + 200'000'000ULL));
+            };
+            auto dead = at_200(false);
+            assert(side_qty(dead, Side::Buy) == 10 * kContract);
+            assert(side_qty(dead, Side::Sell) == 10 * kContract);
+            auto quiet = at_200(true);
+            assert(side_qty(quiet, Side::Buy) == 0);
+            assert(side_qty(quiet, Side::Sell) == 10 * kContract);
+        }
+    }
+        // 12e2. --as-skew-ticks=N: equals --as-skew-bps=N*tick_bps at the same price (same outward rounding), and is
+        // the tick-anchored ruler for other tick regimes.
+        {
+            const uint64_t t0 = 1'000'000'000ULL;
+            const auto quote_skew = [&](double bps, double ticks, double bid, double ask) {
+                L2MarketMakerBaseConfig c = okx_config();
+                c.risk.as_skew_bps = bps;
+                c.risk.as_skew_ticks = ticks;
+                c.risk.as_skew_steady = true;
+                L2MarketMakerBase s(c);
+                s.sync_position(25 * kContract);
+                return s.on_l2_market_view(make_view(bid, ask, t0));
+            };
+            const double tb = iteration::tick_bps_at(kTick, 0.172);
+            const auto fixed = quote_skew(2.0, 0.0, 0.1719, 0.1721);
+            const auto scaled = quote_skew(0.0, 2.0 / tb, 0.1719, 0.1721);
+            assert(!fixed.empty() && fixed.size() == scaled.size());
+            for (std::size_t i = 0; i < fixed.size(); ++i)
+            {
+                assert(fixed[i].side == scaled[i].side && fixed[i].price == scaled[i].price &&
+                       fixed[i].quantity == scaled[i].quantity);
+            }
+        }
+    // 12f. Parser: the new flags, their companions, and the replay-only boundary (live keys do not carry them).
+    {
+        const std::vector<std::string> base{"toy_quant", "l2_replay", "/tmp/tq_iter_trades.csv",
+                                            "/tmp/tq_iter_depth.jsonl", "UP-USDT-SWAP", "0", "active_l2", "1",
+                                            "prorata"};
+        auto parse = [&](std::vector<std::string> extra, AppConfig& cfg, std::string& error) {
+            std::vector<std::string> all = base;
+            all.insert(all.end(), extra.begin(), extra.end());
+            std::vector<char*> argv;
+            argv.reserve(all.size());
+            for (auto& a : all) argv.push_back(a.data());
+            return parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error);
+        };
+        const auto accepted = [&](std::vector<std::string> extra, const std::function<void(const AppConfig&)>& check) {
+            AppConfig cfg;
+            std::string error;
+            const bool ok = parse(std::move(extra), cfg, error);
+            assert(ok);
+            if (ok) check(cfg);
+            (void)error;
+        };
+        const auto refused = [&](std::vector<std::string> extra, const char* needle) {
+            AppConfig cfg;
+            std::string error;
+            const bool ok = parse(std::move(extra), cfg, error);
+            assert(!ok);
+            if (!ok) assert(error.find(needle) != std::string::npos);
+        };
+        accepted({"--inventory-limit=500000000", "--aging-budget-u-s=600", "--aging-budget-taper-p=2",
+                  "--aging-budget-taper-min=1", "--aging-budget-clock=wall"},
+                 [](const AppConfig& c) {
+                     assert(c.aging_budget_u_s == 600.0 && c.aging_budget_taper_p == 2.0 &&
+                            c.aging_budget_taper_min == 1.0 && c.aging_budget_clock == "wall");
+                 });
+        accepted({"--inventory-limit=500000000", "--aging-budget-u-s=600", "--aging-budget-clock=activity"},
+                 [](const AppConfig& c) { assert(c.aging_budget_clock == "activity"); });
+        accepted({"--inventory-limit=500000000", "--quote-distance-bps=15", "--aging-budget-u-s=600",
+                  "--aging-budget-clock=tick", "--aging-budget-tick-scale=sqrt"},
+                 [](const AppConfig& c) {
+                     assert(c.aging_budget_clock == "tick" && c.aging_budget_tick_scale == "sqrt" &&
+                            c.base_spread_bps == 15.0);
+                 });
+        accepted({"--aging-add-stop-s=600", "--aging-add-stop-tick-scale=linear", "--quote-distance-bps=15"},
+                 [](const AppConfig& c) {
+                     assert(c.aging_add_stop_tick_scale == "linear" && c.aging_add_stop_s == 600.0);
+                 });
+        accepted({"--aging-add-stop-s=600", "--aging-add-stop-diffusion-k=1", "--quote-distance-bps=15"},
+                 [](const AppConfig& c) { assert(c.aging_add_stop_diffusion_k == 1.0); });
+        accepted({"--aging-add-stop-s=600", "--aging-add-stop-min-adverse-bps=5"},
+                 [](const AppConfig& c) { assert(c.aging_add_stop_min_adverse_bps == 5.0); });
+        accepted({"--aging-add-stop-s=600", "--aging-add-stop-clock=activity"},
+                 [](const AppConfig& c) { assert(c.aging_add_stop_clock == "activity"); });
+        refused({"--aging-budget-clock=activity"}, "--aging-budget-u-s");
+        refused({"--aging-budget-taper-p=3"}, "--aging-budget-u-s");
+        refused({"--aging-budget-u-s=-1"}, "--aging-budget-u-s");
+        refused({"--inventory-limit=500000000", "--aging-budget-u-s=600", "--aging-budget-clock=wat"},
+                "--aging-budget-clock");
+        refused({"--inventory-limit=500000000", "--aging-budget-u-s=600", "--aging-budget-clock=tick"},
+                "--quote-distance-bps");
+        refused({"--inventory-limit=500000000", "--aging-budget-u-s=600", "--aging-budget-tick-scale=sqrt"},
+                "--aging-budget-clock=tick");
+        refused({"--inventory-limit=500000000", "--aging-budget-u-s=600", "--aging-budget-clock=activity",
+                 "--aging-activity-lo=2", "--aging-activity-hi=1"},
+                "--aging-activity-lo");
+        refused({"--aging-activity-short-s=30"}, "--aging-activity-*");
+        refused({"--aging-add-stop-tick-scale=linear", "--aging-add-stop-s=600"}, "--quote-distance-bps");
+        refused({"--aging-add-stop-s=600", "--aging-add-stop-diffusion-k=1", "--aging-add-stop-tick-scale=linear",
+                 "--quote-distance-bps=15"},
+                "--aging-add-stop-tick-scale and --aging-add-stop-diffusion-k");
+        refused({"--aging-add-stop-min-adverse-bps=5"}, "--aging-add-stop-min-adverse-bps");
+        refused({"--aging-add-stop-s=600", "--aging-add-stop-clock=activity", "--aging-add-stop-tick-scale=linear",
+                 "--quote-distance-bps=15"},
+                "--aging-add-stop-clock=activity");
+        refused({"--aging-add-stop-clock=activity"}, "aging phase");
+        refused({"--aging-add-stop-s=600", "--aging-add-stop-diffusion-k=1"}, "--quote-distance-bps");
+        refused({"--aging-budget-u-s=600"}, "--aging-budget-u-s needs a position cap");
+        accepted({"--as-skew-ticks=10", "--as-skew-steady"},
+                 [](const AppConfig& c) { assert(c.as_skew_ticks == 10.0 && c.as_skew_steady); });
+        refused({"--as-skew-bps=10", "--as-skew-ticks=10", "--as-skew-steady"}, "--as-skew-bps and --as-skew-ticks");
+        refused({"--as-skew-ticks=10"}, "--as-skew-ticks activates");
+        refused({"--as-skew-ticks=-1", "--as-skew-steady"}, "--as-skew-ticks");
+        {
+            AppConfig live;
+            std::string error;
+            assert(!parse({"--as-skew-ticks=10", "--as-skew-steady", "--live-orders", "--venue-endpoint=127.0.0.1:8768",
+                           "--venue-max-orders=100"}, live, error));
+            assert(error.find("replay-only") != std::string::npos);
+        }
+        // Replay-only: refused with --live-orders and on ws.
+        {
+            AppConfig live;
+            std::string error;
+            assert(!parse({"--inventory-limit=500000000", "--aging-budget-u-s=600", "--live-orders",
+                           "--venue-endpoint=127.0.0.1:8768", "--venue-max-orders=100"},
+                          live, error));
+            assert(error.find("replay-only") != std::string::npos);
+        }
+        {
+            std::vector<std::string> ws{"toy_quant", "ws", "127.0.0.1:1", "UP-USDT-SWAP", "active_l2", "1", "prorata",
+                                        "--inventory-limit=500000000", "--aging-budget-u-s=600"};
+            std::vector<char*> argv;
+            for (auto& a : ws) argv.push_back(a.data());
+            AppConfig cfg;
+            std::string error;
+            assert(!parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error));
+            assert(error.find("replay-only") != std::string::npos);
         }
     }
 

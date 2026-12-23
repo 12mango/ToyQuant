@@ -177,6 +177,28 @@ struct AppConfig
     std::string aging_add_stop_mode = "hard";
     // M2a clip taper (--clip-taper-p, replay-only): adding-side clip x (1-|position|/L0)^p; closing side 100%; 0 = off.
     double clip_taper_p = 0.0;
+    // NES native Phase 0 (replay-only, default off/neutral; not in the 91 live keys):
+    //   aging clocks: --aging-add-stop-tick-scale=linear|sqrt, --aging-add-stop-diffusion-k=K (+ --aging-add-stop-min-s/
+    //   --aging-add-stop-max-s), --aging-add-stop-min-adverse-bps=B, --aging-add-stop-clock=wall|activity;
+    //   position-time budget: --aging-budget-u-s=B_u (0 = off), --aging-budget-taper-p=P, --aging-budget-taper-min=M
+    //   (contracts floor, 0 = none), --aging-budget-clock=wall|tick|activity, --aging-budget-tick-scale=linear|sqrt;
+    //   activity clock: --aging-activity-short-s=60, --aging-activity-median-s=900, --aging-activity-lo=0.25,
+    //   --aging-activity-hi=4.0 (short traded-notional window vs rolling median of short-window buckets).
+    double aging_add_stop_min_adverse_bps = 0.0;
+    double aging_add_stop_diffusion_k = 0.0;
+    double aging_add_stop_min_s = 60.0;
+    double aging_add_stop_max_s = 1800.0;
+    std::string aging_add_stop_tick_scale;
+    std::string aging_add_stop_clock = "wall";
+    double aging_budget_u_s = 0.0;
+    double aging_budget_taper_p = 2.0;
+    double aging_budget_taper_min = 0.0;
+    std::string aging_budget_clock = "wall";
+    std::string aging_budget_tick_scale = "linear";
+    double aging_activity_short_s = 60.0;
+    double aging_activity_median_s = 900.0;
+    double aging_activity_lo = 0.25;
+    double aging_activity_hi = 4.0;
     // M3 state-conditional active exit (--state-taker-*, replay-only; frozen protocol §5): enter when |position|/L0 >=
     // u_safe and the market state is active; adding side silent + closing side walks in `passive_ticks`; after `t` s
     // latched, reduce-only IOC slices of min(room, round(slice_frac*L0)) at touch -/+ `walk_ticks` ticks, until flat or
@@ -311,6 +333,10 @@ struct AppConfig
     // dimension -- bps of price shift at full inventory and a full session remaining -- and the session's start as the
     // clock it counts down from. Zero, the default, adds nothing and leaves every recorded row where it was.
     double as_skew_bps = 0.0;
+    // Replay-only tick-scaled A-S ruler (--as-skew-ticks=N): the A-S skew is N * tick_bps at the view's reference mid
+    // (so 10 at UP's 5.56 bps tick = 55.6 bps), same outward rounding as --as-skew-bps; 0 = off; exclusive with
+    // --as-skew-bps; takes precedence over a schedule-row skew while named.
+    double as_skew_ticks = 0.0;
     // Phase 5a: the regime table, one `start-stop,mode,clip,cap,spread,skew` row a session joined by ';'. The
     // live_config reader serializes the seat's `schedule:` block into this one argument; `parse_schedule` validates
     // the tiling (00:00 to 24:00, no gap or overlap). The live session's FSM that consumes it is the next increment;
