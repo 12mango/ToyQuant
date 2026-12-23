@@ -15,6 +15,7 @@
 #include "exchange/execution_report.h"
 #include "exchange/iteration_policy.h"
 #include "exchange/shadow_state.h"
+#include "strategy/decouple/plugins.h"
 #include "strategy/strategy.h"
 
 // The root of the L2 family. It holds the whole quoting engine -- the fair-price signal, the quote
@@ -2547,57 +2548,29 @@ class L2MarketMakerBase : public Strategy
         // reference price, and the cost it has to cover is the maker fee expressed in ticks at that price,
         // plus, when the run asked for it, what passive fills at that distance have actually cost.
         const double reference_price = 0.5 * (top.bid_price + top.ask_price);
-        // The fee a fill has to cover, in ticks: the rate on the reference notional, plus a commission
-        // charged for the unit itself, which is how a share and a listed future are billed and which a rate
-        // cannot express. The tick is worth tick_size * multiplier in USD, so dividing the commission by that
-        // puts it in the same units as the edge. An instrument with no commission leaves the second term
-        // exactly zero, so no recorded run moves.
-        const double tick_usd =
-            config_.quote.tick_size * (config_.quote.multiplier > 0.0 ? config_.quote.multiplier : 1.0);
-        const double fee_ticks = reference_price > 0.0 && config_.quote.tick_size > 0.0
-                                     ? config_.quote.maker_fee_rate * reference_price / config_.quote.tick_size +
-                                           (tick_usd > 0.0 ? config_.quote.fee_per_unit / tick_usd : 0.0)
-                                     : 0.0;
-        // A measured markout is a signed number, and the gate only cares about the cost: a distance whose
-        // passive fills have been profitable so far needs no cover beyond the fee, and one whose fills have
-        // lost money needs the loss covered. The bucket is the same one the execution quality line reports, so
-        // the two numbers can be read against each other.
-        const auto adverse_ticks_at = [&](double distance_ticks, bool buy) {
-            const bool far = distance_ticks >= 1.0;
-            const double measured = buy ? (far ? markout_estimate_.buy_far_ticks
-                                               : markout_estimate_.buy_near_ticks)
-                                        : (far ? markout_estimate_.sell_far_ticks
-                                               : markout_estimate_.sell_near_ticks);
-            return std::max(0.0, -measured);
-        };
-        const double buy_adverse_ticks =
-            config_.quote.markout_cover && markout_estimate_.samples >= config_.quote.markout_cover_min_samples
-                ? adverse_ticks_at((reference_price - bid_price) / config_.quote.tick_size, true)
-                : 0.0;
-        const double sell_adverse_ticks =
-            config_.quote.markout_cover && markout_estimate_.samples >= config_.quote.markout_cover_min_samples
-                ? adverse_ticks_at((ask_price - reference_price) / config_.quote.tick_size, false)
-                : 0.0;
-        const double required_buy_edge_ticks =
-            fee_ticks + config_.quote.edge_cover_ticks + buy_adverse_ticks;
-        const double required_sell_edge_ticks =
-            fee_ticks + config_.quote.edge_cover_ticks + sell_adverse_ticks;
-        // Either setting turns the gate on; both at zero leave it off, which is what every recorded run asks
-        // for, so the documented numbers do not move.
+        // Phase C: the edge-cover/markout gate moved to decouple::plugins::apply_edge_cover_gate (same fee formula,
+        // same far/near markout bucket, same strict `<` comparison and skip counters); the caller runs it only when
+        // edge_cover_ticks > 0 or markout_cover is on, so both-at-zero leaves the documented path untouched.
         if (config_.quote.edge_cover_ticks > 0.0 || config_.quote.markout_cover)
         {
-            if ((reference_price - bid_price) / config_.quote.tick_size < required_buy_edge_ticks)
-            {
-                if (buy_quantity > 0) ++config_.counters.edge_gate_skips;
-                if (buy_quantity > 0 && buy_adverse_ticks > 0.0) ++config_.counters.markout_gate_skips;
-                buy_quantity = 0;
-            }
-            if ((ask_price - reference_price) / config_.quote.tick_size < required_sell_edge_ticks)
-            {
-                if (sell_quantity > 0) ++config_.counters.edge_gate_skips;
-                if (sell_quantity > 0 && sell_adverse_ticks > 0.0) ++config_.counters.markout_gate_skips;
-                sell_quantity = 0;
-            }
+            decouple::plugins::EdgeCoverGateParams gate_params;
+            gate_params.tick_size = config_.quote.tick_size;
+            gate_params.multiplier = config_.quote.multiplier;
+            gate_params.maker_fee_rate = config_.quote.maker_fee_rate;
+            gate_params.fee_per_unit = config_.quote.fee_per_unit;
+            gate_params.edge_cover_ticks = config_.quote.edge_cover_ticks;
+            gate_params.markout_cover = config_.quote.markout_cover;
+            gate_params.markout_cover_min_samples = config_.quote.markout_cover_min_samples;
+            decouple::plugins::MarkoutCoverEstimate cover;
+            cover.buy_far_ticks = markout_estimate_.buy_far_ticks;
+            cover.buy_near_ticks = markout_estimate_.buy_near_ticks;
+            cover.sell_far_ticks = markout_estimate_.sell_far_ticks;
+            cover.sell_near_ticks = markout_estimate_.sell_near_ticks;
+            cover.samples = markout_estimate_.samples;
+            const auto gate = decouple::plugins::apply_edge_cover_gate(gate_params, cover, reference_price, bid_price,
+                                                                      ask_price, buy_quantity, sell_quantity);
+            config_.counters.edge_gate_skips += gate.edge_gate_skips;
+            config_.counters.markout_gate_skips += gate.markout_gate_skips;
         }
 
         // The asymmetric refresh, applied after every other gate because it is about which side may go out now

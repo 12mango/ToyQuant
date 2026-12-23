@@ -5,6 +5,7 @@
 #include <type_traits>
 
 #include "exchange/iteration_policy.h"
+#include "strategy/decouple/plugins.h"
 #include "strategy/decouple/seat_envelope.h"
 
 // Engine-decouple layer tests.  Phase B step 1 moved the USD envelope arithmetic (SeatEnvelope) out of
@@ -328,6 +329,127 @@ void test_risk_guardrails()
     near(iteration::kDynBudgetVolRefBps, 25.94, 0.0, "re-export dyn ref");
     near(iteration::kDefaultCaptureTicks, 3.0, 0.0, "re-export capture");
 }
+// A minimal L2MarketView for the depth-window plugin (only the fields the window reads).
+L2MarketView view_at(uint64_t ts, uint64_t bid_top5, uint64_t ask_top5)
+{
+    L2MarketView view;
+    view.ts = ts;
+    view.bid_top5_depth = bid_top5;
+    view.ask_top5_depth = ask_top5;
+    return view;
+}
+
+void test_plugins()
+{
+    // Phase C: the cold-plugin seam.  Switches default off (no work); DepthDepletionPlugin (500 ms window, per-side
+    // retreats, recovery debounce, counters, reset); apply_edge_cover_gate (fee/edge/markout, far/near buckets, strict
+    // `<`, skip counters); flat keys unchanged (the switches are derived from the existing keys).
+    decouple::plugins::ColdPluginSwitches off;
+    assert(!off.any());
+    assert(!off.depth_window_needed(false));
+    assert(off.depth_window_needed(true));  // the ML gate still needs the shared window
+    off.depth_depletion = true;
+    assert(off.any());
+
+    decouple::plugins::DepthDepletionPlugin dd;
+    // Window trim: keep the last sample at or before t-500 ms; drop only when strict >.
+    dd.update_window(view_at(1000, 100, 100));
+    dd.update_window(view_at(1200, 90, 100));
+    assert(dd.samples.size() == 2 && dd.samples.front().first == 1000);
+    dd.update_window(view_at(1700, 80, 100));
+    assert(dd.samples.size() == 3 && dd.samples.front().first == 1000);  // 1700-1200 == 500 kept
+    dd.update_window(view_at(1701, 80, 100));
+    assert(dd.samples.size() == 3 && dd.samples.front().first == 1200);  // 1701-1200 == 501 -> popped
+    decouple::plugins::DepthDepletionParams dp{50.0, 2.0, 1000};
+    // Detector: 60% bid drop arms the bid for ttl=1000 ms, once; recovery needs < half the threshold; timestamp equal
+    // to the until-bound re-arms; the ask is untouched by a bid collapse.
+    dd.samples.clear();
+    dd.samples.emplace_back(1000, std::make_pair(100, 100));
+    dd.update(view_at(1500, 40, 100), dp);
+    assert(dd.triggers_bid == 1 && dd.triggers_ask == 0 && !dd.bid_recovered);
+    assert(dd.bid_retreat_until == 2500 && dd.ask_retreat_until == 0);
+    dd.update(view_at(1600, 49, 100), dp);  // 51% drop, still latched, before the until-bound
+    assert(dd.triggers_bid == 1);
+    dd.update(view_at(2600, 60, 100), dp);  // 40% drop: not recovered (<25% only), below threshold
+    assert(!dd.bid_recovered && dd.triggers_bid == 1);
+    dd.update(view_at(2700, 90, 100), dp);  // 10% drop: recovered
+    assert(dd.bid_recovered && dd.triggers_bid == 1);
+    dd.update(view_at(2800, 40, 100), dp);  // 60% drop, recovered, past the bound -> second arm
+    assert(dd.triggers_bid == 2 && dd.bid_retreat_until == 3800);
+    dd.update(view_at(2900, 100, 40), dp);  // bid recovered; 60% ask drop arms the ask
+    assert(dd.triggers_ask == 1 && dd.ask_retreat_until == 3900);
+    dd.reset_view();
+    assert(dd.samples.empty() && dd.bid_retreat_until == 0 && dd.ask_retreat_until == 0);
+    assert(dd.bid_recovered && dd.ask_recovered);
+    assert(dd.triggers_bid == 2 && dd.triggers_ask == 1);  // reporting counters survive a view reset
+
+    // Edge gate, edge_cover only: required edge = fee + edge_cover_ticks; a distance equal to it passes (strict `<`).
+    decouple::plugins::EdgeCoverGateParams ep;
+    ep.tick_size = 0.0001;
+    ep.edge_cover_ticks = 2.0;
+    decouple::plugins::MarkoutCoverEstimate no_cover;
+    {
+        uint64_t buy = 100, sell = 100;
+        // 3 ticks away clears a 2-tick required edge on both sides (the comparison is strict `<`; the arithmetic
+        // itself is binary, so a 2-tick boundary is pinned in the engine, not here).
+        auto r = decouple::plugins::apply_edge_cover_gate(ep, no_cover, 0.1000, 0.0997, 0.1003, buy, sell);
+        assert(buy == 100 && sell == 100 && r.edge_gate_skips == 0 && r.markout_gate_skips == 0);
+        auto r2 = decouple::plugins::apply_edge_cover_gate(ep, no_cover, 0.1000, 0.0999, 0.1009, buy, sell);
+        assert(buy == 0 && sell == 100 && r2.edge_gate_skips == 1 && r2.markout_gate_skips == 0);  // 1 tick < 2, ask 9
+        // Zero quantities do not count a skip; the side is still zeroed.
+        buy = 0; sell = 0;
+        auto r3 = decouple::plugins::apply_edge_cover_gate(ep, no_cover, 0.1000, 0.0999, 0.1001, buy, sell);
+        assert(buy == 0 && sell == 0 && r3.edge_gate_skips == 0);
+    }
+    // Edge gate, fee in ticks (the gate runs when markout_cover is on, samples below min so only the fee applies):
+    // maker_fee 0.0005 at 0.1000 / 0.0001 = 0.5 ticks; 0 ticks away is refused, 1 tick passes.
+    {
+        ep.edge_cover_ticks = 0.0;
+        ep.maker_fee_rate = 0.0005;
+        ep.markout_cover = true;
+        uint64_t buy = 100, sell = 100;
+        auto r = decouple::plugins::apply_edge_cover_gate(ep, no_cover, 0.1000, 0.0999, 0.1000, buy, sell);
+        assert(buy == 100 && sell == 0 && r.edge_gate_skips == 1);  // bid 1 tick >= 0.5; ask 0 ticks < 0.5
+        ep.maker_fee_rate = 0.0;
+        ep.markout_cover = false;
+    }
+    // Markout cover: once samples >= min, the negative markout bucket (far >= 1 tick, near < 1 tick) is added to the
+    // required edge and counted separately; below min samples it is ignored.
+    {
+        ep.markout_cover = true;
+        ep.markout_cover_min_samples = 20;
+        decouple::plugins::MarkoutCoverEstimate cover;
+        cover.buy_far_ticks = -0.2;
+        cover.buy_near_ticks = -3.0;
+        cover.sell_far_ticks = -0.2;
+        cover.sell_near_ticks = -2.0;
+        cover.samples = 20;
+        uint64_t buy = 100, sell = 100;
+        // At the reference (0 ticks -> near bucket): required buy 3 / sell 2 -> both refused and markout-counted.
+        auto r = decouple::plugins::apply_edge_cover_gate(ep, cover, 0.1000, 0.1000, 0.1000, buy, sell);
+        assert(buy == 0 && sell == 0 && r.edge_gate_skips == 2 && r.markout_gate_skips == 2);
+        // 2 ticks away uses the far bucket (0.2): 2 >= 0.2 -> allowed both.
+        buy = 100; sell = 100;
+        auto r2 = decouple::plugins::apply_edge_cover_gate(ep, cover, 0.1000, 0.0998, 0.1002, buy, sell);
+        assert(buy == 100 && sell == 100 && r2.edge_gate_skips == 0 && r2.markout_gate_skips == 0);
+        // Below the minimum sample count the measured adverse selection is ignored (near bucket again).
+        cover.samples = 19;
+        buy = 100; sell = 100;
+        auto r3 = decouple::plugins::apply_edge_cover_gate(ep, cover, 0.1000, 0.1000, 0.1000, buy, sell);
+        assert(buy == 100 && sell == 100 && r3.edge_gate_skips == 0 && r3.markout_gate_skips == 0);
+    }
+    // A profitable markout (positive ticks) never adds cover: max(0, -measured) = 0.
+    {
+        ep.markout_cover = true;
+        decouple::plugins::MarkoutCoverEstimate cover;
+        cover.buy_near_ticks = 5.0;
+        cover.sell_near_ticks = 5.0;
+        cover.samples = 100;
+        uint64_t buy = 100, sell = 100;
+        auto r = decouple::plugins::apply_edge_cover_gate(ep, cover, 0.1000, 0.1000, 0.1000, buy, sell);
+        assert(buy == 100 && sell == 100 && r.edge_gate_skips == 0 && r.markout_gate_skips == 0);
+    }
+}
 }  // namespace
 
 int main()
@@ -336,11 +458,12 @@ int main()
     test_market_state();
     test_quoting_core();
     test_risk_guardrails();
+    test_plugins();
     std::printf("decouple_layers_test OK (SeatEnvelope: anchor L_max/L0_ct, native s/e ruler, epsilon boundary, off "
                 "sentinels, iteration re-exports; MarketState & Clocks: tick bps, aging distance, diffusion/tick "
                 "thresholds, activity rate, budget tick rate, sample_median, re-exports; QuotingCore: E[AS]/delta0, "
                 "skew curves, clip/aging-budget tapers, P1 clip/room, target notional, layer split, re-exports; "
                 "RiskGuardrails: L5 EV/silent, dyn scale/contracts, jump ruler, speed halt, jump/pause state machine, "
-                "re-exports)\n");
+                "re-exports; Phase C plugins: switches, DepthDepletionPlugin, edge/markout cover gate)\n");
     return 0;
 }
