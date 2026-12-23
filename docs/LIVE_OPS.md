@@ -38,7 +38,7 @@ timer neither reclaimed OKX artifacts nor alerted.
 | what is filling C:? | `python3 tools/ops/space_guard.py status --top` | C: free, WSL used/free, VHDX allocated vs apparent, and the largest `out/`, `windows/`, `cuts/` and data directories |
 | what would be reclaimed? | `python3 tools/ops/space_guard.py reclaim --dry-run` | every path the policy would delete and the GB (default is a dry run; `--apply` deletes) |
 | run a heavy batch safely | `bash tools/ops/run_guarded.sh --heavy -- <command>` | reclaim first when C: < 40 GB; OK >= 40 GB, WARN 30-40 GB, STOP HEAVY below 30 GB (refused, exit 75), EMERGENCY below 15 GB; `TQ_GUARD_FORCE=1` overrides a refusal loudly |
-| test the alert path | `python3 tools/ops/space_guard.py --test-alert` | a Windows Desktop `ToyQuant_SPACE_ALERT_TEST.txt`, a Windows balloon, an archive row in `space_guard_alerts.jsonl`, and mail if `deploy/notify.py`'s SMTP is configured |
+| test the alert path | `python3 tools/ops/space_guard.py --test-alert` | an archive row in `space_guard_alerts.jsonl` and mail if `deploy/notify.py`'s SMTP is configured (Desktop file disabled 2026-12-24: `windows_desktop_glob` is empty; the balloon and mail channels are unchanged) |
 
 The guard protects `lat250` resume directories, the active OKX windows (`okx-archetypes`, `okx-p1-reanchor`,
 `okx-highprice-ev-fu2`, `okx-p0-hardcode-v2`, `okx-mech-fills`), `out/runtime`, live records, the 12-19..22 inputs,
