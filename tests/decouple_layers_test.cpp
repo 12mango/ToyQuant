@@ -208,6 +208,126 @@ void test_quoting_core()
            decouple::quoting::aging_budget_quantity(100, 0.5, 1.0, 2.0, 0.0, 10.0, 10));
     near(iteration::sample_median({1.0, 2.0, 3.0, 4.0}), 2.5, 0.0, "re-export sample_median");
 }
+void test_risk_guardrails()
+{
+    // Layer 3: L5 EV/silent, I3 dyn scale/contracts, the tick-scaled jump ruler, the speed halt and the jump/pause
+    // state machine (window range, cooldown, directional freezes, safe-reprice request, reset semantics).
+    const double tick_bps = 0.0001 / 0.0344 * 1e4;  // 29.0698
+    near(decouple::risk::l5_ev_bps(tick_bps, 3.0), 3.0 * tick_bps - 2.0 - 2.4 * tick_bps, 1e-12, "L5 EV");
+    assert(decouple::risk::l5_silent(0.0, 0.0));
+    assert(decouple::risk::l5_silent(-1.0, 0.0));
+    assert(!decouple::risk::l5_silent(0.01, 0.0));
+    assert(decouple::risk::l5_silent(0.5, 1.0));
+    near(decouple::risk::dyn_scale_from_rv15(25.94, 25.94, 0.25, 2.0), 1.0, 1e-12, "dyn scale neutral");
+    near(decouple::risk::dyn_scale_from_rv15(12.97, 25.94, 0.25, 2.0), 2.0, 1e-12, "dyn scale clamp hi");
+    near(decouple::risk::dyn_scale_from_rv15(103.76, 25.94, 0.25, 2.0), 0.25, 1e-12, "dyn scale clamp lo");
+    near(decouple::risk::dyn_scale_from_rv15(0.0, 25.94, 0.25, 2.0), 1.0, 0.0, "dyn scale cold");
+    assert(decouple::risk::dyn_contracts(10, 0.5) == 5);
+    assert(decouple::risk::dyn_contracts(10, 1.3) == 10);  // never above base
+    assert(decouple::risk::dyn_contracts(3, 0.1) == 1);    // floor one contract
+    assert(decouple::risk::dyn_contracts(0, 0.5) == 0);
+
+    // Tick-scaled jump ruler: max(20, K * tick_bps); invalid inputs return the -1 sentinel.
+    near(decouple::risk::jump_threshold_bps(1.5, 0.0001, 0.0344), 1.5 * tick_bps, 1e-12, "jump ruler above floor");
+    near(decouple::risk::jump_threshold_bps(1.5, 0.0001, 0.19), 20.0, 0.0, "jump ruler floor");
+    assert(decouple::risk::jump_threshold_bps(0.0, 0.0001, 0.0344) == -1.0);
+    assert(decouple::risk::jump_threshold_bps(1.5, 0.0, 0.0344) == -1.0);
+    assert(decouple::risk::jump_threshold_bps(1.5, 0.0001, 0.0) == -1.0);
+
+    // Speed halt: bps ruler when named and mid/tick valid; otherwise ticks; one branch live.
+    assert(!decouple::risk::halted_by_speed(100.0, 0.0, 1.0, 0.0001, 0.0344));
+    assert(decouple::risk::halted_by_speed(100.0, 0.0, 4.0, 0.0001, 0.0344));  // 4 ticks = 116.3 bps/s >= 100
+    assert(decouple::risk::halted_by_speed(0.0, 6.0, 6.0, 0.0001, 0.0344));
+    assert(!decouple::risk::halted_by_speed(0.0, 6.0, 5.999, 0.0001, 0.0344));
+    assert(decouple::risk::halted_by_speed(100.0, 9.0, 9.0, 0.0001, 0.0));  // invalid mid falls back to the tick ruler
+
+    // Jump/pause state machine (units = clock units per second; 1000 = millisecond clock).
+    using Params = decouple::risk::JumpPauseParams;
+    Params p{};
+    p.jump_ticks = 2.0;
+    p.tick_size = 0.0001;
+    p.jump_window_ms = 1000;
+    p.jump_cooldown_ms = 2000;
+    decouple::risk::JumpPauseState st;
+    bool refresh = false;
+    const uint64_t t0 = 1'000'000;
+    st.update(p, 0.1000, 0.1000, t0 - 100, 1000, refresh);  // baseline sample at mid 0.1000
+    assert(!refresh && st.last_jump_ts == 0);
+    st.update(p, 0.1000, 0.1004, t0, 1000, refresh);        // mid 0.1002: range 2 ticks >= jump_ticks 2
+    assert(!refresh);
+    assert(st.last_jump_ts == t0);
+    assert(st.jump_cooldown_until == t0 + 2000);
+    assert(st.jump_pauses == 1);
+    assert(st.range_active(p));
+    assert(st.range_ticks > 2.0);
+    assert(st.paused(t0 + 1));
+    assert(!st.paused(t0 + 2000));  // ts < until; the boundary is not paused
+    // A quiet view after the window expires drops the old sample: no trigger, range 0, cooldown still holds.
+    st.update(p, 0.1004, 0.1004, t0 + 1500, 1000, refresh);
+    assert(st.jump_pauses == 1);
+    assert(!st.range_active(p));
+    assert(st.range_ticks == 0.0);
+    assert(st.paused(t0 + 1500));
+    // Reset clears the window/cooldowns/ranges; the drift clock and the reporting counter survive (as before).
+    st.reset_view();
+    assert(st.samples.empty());
+    assert(st.bid_cooldown_until == 0 && st.ask_cooldown_until == 0 && st.jump_cooldown_until == 0);
+    assert(st.range_ticks == 0.0 && st.range_bps == 0.0);
+    assert(st.last_jump_ts == t0);
+    assert(st.jump_pauses == 1);
+    assert(!st.paused(t0 + 1500));
+
+    // Directional shield + safe reprice: a downward sweep freezes only the bid, requests a refresh on the arming view,
+    // and a second trigger while the side is already frozen does not request again (it extends the same clock).
+    Params d{};
+    d.jump_bps = 12.0;
+    d.tick_size = 0.0001;
+    d.jump_window_ms = 1000;
+    d.jump_cooldown_ms = 5000;
+    d.jump_directional = true;
+    d.jump_safe_reprice = true;
+    decouple::risk::JumpPauseState ds;
+    ds.update(d, 0.1000, 0.1004, t0, 1000, refresh);  // range ~3.99 bps < 12
+    assert(!refresh && ds.jump_pauses == 0);
+    ds.update(d, 0.0990, 0.0996, t0 + 100, 1000, refresh);  // mid falls 0.1002 -> 0.0993, range ~90.6 bps
+    assert(refresh && ds.jump_pauses == 1);
+    assert(ds.last_jump_ts == t0 + 100);
+    assert(ds.bid_cooldown_until == t0 + 100 + 5000);
+    assert(ds.ask_cooldown_until == 0);
+    assert(ds.side_frozen(true, true, t0 + 100));
+    assert(!ds.side_frozen(true, false, t0 + 100));
+    ds.update(d, 0.0980, 0.0986, t0 + 200, 1000, refresh);  // still downward, bid already frozen
+    assert(!refresh && ds.jump_pauses == 2);
+    assert(ds.bid_cooldown_until == t0 + 200 + 5000);
+    // An upward sweep arms the ask only, and requests a refresh because the ask was not frozen.
+    ds.reset_view();
+    ds.update(d, 0.1000, 0.1004, t0 + 10'000, 1000, refresh);  // fresh window at mid 0.1002
+    assert(!refresh);
+    ds.update(d, 0.1010, 0.1016, t0 + 10'100, 1000, refresh);  // mid rises to 0.1013
+    assert(refresh && ds.jump_pauses == 3);
+    assert(ds.ask_cooldown_until == t0 + 10'100 + 5000);
+    assert(!ds.side_frozen(true, true, t0 + 10'100));
+    assert(ds.side_frozen(true, false, t0 + 10'100));
+    // A zero cooldown detector records the drift clock but does not pause or count a pause.
+    Params z{};
+    z.jump_bps = 12.0;
+    z.tick_size = 0.0001;
+    z.jump_window_ms = 1000;
+    z.jump_cooldown_ms = 0;
+    decouple::risk::JumpPauseState zs;
+    zs.update(z, 0.1000, 0.1004, t0, 1000, refresh);
+    zs.update(z, 0.0990, 0.0996, t0 + 100, 1000, refresh);
+    assert(zs.jump_pauses == 0 && zs.last_jump_ts == t0 + 100 && zs.jump_cooldown_until == 0);
+    assert(zs.range_active(z));
+    // The iteration re-exports are the same functions and constants.
+    near(iteration::l5_ev_bps(tick_bps, 3.0), decouple::risk::l5_ev_bps(tick_bps, 3.0), 0.0, "re-export L5 EV");
+    assert(iteration::l5_silent(0.0, 0.0) == decouple::risk::l5_silent(0.0, 0.0));
+    near(iteration::dyn_scale_from_rv15(12.97, 25.94, 0.25, 2.0),
+         decouple::risk::dyn_scale_from_rv15(12.97, 25.94, 0.25, 2.0), 0.0, "re-export dyn scale");
+    assert(iteration::dyn_contracts(10, 0.5) == decouple::risk::dyn_contracts(10, 0.5));
+    near(iteration::kDynBudgetVolRefBps, 25.94, 0.0, "re-export dyn ref");
+    near(iteration::kDefaultCaptureTicks, 3.0, 0.0, "re-export capture");
+}
 }  // namespace
 
 int main()
@@ -215,9 +335,12 @@ int main()
     test_seat_envelope();
     test_market_state();
     test_quoting_core();
+    test_risk_guardrails();
     std::printf("decouple_layers_test OK (SeatEnvelope: anchor L_max/L0_ct, native s/e ruler, epsilon boundary, off "
                 "sentinels, iteration re-exports; MarketState & Clocks: tick bps, aging distance, diffusion/tick "
                 "thresholds, activity rate, budget tick rate, sample_median, re-exports; QuotingCore: E[AS]/delta0, "
-                "skew curves, clip/aging-budget tapers, P1 clip/room, target notional, layer split, re-exports)\n");
+                "skew curves, clip/aging-budget tapers, P1 clip/room, target notional, layer split, re-exports; "
+                "RiskGuardrails: L5 EV/silent, dyn scale/contracts, jump ruler, speed halt, jump/pause state machine, "
+                "re-exports)\n");
     return 0;
 }

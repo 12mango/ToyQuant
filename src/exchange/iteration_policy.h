@@ -9,6 +9,7 @@
 #include "strategy/decouple/seat_envelope.h"
 #include "strategy/decouple/market_state.h"
 #include "strategy/decouple/quoting_core.h"
+#include "strategy/decouple/risk_guardrails.h"
 
 /*
 -------------------------------------------
@@ -78,12 +79,17 @@ using decouple::quoting::target_notional_contracts;
 using decouple::quoting::aging_budget_factor;
 using decouple::quoting::aging_budget_quantity;
 using decouple::market::sample_median;
+// Engine-decouple layer 3 (RiskGuardrails) owns the L5/dyn risk arithmetic and its constants; re-exported here.
+using decouple::risk::kDynBudgetVolRefBps;
+using decouple::risk::kDynBudgetLo;
+using decouple::risk::kDynBudgetHi;
+using decouple::risk::kDefaultCaptureTicks;
+using decouple::risk::l5_ev_bps;
+using decouple::risk::l5_silent;
+using decouple::risk::dyn_scale_from_rv15;
+using decouple::risk::dyn_contracts;
 
 inline constexpr double kSecondsPerMinute = 60.0;
-inline constexpr double kDynBudgetVolRefBps = 25.94;  // sigma_ref, bps/sqrt(min), 31d cut-grid rv15 p50
-inline constexpr double kDynBudgetLo = 0.25;
-inline constexpr double kDynBudgetHi = 2.0;
-inline constexpr double kDefaultCaptureTicks = 3.0;  // draft anchor; measured 2.962 on 12-19
 
 struct PolicyConfig
 {
@@ -128,33 +134,6 @@ struct PolicyConfig
                l5_guard || dyn_budget || usd_cap_k > 0.0;
     }
 };
-
-// I2: the L5 per-fill EV in bps.
-inline double l5_ev_bps(double tick_bps, double capture_ticks, double q_contracts = 0.0)
-{
-    return capture_ticks * tick_bps - kFeeMakerBps - e_as_bps(tick_bps, q_contracts);
-}
-
-// I2: silent while EV <= margin.  With the default margin 0 this is EV <= 0, restored at EV > 0.
-inline bool l5_silent(double ev_bps, double margin_bps)
-{
-    return ev_bps <= margin_bps;
-}
-
-// I3: s = clip(sigma_ref / rv15, lo, hi), both in bps/sqrt(min); 1.0 when rv15 is not warm yet (no change).
-inline double dyn_scale_from_rv15(double rv15_bps_min, double ref_bps_min, double lo, double hi)
-{
-    if (!(rv15_bps_min > 0.0) || !(ref_bps_min > 0.0)) return 1.0;
-    return std::min(std::max(ref_bps_min / rv15_bps_min, lo), hi);
-}
-
-// I3: round a contract count (half away from zero), clamp to [1, l0]; never above l0.
-inline int64_t dyn_contracts(int64_t base_contracts, double s)
-{
-    if (base_contracts <= 0) return base_contracts;
-    const int64_t rounded = static_cast<int64_t>(std::llround(static_cast<double>(base_contracts) * s));
-    return std::min(base_contracts, std::max<int64_t>(1, rounded));
-}
 
 // Engine-decouple layer 4 (SeatEnvelope) owns the USD envelope arithmetic; the names stay in `iteration` so the
 // strategy, the app config and the unit tests keep one spelling (moved verbatim, bit-exact).
