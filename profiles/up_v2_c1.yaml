@@ -1,12 +1,10 @@
-# The UP seat's UP v2 (C1_as10 + Chain 1 K12@1x + T*=age600) profile: owner go-live decision 2026-12-23 00:58 HKT
-# (250cons primary chain; unified selection standard; A1 = NO; final 12-22 frame folded after the cutover).
+# The UP seat's UP finalist profile (volscale; Path B: current 42-schema keys only, ruler deferred): owner GO pending 2026-12-23.
 #
-# Deliberate differences from profiles/up_c1_as10.yaml: max_exposure_usd 132.8 -> 398.4 (e*K*N0 = 7.720930*51.60),
-# kill_switch_loss_usd 32 -> 96 (s*K*N0 = 1.860465*51.60), new engine.usd_cap_k: 12 (L_max,USD = 12*4.30 = 51.60;
-# per-view contract cap L0_ct(P) = max(1, floor(K*N0/(P*ctVal))) replaces the 50-ct contract cap; the reader omits
-# --inventory-limit), new engine.aging_add_stop_s: 600 (T*=age600, the Stage-1/2 tail fuse; adding side silenced at
-# age >= 600 s, closing side full). A1 keys (clip_taper_p / aging_add_stop_mode) are ABSENT: A1 = NO under the
-# 00:40 unified standard (SK2 broke the 250cons left-tail red lines). Everything else is C1_as10 unchanged.
+# Base = the live UP v2 42-setting profile (profiles/up_v2_c1.yaml at 7281d59): C1_as10 + Chain 1 K12@1x + T*=age600,
+# N0 4.30, L_max,USD = K*N0 = 51.60. Finalist keys: as_skew_vol_scale_ref: 5.
+# Ruler deferred: s_up 1.860465 / e_up 7.720930 unchanged -> stop $96, exposure/ceiling $398.40, E_min $1,371.43
+# (equity $1,970.76 covers it). The 42-schema release accepts every key here; no deploy, seats/seats_risk untouched.
+# Everything else is the live up_v2_c1 profile (C1_as10 unchanged).
 #
 # C1_as10 is the 250 s0t5 old82 archetype: quote_distance 15 bps (-> 2 ticks at a 0.034 mid; max(1, round(15 /
 # tick_bps)) floored at 2), advance debounce 5 s, L0 50, target 4.30, order_size 10 ct, the proportional inventory skew
@@ -63,6 +61,7 @@ engine:
   # C1_as10 skew: proportional inventory skew OFF, A-S 10 bps steady ON (schedule row skew=10 below), comfort L0 (50 ct).
   linear_skew_off: true
   as_skew_steady: true
+  as_skew_vol_scale_ref: 5
   # l5_guard is OFF in C1_as10 (absent = false); at the live 0.034 mid its EV is +14.96 bps so this is the tested arm.
 # environment: constant on this host, not a strategy decision
   live_orders: true
