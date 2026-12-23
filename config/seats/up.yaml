@@ -11,8 +11,8 @@
 # coverage (00:01-24:00), and `tools/gate/check_seats.py` refuses any manifest window that diverges from the profile's
 # schedule.
 instrument: UP-USDT-SWAP
-profile: profiles/up_v2_c1.yaml
-ceiling: 398.4               # max_exposure_usd: UP v2 Chain 1 linked exposure e*K*N0 = 7.720930*51.60 = 398.40 (owner 2026-12-23 00:58); must equal the profile's, checked
+profile: profiles/up_v2_c2.yaml
+ceiling: 77.4                # max_exposure_usd: UP finalist intermediate ruler e*K*N0 = 1.5*51.60 = 77.40; must equal the profile's, checked
 floor: 50000                 # L4 turnover_24h_usd floor; must equal config/liquidity_floors.json, checked
 ports:
   market: 8765
@@ -24,4 +24,4 @@ window:                      # UTC, the all-day report clock: the profile's sche
   start: "00:01"
   stop: "24:00"
 venue: inherit               # UP is the shared live.env's instrument and key; no per-seat trio
-bar: "owner go-live decision 2026-12-23 00:58 HKT (unified selection standard `okx-parameter-selection-standard-2026-12-23`, 26-cell leaderboard): UP v2 = C1_as10 + Chain 1 K12@1x + T*=age600, no A1; old82 250cons +$91.40 (mean 1.115, Daily Sharpe 11.19, Calmar 53.6, RoRC_82 6.66%/ann 29.7%, DD 7.59, worst5 -2.736, worst day -3.388), 250pro +$89.22, 525cons +$71.92; 0.034 2-frame +0.863/-0.552; E_min $1,371.43, top-up +$400.64, 750->1.5xE = $2,057.14 at E_min (at the measured $1,970.76 equity: ceiling $2,956.14). Prior bar: the owner's 2026-12-12 fallback tier after the sizing-vs-inventory gate (10/50: sigma -46%, worst day -6.14 vs -14.39, marginal Sharpe 0.423 vs 0.376; 15/75 rejected). Prior: the owner's 2026-12-08 all-day decision on the corrected full-day read (`up_full_day_spliced`: 17 UTC days, spliced tape; 15/75 +347.05 USD mid-marked, 20/100 +457.35, every one of the 24 hours positive in both odd/even halves; no carve clears); the original geometry is the w50b 28-day 12:30-15:30Z cell (closed +11.85 bps, 21/28 positive, t=+4.98, ROADMAP 2026-11-30)"
+bar: "owner GO pending 2026-12-23 (finalist volscale; Path A new-keys release): UP finalist = volscale (as_skew_vol_scale_ref: 5) on C1_as10 + Chain 1 K12@1x + T*=age600, intermediate ruler s_up 0.5 / e_up 1.5 -> kill_switch_loss_usd $25.80 = 0.5*51.60, max_exposure_usd/ceiling $77.40 = 1.5*51.60, E_min $368.57 (equity $1,970.76 covers; floor top-up $368.58); evidence: okx-attribution-results-2026-12-23.md (E4 volscale +13.68, DD 6.18, worst -4.00; E2/E4/R4/R5 + pre-registered final-selection bar) and e4_se_rederive; prior bar: owner 2026-12-23 00:58 HKT UP v2 (C1_as10 + K12@1x + T*=age600, ceiling 398.40; okx-parameter-selection-standard-2026-12-23)"
