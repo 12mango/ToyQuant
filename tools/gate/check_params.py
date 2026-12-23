@@ -790,7 +790,8 @@ def usd_cap_checks(values, k, equity, beta=0.07, seats_path=None, profile_path="
     """Chain 1: one declaration, and equity as a feasibility bound rather than a formula for the ceiling.
 
     `L_max,USD = K * N0` (N0 = engine.target_notional_usd), `kill_switch_loss_usd = s * L_max`,
-    `max_exposure_usd = e * L_max`. The equity enters only as the survival bound `stop <= beta * E` (which names the
+    `max_exposure_usd = e * L_max`, with s/e from the profile's engine.usd_cap_stop_mult/usd_cap_exposure_mult (defaults
+    1.860465 / 7.720930). The equity enters only as the survival bound `stop <= beta * E` (which names the
     equity floor and the top-up), the 1.5x run-time bound on the ceiling sum, and the 1.0x concurrent peak. With
     `--seats` it also holds the manifest ceiling, the profile's declared ceiling, `seats_risk.json`'s share and the
     account policy's write-time budget to the same number, and returns `(problems, summary)`.
@@ -799,21 +800,31 @@ def usd_cap_checks(values, k, equity, beta=0.07, seats_path=None, profile_path="
     n0 = number(values, ("engine", "target_notional_usd"))
     stop = number(values, ("engine", "kill_switch_loss_usd"))
     cap = number(values, ("engine", "max_exposure_usd"))
+    # Per-profile s/e since research/up-live-keys: the profile's engine.usd_cap_stop_mult / usd_cap_exposure_mult when
+    # named, else the 1x K=4 anchor defaults (1.860465 / 7.720930); the linked envelope is stop = s*K*N0, exposure =
+    # e*K*N0. A named s/e must be positive; a profile with no s/e behaves exactly as before.
+    s = number(values, ("engine", "usd_cap_stop_mult"), USD_CAP_STOP_MULT)
+    e = number(values, ("engine", "usd_cap_exposure_mult"), USD_CAP_EXPOSURE_MULT)
     l_max = k * n0
-    want_stop = USD_CAP_STOP_MULT * l_max
-    want_cap = USD_CAP_EXPOSURE_MULT * l_max
-    summary = {"k": k, "n0": n0, "l_max": l_max, "stop": want_stop, "exposure": want_cap, "equity": equity}
+    want_stop = s * l_max
+    want_cap = e * l_max
+    summary = {"k": k, "n0": n0, "l_max": l_max, "s": s, "e": e, "stop": want_stop, "exposure": want_cap,
+               "equity": equity}
+    if ("engine", "usd_cap_stop_mult") in values and not (s > 0.0):
+        problems.append("usd-cap: engine.usd_cap_stop_mult is the linked stop ratio s and must be > 0")
+    if ("engine", "usd_cap_exposure_mult") in values and not (e > 0.0):
+        problems.append("usd-cap: engine.usd_cap_exposure_mult is the linked exposure ratio e and must be > 0")
     if n0 <= 0.0:
         problems.append("usd-cap: engine.target_notional_usd is N0 and must be > 0 to size L_max,USD = K*N0")
     else:
         if abs(stop - want_stop) > 0.011:
             problems.append(
                 f"usd-cap: kill_switch_loss_usd {stop:.2f} != s*L_max = {want_stop:.2f} "
-                f"(s={USD_CAP_STOP_MULT:.6f}, L_max = {k:g} * {n0:.2f} = {l_max:.2f})")
+                f"(s={s:.6f}, L_max = {k:g} * {n0:.2f} = {l_max:.2f})")
         if abs(cap - want_cap) > 0.011:
             problems.append(
                 f"usd-cap: max_exposure_usd {cap:.2f} != e*L_max = {want_cap:.2f} "
-                f"(e={USD_CAP_EXPOSURE_MULT:.6f}, L_max = {l_max:.2f})")
+                f"(e={e:.6f}, L_max = {l_max:.2f})")
     e_min = want_stop / beta if beta > 0.0 else 0.0
     summary.update({"beta": beta, "e_min": e_min, "beta_e": beta * equity, "top_up": e_min - equity})
     if equity <= 0.0:
@@ -1100,6 +1111,39 @@ def self_test():
         bad[("engine", "kill_switch_loss_usd")] = "32"
         probs, _ = usd_cap_checks(bad, 12.0, 1371.43, 0.07, **args)
         assert any("kill_switch_loss_usd 32.00" in p and "96.00" in p for p in probs), probs
+        # Native per-profile s/e (research/up-live-keys): s=0.5, e=1.5 at K=12, N0=4.30 -> stop 25.80, exposure 77.40;
+        # the manifest ceiling, share and policy move with the native exposure, and a stale 96.00 stop is refused.
+        native_profile = root / "profiles" / "up_native.yaml"
+        native_profile.write_text(
+            "engine:\n  symbol: UP-USDT-SWAP\n  strategy: active_l2\n  target_notional_usd: 4.30\n"
+            "  usd_cap_k: 12\n  extra_layers: 1\n  order_size: 100000000\n  inventory_limit: 50000000000\n"
+            "  usd_cap_stop_mult: 0.5\n  usd_cap_exposure_mult: 1.5\n  kill_switch_loss_usd: 25.8\n"
+            "  max_exposure_usd: 77.4\n  aging_add_stop_s: 600\n  clip_taper_p: 2\n  aging_add_stop_mode: soft\n"
+            "link:\n  market_endpoint: 127.0.0.1:8765\n", encoding="utf-8")
+        native = load_profile_values([str(native_profile)])
+        assert invariants(native, 1371.43, 0.0344, 0.07455, 2.0, 0.07, 10.0) == [], \
+            invariants(native, 1371.43, 0.0344, 0.07455, 2.0, 0.07, 10.0)
+        (root / "config" / "seats" / "up.yaml").write_text(
+            "ceiling: 77.4\nprofile: profiles/up_native.yaml\n", encoding="utf-8")
+        native_risk = json.loads(json.dumps(base))
+        native_risk["seats"]["up"]["share"] = 77.4 / 1371.43
+        seats.write_text(json.dumps(native_risk), encoding="utf-8")
+        native_args = dict(args, profile_path="profiles/up_native.yaml")
+        probs, summary = usd_cap_checks(native, 12.0, 1371.43, 0.07, **native_args)
+        assert probs == [], probs
+        assert abs(summary["stop"] - 25.8) < 1e-9 and abs(summary["exposure"] - 77.4) < 1e-9, summary
+        assert abs(summary["s"] - 0.5) < 1e-12 and abs(summary["e"] - 1.5) < 1e-12, summary
+        stale_stop = dict(native)
+        stale_stop[("engine", "kill_switch_loss_usd")] = "96"
+        probs, _ = usd_cap_checks(stale_stop, 12.0, 1371.43, 0.07, **native_args)
+        assert any("kill_switch_loss_usd 96.00" in p and "25.80" in p for p in probs), probs
+        bad_mult = dict(native)
+        bad_mult[("engine", "usd_cap_stop_mult")] = "0"
+        probs, _ = usd_cap_checks(bad_mult, 12.0, 1371.43, 0.07, **native_args)
+        assert any("usd_cap_stop_mult" in p for p in probs), probs
+        seats.write_text(json.dumps(base), encoding="utf-8")
+        (root / "config" / "seats" / "up.yaml").write_text(
+            "ceiling: 398.4\nprofile: profiles/up_v2_c1.yaml\n", encoding="utf-8")
     # A derived money parameter with no formula is how a dollar figure outlives the derivation that sized it.
     specs = {"engine.x": {"quadrant": "boundary", "kind": "derived", "authority": "OWNER_ONLY", "unit": "usd",
                           "evidence_ref": "a row"}}
@@ -1158,7 +1202,7 @@ def main(argv):
                              "margin to top up when short")
     parser.add_argument("--usd-cap-k", type=float, default=0.0, metavar="K",
                         help="validate the Chain 1 linked declaration: L_max,USD = K*N0 (N0 = engine.target_notional_usd), "
-                             "kill_switch_loss_usd = s*L_max, max_exposure_usd = e*L_max (s=1.860465, e=7.720930); needs "
+                             "kill_switch_loss_usd = s*L_max, max_exposure_usd = e*L_max (s/e from engine.usd_cap_stop_mult/usd_cap_exposure_mult, defaults 1.860465/7.720930); needs "
                              "--profile and --equity; with --seats also holds the manifest ceiling, the seats_risk.json "
                              "share and the account policy's 750/1.5x to the same numbers")
     parser.add_argument("--flags-table", action="store_true",

@@ -6,6 +6,48 @@
     "quadrant": "efficacy",
     "unit": "milliseconds"
   },
+  "engine.aging_activity_hi": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "NES native Phase 0 (owner 10:30 12-23): activity/turnover clock for the UP final switch; E1/Exp1-2 finalist",
+    "kind": "independent",
+    "quadrant": "boundary",
+    "unit": "ratio"
+  },
+  "engine.aging_activity_lo": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "NES native Phase 0 (owner 10:30 12-23): activity/turnover clock for the UP final switch; E1/Exp1-2 finalist",
+    "kind": "independent",
+    "quadrant": "boundary",
+    "unit": "ratio"
+  },
+  "engine.aging_activity_median_s": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "NES native Phase 0 (owner 10:30 12-23): activity/turnover clock for the UP final switch; E1/Exp1-2 finalist",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "seconds"
+  },
+  "engine.aging_activity_short_s": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "NES native Phase 0 (owner 10:30 12-23): activity/turnover clock for the UP final switch; E1/Exp1-2 finalist",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "seconds"
+  },
+  "engine.aging_add_stop_clock": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "NES native Phase 0 (owner 10:30 12-23): activity/turnover clock for the UP final switch; E1/Exp1-2 finalist",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "switch"
+  },
+  "engine.aging_add_stop_max_s": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "NES native Phase 0 (owner 10:30 12-23): aging threshold clock cap (tick-scale/diffusion); default 1800 s",
+    "kind": "independent",
+    "quadrant": "boundary",
+    "unit": "seconds"
+  },
   "engine.aging_add_stop_mode": {
     "authority": "OWNER_ONLY",
     "evidence_ref": "A1 v3.1 Chain 3 SK2 soft-age; owner 2026-12-22 20:52 HKT",
@@ -19,6 +61,48 @@
     "kind": "independent",
     "quadrant": "boundary",
     "unit": "seconds"
+  },
+  "engine.aging_add_stop_tick_scale": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "NES native Phase 0 (owner 10:30 12-23): aging distance-scaled threshold clock port (aging-distscale 565308b); R1/R2",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "switch"
+  },
+  "engine.aging_budget_clock": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "NES native Phase 0 (owner 10:30 12-23): integral u dt position-time budget (E:budget_u); UP final-switch candidate",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "switch"
+  },
+  "engine.aging_budget_taper_min": {
+    "authority": "OWNER_ONLY",
+    "evidence_ref": "NES native Phase 0 (owner 10:30 12-23): integral u dt position-time budget (E:budget_u); UP final-switch candidate",
+    "kind": "independent",
+    "quadrant": "boundary",
+    "unit": "contracts"
+  },
+  "engine.aging_budget_taper_p": {
+    "authority": "OWNER_ONLY",
+    "evidence_ref": "NES native Phase 0 (owner 10:30 12-23): integral u dt position-time budget (E:budget_u); UP final-switch candidate",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "ratio"
+  },
+  "engine.aging_budget_tick_scale": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "NES native Phase 0 (owner 10:30 12-23): integral u dt position-time budget (E:budget_u); UP final-switch candidate",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "switch"
+  },
+  "engine.aging_budget_u_s": {
+    "authority": "OWNER_ONLY",
+    "evidence_ref": "NES native Phase 0 (owner 10:30 12-23): integral u dt position-time budget (E:budget_u); UP final-switch candidate",
+    "kind": "independent",
+    "quadrant": "boundary",
+    "unit": "u_seconds"
   },
   "engine.amend_deadband_ticks": {
     "authority": "AGENT_TUNABLE",
@@ -47,6 +131,13 @@
     "kind": "independent",
     "quadrant": "efficacy",
     "unit": "switch"
+  },
+  "engine.as_skew_ticks": {
+    "authority": "AGENT_TUNABLE",
+    "evidence_ref": "NES native Phase 0 / Exp2 (owner 10:30 12-23): tick-scaled A-S skew (N*tick_bps); replay-only before this branch",
+    "kind": "independent",
+    "quadrant": "efficacy",
+    "unit": "ticks"
   },
   "engine.as_skew_vol_scale_ref": {
     "authority": "AGENT_TUNABLE",
@@ -85,7 +176,7 @@
   },
   "engine.delta0_spread": {
     "authority": "OWNER_ONLY",
-    "evidence_ref": "okx-dimensionless-config-draft-2026-12-19.md \u00a72.3; okx-iteration-plan-2026-12-19.md I1",
+    "evidence_ref": "okx-dimensionless-config-draft-2026-12-19.md §2.3; okx-iteration-plan-2026-12-19.md I1",
     "kind": "independent",
     "quadrant": "physical",
     "unit": "switch"
@@ -120,7 +211,7 @@
   },
   "engine.dyn_budget": {
     "authority": "OWNER_ONLY",
-    "evidence_ref": "okx-dimensionless-config-draft-2026-12-19.md \u00a72.2; okx-iteration-plan-2026-12-19.md I3",
+    "evidence_ref": "okx-dimensionless-config-draft-2026-12-19.md §2.2; okx-iteration-plan-2026-12-19.md I3",
     "kind": "independent",
     "quadrant": "physical",
     "unit": "switch"
@@ -141,7 +232,7 @@
   },
   "engine.dyn_budget_vol_ref_bps": {
     "authority": "OWNER_ONLY",
-    "evidence_ref": "okx-physical-feature-profile-2026-12-19.md \u00a72 (rv15 p50 25.94); Phase-1 sigma lock",
+    "evidence_ref": "okx-physical-feature-profile-2026-12-19.md §2 (rv15 p50 25.94); Phase-1 sigma lock",
     "kind": "independent",
     "quadrant": "physical",
     "unit": "bps/sqrt(min)"
@@ -239,7 +330,7 @@
   },
   "engine.kill_switch_loss_usd": {
     "authority": "OWNER_ONLY",
-    "derived_from": "beta_eq * E with beta 0.07 (owner 2026-12-06), bounded below by k * Cap_eff * sigma_win (tools/study/window_sigma.py); the live stop is 32",
+    "derived_from": "beta_eq * E with beta 0.07 (owner 2026-12-06), bounded below by k * Cap_eff * sigma_win (tools/study/window_sigma.py); the live stop is 32 ; under --usd-cap-k: s*K*N0 with s=engine.usd_cap_stop_mult (default 1.860465)",
     "evidence_ref": "owner decision 2026-12-06 (the tail is the daily loss kill switch; beta 0.05 -> 0.07, stop 24.9 -> 32 in [29.70, 34.1])",
     "kind": "derived",
     "quadrant": "boundary",
@@ -254,21 +345,21 @@
   },
   "engine.l5_capture_ticks": {
     "authority": "AGENT_TUNABLE",
-    "evidence_ref": "okx-dimensionless-config-draft-2026-12-19.md \u00a72.5 (capture 3.0); measured 2.962 on 12-19",
+    "evidence_ref": "okx-dimensionless-config-draft-2026-12-19.md §2.5 (capture 3.0); measured 2.962 on 12-19",
     "kind": "independent",
     "quadrant": "physical",
     "unit": "ticks"
   },
   "engine.l5_guard": {
     "authority": "OWNER_ONLY",
-    "evidence_ref": "okx-dimensionless-config-draft-2026-12-19.md \u00a72.5; okx-iteration-plan-2026-12-19.md I2",
+    "evidence_ref": "okx-dimensionless-config-draft-2026-12-19.md §2.5; okx-iteration-plan-2026-12-19.md I2",
     "kind": "independent",
     "quadrant": "physical",
     "unit": "switch"
   },
   "engine.l5_margin_bps": {
     "authority": "AGENT_TUNABLE",
-    "evidence_ref": "okx-dimensionless-config-draft-2026-12-19.md \u00a72.5 (margin 0; sensitivity 2)",
+    "evidence_ref": "okx-dimensionless-config-draft-2026-12-19.md §2.5 (margin 0; sensitivity 2)",
     "kind": "independent",
     "quadrant": "physical",
     "unit": "bps"
@@ -296,14 +387,14 @@
   },
   "engine.log_queue_book": {
     "authority": "AGENT_TUNABLE",
-    "evidence_ref": "G0 calibration 2026-12-19 \u00a75 (log-only queue fields)",
+    "evidence_ref": "G0 calibration 2026-12-19 §5 (log-only queue fields)",
     "kind": "independent",
     "quadrant": "physical",
     "unit": "switch"
   },
   "engine.log_shadow_state": {
     "authority": "AGENT_TUNABLE",
-    "evidence_ref": "V1 observation/shadow layer 2026-12-19 (okx-v1-shadow-2026-12-19.md \u00a73.3, \u00a76)",
+    "evidence_ref": "V1 observation/shadow layer 2026-12-19 (okx-v1-shadow-2026-12-19.md §3.3, §6)",
     "kind": "independent",
     "quadrant": "physical",
     "unit": "switch"
@@ -324,7 +415,7 @@
   },
   "engine.max_exposure_usd": {
     "authority": "OWNER_ONLY",
-    "derived_from": "floor(equity * the seat's share) at install time when EXPOSURE_CAP_SOURCE=share (install_profile.sh reads EXPOSURE_SHARE; the owner's 2026-12-06 split in config/seats_risk.json: UP 0.40x + DNA 0.20x of 486.84); the tracked profile's max_exposure_usd is authoritative, kept verbatim and read with no equity, when the seat env names EXPOSURE_CAP_SOURCE=profile (a declared risk envelope: --usd-cap-k K sets e*K*N0 with e=7.720930 and stop=s*K*N0 with s=1.860465)",
+    "derived_from": "floor(equity * the seat's share) at install time when EXPOSURE_CAP_SOURCE=share (install_profile.sh reads EXPOSURE_SHARE; the owner's 2026-12-06 split in config/seats_risk.json: UP 0.40x + DNA 0.20x of 486.84); the tracked profile's max_exposure_usd is authoritative, kept verbatim and read with no equity, when the seat env names EXPOSURE_CAP_SOURCE=profile (a declared risk envelope: --usd-cap-k K sets e*K*N0 with e=engine.usd_cap_exposure_mult (default 7.720930) and stop=s*K*N0 with s=engine.usd_cap_stop_mult (default 1.860465))",
     "evidence_ref": "owner decision 2026-12-06 (the 0.40/0.20 split; the tail is the kill switch); ROADMAP 2026-11-30 (the overshoot invariant)",
     "kind": "derived",
     "quadrant": "boundary",
@@ -382,7 +473,7 @@
   },
   "engine.own_share_cap": {
     "authority": "OWNER_ONLY",
-    "evidence_ref": "okx-p0-p1-prereg-2026-12-20.md \u00a72; okx-iteration-plan-2026-12-19.md \u00a712 (P0/P1)",
+    "evidence_ref": "okx-p0-p1-prereg-2026-12-20.md §2; okx-iteration-plan-2026-12-19.md §12 (P0/P1)",
     "kind": "independent",
     "quadrant": "physical",
     "unit": "fraction"
@@ -410,7 +501,7 @@
   },
   "engine.q_med_window_sec": {
     "authority": "OWNER_ONLY",
-    "evidence_ref": "okx-p0-p1-prereg-2026-12-20.md \u00a72; okx-iteration-plan-2026-12-19.md \u00a712 (P0/P1)",
+    "evidence_ref": "okx-p0-p1-prereg-2026-12-20.md §2; okx-iteration-plan-2026-12-19.md §12 (P0/P1)",
     "kind": "independent",
     "quadrant": "physical",
     "unit": "seconds"
@@ -536,16 +627,30 @@
   },
   "engine.target_notional_usd": {
     "authority": "OWNER_ONLY",
-    "evidence_ref": "okx-dimensionless-config-draft-2026-12-19.md \u00a70/\u00a72.1; okx-iteration-plan-2026-12-19.md I1",
+    "evidence_ref": "okx-dimensionless-config-draft-2026-12-19.md §0/§2.1; okx-iteration-plan-2026-12-19.md I1",
     "kind": "independent",
     "quadrant": "physical",
     "unit": "usd"
   },
+  "engine.usd_cap_exposure_mult": {
+    "authority": "OWNER_ONLY",
+    "evidence_ref": "UP native s_up/e_up per-profile envelope (owner 10:30 12-23): kill_switch_loss_usd = s*K*N0; default 1.860465 (32/17.20) / 7.720930 (132.8/17.20), bit-identical to the 1x K=4 anchor when absent (e)",
+    "kind": "independent",
+    "quadrant": "boundary",
+    "unit": "ratio"
+  },
   "engine.usd_cap_k": {
     "authority": "OWNER_ONLY",
-    "derived_from": "L_max,USD = K*N0 (N0=engine.target_notional_usd); kill_switch_loss_usd=1.860465*L_max; max_exposure_usd=7.720930*L_max; 1x anchor K=4, N0=4.30 -> L_max 17.20, stop 32, exposure 132.80",
-    "evidence_ref": "Chain 1 Stage-2 decision (okx-chain1-calib-prereg-2026-12-22.md); live-enablement review okx-up-live-clearance-2026-12-23.md \u00a74.2",
+    "derived_from": "L_max,USD = K*N0 (N0=engine.target_notional_usd); kill_switch_loss_usd=engine.usd_cap_stop_mult*L_max (default 1.860465); max_exposure_usd=engine.usd_cap_exposure_mult*L_max (default 7.720930); 1x anchor K=4, N0=4.30 -> L_max 17.20, stop 32, exposure 132.80",
+    "evidence_ref": "Chain 1 Stage-2 decision (okx-chain1-calib-prereg-2026-12-22.md); live-enablement review okx-up-live-clearance-2026-12-23.md §4.2",
     "kind": "derived",
+    "quadrant": "boundary",
+    "unit": "ratio"
+  },
+  "engine.usd_cap_stop_mult": {
+    "authority": "OWNER_ONLY",
+    "evidence_ref": "UP native s_up/e_up per-profile envelope (owner 10:30 12-23): kill_switch_loss_usd = s*K*N0; default 1.860465 (32/17.20) / 7.720930 (132.8/17.20), bit-identical to the 1x K=4 anchor when absent (s)",
+    "kind": "independent",
     "quadrant": "boundary",
     "unit": "ratio"
   },

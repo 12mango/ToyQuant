@@ -177,7 +177,8 @@ struct AppConfig
     std::string aging_add_stop_mode = "hard";
     // M2a clip taper (--clip-taper-p, replay-only): adding-side clip x (1-|position|/L0)^p; closing side 100%; 0 = off.
     double clip_taper_p = 0.0;
-    // NES native Phase 0 (replay-only, default off/neutral; not in the 91 live keys):
+    // NES native Phase 0 clocks/budget (live keys from research/up-live-keys where promoted; diffusion/min-adverse
+    // remain replay-only):
     //   aging clocks: --aging-add-stop-tick-scale=linear|sqrt, --aging-add-stop-diffusion-k=K (+ --aging-add-stop-min-s/
     //   --aging-add-stop-max-s), --aging-add-stop-min-adverse-bps=B, --aging-add-stop-clock=wall|activity;
     //   position-time budget: --aging-budget-u-s=B_u (0 = off), --aging-budget-taper-p=P, --aging-budget-taper-min=M
@@ -237,8 +238,8 @@ struct AppConfig
     // kill_switch_loss_usd = s * L_max,USD and max_exposure_usd = e * L_max,USD, with the 1x K=4 ratios
     // s = 32/17.20 and e = 132.8/17.20; `--usd-cap-stop-mult`/`--usd-cap-exposure-mult` override s/e. Off at 0.
     double usd_cap_k = 0.0;
-    double usd_cap_stop_mult = 32.0 / 17.20;
-    double usd_cap_exposure_mult = 132.8 / 17.20;
+    double usd_cap_stop_mult = 1.8604651162790697;      // 32/17.20, the 1x K=4 anchor; live key since research/up-live-keys
+    double usd_cap_exposure_mult = 7.720930232558141;   // 132.8/17.20; live key since research/up-live-keys
     // Owner P1 (2026-12-20) merged rule on the I1 target-notional path: --own-share-cap=S_MAX (a fraction in
     // (0,1]; 0 = off; thin-book cap clip <= S_MAX * q_med) and --q-med-window-sec=W (the rolling-median window, 60 s
     // default; needs the cap).  The room lock (clip <= L0 - |position| on the adding side) rides with the cap.

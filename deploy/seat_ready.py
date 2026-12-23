@@ -126,17 +126,30 @@ def usd_cap_linkage_problems(seat: str, etc: Path) -> list[str]:
                 if value is None or value <= 0.0:
                     problems.append(f"{cfg}: aging_add_stop_mode=soft needs {key} > 0, got {fields.get(key)!r} "
                                     f"(the age threshold and the taper exponent)")
+    # research/up-live-keys: per-profile s/e; defaults are the 1x K=4 anchor (1.860465 / 7.720930).
+    s = _number_field(fields, "usd_cap_stop_mult")
+    e = _number_field(fields, "usd_cap_exposure_mult")
+    if s is None:
+        s = USD_CAP_STOP_MULT
+    elif s <= 0.0:
+        problems.append(f"{cfg}: usd_cap_stop_mult is the linked stop ratio s and must be > 0, got {fields.get('usd_cap_stop_mult')!r}")
+        s = None
+    if e is None:
+        e = USD_CAP_EXPOSURE_MULT
+    elif e <= 0.0:
+        problems.append(f"{cfg}: usd_cap_exposure_mult is the linked exposure ratio e and must be > 0, got {fields.get('usd_cap_exposure_mult')!r}")
+        e = None
     k = _number_field(fields, "usd_cap_k")
     if k is not None and k > 0.0:
         n0 = _number_field(fields, "target_notional_usd")
         if n0 is None or n0 <= 0.0:
             problems.append(f"{cfg}: usd_cap_k={k:g} needs target_notional_usd > 0 as N0, got "
                             f"{fields.get('target_notional_usd')!r}")
-        else:
+        elif s is not None and e is not None:
             l_max = k * n0
             for key, want, formula, mult in (
-                    ("kill_switch_loss_usd", USD_CAP_STOP_MULT * l_max, "s*K*N0", "s=1.860465"),
-                    ("max_exposure_usd", USD_CAP_EXPOSURE_MULT * l_max, "e*K*N0", "e=7.720930")):
+                    ("kill_switch_loss_usd", s * l_max, "s*K*N0", f"s={s:g}"),
+                    ("max_exposure_usd", e * l_max, "e*K*N0", f"e={e:g}")):
                 declared = _number_field(fields, key)
                 if declared is None:
                     problems.append(f"{cfg}: usd_cap_k={k:g} needs {key} = {formula} = {want:.2f} "
@@ -144,6 +157,60 @@ def usd_cap_linkage_problems(seat: str, etc: Path) -> list[str]:
                 elif abs(declared - want) > 0.01:
                     problems.append(f"{cfg}: {key}={declared:g} != {formula} = {want:.2f} "
                                     f"(usd_cap_k={k:g}, target_notional_usd={n0:g}, {mult}); must match within 0.01")
+    elif ("usd_cap_stop_mult" in fields or "usd_cap_exposure_mult" in fields) and (k is None or k <= 0.0):
+        problems.append(f"{cfg}: usd_cap_stop_mult/usd_cap_exposure_mult configure usd_cap_k and need "
+                        f"usd_cap_k > 0, got {fields.get('usd_cap_k')!r}")
+    # research/up-live-keys promoted clocks/budget/skew: the couplings the live reader and engine enforce, checked
+    # again on the installed file so a hand edit cannot reach the window.
+    aging_clock = fields.get("aging_add_stop_clock", "wall")
+    if aging_clock not in ("wall", "activity"):
+        problems.append(f"{cfg}: aging_add_stop_clock={aging_clock!r} is not wall or activity")
+    budget_clock = fields.get("aging_budget_clock", "wall")
+    if budget_clock not in ("wall", "tick", "activity"):
+        problems.append(f"{cfg}: aging_budget_clock={budget_clock!r} is not wall, tick or activity")
+    bud_u = _number_field(fields, "aging_budget_u_s")
+    budget_keys = [key for key in ("aging_budget_taper_p", "aging_budget_taper_min", "aging_budget_clock",
+                                    "aging_budget_tick_scale") if key in fields]
+    if budget_keys and (bud_u is None or bud_u <= 0.0):
+        problems.append(f"{cfg}: aging_budget_* parameters need aging_budget_u_s > 0, got "
+                        f"{fields.get('aging_budget_u_s')!r}")
+    if bud_u is not None and bud_u > 0.0:
+        quote_distance = _number_field(fields, "quote_distance_bps")
+        if budget_clock == "tick" and (quote_distance is None or quote_distance <= 0.0):
+            problems.append(f"{cfg}: aging_budget_clock=tick needs quote_distance_bps > 0, got "
+                            f"{fields.get('quote_distance_bps')!r}")
+        p = _number_field(fields, "aging_budget_taper_p")
+        if p is not None and p <= 0.0:
+            problems.append(f"{cfg}: aging_budget_taper_p must be positive, got {fields.get('aging_budget_taper_p')!r}")
+        m = _number_field(fields, "aging_budget_taper_min")
+        if m is not None and m < 0.0:
+            problems.append(f"{cfg}: aging_budget_taper_min must be non-negative, got {fields.get('aging_budget_taper_min')!r}")
+    for key in ("aging_activity_short_s", "aging_activity_median_s", "aging_activity_lo", "aging_activity_hi"):
+        if key in fields:
+            value = _number_field(fields, key)
+            if value is None or value <= 0.0:
+                problems.append(f"{cfg}: {key} must be positive, got {fields.get(key)!r}")
+    tick_scale = fields.get("aging_add_stop_tick_scale")
+    if tick_scale is not None and tick_scale != "":
+        if tick_scale not in ("linear", "sqrt"):
+            problems.append(f"{cfg}: aging_add_stop_tick_scale={tick_scale!r} is not linear or sqrt")
+        else:
+            stop_s = _number_field(fields, "aging_add_stop_s")
+            quote_distance = _number_field(fields, "quote_distance_bps")
+            if stop_s is None or stop_s <= 0.0:
+                problems.append(f"{cfg}: aging_add_stop_tick_scale needs aging_add_stop_s > 0, got "
+                                f"{fields.get('aging_add_stop_s')!r}")
+            if quote_distance is None or quote_distance <= 0.0:
+                problems.append(f"{cfg}: aging_add_stop_tick_scale needs quote_distance_bps > 0, got "
+                                f"{fields.get('quote_distance_bps')!r}")
+            max_s = _number_field(fields, "aging_add_stop_max_s")
+            if stop_s is not None and max_s is not None and max_s < stop_s:
+                problems.append(f"{cfg}: aging_add_stop_max_s ({max_s:g}) must be at least aging_add_stop_s "
+                                f"({stop_s:g}) when aging_add_stop_tick_scale is set")
+    skew_ticks = _number_field(fields, "as_skew_ticks")
+    if skew_ticks is not None and skew_ticks > 0.0:
+        if str(fields.get("as_skew_steady", "")).lower() not in ("true", "yes", "on", "1"):
+            problems.append(f"{cfg}: as_skew_ticks needs as_skew_steady: true (the 24/7 constant-tau clock)")
     return problems
 
 
@@ -351,6 +418,38 @@ def self_test() -> int:
             "engine:\n  symbol: X-USDT-SWAP\n  target_notional_usd: 0\n  usd_cap_k: 12\n"
             "  kill_switch_loss_usd: 96\n  max_exposure_usd: 398.4\n", encoding="utf-8")
         assert any("target_notional_usd" in p for p in usd_cap_linkage_problems("x", etc)), "missing N0 accepted"
+        # research/up-live-keys: native per-profile s/e plus the promoted budget/activity/skew keys on the installed
+        # config.  s=0.5, e=1.5 at K=12, N0=4.30 -> stop 25.80, exposure 77.40; the clock/budget/skew couplings are clean.
+        native_cfg = (
+            "engine:\n  symbol: X-USDT-SWAP\n  target_notional_usd: 4.30\n  usd_cap_k: 12\n"
+            "  usd_cap_stop_mult: 0.5\n  usd_cap_exposure_mult: 1.5\n"
+            "  kill_switch_loss_usd: 25.8\n  max_exposure_usd: 77.4\n"
+            "  quote_distance_bps: 15\n  aging_add_stop_s: 600\n  aging_add_stop_clock: activity\n"
+            "  aging_activity_short_s: 60\n  aging_activity_median_s: 300\n"
+            "  aging_activity_lo: 0.5\n  aging_activity_hi: 2.0\n"
+            "  aging_budget_u_s: 300\n  aging_budget_taper_p: 2\n  aging_budget_taper_min: 1\n"
+            "  aging_budget_clock: activity\n  aging_budget_tick_scale: linear\n"
+            "  as_skew_ticks: 10\n  as_skew_steady: true\n  max_orders_per_second: 8\n")
+        (etc / "live-x.yaml").write_text(native_cfg, encoding="utf-8")
+        assert usd_cap_linkage_problems("x", etc) == [], usd_cap_linkage_problems("x", etc)
+        out = subprocess.run([sys.executable, __file__, "--seat", "x", "--etc-dir", str(etc), "--linkage"],
+                             capture_output=True, text=True)
+        assert out.returncode == READY and "linkage=clean" in out.stdout, (out.returncode, out.stdout, out.stderr)
+        bad_native = usd_cap_linkage_problems("x", etc)
+        # wrong native stop (the default 96) names both 96 and the native 25.8 with s=0.5
+        (etc / "live-x.yaml").write_text(native_cfg.replace("kill_switch_loss_usd: 25.8", "kill_switch_loss_usd: 96"),
+                                         encoding="utf-8")
+        bad_native = usd_cap_linkage_problems("x", etc)
+        assert any("kill_switch_loss_usd=96" in p and "25.8" in p and "s=0.5" in p for p in bad_native), bad_native
+        (etc / "live-x.yaml").write_text(native_cfg.replace("usd_cap_exposure_mult: 1.5", "usd_cap_exposure_mult: 0"),
+                                         encoding="utf-8")
+        assert any("usd_cap_exposure_mult" in p for p in usd_cap_linkage_problems("x", etc)), "zero e accepted"
+        (etc / "live-x.yaml").write_text(native_cfg.replace("as_skew_steady: true\n", ""), encoding="utf-8")
+        assert any("as_skew_ticks needs as_skew_steady" in p for p in usd_cap_linkage_problems("x", etc)), "skew without clock"
+        (etc / "live-x.yaml").write_text(native_cfg.replace("  quote_distance_bps: 15\n", "").replace(
+            "aging_budget_clock: activity", "aging_budget_clock: tick"), encoding="utf-8")
+        assert any("aging_budget_clock=tick needs quote_distance_bps" in p for p in usd_cap_linkage_problems("x", etc)), "tick without distance"
+        (etc / "live-x.yaml").write_text(native_cfg, encoding="utf-8")
         # --linkage mode: clean and mismatched configs, no network/spec needed.
         (etc / "live-x.yaml").write_text(
             "engine:\n  symbol: X-USDT-SWAP\n  target_notional_usd: 4.30\n  usd_cap_k: 12\n"

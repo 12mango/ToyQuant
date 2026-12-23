@@ -1624,9 +1624,9 @@ int main()
     }
 
     // -------------------------------------------------------------------------------------------------
-    // 10. Chain 1 parser (replay-only, default off): --usd-cap-k=K with N0=--target-notional-usd, the linked
-    //     stop/exposure derivation and its multiplier overrides, and the refusals (K<=0, missing N0, ambiguous
-    //     pairings, multipliers without K, non-replay / --live-orders).
+    // 10. Chain 1 parser (live key, default off): --usd-cap-k=K with N0=--target-notional-usd, the linked
+    //     stop/exposure derivation and its per-profile s/e (live keys since research/up-live-keys), and the refusals
+    //     (K<=0, missing N0, ambiguous pairings, s/e without K).
     // -------------------------------------------------------------------------------------------------
     {
         const std::vector<std::string> base{"toy_quant", "l2_replay", "/tmp/tq_iter_trades.csv",
@@ -1683,6 +1683,39 @@ int main()
             assert(near(cfg.kill_switch_loss_usd, 34.40, 1e-9));
             assert(near(cfg.max_exposure_usd, 86.00, 1e-9));
         }
+        // Native per-profile s/e (live keys since research/up-live-keys): s=0.5, e=1.5 at K=12, N0=4.30 ->
+        // stop 25.80 / exposure 77.40; the defaults 1.860465/7.720930 stay the 1x K=4 anchor.
+        {
+            AppConfig native;
+            std::string error;
+            assert(parse({"--usd-cap-k=12", "--target-notional-usd=4.30", "--usd-cap-stop-mult=0.5",
+                          "--usd-cap-exposure-mult=1.5", "--kill-switch-loss-usd=25.8",
+                          "--max-exposure-usd=77.4"}, native, error));
+            assert(near(native.usd_cap_stop_mult, 0.5, 1e-12) && near(native.usd_cap_exposure_mult, 1.5, 1e-12));
+            assert(near(native.kill_switch_loss_usd, 25.8, 1e-9) && near(native.max_exposure_usd, 77.4, 1e-9));
+            AppConfig derived;
+            std::string de;
+            assert(parse({"--usd-cap-k=12", "--target-notional-usd=4.30", "--usd-cap-stop-mult=0.5",
+                          "--usd-cap-exposure-mult=1.5"}, derived, de));
+            assert(near(derived.kill_switch_loss_usd, 25.8, 1e-9) && near(derived.max_exposure_usd, 77.4, 1e-9));
+            AppConfig bad_stop;
+            std::string bse;
+            assert(!parse({"--usd-cap-k=12", "--target-notional-usd=4.30", "--usd-cap-stop-mult=0.5",
+                           "--usd-cap-exposure-mult=1.5", "--kill-switch-loss-usd=96"}, bad_stop, bse));
+            assert(bse.find("25.8") != std::string::npos && bse.find("96") != std::string::npos &&
+                   bse.find("s=0.500000") != std::string::npos);
+            AppConfig bad_cap;
+            std::string bce;
+            assert(!parse({"--usd-cap-k=12", "--target-notional-usd=4.30", "--usd-cap-stop-mult=0.5",
+                           "--usd-cap-exposure-mult=1.5", "--max-exposure-usd=398.4"}, bad_cap, bce));
+            assert(bce.find("77.4") != std::string::npos && bce.find("398.4") != std::string::npos &&
+                   bce.find("e=1.500000") != std::string::npos);
+            AppConfig bad_zero;
+            std::string bze;
+            assert(!parse({"--usd-cap-k=12", "--target-notional-usd=4.30", "--usd-cap-stop-mult=0",
+                           "--usd-cap-exposure-mult=1.5"}, bad_zero, bze));
+            assert(bze.find("usd_cap_stop_mult") != std::string::npos || bze.find("usd-cap-stop-mult") != std::string::npos);
+        }
         // Explicit linked limits are accepted iff equal to s*K*N0 / e*K*N0 within 0.01 (a live profile carries both);
         // absent -> derived.  --usd-cap-k=0 is the off sentinel (0 default; accepted on the live path too).
         {
@@ -1731,8 +1764,8 @@ int main()
             assert(!parse({"--usd-cap-k=12", "--target-notional-usd=4.30", "--max-exposure-usd=132.8"}, cfg2, e2));
             assert(e2.find("398.4") != std::string::npos && e2.find("132.8") != std::string::npos);
         }
-        // Live/ws: --usd-cap-k is a live key; explicit equal limits are accepted, a mismatch or a CLI multiplier is
-        // refused with --live-orders; the ws surface takes the key too.
+        // Live/ws: --usd-cap-k and its s/e are live keys; explicit equal limits are accepted, a mismatch is refused
+        // naming both values, and the ws surface takes the keys too.
         {
             AppConfig live;
             std::string error;
@@ -1749,10 +1782,19 @@ int main()
             assert(me.find("398.4") != std::string::npos && me.find("132.8") != std::string::npos);
             AppConfig mult;
             std::string multe;
-            assert(!parse({"--usd-cap-k=12", "--target-notional-usd=4.30", "--usd-cap-stop-mult=2",
+            assert(parse({"--usd-cap-k=12", "--target-notional-usd=4.30", "--usd-cap-stop-mult=0.5",
+                          "--usd-cap-exposure-mult=1.5", "--kill-switch-loss-usd=25.8",
+                          "--max-exposure-usd=77.4", "--live-orders", "--venue-endpoint=127.0.0.1:8768",
+                          "--venue-max-orders=100"}, mult, multe));
+            assert(near(mult.kill_switch_loss_usd, 25.8, 1e-9) && near(mult.max_exposure_usd, 77.4, 1e-9) &&
+                   mult.live_orders);
+            AppConfig live_native_bad;
+            std::string lnbe;
+            assert(!parse({"--usd-cap-k=12", "--target-notional-usd=4.30", "--usd-cap-stop-mult=0.5",
+                           "--usd-cap-exposure-mult=1.5", "--kill-switch-loss-usd=96", "--max-exposure-usd=77.4",
                            "--live-orders", "--venue-endpoint=127.0.0.1:8768", "--venue-max-orders=100"},
-                          mult, multe));
-            assert(multe.find("replay-only") != std::string::npos);
+                          live_native_bad, lnbe));
+            assert(lnbe.find("25.8") != std::string::npos && lnbe.find("96") != std::string::npos);
         }
         {
             std::vector<std::string> ws{"toy_quant", "ws", "127.0.0.1:1", "UP-USDT-SWAP", "active_l2", "1",
@@ -1765,6 +1807,17 @@ int main()
             assert(parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error));
             assert(cfg.usd_cap_k == 12.0 && cfg.mode == AppMode::WebSocket);
             assert(near(cfg.kill_switch_loss_usd, 96.0, 1e-9) && near(cfg.max_exposure_usd, 398.40, 1e-9));
+            std::vector<std::string> ws_native{"toy_quant", "ws", "127.0.0.1:1", "UP-USDT-SWAP", "active_l2", "1",
+                                               "prorata", "--usd-cap-k=12", "--target-notional-usd=4.30",
+                                               "--usd-cap-stop-mult=0.5", "--usd-cap-exposure-mult=1.5",
+                                               "--kill-switch-loss-usd=25.8", "--max-exposure-usd=77.4"};
+            std::vector<char*> argv2;
+            for (auto& a : ws_native) argv2.push_back(a.data());
+            AppConfig cfg2;
+            std::string e2;
+            assert(parse_config(static_cast<int>(argv2.size()), argv2.data(), cfg2, e2));
+            assert(near(cfg2.kill_switch_loss_usd, 25.8, 1e-9) && near(cfg2.max_exposure_usd, 77.4, 1e-9) &&
+                   cfg2.mode == AppMode::WebSocket);
         }
     }
 
@@ -2158,28 +2211,63 @@ int main()
         {
             AppConfig live;
             std::string error;
-            assert(!parse({"--as-skew-ticks=10", "--as-skew-steady", "--live-orders", "--venue-endpoint=127.0.0.1:8768",
-                           "--venue-max-orders=100"}, live, error));
-            assert(error.find("replay-only") != std::string::npos);
+            assert(parse({"--as-skew-ticks=10", "--as-skew-steady", "--live-orders", "--venue-endpoint=127.0.0.1:8768",
+                          "--venue-max-orders=100"}, live, error));
+            assert(live.as_skew_ticks == 10.0 && live.as_skew_steady && live.live_orders);
         }
-        // Replay-only: refused with --live-orders and on ws.
+        // Live keys since research/up-live-keys: the clocks, activity parameters, budget and tick-scaled skew are
+        // accepted with --live-orders and on ws; the diffusion threshold, min-adverse conjunction and min-s floor stay
+        // replay-only and are refused on the live surface.
         {
             AppConfig live;
             std::string error;
-            assert(!parse({"--inventory-limit=500000000", "--aging-budget-u-s=600", "--live-orders",
-                           "--venue-endpoint=127.0.0.1:8768", "--venue-max-orders=100"},
-                          live, error));
-            assert(error.find("replay-only") != std::string::npos);
+            assert(parse({"--inventory-limit=500000000", "--aging-budget-u-s=600", "--aging-budget-clock=activity",
+                          "--aging-add-stop-s=600", "--aging-add-stop-clock=activity", "--as-skew-ticks=10",
+                          "--as-skew-steady", "--live-orders", "--venue-endpoint=127.0.0.1:8768",
+                          "--venue-max-orders=100"}, live, error));
+            assert(live.live_orders && live.aging_budget_u_s == 600.0 &&
+                   live.aging_budget_clock == "activity" && live.aging_add_stop_clock == "activity" &&
+                   live.as_skew_ticks == 10.0);
+            AppConfig live_tick;
+            std::string lte;
+            assert(parse({"--aging-add-stop-s=600", "--aging-add-stop-tick-scale=linear", "--quote-distance-bps=15",
+                          "--aging-add-stop-max-s=1200", "--live-orders", "--venue-endpoint=127.0.0.1:8768",
+                          "--venue-max-orders=100"}, live_tick, lte));
+            assert(live_tick.live_orders && live_tick.aging_add_stop_tick_scale == "linear" &&
+                   live_tick.aging_add_stop_max_s == 1200.0);
+            AppConfig live_diffusion;
+            std::string de;
+            assert(!parse({"--aging-add-stop-s=600", "--aging-add-stop-diffusion-k=1", "--quote-distance-bps=15",
+                           "--live-orders", "--venue-endpoint=127.0.0.1:8768", "--venue-max-orders=100"},
+                          live_diffusion, de));
+            assert(de.find("replay-only") != std::string::npos);
+            AppConfig live_adverse;
+            std::string ae;
+            assert(!parse({"--aging-add-stop-s=600", "--aging-add-stop-min-adverse-bps=5", "--live-orders",
+                           "--venue-endpoint=127.0.0.1:8768", "--venue-max-orders=100"}, live_adverse, ae));
+            assert(ae.find("replay-only") != std::string::npos);
         }
         {
             std::vector<std::string> ws{"toy_quant", "ws", "127.0.0.1:1", "UP-USDT-SWAP", "active_l2", "1", "prorata",
-                                        "--inventory-limit=500000000", "--aging-budget-u-s=600"};
+                                        "--inventory-limit=500000000", "--aging-budget-u-s=600",
+                                        "--aging-budget-clock=activity", "--aging-add-stop-s=600",
+                                        "--aging-add-stop-clock=activity", "--as-skew-ticks=10", "--as-skew-steady"};
             std::vector<char*> argv;
             for (auto& a : ws) argv.push_back(a.data());
             AppConfig cfg;
             std::string error;
-            assert(!parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error));
-            assert(error.find("replay-only") != std::string::npos);
+            assert(parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error));
+            assert(cfg.mode == AppMode::WebSocket && cfg.aging_budget_u_s == 600.0 &&
+                   cfg.aging_budget_clock == "activity" && cfg.as_skew_ticks == 10.0);
+            std::vector<std::string> ws_diffusion = ws;
+            ws_diffusion.push_back("--aging-add-stop-diffusion-k=1");
+            ws_diffusion.push_back("--quote-distance-bps=15");
+            std::vector<char*> argv2;
+            for (auto& a : ws_diffusion) argv2.push_back(a.data());
+            AppConfig cfg2;
+            std::string error2;
+            assert(!parse_config(static_cast<int>(argv2.size()), argv2.data(), cfg2, error2));
+            assert(error2.find("replay-only") != std::string::npos);
         }
     }
 

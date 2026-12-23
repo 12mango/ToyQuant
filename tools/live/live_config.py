@@ -268,11 +268,27 @@ REQUIRED_WITH = _DERIVED["required_with"]
 # 0 (usd_cap_k/aging_add_stop_s/clip_taper_p) and `hard` (aging_add_stop_mode) as off/default, so the reader does not
 # emit them. This keeps a defaults-writing profile from handing the engine an argv that differs from the arm it names.
 DEFAULT_OFF = {("engine", "usd_cap_k"): "zero", ("engine", "aging_add_stop_s"): "zero",
-               ("engine", "clip_taper_p"): "zero", ("engine", "aging_add_stop_mode"): "hard"}
+               ("engine", "clip_taper_p"): "zero", ("engine", "aging_add_stop_mode"): "hard",
+               # research/up-live-keys: the promoted clocks/budget/skew and per-profile s/e are skipped at their
+               # defaults so a defaults-writing profile gives the same argv as one that omits them.
+               ("engine", "aging_add_stop_clock"): "wall", ("engine", "aging_budget_clock"): "wall",
+               ("engine", "aging_budget_tick_scale"): "linear",
+               ("engine", "aging_add_stop_tick_scale"): "empty",
+               ("engine", "aging_budget_u_s"): "zero", ("engine", "aging_budget_taper_min"): "zero",
+               ("engine", "aging_budget_taper_p"): "number:2.0",
+               ("engine", "aging_activity_short_s"): "number:60.0",
+               ("engine", "aging_activity_median_s"): "number:900.0",
+               ("engine", "aging_activity_lo"): "number:0.25",
+               ("engine", "aging_activity_hi"): "number:4.0",
+               ("engine", "aging_add_stop_max_s"): "number:1800.0",
+               ("engine", "as_skew_ticks"): "zero",
+               ("engine", "usd_cap_stop_mult"): "number:1.8604651162790697",
+               ("engine", "usd_cap_exposure_mult"): "number:7.720930232558141"}
 
 
 def _off_value(name, value) -> bool:
-    """Whether this key carries its default/off value (0 for the numerics, `hard` for the mode)."""
+    """Whether this key carries its default/off value (0 for the numerics, `hard`/`wall`/`linear`, or the exact
+    numeric default the engine holds when the flag is absent)."""
     rule = DEFAULT_OFF.get(name)
     if rule is None:
         return False
@@ -280,6 +296,13 @@ def _off_value(name, value) -> bool:
     if rule == "zero":
         try:
             return float(text) == 0.0
+        except ValueError:
+            return False
+    if rule == "empty":
+        return text == ""
+    if rule.startswith("number:"):
+        try:
+            return float(text) == float(rule[len("number:"):])
         except ValueError:
             return False
     return text == rule
@@ -517,30 +540,165 @@ def validate(values, source="<text>"):
                 if not positive:
                     raise ValueError(f"{source}: engine.aging_add_stop_mode=soft needs {name} > 0 "
                                      f"(the age threshold and the taper exponent)")
+    # research/up-live-keys: the promoted NES-native clocks, activity clock, position-time budget and tick-scaled
+    # A-S ruler.  Refused here (ExecStartPre / install gate) rather than on the host, where a unit exits 1 into a
+    # restart loop: values and enums, the parent each parameter needs, the quote distance the tick clocks read, and
+    # the budget's position cap.
+    def _number(key, default=None):
+        raw = values.get(_pair(key), default)
+        if raw is None:
+            return None
+        try:
+            return float(str(raw).strip())
+        except ValueError:
+            raise ValueError(f"{source}: {key} is a number, got {raw!r}")
+
+    def _text(key):
+        raw = values.get(_pair(key))
+        return None if raw is None else str(raw).strip()
+
+    s = _number("engine.usd_cap_stop_mult", 32.0 / 17.20)
+    e = _number("engine.usd_cap_exposure_mult", 132.8 / 17.20)
+    # s/e are "named" only when they differ from the 1x anchor default: a profile that writes the default values is
+    # the same as one that omits them (the reader skips the default flags and the engine holds the same numbers).
+    stop_mult_given = ("engine", "usd_cap_stop_mult") in values and abs(s - 32.0 / 17.20) > 1e-12
+    exposure_mult_given = ("engine", "usd_cap_exposure_mult") in values and abs(e - 132.8 / 17.20) > 1e-12
+    if not (s > 0.0):
+        raise ValueError(f"{source}: engine.usd_cap_stop_mult is the linked stop ratio s and must be > 0, got {s!r}")
+    if not (e > 0.0):
+        raise ValueError(f"{source}: engine.usd_cap_exposure_mult is the linked exposure ratio e and must be > 0, "
+                         f"got {e!r}")
+    for key, floor, label in (("engine.aging_budget_u_s", 0.0, "non-negative"),
+                              ("engine.aging_budget_taper_min", 0.0, "non-negative"),
+                              ("engine.as_skew_ticks", 0.0, "non-negative")):
+        value = _number(key, 0.0)
+        if floor == 0.0 and value < 0.0:
+            raise ValueError(f"{source}: {key} must be {label}, got {values.get(_pair(key))!r}")
+    for key in ("engine.aging_budget_taper_p", "engine.aging_activity_short_s", "engine.aging_activity_median_s",
+                "engine.aging_activity_lo", "engine.aging_activity_hi", "engine.aging_add_stop_max_s"):
+        default = {"engine.aging_budget_taper_p": 2.0, "engine.aging_activity_short_s": 60.0,
+                   "engine.aging_activity_median_s": 900.0, "engine.aging_activity_lo": 0.25,
+                   "engine.aging_activity_hi": 4.0, "engine.aging_add_stop_max_s": 1800.0}[key]
+        value = _number(key, default)
+        if not (value > 0.0):
+            raise ValueError(f"{source}: {key} must be positive, got {values.get(_pair(key))!r}")
+    aging_stop_clock = _text("engine.aging_add_stop_clock") or "wall"
+    if aging_stop_clock not in ("wall", "activity"):
+        raise ValueError(f"{source}: engine.aging_add_stop_clock must be wall or activity, got {aging_stop_clock!r}")
+    budget_clock = _text("engine.aging_budget_clock") or "wall"
+    if budget_clock not in ("wall", "tick", "activity"):
+        raise ValueError(f"{source}: engine.aging_budget_clock must be wall, tick or activity, got {budget_clock!r}")
+    budget_tick_scale = _text("engine.aging_budget_tick_scale") or "linear"
+    if budget_tick_scale not in ("linear", "sqrt"):
+        raise ValueError(f"{source}: engine.aging_budget_tick_scale must be linear or sqrt, got {budget_tick_scale!r}")
+    aging_tick_scale = _text("engine.aging_add_stop_tick_scale") or ""
+    if aging_tick_scale not in ("", "linear", "sqrt"):
+        raise ValueError(f"{source}: engine.aging_add_stop_tick_scale must be linear or sqrt, got {aging_tick_scale!r}")
+    activity_used = aging_stop_clock == "activity" or (budget_clock == "activity" and _number("engine.aging_budget_u_s", 0.0) > 0.0)
+    activity_keys = ("engine.aging_activity_short_s", "engine.aging_activity_median_s", "engine.aging_activity_lo",
+                     "engine.aging_activity_hi")
+    activity_defaults = {"engine.aging_activity_short_s": 60.0, "engine.aging_activity_median_s": 900.0,
+                         "engine.aging_activity_lo": 0.25, "engine.aging_activity_hi": 4.0}
+    activity_given = [key for key in activity_keys
+                      if _pair(key) in values and abs(_number(key, activity_defaults[key]) - activity_defaults[key]) > 1e-12]
+    if activity_given and not activity_used:
+        raise ValueError(f"{source}: {', '.join(activity_given)} configure an activity clock; name "
+                         f"engine.aging_budget_clock: activity or engine.aging_add_stop_clock: activity")
+    short_s = _number("engine.aging_activity_short_s", 60.0)
+    median_s = _number("engine.aging_activity_median_s", 900.0)
+    if median_s < short_s:
+        raise ValueError(f"{source}: engine.aging_activity_median_s ({median_s:g}) must be >= "
+                         f"engine.aging_activity_short_s ({short_s:g})")
+    lo = _number("engine.aging_activity_lo", 0.25)
+    hi = _number("engine.aging_activity_hi", 4.0)
+    if hi < lo:
+        raise ValueError(f"{source}: engine.aging_activity_hi ({hi:g}) must be >= engine.aging_activity_lo ({lo:g})")
+    quote_distance = _number("engine.quote_distance_bps", 0.0)
+    budget_u = _number("engine.aging_budget_u_s", 0.0)
+    budget_param_keys = ("engine.aging_budget_taper_p", "engine.aging_budget_taper_min", "engine.aging_budget_clock",
+                         "engine.aging_budget_tick_scale")
+    budget_given = []
+    if ("engine", "aging_budget_taper_p") in values and abs(_number("engine.aging_budget_taper_p", 2.0) - 2.0) > 1e-12:
+        budget_given.append("engine.aging_budget_taper_p")
+    if ("engine", "aging_budget_taper_min") in values and abs(_number("engine.aging_budget_taper_min", 0.0)) > 1e-12:
+        budget_given.append("engine.aging_budget_taper_min")
+    if ("engine", "aging_budget_clock") in values and _text("engine.aging_budget_clock") not in (None, "", "wall"):
+        budget_given.append("engine.aging_budget_clock")
+    if ("engine", "aging_budget_tick_scale") in values and _text("engine.aging_budget_tick_scale") not in (None, "", "linear"):
+        budget_given.append("engine.aging_budget_tick_scale")
+    if budget_given and not (budget_u > 0.0):
+        raise ValueError(f"{source}: {', '.join(budget_given)} need engine.aging_budget_u_s > 0 (the budget size; "
+                         f"0 = off)")
+    if budget_u > 0.0:
+        if not (quote_distance > 0.0) and budget_clock == "tick":
+            raise ValueError(f"{source}: engine.aging_budget_clock=tick needs engine.quote_distance_bps > 0 as its "
+                             f"d_target")
+        if budget_clock != "tick" and budget_tick_scale != "linear":
+            raise ValueError(f"{source}: engine.aging_budget_tick_scale only applies with "
+                             f"engine.aging_budget_clock: tick")
+        if _number("engine.aging_budget_taper_min", 0.0) > 1.0e9:
+            raise ValueError(f"{source}: engine.aging_budget_taper_min is a contract count floor and must be small")
+        cap_named = (_number("engine.target_notional_usd", 0.0) > 0.0 or
+                     _number("engine.inventory_limit", 0.0) > 0.0 or
+                     any(section == "schedule" for section, _ in values))
+        if not cap_named:
+            raise ValueError(f"{source}: engine.aging_budget_u_s needs a position cap to normalize u=|position|/"
+                             f"risk_limit(): name engine.target_notional_usd > 0, engine.inventory_limit > 0 or a "
+                             f"schedule row")
+    aging_stop = _number("engine.aging_add_stop_s", 0.0)
+    max_s = _number("engine.aging_add_stop_max_s", 1800.0)
+    if aging_stop_clock == "activity" and aging_tick_scale:
+        raise ValueError(f"{source}: engine.aging_add_stop_clock=activity and engine.aging_add_stop_tick_scale are two "
+                         f"aging clocks; name one")
+    if aging_stop_clock == "activity" and not (aging_stop > 0.0):
+        raise ValueError(f"{source}: engine.aging_add_stop_clock=activity needs engine.aging_add_stop_s > 0 (the "
+                         f"threshold the clock feeds)")
+    if aging_tick_scale:
+        if not (aging_stop > 0.0):
+            raise ValueError(f"{source}: engine.aging_add_stop_tick_scale needs engine.aging_add_stop_s > 0 as its "
+                             f"base window tau0")
+        if not (quote_distance > 0.0):
+            raise ValueError(f"{source}: engine.aging_add_stop_tick_scale needs engine.quote_distance_bps > 0 as its "
+                             f"d_target")
+        if max_s < aging_stop:
+            raise ValueError(f"{source}: engine.aging_add_stop_max_s ({max_s:g}) must be at least "
+                             f"engine.aging_add_stop_s ({aging_stop:g}) when engine.aging_add_stop_tick_scale is set")
+    if max_s <= 60.0:
+        raise ValueError(f"{source}: engine.aging_add_stop_max_s must exceed the 60 s diffusion floor, got {max_s:g}")
+    skew_ticks = _number("engine.as_skew_ticks", 0.0)
+    if skew_ticks > 0.0:
+        if not _truthy(values.get(("engine", "as_skew_steady"), "false")):
+            raise ValueError(f"{source}: engine.as_skew_ticks needs a clock: engine.as_skew_steady: true (the 24/7 "
+                             f"constant tau; a live file has no session-start/wind-down pair)")
     usd_cap = values.get(("engine", "usd_cap_k"))
+    k = 0.0
     if usd_cap is not None:
         try:
             k = float(str(usd_cap).strip())
         except ValueError:
             k = 0.0
-        if k > 0.0:
-            n0 = float(str(values.get(("engine", "target_notional_usd"), "0")).strip())
-            s, e = 32.0 / 17.20, 132.8 / 17.20
-            l_max = k * n0
-            want_stop, want_cap = s * l_max, e * l_max
-            for key, want, formula in (("engine.kill_switch_loss_usd", want_stop, "s*K*N0"),
-                                       ("engine.max_exposure_usd", want_cap, "e*K*N0")):
-                raw = values.get(_pair(key))
-                if raw is None:
-                    raise ValueError(f"{source}: engine.usd_cap_k={k:g} needs {key} = {formula} = {want:.2f} "
-                                     f"(K={k:g}, N0={n0:.2f}); a live profile declares both linked limits")
-                try:
-                    declared = float(str(raw).strip())
-                except ValueError:
-                    raise ValueError(f"{source}: {key} is a number, got {raw!r}")
-                if abs(declared - want) > 0.01:
-                    raise ValueError(f"{source}: {key}={declared:.2f} disagrees with engine.usd_cap_k={k:g}: "
-                                     f"{formula} = {want:.2f} (K={k:g}, N0={n0:.2f}); must match within 0.01")
+    if k > 0.0:
+        n0 = float(str(values.get(("engine", "target_notional_usd"), "0")).strip())
+        l_max = k * n0
+        want_stop, want_cap = s * l_max, e * l_max
+        for key, want, formula in (("engine.kill_switch_loss_usd", want_stop, "s*K*N0"),
+                                   ("engine.max_exposure_usd", want_cap, "e*K*N0")):
+            raw = values.get(_pair(key))
+            if raw is None:
+                raise ValueError(f"{source}: engine.usd_cap_k={k:g} needs {key} = {formula} = {want:.2f} "
+                                 f"(K={k:g}, N0={n0:.2f}); a live profile declares both linked limits")
+            try:
+                declared = float(str(raw).strip())
+            except ValueError:
+                raise ValueError(f"{source}: {key} is a number, got {raw!r}")
+            if abs(declared - want) > 0.01:
+                raise ValueError(f"{source}: {key}={declared:.2f} disagrees with engine.usd_cap_k={k:g}: "
+                                 f"{formula} = {want:.2f} (K={k:g}, N0={n0:.2f}, "
+                                 f"{'s' if formula.startswith('s') else 'e'}={s if formula.startswith('s') else e:g}); "
+                                 f"must match within 0.01")
+    elif stop_mult_given or exposure_mult_given:
+        raise ValueError(f"{source}: engine.usd_cap_stop_mult/engine.usd_cap_exposure_mult configure "
+                         f"engine.usd_cap_k and need engine.usd_cap_k > 0")
     return values
 
 
@@ -1095,13 +1253,69 @@ schedule:
         _cfg = Path(_tmp) / "live.yaml"
         _cfg.write_text("engine:\n  symbol: UP-USDT-SWAP\n  strategy: active_l2\n", encoding="utf-8")
         for assignment in ("engine.usd_cap_k=12", "engine.aging_add_stop_s=600",
-                           "engine.clip_taper_p=2", "engine.aging_add_stop_mode=soft"):
+                           "engine.clip_taper_p=2", "engine.aging_add_stop_mode=soft",
+                           "engine.usd_cap_stop_mult=0.5", "engine.usd_cap_exposure_mult=1.5",
+                           "engine.aging_budget_u_s=600", "engine.aging_budget_taper_p=3",
+                           "engine.aging_budget_taper_min=1"):
             try:
                 set_key(str(_cfg), assignment)
             except ValueError as error:
                 assert "is the operator's" in str(error), (assignment, str(error))
             else:
                 raise AssertionError(f"set_key accepted {assignment}")
+    # research/up-live-keys: per-profile s/e + promoted clocks/activity/budget/tick-skew emit flags, validate their
+    # parents, and keep the defaults-writing argv equal to the omitted one.
+    live_keys = {**base_pos, ("engine", "target_notional_usd"): "4.30", ("engine", "usd_cap_k"): "12",
+                 ("engine", "usd_cap_stop_mult"): "0.5", ("engine", "usd_cap_exposure_mult"): "1.5",
+                 ("engine", "kill_switch_loss_usd"): "25.8", ("engine", "max_exposure_usd"): "77.4",
+                 ("engine", "inventory_limit"): "500000000", ("engine", "quote_distance_bps"): "15",
+                 ("engine", "aging_add_stop_s"): "600", ("engine", "aging_add_stop_clock"): "activity",
+                 ("engine", "aging_activity_short_s"): "60", ("engine", "aging_activity_median_s"): "300",
+                 ("engine", "aging_activity_lo"): "0.5", ("engine", "aging_activity_hi"): "2.0",
+                 ("engine", "aging_budget_u_s"): "600", ("engine", "aging_budget_taper_p"): "2",
+                 ("engine", "aging_budget_taper_min"): "1", ("engine", "aging_budget_clock"): "activity",
+                 ("engine", "as_skew_ticks"): "10", ("engine", "as_skew_steady"): "true"}
+    validate(live_keys)
+    lk_flags = flags(live_keys)
+    for expected in ("--usd-cap-k=12", "--usd-cap-stop-mult=0.5", "--usd-cap-exposure-mult=1.5",
+                     "--kill-switch-loss-usd=25.8", "--max-exposure-usd=77.4",
+                     "--aging-add-stop-clock=activity", "--aging-activity-median-s=300",
+                     "--aging-budget-u-s=600", "--aging-budget-taper-min=1", "--aging-budget-clock=activity",
+                     "--as-skew-ticks=10", "--as-skew-steady"):
+        assert expected in lk_flags, (expected, lk_flags)
+    assert "--inventory-limit=500000000" not in lk_flags, lk_flags
+    # s/e defaults are skipped; a defaults-writing profile gives the omitted argv.
+    lk_defaults = {**base_pos, ("engine", "usd_cap_k"): "0", ("engine", "aging_add_stop_clock"): "wall",
+                   ("engine", "aging_budget_u_s"): "0", ("engine", "aging_budget_taper_p"): "2",
+                   ("engine", "aging_budget_taper_min"): "0", ("engine", "aging_budget_clock"): "wall",
+                   ("engine", "aging_budget_tick_scale"): "linear",
+                   ("engine", "aging_add_stop_tick_scale"): "", ("engine", "aging_add_stop_max_s"): "1800",
+                   ("engine", "aging_activity_short_s"): "60", ("engine", "aging_activity_median_s"): "900",
+                   ("engine", "aging_activity_lo"): "0.25", ("engine", "aging_activity_hi"): "4.0",
+                   ("engine", "as_skew_ticks"): "0", ("engine", "usd_cap_stop_mult"): "1.8604651162790697",
+                   ("engine", "usd_cap_exposure_mult"): "7.720930232558141"}
+    assert flags(lk_defaults) == flags(base_pos), (flags(lk_defaults), flags(base_pos))
+    refuses({**live_keys, ("engine", "kill_switch_loss_usd"): "96"}, "25.80")
+    refuses({**live_keys, ("engine", "max_exposure_usd"): "398.4"}, "77.40")
+    refuses({**live_keys, ("engine", "usd_cap_stop_mult"): "0"}, "usd_cap_stop_mult")
+    refuses({key: value for key, value in live_keys.items() if key != ("engine", "usd_cap_k")}, "usd_cap_k")
+    refuses({**live_keys, ("engine", "aging_budget_clock"): "activity",
+             ("engine", "aging_budget_u_s"): "0"}, "aging_budget_u_s")
+    refuses({**live_keys, ("engine", "aging_activity_lo"): "0.5", ("engine", "aging_budget_clock"): "wall",
+             ("engine", "aging_add_stop_clock"): "wall"}, "activity clock")
+    tick_case = {k: v for k, v in live_keys.items() if k != ("engine", "quote_distance_bps")}
+    tick_case[("engine", "aging_budget_clock")] = "tick"
+    refuses(tick_case, "quote_distance_bps")
+    skew_case = {k: v for k, v in live_keys.items() if k != ("engine", "as_skew_steady")}
+    refuses(skew_case, "as_skew_steady")
+    tick_max = {k: v for k, v in live_keys.items() if k != ("engine", "aging_add_stop_clock")}
+    tick_max[("engine", "aging_add_stop_tick_scale")] = "linear"
+    tick_max[("engine", "aging_add_stop_max_s")] = "300"
+    refuses(tick_max, "aging_add_stop_max_s")
+    refuses({**live_keys, ("engine", "aging_add_stop_tick_scale"): "linear"}, "two aging clocks")
+    refuses({**live_keys, ("engine", "aging_add_stop_s"): "0", ("engine", "aging_budget_u_s"): "0",
+             ("engine", "aging_budget_taper_p"): "2", ("engine", "aging_budget_taper_min"): "0",
+             ("engine", "aging_budget_clock"): "wall"}, "aging_add_stop_s")
     print("self-test OK")
     return 0
 
