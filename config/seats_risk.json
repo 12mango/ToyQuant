@@ -1,6 +1,6 @@
 {
   "equity_usd": 1970.76,
-  "note": "Owner GO pending 2026-12-23 (finalist volscale_d20; Path A new-keys release + intermediate ruler): equity $1,970.76 (owner +$1,000 top-up, --ops account 17:11Z); UP ceiling 77.40 = e_up*K*N0 = 1.5*51.60, share 0.03927; DNA 332.52/0.16873 and NES 53.80/0.0273 unchanged; sum of active shares 0.23530; sum of ceilings 463.72 = 0.235x of equity; 1.0x max concurrent peak (UP 59.47 + DNA 221.68 + NES 52.71 = 333.86) = 0.169x; account_policy 2956.14 (1.5 x E) unchanged; E_min 368.57, covered (+1,602.19).",
+  "note": "Owner GO pending 2026-12-23 (finalist volscale_markoutcover; Path A new-keys release + intermediate ruler): equity $1,970.76 (owner +$1,000 top-up, --ops account 17:11Z); UP ceiling 77.40 = e_up*K*N0 = 1.5*51.60, share 0.03927; DNA 332.52/0.16873 and NES 53.80/0.0273 unchanged; sum of active shares 0.23530; sum of ceilings 463.72 = 0.235x of equity; 1.0x max concurrent peak (UP 59.47 + DNA 221.68 + NES 52.71 = 333.86) = 0.169x; account_policy 2956.14 (1.5 x E) unchanged; E_min 368.57, covered (+1,602.19).",
   "seats": {
     "dna": {
       "ct_val": 10.0,
@@ -25,7 +25,7 @@
         "start": "00:00",
         "stop": "24:00"
       },
-      "note": "UP finalist (volscale_d20; Path A, intermediate ruler): as_skew_vol_scale_ref 5 + advance_debounce_ms 20000; K=12@1x, N0=4.30, L_max=K*N0=51.60; s_up 0.5 -> linked stop $25.80 = 0.5*51.60; e_up 1.5 -> linked exposure/ceiling $77.40 = 1.5*51.60; share 0.03927 = 77.40/1970.76; peak_contracts 144 = L0_ct(0.0413) 124 + 2x clip 10 = $59.47 (<= 77.40); E_min = 25.80/0.07 = $368.57 (a floor top-up is $368.58; measured equity 1970.76 covers it with $1,602.19 margin); 1.0x concurrent peak 333.86 = UP 59.47 + DNA 221.68 + NES 52.71 = 0.169x (06:00-12:00); sum ceilings 463.72; account_policy 2956.14 unchanged. DNA 332.52/0.16873 and NES 53.80/0.0273 unchanged."
+      "note": "UP finalist (volscale_markoutcover; Path A, intermediate ruler): as_skew_vol_scale_ref 5 + markout_cover true; K=12@1x, N0=4.30, L_max=K*N0=51.60; s_up 0.5 -> linked stop $25.80 = 0.5*51.60; e_up 1.5 -> linked exposure/ceiling $77.40 = 1.5*51.60; share 0.03927 = 77.40/1970.76; peak_contracts 144 = L0_ct(0.0413) 124 + 2x clip 10 = $59.47 (<= 77.40); E_min = 25.80/0.07 = $368.57 (a floor top-up is $368.58; measured equity 1970.76 covers it with $1,602.19 margin); 1.0x concurrent peak 333.86 = UP 59.47 + DNA 221.68 + NES 52.71 = 0.169x (06:00-12:00); sum ceilings 463.72; account_policy 2956.14 unchanged. DNA 332.52/0.16873 and NES 53.80/0.0273 unchanged."
     }
   },
   "total_share": 0.2353

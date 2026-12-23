@@ -1,7 +1,7 @@
-# The UP seat's UP finalist profile (volscale_d20; Path A: new keys + intermediate ruler): owner GO pending 2026-12-23.
+# The UP seat's UP finalist profile (volscale_markoutcover; Path A: new keys + intermediate ruler): owner GO pending 2026-12-23.
 #
 # Base = the live UP v2 42-setting profile (profiles/up_v2_c1.yaml at 7281d59): C1_as10 + Chain 1 K12@1x + T*=age600,
-# N0 4.30, L_max,USD = K*N0 = 51.60. Finalist keys: as_skew_vol_scale_ref: 5, advance_debounce_ms: 20000.
+# N0 4.30, L_max,USD = K*N0 = 51.60. Finalist keys: as_skew_vol_scale_ref: 5, markout_cover: true.
 # Intermediate ruler: engine.usd_cap_stop_mult: 0.5, engine.usd_cap_exposure_mult: 1.5 ->
 #   kill_switch_loss_usd 25.80 = 0.5*51.60; max_exposure_usd 77.40 = 1.5*51.60; equity floor E_min 25.80/0.07 = $368.57
 #   (a floor top-up is $368.58; equity $1,970.76 covers it). Requires the up-live-keys release (per-profile s/e).
@@ -32,7 +32,7 @@ engine:
   inventory_limit: 500000000
   extra_layers: 1
   post_only: true
-  advance_debounce_ms: 20000  # volscale_d20: 20 s advance debounce (E2 d20; base was 5 s)
+  advance_debounce_ms: 5000   # C1_as10: 5 s advance debounce (was 40 s on up_all_day_10_50)
   # Jump trigger: the tick-scaled ruler max(20, K * tick_bps) bps with K=1.5, cooldown 5000 ms (unchanged from the
   # 2026-12-21 09:24 HKT owner decision; C1_as10 keeps k=1.5).
   jump_window_ms: 1000
@@ -65,6 +65,7 @@ engine:
   linear_skew_off: true
   as_skew_steady: true
   as_skew_vol_scale_ref: 5
+  markout_cover: true
   # l5_guard is OFF in C1_as10 (absent = false); at the live 0.034 mid its EV is +14.96 bps so this is the tested arm.
 # environment: constant on this host, not a strategy decision
   live_orders: true
