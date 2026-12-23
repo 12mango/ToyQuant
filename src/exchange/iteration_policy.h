@@ -6,6 +6,8 @@
 #include <utility>
 #include <vector>
 
+#include "strategy/decouple/seat_envelope.h"
+
 /*
 -------------------------------------------
  Iteration policy (Phase 0: I1 / I2 / I3, default off)
@@ -336,43 +338,27 @@ inline int64_t target_notional_contracts(double target_usd, double price, double
     return contracts;
 }
 
-// Chain 1 USD-ized position cap (replay-only, default off; `--usd-cap-k=K` + `--target-notional-usd=N0`):
-//   L_max,USD = K * N0
-//   L0_ct(P)  = max(1, floor(K * N0 / (P * ct_val)))
-// P is the view's reference mid 0.5*(bid+ask) -- the same price the I1 clip reads -- so the conversion is causal
-// (no look-ahead) and the cap moves with the mid. ct_val is the instrument's contract size in tokens (UP: 10, i.e.
-// 1 ct = 10 tokens = 1e7 engine units). Flooring keeps the contract cap at or below L_max,USD; the 1e-9 epsilon only
-// absorbs a binary division landing a hair under an integer at the exact boundary (K=4, N0=4.30, P=0.0344 -> 50).
-inline double usd_cap_l_max_usd(double k, double n0)
-{
-    if (!(k > 0.0) || !(n0 > 0.0)) return 0.0;
-    return k * n0;
-}
+// Engine-decouple layer 4 (SeatEnvelope) owns the USD envelope arithmetic; the names stay in `iteration` so the
+// strategy, the app config and the unit tests keep one spelling (moved verbatim, bit-exact).
+using decouple::seat::kAnchorLMaxUsd;
+using decouple::seat::kStopMult;
+using decouple::seat::kExposureMult;
+inline constexpr double kUsdCapAnchorLMaxUsd = kAnchorLMaxUsd;
+inline constexpr double kUsdCapStopMult = kStopMult;
+inline constexpr double kUsdCapExposureMult = kExposureMult;
 
+inline double usd_cap_l_max_usd(double k, double n0) { return decouple::seat::l_max_usd(k, n0); }
 inline int64_t usd_cap_contracts(double k, double n0, double price, double ct_val)
 {
-    if (!(k > 0.0) || !(n0 > 0.0) || !(price > 0.0) || !(ct_val > 0.0)) return 0;
-    const double raw = (k * n0) / (price * ct_val);
-    return std::max<int64_t>(1, static_cast<int64_t>(std::floor(raw + 1e-9)));
+    return decouple::seat::contracts(k, n0, price, ct_val);
 }
-
-// The linked session risk envelope (Chain 1): the 1x live anchor is K=4, N0=4.30 -> L_max,USD=17.20, stop $32 and
-// exposure $132.80 (the 1x declared tree values), so s = 32/17.20 and e = 132.8/17.20. At K=4 those reproduce the
-// 1x values exactly; the overrides `--usd-cap-stop-mult`/`--usd-cap-exposure-mult` replace s/e.
-inline constexpr double kUsdCapAnchorLMaxUsd = 17.20;
-inline constexpr double kUsdCapStopMult = 32.0 / kUsdCapAnchorLMaxUsd;
-inline constexpr double kUsdCapExposureMult = 132.8 / kUsdCapAnchorLMaxUsd;
-
 inline double usd_cap_linked_loss_usd(double l_max_usd, double stop_mult)
 {
-    if (!(l_max_usd > 0.0) || !(stop_mult > 0.0)) return 0.0;
-    return l_max_usd * stop_mult;
+    return decouple::seat::linked_loss_usd(l_max_usd, stop_mult);
 }
-
 inline double usd_cap_linked_exposure_usd(double l_max_usd, double exposure_mult)
 {
-    if (!(l_max_usd > 0.0) || !(exposure_mult > 0.0)) return 0.0;
-    return l_max_usd * exposure_mult;
+    return decouple::seat::linked_exposure_usd(l_max_usd, exposure_mult);
 }
 
 // ---------------------------------------------------------------------------------------------------------
