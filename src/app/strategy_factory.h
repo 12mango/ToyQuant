@@ -93,6 +93,28 @@ struct StrategyFactoryConfig
     std::string aging_add_stop_mode = "hard";
     // M2a clip taper, M3 state-conditional active exit and M4 layer allocation (offline re-design; replay-only, default off).
     double clip_taper_p = 0.0;
+    // NES native Phase 0 (replay-only, default off/neutral; not in the 91 live keys):
+    //   aging clocks: --aging-add-stop-tick-scale=linear|sqrt, --aging-add-stop-diffusion-k=K (+ --aging-add-stop-min-s/
+    //   --aging-add-stop-max-s), --aging-add-stop-min-adverse-bps=B, --aging-add-stop-clock=wall|activity;
+    //   position-time budget: --aging-budget-u-s=B_u (0 = off), --aging-budget-taper-p=P, --aging-budget-taper-min=M
+    //   (contracts floor, 0 = none), --aging-budget-clock=wall|tick|activity, --aging-budget-tick-scale=linear|sqrt;
+    //   activity clock: --aging-activity-short-s=60, --aging-activity-median-s=900, --aging-activity-lo=0.25,
+    //   --aging-activity-hi=4.0 (short traded-notional window vs rolling median of short-window buckets).
+    double aging_add_stop_min_adverse_bps = 0.0;
+    double aging_add_stop_diffusion_k = 0.0;
+    double aging_add_stop_min_s = 60.0;
+    double aging_add_stop_max_s = 1800.0;
+    std::string aging_add_stop_tick_scale;
+    std::string aging_add_stop_clock = "wall";
+    double aging_budget_u_s = 0.0;
+    double aging_budget_taper_p = 2.0;
+    double aging_budget_taper_min = 0.0;
+    std::string aging_budget_clock = "wall";
+    std::string aging_budget_tick_scale = "linear";
+    double aging_activity_short_s = 60.0;
+    double aging_activity_median_s = 900.0;
+    double aging_activity_lo = 0.25;
+    double aging_activity_hi = 4.0;
     double state_taker_u_safe = 0.0;
     double state_taker_t = 600.0;
     double state_taker_slice_frac = 0.25;
@@ -156,6 +178,7 @@ struct StrategyFactoryConfig
     // From --as-skew-bps / --session-start: the time-decaying skew and the clock it counts down from. The session
     // start is minutes of the UTC day; -1 is the unset sentinel so that a genuine 00:00 start is not read as absent.
     double as_skew_bps = 0.0;
+    double as_skew_ticks = 0.0;
     double session_start_minute = -1.0;
     // From --max-depth-ratio / --depth-ladder-max: the per-rung cap on the displayed touch size and the rung count.
     // The rung default is 4, the engine's own count, so an omitted flag and a schema-defaulted one agree.

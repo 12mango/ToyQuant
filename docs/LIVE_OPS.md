@@ -111,8 +111,11 @@ profile must carry the same ceiling. `tools/gate/check_params.py --seats` audits
 names a stale share without failing), and the Chain 1 USD-ized cap is a live declaration since
 `ops/up-live-usd-cap`: `engine.usd_cap_k` (`K`, `OWNER_ONLY`, profile/install-only -- not
 `--set`-tunable) with `engine.target_notional_usd` (`N0`), and the linked
-`kill_switch_loss_usd = s x K x N0` and `max_exposure_usd = e x K x N0` (`s = 1.860465`,
-`e = 7.720930`). The live reader (`tools/live/live_config.py`) emits the cap flags, omits
+`kill_switch_loss_usd = s x K x N0` and `max_exposure_usd = e x K x N0`; since `research/up-live-keys`
+the ratios are per-profile live keys `engine.usd_cap_stop_mult` (`s`) and `engine.usd_cap_exposure_mult`
+(`e`), defaulting to the 1x K=4 anchor (`s = 1.860465`, `e = 7.720930`) and leaving every existing
+profile bit-identical when absent. A native profile can declare its own envelope, e.g. `s=0.5`,
+`e=1.5` at K=12, N0=4.30 -> stop `$25.80`, exposure `$77.40`. The live reader (`tools/live/live_config.py`) emits the cap flags and the profile's s/e, omits
 `--inventory-limit` (the profile's `inventory_limit` is only the install/fallback placeholder;
 the engine recomputes `L0_ct(P) = max(1, floor(K x N0 / (P x ctVal)))` each view), and refuses a
 profile whose linked stop/exposure disagrees with `s*K*N0`/`e*K*N0` by more than `0.01`; the
@@ -126,6 +129,18 @@ refuses an installed `live-<seat>.yaml` whose linked stop/exposure/`target_notio
 missing or disagrees. The A1 v3.1 size-skew keys `engine.aging_add_stop_s` (0 = off, `age600` =
 600), `engine.clip_taper_p` (0 = off; SK1/SK2 p=2) and `engine.aging_add_stop_mode` (`hard`
 default / `soft` = SK2; soft needs S>0 and P>0) are live keys on the same profile/install basis.
+The UP final-switch clocks are live keys since `research/up-live-keys` too, all profile/install-only
+or agent-tunable and default-off/neutral: `engine.aging_add_stop_clock=wall|activity`, the activity
+parameters `engine.aging_activity_short_s=60`/`aging_activity_median_s=900`/`aging_activity_lo=0.25`/
+`aging_activity_hi=4.0` (rate `r = clamp(short/median, lo, hi)` scaling the aging/budget clock),
+`engine.aging_add_stop_tick_scale=linear|sqrt` with `engine.aging_add_stop_max_s=1800`, the
+position-time budget `engine.aging_budget_u_s` (0 = off; `b = integral u d(clock)`), `aging_budget_taper_p=2`,
+`aging_budget_taper_min` (contracts floor, 0 = none), `aging_budget_clock=wall|tick|activity`,
+`aging_budget_tick_scale=linear|sqrt`, and the tick-scaled A-S ruler `engine.as_skew_ticks` (needs an A-S
+clock such as `as_skew_steady: true`). The diffusion threshold, min-adverse conjunction and min-s floor stay
+replay-only. `live_config.validate` and `seat_ready --linkage` refuse a missing parent/input before the window
+(tick clocks without `quote_distance_bps`, budget parameters without `aging_budget_u_s`, activity parameters
+without an activity clock, etc.); `check_params` and `seat_ready` read the profile's s/e.
 Do not arm a seat whose profile declares that cap until `check_params` and the pre-window
 `seat_ready` check are clean and the installed `max_exposure_usd` equals the declared ceiling.
 Cutover order for a USD-cap seat is **deploy first** (the shipped binary, `live_config.py`,

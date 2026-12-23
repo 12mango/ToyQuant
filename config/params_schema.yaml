@@ -30,6 +30,96 @@ params:
     authority: AGENT_TUNABLE
     unit: milliseconds
     evidence_ref: "ROADMAP Tier 1 #4 (40000 stands on 59 days)"
+  engine.aging_activity_hi:
+    name: engine.aging_activity_hi
+    type: number
+    default: 4.0  # app_config.h: aging_activity_hi = 4.0
+    range: {exclusive_min: 0}  # app_config.cpp: "--aging-activity-hi must be a positive rate cap (default 4.0)"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--aging-activity-hi"
+    cpp_field: aging_activity_hi
+    quadrant: boundary
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: ratio
+    evidence_ref: "NES native Phase 0 (owner 10:30 12-23): activity/turnover clock for the UP final switch; E1/Exp1-2 finalist"
+  engine.aging_activity_lo:
+    name: engine.aging_activity_lo
+    type: number
+    default: 0.25  # app_config.h: aging_activity_lo = 0.25
+    range: {exclusive_min: 0}  # app_config.cpp: "--aging-activity-lo must be a positive rate floor (default 0.25)"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--aging-activity-lo"
+    cpp_field: aging_activity_lo
+    quadrant: boundary
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: ratio
+    evidence_ref: "NES native Phase 0 (owner 10:30 12-23): activity/turnover clock for the UP final switch; E1/Exp1-2 finalist"
+  engine.aging_activity_median_s:
+    name: engine.aging_activity_median_s
+    type: number
+    default: 900.0  # app_config.h: aging_activity_median_s = 900.0
+    range: {exclusive_min: 0}  # app_config.cpp: "--aging-activity-median-s must be a positive number of seconds (default 900)"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--aging-activity-median-s"
+    cpp_field: aging_activity_median_s
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: seconds
+    evidence_ref: "NES native Phase 0 (owner 10:30 12-23): activity/turnover clock for the UP final switch; E1/Exp1-2 finalist"
+  engine.aging_activity_short_s:
+    name: engine.aging_activity_short_s
+    type: number
+    default: 60.0  # app_config.h: aging_activity_short_s = 60.0
+    range: {exclusive_min: 0}  # app_config.cpp: "--aging-activity-short-s must be a positive number of seconds (default 60)"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--aging-activity-short-s"
+    cpp_field: aging_activity_short_s
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: seconds
+    evidence_ref: "NES native Phase 0 (owner 10:30 12-23): activity/turnover clock for the UP final switch; E1/Exp1-2 finalist"
+  engine.aging_add_stop_clock:
+    name: engine.aging_add_stop_clock
+    type: string
+    default: wall  # app_config.h: aging_add_stop_clock = "wall"
+    range: {values: [wall, activity]}  # app_config.cpp: "--aging-add-stop-clock must be wall or activity (wall = the recorded clock)"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--aging-add-stop-clock"
+    cpp_field: aging_add_stop_clock
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: switch
+    evidence_ref: "NES native Phase 0 (owner 10:30 12-23): activity/turnover clock for the UP final switch; E1/Exp1-2 finalist"
+  engine.aging_add_stop_max_s:
+    name: engine.aging_add_stop_max_s
+    type: number
+    default: 1800.0  # app_config.h: aging_add_stop_max_s = 1800.0
+    range: {exclusive_min: 0}  # app_config.cpp: "--aging-add-stop-max-s must be a positive number of seconds (default 1800)"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--aging-add-stop-max-s"
+    cpp_field: aging_add_stop_max_s
+    quadrant: boundary
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: seconds
+    evidence_ref: "NES native Phase 0 (owner 10:30 12-23): aging threshold clock cap (tick-scale/diffusion); default 1800 s"
   engine.aging_add_stop_mode:
     name: engine.aging_add_stop_mode
     type: string
@@ -60,6 +150,96 @@ params:
     authority: OWNER_ONLY
     unit: seconds
     evidence_ref: "A1 v3.1 Chain 3 SK1/SK2 age600; owner 2026-12-22 20:52 HKT"
+  engine.aging_add_stop_tick_scale:
+    name: engine.aging_add_stop_tick_scale
+    type: string
+    default: ''  # app_config.h: aging_add_stop_tick_scale (default-constructed empty)
+    range: {values: [linear, sqrt]}  # app_config.cpp: "--aging-add-stop-tick-scale must be linear or sqrt (absent/off keeps the old threshold)"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--aging-add-stop-tick-scale"
+    cpp_field: aging_add_stop_tick_scale
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: switch
+    evidence_ref: "NES native Phase 0 (owner 10:30 12-23): aging distance-scaled threshold clock port (aging-distscale 565308b); R1/R2"
+  engine.aging_budget_clock:
+    name: engine.aging_budget_clock
+    type: string
+    default: wall  # app_config.h: aging_budget_clock = "wall"
+    range: {values: [wall, tick, activity]}  # app_config.cpp: "--aging-budget-clock must be wall, tick or activity (wall = the view clock)"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--aging-budget-clock"
+    cpp_field: aging_budget_clock
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: switch
+    evidence_ref: "NES native Phase 0 (owner 10:30 12-23): integral u dt position-time budget (E:budget_u); UP final-switch candidate"
+  engine.aging_budget_taper_min:
+    name: engine.aging_budget_taper_min
+    type: number
+    default: 0.0  # app_config.h: aging_budget_taper_min = 0.0
+    range: {min: 0}  # app_config.cpp: "--aging-budget-taper-min is a non-negative contracts floor (0 = none)"
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--aging-budget-taper-min"
+    cpp_field: aging_budget_taper_min
+    quadrant: boundary
+    kind: independent
+    authority: OWNER_ONLY
+    unit: contracts
+    evidence_ref: "NES native Phase 0 (owner 10:30 12-23): integral u dt position-time budget (E:budget_u); UP final-switch candidate"
+  engine.aging_budget_taper_p:
+    name: engine.aging_budget_taper_p
+    type: number
+    default: 2.0  # app_config.h: aging_budget_taper_p = 2.0
+    range: {exclusive_min: 0}  # app_config.cpp: "--aging-budget-taper-p must be a positive exponent (default 2)"
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--aging-budget-taper-p"
+    cpp_field: aging_budget_taper_p
+    quadrant: efficacy
+    kind: independent
+    authority: OWNER_ONLY
+    unit: ratio
+    evidence_ref: "NES native Phase 0 (owner 10:30 12-23): integral u dt position-time budget (E:budget_u); UP final-switch candidate"
+  engine.aging_budget_tick_scale:
+    name: engine.aging_budget_tick_scale
+    type: string
+    default: linear  # app_config.h: aging_budget_tick_scale = "linear"
+    range: {values: [linear, sqrt]}  # app_config.cpp: "--aging-budget-tick-scale must be linear or sqrt (default linear; only with --aging-budget-clock=tick)"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--aging-budget-tick-scale"
+    cpp_field: aging_budget_tick_scale
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: switch
+    evidence_ref: "NES native Phase 0 (owner 10:30 12-23): integral u dt position-time budget (E:budget_u); UP final-switch candidate"
+  engine.aging_budget_u_s:
+    name: engine.aging_budget_u_s
+    type: number
+    default: 0.0  # app_config.h: aging_budget_u_s = 0.0
+    range: {min: 0}  # app_config.cpp: "--aging-budget-u-s must be a non-negative number of u-seconds (0 = off)"
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--aging-budget-u-s"
+    cpp_field: aging_budget_u_s
+    quadrant: boundary
+    kind: independent
+    authority: OWNER_ONLY
+    unit: u_seconds
+    evidence_ref: "NES native Phase 0 (owner 10:30 12-23): integral u dt position-time budget (E:budget_u); UP final-switch candidate"
   engine.amend_deadband_ticks:
     name: engine.amend_deadband_ticks
     type: number
@@ -120,6 +300,21 @@ params:
     authority: AGENT_TUNABLE
     unit: switch
     evidence_ref: "the 2026-12-10 P3 baseline (the A-S skew: the steady clock for the 24/7 seats, the dimensionless sigma scaling, the large-tick rounding)"
+  engine.as_skew_ticks:
+    name: engine.as_skew_ticks
+    type: number
+    default: 0.0  # app_config.h: as_skew_ticks = 0.0
+    range: {min: 0}  # app_config.cpp: "--as-skew-ticks is the A-S skew at full inventory in ticks of the reference mid (N * tick_bps in bps; 0 = off)"
+    group: engine
+    live_tunable: true  # the tool's SETTABLE is this field
+    live_required: false
+    flag: "--as-skew-ticks"
+    cpp_field: as_skew_ticks
+    quadrant: efficacy
+    kind: independent
+    authority: AGENT_TUNABLE
+    unit: ticks
+    evidence_ref: "NES native Phase 0 / Exp2 (owner 10:30 12-23): tick-scaled A-S skew (N*tick_bps); replay-only before this branch"
   engine.as_skew_vol_scale_ref:
     name: engine.as_skew_vol_scale_ref
     type: number
@@ -540,7 +735,7 @@ params:
     authority: OWNER_ONLY
     unit: usd
     evidence_ref: "owner decision 2026-12-06 (the tail is the daily loss kill switch; beta 0.05 -> 0.07, stop 24.9 -> 32 in [29.70, 34.1])"
-    derived_from: "beta_eq * E with beta 0.07 (owner 2026-12-06), bounded below by k * Cap_eff * sigma_win (tools/study/window_sigma.py); the live stop is 32"
+    derived_from: "beta_eq * E with beta 0.07 (owner 2026-12-06), bounded below by k * Cap_eff * sigma_win (tools/study/window_sigma.py); the live stop is 32 ; under --usd-cap-k: s*K*N0 with s=engine.usd_cap_stop_mult (default 1.860465)"
   engine.kill_switch_reduce_only:
     name: engine.kill_switch_reduce_only
     type: boolean
@@ -721,7 +916,7 @@ params:
     authority: OWNER_ONLY
     unit: usd
     evidence_ref: "owner decision 2026-12-06 (the 0.40/0.20 split; the tail is the kill switch); ROADMAP 2026-11-30 (the overshoot invariant)"
-    derived_from: "floor(equity * the seat's share) at install time when EXPOSURE_CAP_SOURCE=share (install_profile.sh reads EXPOSURE_SHARE; the owner's 2026-12-06 split in config/seats_risk.json: UP 0.40x + DNA 0.20x of 486.84); the tracked profile's max_exposure_usd is authoritative, kept verbatim and read with no equity, when the seat env names EXPOSURE_CAP_SOURCE=profile (a declared risk envelope: --usd-cap-k K sets e*K*N0 with e=7.720930 and stop=s*K*N0 with s=1.860465)"
+    derived_from: "floor(equity * the seat's share) at install time when EXPOSURE_CAP_SOURCE=share (install_profile.sh reads EXPOSURE_SHARE; the owner's 2026-12-06 split in config/seats_risk.json: UP 0.40x + DNA 0.20x of 486.84); the tracked profile's max_exposure_usd is authoritative, kept verbatim and read with no equity, when the seat env names EXPOSURE_CAP_SOURCE=profile (a declared risk envelope: --usd-cap-k K sets e*K*N0 with e=engine.usd_cap_exposure_mult (default 7.720930) and stop=s*K*N0 with s=engine.usd_cap_stop_mult (default 1.860465))"
   engine.max_hold_seconds:
     name: engine.max_hold_seconds
     type: number
@@ -1177,6 +1372,21 @@ params:
     authority: OWNER_ONLY
     unit: usd
     evidence_ref: "okx-dimensionless-config-draft-2026-12-19.md §0/§2.1; okx-iteration-plan-2026-12-19.md I1"
+  engine.usd_cap_exposure_mult:
+    name: engine.usd_cap_exposure_mult
+    type: number
+    default: 7.720930232558141  # app_config.h: usd_cap_exposure_mult = 7.720930232558141
+    range: {exclusive_min: 0}  # app_config.cpp: "--usd-cap-exposure-mult must be a positive number e (max_exposure_usd = e * K * N0)"
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--usd-cap-exposure-mult"
+    cpp_field: usd_cap_exposure_mult
+    quadrant: boundary
+    kind: independent
+    authority: OWNER_ONLY
+    unit: ratio
+    evidence_ref: "UP native s_up/e_up per-profile envelope (owner 10:30 12-23): kill_switch_loss_usd = s*K*N0; default 1.860465 (32/17.20) / 7.720930 (132.8/17.20), bit-identical to the 1x K=4 anchor when absent (e)"
   engine.usd_cap_k:
     name: engine.usd_cap_k
     type: number
@@ -1193,7 +1403,22 @@ params:
     authority: OWNER_ONLY
     unit: ratio
     evidence_ref: "Chain 1 Stage-2 decision (okx-chain1-calib-prereg-2026-12-22.md); live-enablement review okx-up-live-clearance-2026-12-23.md §4.2"
-    derived_from: "L_max,USD = K*N0 (N0=engine.target_notional_usd); kill_switch_loss_usd=1.860465*L_max; max_exposure_usd=7.720930*L_max; 1x anchor K=4, N0=4.30 -> L_max 17.20, stop 32, exposure 132.80"
+    derived_from: "L_max,USD = K*N0 (N0=engine.target_notional_usd); kill_switch_loss_usd=engine.usd_cap_stop_mult*L_max (default 1.860465); max_exposure_usd=engine.usd_cap_exposure_mult*L_max (default 7.720930); 1x anchor K=4, N0=4.30 -> L_max 17.20, stop 32, exposure 132.80"
+  engine.usd_cap_stop_mult:
+    name: engine.usd_cap_stop_mult
+    type: number
+    default: 1.8604651162790697  # app_config.h: usd_cap_stop_mult = 1.8604651162790697
+    range: {exclusive_min: 0}  # app_config.cpp: "--usd-cap-stop-mult must be a positive number s (kill_switch_loss_usd = s * K * N0)"
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--usd-cap-stop-mult"
+    cpp_field: usd_cap_stop_mult
+    quadrant: boundary
+    kind: independent
+    authority: OWNER_ONLY
+    unit: ratio
+    evidence_ref: "UP native s_up/e_up per-profile envelope (owner 10:30 12-23): kill_switch_loss_usd = s*K*N0; default 1.860465 (32/17.20) / 7.720930 (132.8/17.20), bit-identical to the 1x K=4 anchor when absent (s)"
   engine.wind_down_adverse_bps:
     name: engine.wind_down_adverse_bps
     type: number

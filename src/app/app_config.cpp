@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -162,6 +163,11 @@ constexpr std::string_view kLayerGatePosFracPrefix = "--layer-gate-pos-frac=";
 constexpr std::string_view kAgingWalkPrefix = "--aging-walk-s=";
 constexpr std::string_view kAgingTakerPrefix = "--aging-taker-s=";
 constexpr std::string_view kAgingTakerSlicePrefix = "--aging-taker-slice-ct=";
+// NES native Phase 0: aging clocks and the ∫u dt position-time budget. Promoted to live keys (research/up-live-keys);
+// the diffusion threshold, min-adverse conjunction and min-s floor stay replay-only.
+constexpr std::string_view kAgingAddStopMinAdversePrefix = "--aging-add-stop-min-adverse-bps=";
+constexpr std::string_view kAgingAddStopDiffusionKPrefix = "--aging-add-stop-diffusion-k=";
+constexpr std::string_view kAgingAddStopMinSPrefix = "--aging-add-stop-min-s=";
 constexpr std::string_view kTakerFeeBpsPrefix = "--taker-fee-bps=";
 // M2a clip taper is a live key; M3 state-conditional active exit and M4 layer allocation remain replay-only.
 constexpr std::string_view kStateTakerUSafePrefix = "--state-taker-u-safe=";
@@ -174,10 +180,8 @@ constexpr std::string_view kStateTakerMoveTicksPrefix = "--state-taker-move-tick
 constexpr std::string_view kStateTakerMoveWindowPrefix = "--state-taker-move-window-s=";
 constexpr std::string_view kLayerFracPrefix = "--layer-frac=";
 // Chain 1 USD-ized position cap (live key since ops/up-live-usd-cap, default off): L_max,USD = K * --target-notional-usd,
-// the contract cap recomputed per view at the reference mid.  The linked session stop/exposure multipliers s and e stay
-// frozen constants; their CLI overrides remain replay-only.
-constexpr std::string_view kUsdCapStopMultPrefix = "--usd-cap-stop-mult=";
-constexpr std::string_view kUsdCapExposureMultPrefix = "--usd-cap-exposure-mult=";
+// the contract cap recomputed per view at the reference mid.  Since research/up-live-keys the linked s/e multipliers
+// are live keys too (--usd-cap-stop-mult / --usd-cap-exposure-mult; defaults 1.860465/7.720930).
 // P1-1a closing-side give and P1-1b cancel in-flight adds (replay-only, default off): the two |position| hysteresis
 // pairs in contracts and the closing-side distance in ticks.
 constexpr std::string_view kCloseGiveCtOnPrefix = "--close-give-ct-on=";
@@ -359,19 +363,21 @@ void print_usage(const char* executable)
                      "in basis points of the reference price -- max(2, round(D / tick_bps)) ticks, the same "
                      "economic distance on every instrument; the Phase-0 iteration policy (default off, no profile "
                      "carries it): --target-notional-usd=USD sizes a quote as round(USD/(P x ctVal)) contracts "
-                     "clipped to lot/min; the Chain 1 USD-ized cap (replay-only, default off): --usd-cap-k=K>0 sets "
+                     "clipped to lot/min; the Chain 1 USD-ized cap (live key, default off): --usd-cap-k=K>0 sets "
                      "L_max,USD = K*N0 with N0 = --target-notional-usd>0, recomputes the contract cap per view at the "
                      "reference mid P = (bid+ask)/2 as L0_ct(P) = max(1, floor(K*N0/(P*ctVal))) (ctVal = 10 on UP, "
                      "P the view mid the I1 clip reads; no look-ahead), feeds it to every risk_limit() consumer (hard "
                      "cap, clip taper u, room lock, onesided/layer/entry-widen/state-taker gates, and the A-S comfort "
                      "unless --skew-limit names a separate comfort), and turns the I1 room lock on so |position| + "
                      "same-side working + new clip <= L0_ct(P); it also derives kill_switch_loss_usd = s*K*N0 and "
-                     "max_exposure_usd = e*K*N0 with --usd-cap-stop-mult/--usd-cap-exposure-mult (defaults "
-                     "32/17.20 = 1.860465 and 132.8/17.20 = 7.720930, reproducing $32/$132.80 at K=4), is refused "
-                     "outside l2_replay and with --live-orders, needs --target-notional-usd>0, refuses "
-                     "--inventory-limit and explicit --kill-switch-loss-usd/--max-exposure-usd as ambiguous pairings "
-                     "(the schedule-row cap is ignored while --usd-cap-k is on), and appends l_max_usd and L0_ct to "
-                     "the [I1] line; absent/off is bit-identical to the contract cap; the P1 merged rule "
+                     "max_exposure_usd = e*K*N0 with --usd-cap-stop-mult/--usd-cap-exposure-mult (live keys since "
+                     "research/up-live-keys; defaults 32/17.20 = 1.860465 and 132.8/17.20 = 7.720930, reproducing "
+                     "$32/$132.80 at K=4; a profile names its own s/e, e.g. 0.5/1.5 for $25.80/$77.40 at K=12, N0=4.30), "
+                     "accepted on l2_replay/ws/live, needs --target-notional-usd>0, refuses --inventory-limit, and "
+                     "accepts an explicit --kill-switch-loss-usd/--max-exposure-usd only when equal to s*K*N0/e*K*N0 "
+                     "within 0.01 (else refused naming both values; absent -> derived; the schedule-row cap is ignored "
+                     "while --usd-cap-k is on), and appends l_max_usd and L0_ct to the [I1] line; absent/off is "
+                     "bit-identical to the contract cap; the P1 merged rule "
                      "(owner 2026-12-20; default off) adds two constraints on "
                      "that path, no second size mode: --own-share-cap=S_MAX (a fraction in (0,1]) caps the clip at "
                      "S_MAX * q_med, q_med the per-side rolling median of the displayed queue ahead at the candidate "
@@ -403,7 +409,7 @@ void print_usage(const char* executable)
                      "--onesided-inventory-frac=F stops the adding side at F of the inventory cap; "
                      "--layer-gate-pos-frac=F (replay-only) skips the adding side's extra layers once "
                      "|position|/inventory_limit >= F while its primary quote stays, and the inventory-aging phases "
-                     "(replay-only) work the carried position on the age since the last reduction: --aging-add-stop-s=S "
+                     "work the carried position on the age since the last reduction (aging_add_stop_s/mode and the clocks/budget below are live keys; --aging-walk-s/--aging-taker-s stay replay-only): --aging-add-stop-s=S "
                      "silences the adding side after S s, --aging-add-stop-mode=hard|soft (replay-only, default hard = "
                      "that silence) makes soft replace the age>=S silence with the A1 v3.1 taper "
                      "m=clamp((1-u)^P, min_lot/base_clip, 1) on the adding side (u=|position|/L0_eff, normalized u "
@@ -411,7 +417,25 @@ void print_usage(const char* executable)
                      "--aging-add-stop-s>0 and --clip-taper-p>0), --aging-walk-s=S walks the closing side in by --hold-skew-ticks "
                      "after S s, --aging-taker-s=S sends reduce-only IOC taker slices at the touch after S s of at most "
                      "--aging-taker-slice-ct contracts (0 = the whole room), filled at the taker fee (--taker-fee-bps=R "
-                     "overrides the venue's taker rate for a sensitivity run); the attack/defence offline-re-design arms are "
+                     "overrides the venue's taker rate for a sensitivity run); the NES native Phase 0 clocks and position-time budget "
+                     "(replay-only, default off; not live keys): --aging-add-stop-min-adverse-bps=B makes the add-stop "
+                     "a conjunction with -open_pnl_bps()>=B, --aging-add-stop-diffusion-k=K replaces the threshold with "
+                     "tau*_s=clamp(60*K*(d_eff/sigma_min)^2, --aging-add-stop-min-s=60, --aging-add-stop-max-s=1800) "
+                     "(sigma_min=sigma_short*sqrt(60); warm-up fallback 300 s; needs --quote-distance-bps>0), "
+                     "--aging-add-stop-tick-scale=linear|sqrt scales tau0 by f(max(1, d_actual/--quote-distance-bps)) "
+                     "with d_actual=max(2,round(quote_distance_bps/tick_bps))*tick_bps (needs --aging-add-stop-s>0 and "
+                     "--quote-distance-bps>0; tau_max=--aging-add-stop-max-s; one threshold clock only), "
+                     "--aging-add-stop-clock=wall|activity scales the aging clock by the turnover rate; the "
+                     "position-time budget --aging-budget-u-s=B_u>0 integrates b=integral(u d(clock)) since the last "
+                     "reduction/open with u=|position|/risk_limit() clamped to [0,1] over --aging-budget-clock="
+                     "wall|tick|activity (tick uses --aging-budget-tick-scale=linear|sqrt and the same d_actual/"
+                     "quote-distance ratio, rate=1/f; activity uses the turnover rate): while b<B_u the adding side is "
+                     "tapered by m=max(m_min, 1-(b/B_u)^--aging-budget-taper-p) (default p=2; --aging-budget-taper-min="
+                     "M is a contracts floor, 0=none; m_min=min(1,M/base_clip)), and at b>=B_u the adding side is "
+                     "hard-sealed until the anchor resets (a reduction); closing side unchanged; the turnover clock's "
+                     "parameters are --aging-activity-short-s=60, --aging-activity-median-s=900, --aging-activity-lo="
+                     "0.25, --aging-activity-hi=4.0 (short-window traded notional / rolling median of short-window "
+                     "buckets; r=clamp(ratio,lo,hi)); the attack/defence offline-re-design arms are "
                      "replay-only and default off: --clip-taper-p=P (M2a) scales the adding-side clip by (1-|position|/L0)^P "
                      "with the closing side at 100%; --layer-frac=F (M4) splits Base's per-side total T=2*clip into "
                      "L1=round(F*T) at the primary price and L2=T-L1 at the layer-1 price (F=0.50 reproduces Base); and the "
@@ -449,7 +473,10 @@ void print_usage(const char* executable)
                      "only when the tail is marked against us by at least X; --as-skew-bps=B with --session-start=HH:MM "
                      "(and the same --wind-down-end) leans both quotes against the carried position by B bps at full "
                      "inventory and a full session remaining, relaxing to nothing at the close -- Avellaneda-Stoikov's "
-                     "(T - t) clock, one dimension because the greeks are folded into B; "
+                     "(T - t) clock, one dimension because the greeks are folded into B; the replay-only tick-scaled "
+                     "ruler --as-skew-ticks=N sets the same skew as N ticks at the view's reference mid (N*tick_bps in "
+                     "bps; takes the same clock, outward rounding and inward-round switch; exclusive with --as-skew-bps; "
+                     "precedence over a schedule-row skew while named); "
                      "--as-skew-steady keeps a 24/7 seat on a constant tau, --as-skew-vol-scale-ref=R scales B by "
                      "clamp((sigma_local/R)^2, 0.5, 2.5) and --as-skew-inward-round moves the closing side a whole tick "
                      "in at 0.3 of a tick; --depth-depletion-pct=P with --depth-depletion-ticks=N and "
@@ -896,8 +923,6 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         };
         // Chain 1's two multiplier overrides are only meaningful with --usd-cap-k: remember whether they were named so
         // an override without the cap is refused rather than silently doing nothing (the default equals the value).
-        bool usd_cap_stop_mult_set = false;
-        bool usd_cap_exposure_mult_set = false;
         for (int argument = first_optional_flag; argument < argc; ++argument)
         {
             const std::string flag = argv[argument];
@@ -1761,7 +1786,40 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.layer_gate_pos_frac = frac;
             }
-            else if (flag.compare(0, kAgingWalkPrefix.size(), kAgingWalkPrefix) == 0)
+            else if (flag.compare(0, kAgingAddStopMinAdversePrefix.size(), kAgingAddStopMinAdversePrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kAgingAddStopMinAdversePrefix.size()));
+                double bps = 0.0;
+                if (!(stream >> bps) || !(bps >= 0.0) || !std::isfinite(bps))
+                {
+                    error = "--aging-add-stop-min-adverse-bps must be a non-negative number of bps (0 = the old age-alone stop)";
+                    return false;
+                }
+                cfg.aging_add_stop_min_adverse_bps = bps;
+            }
+            else if (flag.compare(0, kAgingAddStopDiffusionKPrefix.size(), kAgingAddStopDiffusionKPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kAgingAddStopDiffusionKPrefix.size()));
+                double kappa = 0.0;
+                if (!(stream >> kappa) || !(kappa >= 0.0) || !std::isfinite(kappa))
+                {
+                    error = "--aging-add-stop-diffusion-k must be a non-negative multiplier (0 = off)";
+                    return false;
+                }
+                cfg.aging_add_stop_diffusion_k = kappa;
+            }
+            else if (flag.compare(0, kAgingAddStopMinSPrefix.size(), kAgingAddStopMinSPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kAgingAddStopMinSPrefix.size()));
+                double seconds = 0.0;
+                if (!(stream >> seconds) || !(seconds > 0.0) || !std::isfinite(seconds))
+                {
+                    error = "--aging-add-stop-min-s must be a positive number of seconds (default 60)";
+                    return false;
+                }
+                cfg.aging_add_stop_min_s = seconds;
+            }
+                                                                                                                                                            else if (flag.compare(0, kAgingWalkPrefix.size(), kAgingWalkPrefix) == 0)
             {
                 std::istringstream stream(flag.substr(kAgingWalkPrefix.size()));
                 double seconds = 0.0;
@@ -1806,29 +1864,7 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 cfg.taker_fee_rate = bps / 1e4;
                 cfg.has_taker_fee_rate = true;
             }
-            else if (flag.compare(0, kUsdCapStopMultPrefix.size(), kUsdCapStopMultPrefix) == 0)
-            {
-                double s = 0.0;
-                if (!parse_double(flag.substr(kUsdCapStopMultPrefix.size()), s) || !(s > 0.0))
-                {
-                    error = "--usd-cap-stop-mult must be a positive number s (kill_switch_loss_usd = s * K * N0)";
-                    return false;
-                }
-                cfg.usd_cap_stop_mult = s;
-                usd_cap_stop_mult_set = true;
-            }
-            else if (flag.compare(0, kUsdCapExposureMultPrefix.size(), kUsdCapExposureMultPrefix) == 0)
-            {
-                double e = 0.0;
-                if (!parse_double(flag.substr(kUsdCapExposureMultPrefix.size()), e) || !(e > 0.0))
-                {
-                    error = "--usd-cap-exposure-mult must be a positive number e (max_exposure_usd = e * K * N0)";
-                    return false;
-                }
-                cfg.usd_cap_exposure_mult = e;
-                usd_cap_exposure_mult_set = true;
-            }
-            else if (flag.compare(0, kStateTakerUSafePrefix.size(), kStateTakerUSafePrefix) == 0)
+                                    else if (flag.compare(0, kStateTakerUSafePrefix.size(), kStateTakerUSafePrefix) == 0)
             {
                 std::istringstream stream(flag.substr(kStateTakerUSafePrefix.size()));
                 double frac = 0.0;
@@ -2178,7 +2214,7 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.as_skew_bps = bps;
             }
-            else if (flag.compare(0, kRuntimeJsonPrefix.size(), kRuntimeJsonPrefix) == 0)
+                        else if (flag.compare(0, kRuntimeJsonPrefix.size(), kRuntimeJsonPrefix) == 0)
             {
                 // The live session's state file (the plan's S5): written atomically at the heartbeat and every regime
                 // transition, read by the health check. The path is the unit's, not the seat's trading configuration.
@@ -2995,6 +3031,135 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             error = "--aging-taker-s must not be earlier than --aging-walk-s";
             return false;
         }
+
+        // NES native Phase 0 guards: the clocks, activity parameters and budget are live keys since
+        // research/up-live-keys (the diffusion threshold, min-adverse conjunction and min-s floor remain replay-only);
+        // every named clock needs the inputs its formula reads, and the default-off path stays untouched.
+        {
+            const bool activity_used = cfg.aging_add_stop_clock == "activity" ||
+                                       (cfg.aging_budget_u_s > 0.0 && cfg.aging_budget_clock == "activity");
+            const bool activity_params_set = cfg.aging_activity_short_s != 60.0 || cfg.aging_activity_median_s != 900.0 ||
+                                             cfg.aging_activity_lo != 0.25 || cfg.aging_activity_hi != 4.0;
+            const bool budget_used = cfg.aging_budget_u_s > 0.0;
+            const bool budget_params_set = cfg.aging_budget_taper_p != 2.0 || cfg.aging_budget_taper_min != 0.0 ||
+                                           cfg.aging_budget_clock != "wall" || cfg.aging_budget_tick_scale != "linear";
+            const bool replay_only_clock = cfg.aging_add_stop_min_adverse_bps > 0.0 ||
+                                           cfg.aging_add_stop_diffusion_k > 0.0 || cfg.aging_add_stop_min_s != 60.0;
+            if (replay_only_clock && (cfg.mode != AppMode::L2Replay || cfg.live_orders))
+            {
+                error = "--aging-add-stop-min-adverse-bps, --aging-add-stop-diffusion-k and --aging-add-stop-min-s are "
+                        "replay-only: the diffusion threshold, the adverse conjunction and the diffusion floor are the "
+                        "replay arm's, and no live key carries them";
+                return false;
+            }
+            if (!(cfg.aging_add_stop_min_s > 0.0) || !(cfg.aging_add_stop_max_s > 0.0) ||
+                cfg.aging_add_stop_min_s >= cfg.aging_add_stop_max_s)
+            {
+                error = "--aging-add-stop-min-s must be positive and less than --aging-add-stop-max-s (defaults 60 and 1800 s)";
+                return false;
+            }
+            if (cfg.aging_add_stop_min_adverse_bps > 0.0 && cfg.aging_add_stop_s <= 0.0 &&
+                cfg.aging_add_stop_diffusion_k <= 0.0 && cfg.aging_add_stop_tick_scale.empty())
+            {
+                error = "--aging-add-stop-min-adverse-bps needs a stop threshold to qualify: name --aging-add-stop-s=S "
+                        "or --aging-add-stop-diffusion-k=K>0 or --aging-add-stop-tick-scale";
+                return false;
+            }
+            if (cfg.aging_add_stop_diffusion_k > 0.0 && !cfg.aging_add_stop_tick_scale.empty())
+            {
+                error = "--aging-add-stop-tick-scale and --aging-add-stop-diffusion-k are two threshold clocks; name one";
+                return false;
+            }
+            if (cfg.aging_add_stop_diffusion_k > 0.0 && !(cfg.base_spread_bps > 0.0))
+            {
+                error = "--aging-add-stop-diffusion-k needs a fixed bps quote distance: pass --quote-distance-bps>0 "
+                        "so d_eff = max(2, round(quote_distance_bps/tick_bps))*tick_bps can be derived";
+                return false;
+            }
+            if (!cfg.aging_add_stop_tick_scale.empty())
+            {
+                if (!(cfg.aging_add_stop_s > 0.0))
+                {
+                    error = "--aging-add-stop-tick-scale needs --aging-add-stop-s=TAU0>0 as its base window tau0";
+                    return false;
+                }
+                if (!(cfg.base_spread_bps > 0.0))
+                {
+                    error = "--aging-add-stop-tick-scale needs --quote-distance-bps>0 as its d_target; base_spread_ticks, "
+                            "delta0 and the default spread have no quote_distance_bps to convert";
+                    return false;
+                }
+                if (cfg.aging_add_stop_max_s < cfg.aging_add_stop_s)
+                {
+                    error = "--aging-add-stop-max-s must be at least --aging-add-stop-s (the tau0 floor) when "
+                            "--aging-add-stop-tick-scale is set";
+                    return false;
+                }
+            }
+            if (cfg.aging_add_stop_clock == "activity" &&
+                (cfg.aging_add_stop_diffusion_k > 0.0 || !cfg.aging_add_stop_tick_scale.empty()))
+            {
+                error = "--aging-add-stop-clock=activity and a diffusion/tick-scale threshold clock are two aging clocks; "
+                        "name one";
+                return false;
+            }
+            if (cfg.aging_add_stop_clock == "activity" && cfg.aging_add_stop_s <= 0.0 && cfg.aging_walk_s <= 0.0 &&
+                cfg.aging_taker_s <= 0.0)
+            {
+                error = "--aging-add-stop-clock=activity needs an aging phase to run the clock: name "
+                        "--aging-add-stop-s=S>0 (or --aging-walk-s/--aging-taker-s)";
+                return false;
+            }
+            if (budget_used || budget_params_set)
+            {
+                if (!budget_used)
+                {
+                    error = "--aging-budget-* parameters need --aging-budget-u-s=B_u>0 (0 = off)";
+                    return false;
+                }
+                if (!(cfg.inventory_limit_override > 0) && !(cfg.target_notional_usd > 0.0) && cfg.schedule.empty())
+                {
+                    error = "--aging-budget-u-s needs a position cap to normalize u=|position|/risk_limit(): name "
+                            "--inventory-limit>0 (or a schedule-row cap) or --target-notional-usd>0";
+                    return false;
+                }
+                if (cfg.aging_budget_clock == "tick")
+                {
+                    if (!(cfg.base_spread_bps > 0.0))
+                    {
+                        error = "--aging-budget-clock=tick needs --quote-distance-bps>0 as its d_target";
+                        return false;
+                    }
+                }
+                else if (cfg.aging_budget_tick_scale != "linear")
+                {
+                    error = "--aging-budget-tick-scale only applies with --aging-budget-clock=tick";
+                    return false;
+                }
+                if (cfg.aging_budget_taper_min > 1.0e9)
+                {
+                    error = "--aging-budget-taper-min is a contract count floor and must be finite and small";
+                    return false;
+                }
+            }
+            if (activity_params_set && !activity_used)
+            {
+                error = "--aging-activity-* parameters configure an activity clock; name --aging-budget-clock=activity "
+                        "or --aging-add-stop-clock=activity";
+                return false;
+            }
+            if (!(cfg.aging_activity_short_s > 0.0) || !(cfg.aging_activity_median_s > 0.0) ||
+                cfg.aging_activity_median_s < cfg.aging_activity_short_s)
+            {
+                error = "--aging-activity-short-s and --aging-activity-median-s must be positive with median >= short";
+                return false;
+            }
+            if (!(cfg.aging_activity_lo > 0.0) || !(cfg.aging_activity_hi >= cfg.aging_activity_lo))
+            {
+                error = "--aging-activity-lo and --aging-activity-hi must be positive with hi >= lo";
+                return false;
+            }
+        }
         // A1 v3.1 soft-age mode (live key since ops/up-live-usd-cap; default hard = existing silence): soft replaces the
         // age>=S adding-side silence with m = clamp((1-u)^P, m_floor, 1), u = |position|/risk_limit() (normalized u
         // under --usd-cap-k), P = --clip-taper-p and m_floor = min_order_quantity/base_clip via the min-lot clamp; m=1
@@ -3189,24 +3354,23 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         // s*K*N0 / e*K*N0 within 0.01 and refused otherwise naming both values; absent, they are derived. The multiplier
         // overrides --usd-cap-stop-mult/--usd-cap-exposure-mult are replay-only and need K>0.
         {
-            const bool usd_mult_set = usd_cap_stop_mult_set || usd_cap_exposure_mult_set;
-            if (usd_mult_set)
+            // Live keys since research/up-live-keys: the per-profile s/e (defaults 1.860465/7.720930 = 32/17.20,
+            // 132.8/17.20) are the linked envelope's ratios; named without --usd-cap-k they have nothing to size.
+            const bool usd_mult_set = std::abs(cfg.usd_cap_stop_mult - iteration::kUsdCapStopMult) > 1e-12 ||
+                                      std::abs(cfg.usd_cap_exposure_mult - iteration::kUsdCapExposureMult) > 1e-12;
+            if (usd_mult_set && !(cfg.usd_cap_k > 0.0))
             {
-                if (cfg.mode != AppMode::L2Replay || cfg.live_orders)
-                {
-                    error = "--usd-cap-stop-mult/--usd-cap-exposure-mult are replay-only: the live path uses the frozen "
-                            "s=1.860465/e=7.720930 ratios";
-                    return false;
-                }
-                if (!(cfg.usd_cap_k > 0.0))
-                {
-                    error = "--usd-cap-stop-mult/--usd-cap-exposure-mult configure --usd-cap-k and need "
-                            "--usd-cap-k=K>0";
-                    return false;
-                }
+                error = "--usd-cap-stop-mult/--usd-cap-exposure-mult configure --usd-cap-k and need --usd-cap-k=K>0";
+                return false;
             }
             if (cfg.usd_cap_k > 0.0)
             {
+                if (!(cfg.usd_cap_stop_mult > 0.0) || !(cfg.usd_cap_exposure_mult > 0.0))
+                {
+                    error = "--usd-cap-stop-mult and --usd-cap-exposure-mult must be positive: the linked envelope is "
+                            "kill_switch_loss_usd = s*K*N0 and max_exposure_usd = e*K*N0";
+                    return false;
+                }
                 if (!is_l2_family)
                 {
                     error = "--usd-cap-k is the l2 maker's USD-ized position cap; it needs l2_replay or ws";
@@ -3231,13 +3395,19 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     text << value;
                     return text.str();
                 };
+                auto ratio_text = [](double value) {
+                    std::ostringstream text;
+                    text << std::fixed << std::setprecision(6) << value;
+                    return text.str();
+                };
                 if (cfg.kill_switch_loss_usd > 0.0)
                 {
                     if (std::abs(cfg.kill_switch_loss_usd - want_stop) > 0.01)
                     {
                         error = "--usd-cap-k derives kill_switch_loss_usd = s*K*N0 = " + number_text(want_stop) +
                                 " (K=" + number_text(cfg.usd_cap_k) + ", N0=" + number_text(cfg.target_notional_usd) +
-                                ", s=1.860465); --kill-switch-loss-usd=" + number_text(cfg.kill_switch_loss_usd) +
+                                ", s=" + ratio_text(cfg.usd_cap_stop_mult) + "); --kill-switch-loss-usd=" +
+                                number_text(cfg.kill_switch_loss_usd) +
                                 " disagrees (must match within 0.01)";
                         return false;
                     }
@@ -3250,7 +3420,8 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     {
                         error = "--usd-cap-k derives max_exposure_usd = e*K*N0 = " + number_text(want_cap) +
                                 " (K=" + number_text(cfg.usd_cap_k) + ", N0=" + number_text(cfg.target_notional_usd) +
-                                ", e=7.720930); --max-exposure-usd=" + number_text(cfg.max_exposure_usd) +
+                                ", e=" + ratio_text(cfg.usd_cap_exposure_mult) + "); --max-exposure-usd=" +
+                                number_text(cfg.max_exposure_usd) +
                                 " disagrees (must match within 0.01)";
                         return false;
                     }
@@ -3462,6 +3633,20 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                         return false;
                     }
                 }
+            }
+        }
+        if (cfg.as_skew_ticks > 0.0)
+        {
+            if (cfg.as_skew_bps > 0.0)
+            {
+                error = "--as-skew-bps and --as-skew-ticks are one A-S skew in two rulers; name one";
+                return false;
+            }
+            if (!as_skew_clock_valid())
+            {
+                error = "--as-skew-ticks activates the A-S time-decay skew and needs a clock: --as-skew-steady (constant "
+                        "tau) or --session-start=HH:MM with --wind-down-end=HH:MM later than the start";
+                return false;
             }
         }
         if (cfg.as_skew_bps > 0.0 && !as_skew_clock_valid())
