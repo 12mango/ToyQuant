@@ -597,7 +597,10 @@ class L2MarketMakerBase : public Strategy
         // ratio) for the short-window vs median-window rate. Only recorded when an activity clock is configured, so a
         // default run allocates nothing.
         if (uses_activity_clock())
+        {
+            if (!activity_trades_.empty() && trade.ts < activity_trades_.back().first) activity_ordered_ = false;
             activity_trades_.emplace_back(trade.ts, trade.price * static_cast<double>(trade.quantity));
+        }
         recent_trades_.push_back({trade.aggressor_side, trade.quantity});
         if (trade.aggressor_side == Side::Buy)
             buy_volume_ += trade.quantity;
@@ -1037,6 +1040,24 @@ class L2MarketMakerBase : public Strategy
     // Turnover rate at `now_ts` on the view clock: short-window traded-notional proxy over the rolling median of
     // short-window bucket totals across the median window, clamped [lo, hi].  Trades older than the median window are
     // dropped; an empty book runs at lo; trades in the short window with no median yet run at hi.
+    //
+    // fix/activity-clock-perf: the rate used to be recomputed by scanning the whole 900 s ring twice on every view
+    // (short sum + 15 buckets with a division per trade) and sorting the bucket sums.  A view is one depth event
+    // (11-22: 1.67M views, avg 28.3k trades in the window, max 94k), so 11-22 was ~95e9 double scans (~700-900 s CPU)
+    // and timed out at 900 s under R4 load; cb_ba600 (aging_budget_clock=activity) missed the crash days for the same
+    // reason.  The rate is restored bit-exactly (same naive sums in the same order, same boundaries, median, clamp):
+    //   * trades are appended to a flat vector; the old deque front is activity_head_;
+    //   * the 15 age buckets are contiguous index ranges (trades arrive in time order): bucket j covers
+    //     [first[j], first[j+1]).  At each view the boundaries only move forward: crossing k*short_s moves the front
+    //     of bucket n-k into bucket n-k-1 (first[n-k]++), and the oldest bucket drops age > med_u.  A long-double
+    //     running sum and Σ|v| are kept per bucket (O(1) per moved trade);
+    //   * the short sum is over [short_first, total): appended trades add at the back (exact naive extension); only a
+    //     front pop recomputes it;
+    //   * sorting the running approximations and checking a conservative error bound proves the old sorted order
+    //     around the middle rank.  Only the middle bucket(s) are summed naively over their contiguous range in the
+    //     old front-to-back order, so the median is the old double.  When the bound cannot prove the order (ties,
+    //     empty/near-empty buckets, out-of-order tape) the old full scan is used; it also runs while the median
+    //     window is still filling.
     double activity_rate_at(uint64_t now_ts, uint64_t units)
     {
         const double lo = config_.risk.aging_activity_lo;
@@ -1045,23 +1066,173 @@ class L2MarketMakerBase : public Strategy
         const uint64_t short_u = static_cast<uint64_t>(std::llround(config_.risk.aging_activity_short_s * units));
         const uint64_t med_u = static_cast<uint64_t>(std::llround(config_.risk.aging_activity_median_s * units));
         if (short_u == 0 || med_u < short_u) return iteration::activity_clock_rate(0.0, 0.0, lo, hi);
-        while (!activity_trades_.empty() && now_ts > med_u && activity_trades_.front().first < now_ts - med_u)
-            activity_trades_.pop_front();
-        double short_sum = 0.0;
-        for (const auto& tr : activity_trades_)
-            if (tr.first + short_u > now_ts) short_sum += tr.second;
         const std::size_t n = std::max<std::size_t>(1, (med_u + short_u - 1) / short_u);
-        const uint64_t start = now_ts > n * short_u ? now_ts - n * short_u : 0;
-        std::vector<double> buckets(n, 0.0);
-        for (const auto& tr : activity_trades_)
+        const uint64_t window_u = static_cast<uint64_t>(n) * short_u;
+        const std::size_t total = activity_trades_.size();
+        const auto old_scan = [&]() -> double
         {
-            if (tr.first < start || tr.first > now_ts) continue;
-            const std::size_t idx = std::min<std::size_t>(n - 1, (tr.first - start) / short_u);
-            buckets[idx] += tr.second;
+            const uint64_t start = now_ts > window_u ? now_ts - window_u : 0;
+            double short_sum = 0.0;
+            for (std::size_t i = activity_head_; i < total; ++i)
+                if (activity_trades_[i].first + short_u > now_ts) short_sum += activity_trades_[i].second;
+            std::vector<double> buckets(n, 0.0);
+            for (std::size_t i = activity_head_; i < total; ++i)
+            {
+                const auto& tr = activity_trades_[i];
+                if (tr.first < start || tr.first > now_ts) continue;
+                const std::size_t idx = std::min<std::size_t>(n - 1, (tr.first - start) / short_u);
+                buckets[idx] += tr.second;
+            }
+            std::sort(buckets.begin(), buckets.end());
+            const double median = n % 2 == 1 ? buckets[n / 2] : 0.5 * (buckets[n / 2 - 1] + buckets[n / 2]);
+            return iteration::activity_clock_rate(short_sum, median, lo, hi);
+        };
+        if (activity_bucket_first_.size() != n)
+        {
+            activity_bucket_first_.assign(n, 0);
+            activity_bucket_approx_.assign(n, 0.0L);
+            activity_bucket_abs_.assign(n, 0.0L);
+            activity_short_first_ = 0;
+            activity_short_sum_ = 0.0;
+            activity_incremental_ = false;
+            activity_arrived_ = 0;
+            activity_head_ = 0;
         }
-        std::sort(buckets.begin(), buckets.end());
-        const double median = n % 2 == 1 ? buckets[n / 2] : 0.5 * (buckets[n / 2 - 1] + buckets[n / 2]);
-        return iteration::activity_clock_rate(short_sum, median, lo, hi);
+        // Drop trades older than the median window exactly where the old deque popped them.
+        while (activity_head_ < total && now_ts > med_u &&
+               activity_trades_[activity_head_].first < now_ts - med_u)
+            ++activity_head_;
+        if (!activity_ordered_) return old_scan();
+        // While the median window is still filling the windows are small: keep the original scan.
+        if (now_ts < window_u) return old_scan();
+        if (!activity_incremental_)
+        {
+            // First view at/after the full median window: build the bucket boundaries and sums from the trades still
+            // in the window.  One old scan here returns the exact rate; every later view is incremental.
+            const uint64_t start = now_ts - window_u;
+            activity_bucket_first_.assign(n, activity_head_);
+            std::size_t bi = activity_head_;
+            for (std::size_t j = 1; j < n; ++j)
+            {
+                const uint64_t bnd = start + j * short_u;
+                while (bi < total && activity_trades_[bi].first < bnd) ++bi;
+                activity_bucket_first_[j] = bi;
+            }
+            for (std::size_t j = 0; j < n; ++j)
+            {
+                const std::size_t e = (j + 1 < n) ? activity_bucket_first_[j + 1] : total;
+                for (std::size_t i = activity_bucket_first_[j]; i < e; ++i)
+                {
+                    const long double v = static_cast<long double>(activity_trades_[i].second);
+                    activity_bucket_approx_[j] += v;
+                    activity_bucket_abs_[j] += std::fabs(v);
+                }
+            }
+            activity_short_first_ = activity_head_;
+            while (activity_short_first_ < total && activity_trades_[activity_short_first_].first + short_u <= now_ts)
+                ++activity_short_first_;
+            activity_short_sum_ = 0.0;
+            for (std::size_t i = activity_short_first_; i < total; ++i)
+                activity_short_sum_ += activity_trades_[i].second;
+            activity_arrived_ = total;
+            activity_incremental_ = true;
+            return old_scan();
+        }
+        // Arrivals: bucket n-1 extends to the new end; add to its running sum and |v| sum.
+        if (total > activity_arrived_)
+        {
+            for (std::size_t i = activity_arrived_; i < total; ++i)
+            {
+                const long double v = static_cast<long double>(activity_trades_[i].second);
+                activity_bucket_approx_[n - 1] += v;
+                activity_bucket_abs_[n - 1] += std::fabs(v);
+            }
+        }
+        // Short window: age >= short_s leaves.  Appends only extend the old naive sum; a front pop recomputes it.
+        const std::size_t old_short_first = activity_short_first_;
+        while (activity_short_first_ < total &&
+               activity_trades_[activity_short_first_].first + short_u <= now_ts)
+            ++activity_short_first_;
+        if (activity_short_first_ != old_short_first)
+        {
+            activity_short_sum_ = 0.0;
+            for (std::size_t i = activity_short_first_; i < total; ++i)
+                activity_short_sum_ += activity_trades_[i].second;
+        }
+        else if (total > activity_arrived_)
+        {
+            for (std::size_t i = activity_arrived_; i < total; ++i)
+                activity_short_sum_ += activity_trades_[i].second;
+        }
+        // Age buckets: crossing k*short_s moves the front of bucket n-k to n-k-1 (the last bucket leaves when the
+        // median window expires, age > med_u).  first[n-k]++ also extends bucket n-k-1's range.
+        for (std::size_t k = 1; k <= n; ++k)
+        {
+            const std::size_t src = n - k;
+            const uint64_t bound_u = (k == n) ? med_u : k * short_u;
+            const std::size_t end = (src + 1 < n) ? activity_bucket_first_[src + 1] : total;
+            while (activity_bucket_first_[src] < end &&
+                   activity_trades_[activity_bucket_first_[src]].first + bound_u < now_ts)
+            {
+                const std::size_t i = activity_bucket_first_[src];
+                const long double v = static_cast<long double>(activity_trades_[i].second);
+                activity_bucket_approx_[src] -= v;
+                if (src > 0)
+                {
+                    activity_bucket_approx_[src - 1] += v;
+                    activity_bucket_abs_[src - 1] += std::fabs(v);
+                }
+                ++activity_bucket_first_[src];
+            }
+        }
+        activity_arrived_ = total;
+        activity_head_ = activity_bucket_first_[0];
+        // Rank the buckets by their running approximations.  The error bound covers the long-double running sum
+        // over the day plus the old naive double sum; a strict gap at and around the middle rank proves the old
+        // sorted order there, so the middle bucket(s) are the old ones.
+        const std::size_t m = n / 2;
+        const std::size_t rank_lo = (n % 2 == 1) ? m : m - 1;
+        const std::size_t rank_hi = m;
+        std::vector<std::size_t> order(n);
+        for (std::size_t i = 0; i < n; ++i) order[i] = i;
+        std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b)
+                  { return activity_bucket_approx_[a] < activity_bucket_approx_[b]; });
+        const auto bucket_size = [&](std::size_t i) -> std::size_t
+        {
+            const std::size_t e = (i + 1 < n) ? activity_bucket_first_[i + 1] : total;
+            return e > activity_bucket_first_[i] ? e - activity_bucket_first_[i] : 0;
+        };
+        // Error bound: the old naive sum of k doubles is within k*u*sum (u = 2^-53, 1.11e-16) of the exact sum, and
+        // the long-double running sum is within ~2*T*u_ld*sum of it (u_ld = 2^-64); abs >= the current sum and
+        // abs >= sum of all values ever added, so (4e-16*k + 1e-12)*abs + 1e-6 covers both with margin.
+        const auto err = [&](std::size_t i)
+        {
+            const long double sz = static_cast<long double>(bucket_size(i));
+            return (1e-12L + 4e-16L * sz) * activity_bucket_abs_[i] + 1e-6L +
+                   1e-12L * std::fabs(activity_bucket_approx_[i]);
+        };
+        bool order_ok = true;
+        if (rank_lo != rank_hi)
+            order_ok = activity_bucket_approx_[order[rank_hi]] - activity_bucket_approx_[order[rank_lo]] >
+                       err(order[rank_lo]) + err(order[rank_hi]) + 1e-9L;
+        for (std::size_t r = 0; order_ok && r < rank_lo; ++r)
+            order_ok = activity_bucket_approx_[order[rank_lo]] - activity_bucket_approx_[order[r]] >
+                       err(order[rank_lo]) + err(order[r]) + 1e-9L;
+        for (std::size_t r = rank_hi + 1; order_ok && r < n; ++r)
+            order_ok = activity_bucket_approx_[order[r]] - activity_bucket_approx_[order[rank_hi]] >
+                       err(order[rank_hi]) + err(order[r]) + 1e-9L;
+        if (!order_ok) return old_scan();
+        const auto naive_bucket = [&](std::size_t j) -> double
+        {
+            const std::size_t e = (j + 1 < n) ? activity_bucket_first_[j + 1] : total;
+            double s = 0.0;
+            for (std::size_t i = activity_bucket_first_[j]; i < e; ++i) s += activity_trades_[i].second;
+            return s;
+        };
+        const double median = (n % 2 == 1)
+                                  ? naive_bucket(order[m])
+                                  : 0.5 * (naive_bucket(order[m - 1]) + naive_bucket(order[m]));
+        return iteration::activity_clock_rate(activity_short_sum_, median, lo, hi);
     }
 
     // Advance the activity aging clock and the ∫u dt position-time budget by this view's dt; called once per view
@@ -3378,7 +3549,19 @@ class L2MarketMakerBase : public Strategy
     uint64_t kill_ts_{0};
     uint64_t last_reduce_ts_{0};
     // NES native Phase 0 state: activity/turnover trade ring (ts, notional proxy), activity aging clock and ∫u dt budget.
-    std::deque<std::pair<uint64_t, double>> activity_trades_;
+    // fix/activity-clock-perf: the rate used to scan the whole 900 s ring twice per view; on 11-22 (1.67M views, avg
+    // 28.3k trades in the window, max 94k) that is ~95e9 double scans.  The ring is a flat vector (arrival order) and
+    // the age buckets are pointer ranges into it; see activity_rate_at for the exact (bit-identical) rate recovery.
+    std::vector<std::pair<uint64_t, double>> activity_trades_;
+    std::size_t activity_head_{0};          // first not-pruned trade index (old deque front)
+    bool activity_ordered_{true};           // trades arrive in nondecreasing ts (the old bucket mapping expects it)
+    std::size_t activity_arrived_{0};       // trades already folded into the incremental state
+    bool activity_incremental_{false};
+    std::vector<std::size_t> activity_bucket_first_;  // bucket j = [first[j], first[j+1]) (last to total)
+    std::vector<long double> activity_bucket_approx_;  // running sum of each bucket (long double)
+    std::vector<long double> activity_bucket_abs_;     // sum of |v| ever added, for the ordering error bound
+    std::size_t activity_short_first_{0};   // short window = [short_first, total)
+    double activity_short_sum_{0.0};        // naive sum over the short window, cached between pops
     double aging_activity_s_{0.0};
     uint64_t aging_activity_ts_{0};
     uint64_t aging_activity_anchor_{0};
