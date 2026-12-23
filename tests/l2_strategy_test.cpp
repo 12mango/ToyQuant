@@ -4162,6 +4162,72 @@ int main()
                 assert(quote_qty(jumped, Side::Sell) == 100u);
             }
         }
+
+        // ---- D2 adverse-excursion trigger (--state-taker-adverse-bps / --state-taker-episode-ticks, replay-only,
+        // default off): the same M3 latch/silence/IOC-slice path, with rv15/move/retreat disabled so only the carried
+        // position's adverse mark or adverse episode can arm the state. Off (0/0) leaves the deep position quoting both
+        // sides; an adverse open-PnL mark (20 bps) or an adverse episode displacement (20 ticks) arms it at u-safe,
+        // silences the adding side and, after t=1 s, sends the reduce-only IOC slice.
+        {
+            const auto d2_cfg = [&]()
+            {
+                L2MarketMakerBaseConfig c = base_cfg;
+                c.quote.order_size = 100;
+                c.quote.extra_layers = 0;
+                c.risk.state_taker_u_safe = 0.50;
+                c.risk.state_taker_t = 1.0;
+                c.risk.state_taker_slice_frac = 0.25;  // round(0.25 * 10) = 3 units
+                c.risk.state_taker_walk_ticks = 5.0;
+                c.risk.state_taker_passive_ticks = 1.0;
+                c.risk.state_taker_rv_mult = 1.0e9;    // rv leg off
+                c.risk.state_taker_move_ticks = 1.0e9; // move leg off
+                return c;
+            };
+            const auto d2_open = [&](L2MarketMakerBase& maker)
+            {
+                maker.on_l2_market_view(book_view(6421.25, 1'000'000));
+                maker.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.25, 8, 601});
+                maker.on_order_update(ExecutionReport{.order_id = 601, .side = exchange::Side::Buy,
+                                                      .exec_type = ExecType::Trade, .symbol = view.symbol.str(),
+                                                      .price = 6421.25, .quantity = 8, .owner = "MarketMaker"});
+            };
+            // Off (0/0): deep long + 32-tick adverse mid move -> no latch, both sides still quote.
+            {
+                L2MarketMakerBase off(d2_cfg());
+                d2_open(off);
+                const auto o = off.on_l2_market_view(book_view(6405.25, 2'100'000));
+                assert(quote_qty(o, Side::Buy) == 100u && quote_qty(o, Side::Sell) == 100u);
+            }
+            // Adverse open PnL (20 bps; at 6405.25 the mark is ~-25 bps): latched at 2.1e6, adding silent, closing walks
+            // one tick; no taker on the arming view, then t=1 s -> reduce-only IOC sell for 3 at bid - 5 ticks.
+            {
+                L2MarketMakerBaseConfig c = d2_cfg();
+                c.risk.state_taker_adverse_bps = 20.0;
+                L2MarketMakerBase m(c);
+                d2_open(m);
+                const auto latched = m.on_l2_market_view(book_view(6405.25, 2'100'000));
+                assert(quote_qty(latched, Side::Buy) == 0u);
+                assert(quote_qty(latched, Side::Sell) == 100u);
+                const auto taker = m.on_l2_market_view(book_view(6405.25, 3'200'000));
+                assert(taker.size() == 1u);
+                assert(taker[0].side == Side::Sell && taker[0].reduce_only && !taker[0].post_only);
+                assert(taker[0].time_in_force == TimeInForce::Ioc && taker[0].quantity == 3u);
+                assert(taker[0].price == 6405.0 - 2.5);  // top bid 6405.0, limit = touch - 5 ticks
+            }
+            // Adverse episode displacement (20 ticks; mid moved 22 ticks against the long): episode leg alone arms it,
+            // even with the open-PnL predicate off and the position marked at ~-170 bps (the PnL leg is 0).
+            {
+                L2MarketMakerBaseConfig c = d2_cfg();
+                c.risk.state_taker_episode_ticks = 20.0;
+                L2MarketMakerBase m(c);
+                d2_open(m);
+                const auto latched = m.on_l2_market_view(book_view(6410.25, 2'100'000));
+                assert(quote_qty(latched, Side::Buy) == 0u);
+                assert(quote_qty(latched, Side::Sell) == 100u);
+                const auto taker = m.on_l2_market_view(book_view(6410.25, 3'200'000));
+                assert(taker.size() == 1u && taker[0].reduce_only && taker[0].time_in_force == TimeInForce::Ioc);
+            }
+        }
     }
 
     // ---------------------------------------------------------------------------------------------------------

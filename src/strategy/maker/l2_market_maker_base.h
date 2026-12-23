@@ -104,6 +104,12 @@ struct L2MarketMakerBaseConfig
         double state_taker_rv_mult{1.5};
         double state_taker_move_ticks{2.0};
         double state_taker_move_window_s{5.0};
+        // D2 (NES signal lab, 2026-12-24, replay-only, default off): the adverse-excursion components of the M3 state.
+        // `state_taker_adverse_bps` > 0 makes the state active while the carried position is marked at least that many
+        // bps against the entry; `state_taker_episode_ticks` > 0 makes it active while the episode's adverse mid
+        // displacement is at least that many ticks. Both 0 leave M3 and every recorded run exactly as recorded.
+        double state_taker_adverse_bps{0.0};
+        double state_taker_episode_ticks{0.0};
         // M4 layer allocation (--layer-frac=F, replay-only; protocol §6): Base's per-side total T = 2*q_base split
         // L1=round(F*T), L2=T-L1; F=0.50 reproduces Base exactly. Zero = off.
         double layer_frac{0.0};
@@ -2106,7 +2112,12 @@ class L2MarketMakerBase : public Strategy
                     }
                 }
             }
-            state_taker_state_active_ = rv_hot || retreat || jump_hot;
+            // D2: the adverse-excursion state components (0/0 = off, so the recorded M3 state is unchanged).
+            const bool adverse_hot = position_ != 0 &&
+                                     decouple::plugins::adverse_excursion_cut_active(
+                                         open_pnl_bps(), config_.risk.state_taker_adverse_bps,
+                                         episode_adverse_ticks(), config_.risk.state_taker_episode_ticks);
+            state_taker_state_active_ = rv_hot || retreat || jump_hot || adverse_hot;
             const bool deep = position_ != 0 && risk_limit() > 0 &&
                               std::abs(static_cast<double>(position_)) >=
                                   config_.risk.state_taker_u_safe * static_cast<double>(risk_limit());

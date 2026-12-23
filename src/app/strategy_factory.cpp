@@ -211,6 +211,8 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.state_taker_rv_mult = config.state_taker_rv_mult;
         base_config.risk.state_taker_move_ticks = config.state_taker_move_ticks;
         base_config.risk.state_taker_move_window_s = config.state_taker_move_window_s;
+        base_config.risk.state_taker_adverse_bps = config.state_taker_adverse_bps;
+        base_config.risk.state_taker_episode_ticks = config.state_taker_episode_ticks;
         base_config.risk.layer_frac = config.layer_frac;
         base_config.risk.close_give_ct_on = config.close_give_ct_on;
         base_config.risk.close_give_ct_off = config.close_give_ct_off;
@@ -356,6 +358,8 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.state_taker_rv_mult = config.state_taker_rv_mult;
         base_config.risk.state_taker_move_ticks = config.state_taker_move_ticks;
         base_config.risk.state_taker_move_window_s = config.state_taker_move_window_s;
+        base_config.risk.state_taker_adverse_bps = config.state_taker_adverse_bps;
+        base_config.risk.state_taker_episode_ticks = config.state_taker_episode_ticks;
         base_config.risk.layer_frac = config.layer_frac;
         base_config.risk.close_give_ct_on = config.close_give_ct_on;
         base_config.risk.close_give_ct_off = config.close_give_ct_off;

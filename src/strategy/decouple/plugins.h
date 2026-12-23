@@ -310,6 +310,20 @@ struct SignedFlowImbalancePlugin
     }
 };
 
+// Experiment D2 of the NES signal lab (2026-12-24, replay-only, default off): the adverse-excursion taker-cut trigger.
+// M3's state machine reads this in addition to rv15/move/retreat; either predicate can arm it (0 disables that
+// predicate): the carried position's open PnL is at or below -adverse_bps (a mark-to-market loss of at least
+// `adverse_bps`), or the carried episode's adverse mid displacement is at or above `episode_ticks`. Both inputs exist on
+// the strategy (`open_pnl_bps()`, `episode_adverse_ticks()`); this pure predicate keeps the new trigger's arithmetic in
+// one tested place, and 0/0 leaves every recorded run unchanged.
+inline bool adverse_excursion_cut_active(double open_pnl_bps, double adverse_bps, double episode_adverse_ticks,
+                                         double episode_ticks)
+{
+    if (adverse_bps > 0.0 && -open_pnl_bps >= adverse_bps) return true;
+    if (episode_ticks > 0.0 && episode_adverse_ticks >= episode_ticks) return true;
+    return false;
+}
+
 // The markout estimate the edge gate reads (the base's markout_estimate_ fields, passed by value).
 struct MarkoutCoverEstimate
 {

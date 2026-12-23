@@ -187,6 +187,9 @@ constexpr std::string_view kStateTakerPassiveTicksPrefix = "--state-taker-passiv
 constexpr std::string_view kStateTakerRvMultPrefix = "--state-taker-rv-mult=";
 constexpr std::string_view kStateTakerMoveTicksPrefix = "--state-taker-move-ticks=";
 constexpr std::string_view kStateTakerMoveWindowPrefix = "--state-taker-move-window-s=";
+// D2 (NES signal lab, replay-only, default off): the adverse-excursion components of the M3 state.
+constexpr std::string_view kStateTakerAdverseBpsPrefix = "--state-taker-adverse-bps=";
+constexpr std::string_view kStateTakerEpisodeTicksPrefix = "--state-taker-episode-ticks=";
 constexpr std::string_view kLayerFracPrefix = "--layer-frac=";
 // Chain 1 USD-ized position cap (live key since ops/up-live-usd-cap, default off): L_max,USD = K * --target-notional-usd,
 // the contract cap recomputed per view at the reference mid.  Since research/up-live-keys the linked s/e multipliers
@@ -449,8 +452,9 @@ void print_usage(const char* executable)
                      "with the closing side at 100%; --layer-frac=F (M4) splits Base's per-side total T=2*clip into "
                      "L1=round(F*T) at the primary price and L2=T-L1 at the layer-1 price (F=0.50 reproduces Base); and the "
                      "state-conditional exit (M3) enters when |position|/L0 >= --state-taker-u-safe and the market state is "
-                     "active (rv15 >= --state-taker-rv-mult*27.5 bps/sqrt(min), the #4 retreat, or |mid change over "
-                     "--state-taker-move-window-s| >= --state-taker-move-ticks ticks), silences the adding side and walks the "
+                     "active (rv15 >= --state-taker-rv-mult*27.5 bps/sqrt(min), the #4 retreat, |mid change over "
+                     "--state-taker-move-window-s| >= --state-taker-move-ticks ticks, or D2's --state-taker-adverse-bps=B / "
+                     "--state-taker-episode-ticks=T), silences the adding side and walks the "
                      "closing side in --state-taker-passive-ticks while latched, then after --state-taker-t s sends reduce-only "
                      "IOC slices of min(room, round(--state-taker-slice-frac*L0)) at touch -/+ --state-taker-walk-ticks ticks "
                      "(the matcher walks the displayed ladder; taker fee 5 bps) until flat or the state clears; "
@@ -1968,6 +1972,29 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.state_taker_move_window_s = seconds;
             }
+            // D2 (NES signal lab, replay-only, default off): the adverse-excursion M3 state components.
+            else if (flag.compare(0, kStateTakerAdverseBpsPrefix.size(), kStateTakerAdverseBpsPrefix) == 0)
+            {
+                double bps = 0.0;
+                std::istringstream stream(flag.substr(kStateTakerAdverseBpsPrefix.size()));
+                if (!(stream >> bps) || bps < 0.0)
+                {
+                    error = "--state-taker-adverse-bps is the adverse open-PnL mark in bps, 0 = off";
+                    return false;
+                }
+                cfg.state_taker_adverse_bps = bps;
+            }
+            else if (flag.compare(0, kStateTakerEpisodeTicksPrefix.size(), kStateTakerEpisodeTicksPrefix) == 0)
+            {
+                double ticks = 0.0;
+                std::istringstream stream(flag.substr(kStateTakerEpisodeTicksPrefix.size()));
+                if (!(stream >> ticks) || ticks < 0.0)
+                {
+                    error = "--state-taker-episode-ticks is the carried episode's adverse mid move in ticks, 0 = off";
+                    return false;
+                }
+                cfg.state_taker_episode_ticks = ticks;
+            }
             else if (flag.compare(0, kLayerFracPrefix.size(), kLayerFracPrefix) == 0)
             {
                 std::istringstream stream(flag.substr(kLayerFracPrefix.size()));
@@ -3318,7 +3345,8 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             const bool state_extra = cfg.state_taker_t != 600.0 || cfg.state_taker_slice_frac != 0.25 ||
                                      cfg.state_taker_walk_ticks != 5.0 || cfg.state_taker_passive_ticks != 1.0 ||
                                      cfg.state_taker_rv_mult != 1.5 || cfg.state_taker_move_ticks != 2.0 ||
-                                     cfg.state_taker_move_window_s != 5.0;
+                                     cfg.state_taker_move_window_s != 5.0 || cfg.state_taker_adverse_bps > 0.0 ||
+                                     cfg.state_taker_episode_ticks > 0.0;
             if (state_extra && cfg.state_taker_u_safe <= 0.0)
             {
                 error = "--state-taker-t/slice-frac/walk-ticks/passive-ticks/rv-mult/move-ticks/move-window-s need --state-taker-u-safe";

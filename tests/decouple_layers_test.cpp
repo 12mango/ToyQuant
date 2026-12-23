@@ -632,6 +632,16 @@ void test_signed_flow_imbalance_plugin()
         assert(!no_baseline.bid_hit() && !no_baseline.ask_hit());
     }
 
+    // D2 adverse-excursion trigger helper: either predicate can arm the M3 state; 0 disables that predicate; a
+    // profitable open (positive bps) never arms on the PnL leg, and a missing episode (0 ticks) never arms on it.
+    assert(!decouple::plugins::adverse_excursion_cut_active(0.0, 0.0, 0.0, 0.0));
+    assert(decouple::plugins::adverse_excursion_cut_active(-100.0, 100.0, 0.0, 0.0));
+    assert(decouple::plugins::adverse_excursion_cut_active(-99.9, 100.0, 0.0, 0.0) == false);
+    assert(decouple::plugins::adverse_excursion_cut_active(50.0, 100.0, 0.0, 0.0) == false);
+    assert(decouple::plugins::adverse_excursion_cut_active(-1.0, 100.0, 15.0, 15.0));
+    assert(decouple::plugins::adverse_excursion_cut_active(0.0, 0.0, 14.9, 15.0) == false);
+    assert(decouple::plugins::adverse_excursion_cut_active(0.0, 0.0, 100.0, 0.0) == false);
+
     // reset_view() clears the window and latches but keeps the run's counters, and a fresh window starts balanced.
     {
         decouple::plugins::SignedFlowImbalancePlugin p;

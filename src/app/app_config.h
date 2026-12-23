@@ -212,6 +212,9 @@ struct AppConfig
     double state_taker_rv_mult = 1.5;
     double state_taker_move_ticks = 2.0;
     double state_taker_move_window_s = 5.0;
+    // D2 (NES signal lab, replay-only, default off): adverse-excursion components of the M3 state (0 = off).
+    double state_taker_adverse_bps = 0.0;
+    double state_taker_episode_ticks = 0.0;
     // M4 layer allocation (--layer-frac=F, replay-only; frozen protocol §6): Base's per-side total T = 2*q_base split into
     // L1 = clamp(round(F*T), 1, T-1) at the primary price and L2 = T-L1 at the layer-1 price; F=0.50 = Base. 0 = off.
     double layer_frac = 0.0;

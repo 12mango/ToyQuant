@@ -123,6 +123,9 @@ struct StrategyFactoryConfig
     double state_taker_rv_mult = 1.5;
     double state_taker_move_ticks = 2.0;
     double state_taker_move_window_s = 5.0;
+    // D2 (NES signal lab, replay-only, default off): adverse-excursion components of the M3 state (0 = off).
+    double state_taker_adverse_bps = 0.0;
+    double state_taker_episode_ticks = 0.0;
     double layer_frac = 0.0;
     // P1-1a closing-side give and P1-1b cancel in-flight adds (replay-only, default off): the two |position| hysteresis
     // pairs in contracts and the closing-side distance in ticks; all off at zero and 1.0.

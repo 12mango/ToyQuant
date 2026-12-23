@@ -277,6 +277,8 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .state_taker_rv_mult = cfg_.state_taker_rv_mult,
         .state_taker_move_ticks = cfg_.state_taker_move_ticks,
         .state_taker_move_window_s = cfg_.state_taker_move_window_s,
+        .state_taker_adverse_bps = cfg_.state_taker_adverse_bps,
+        .state_taker_episode_ticks = cfg_.state_taker_episode_ticks,
         .layer_frac = cfg_.layer_frac,
         .close_give_ct_on = cfg_.close_give_ct_on,
         .close_give_ct_off = cfg_.close_give_ct_off,
