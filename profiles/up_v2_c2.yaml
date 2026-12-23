@@ -1,7 +1,7 @@
-# The UP seat's UP finalist profile (volscale; Path A: new keys + intermediate ruler): owner GO pending 2026-12-23.
+# The UP seat's UP finalist profile (volscale_sk2; Path A: new keys + intermediate ruler): owner GO pending 2026-12-23.
 #
 # Base = the live UP v2 42-setting profile (profiles/up_v2_c1.yaml at 7281d59): C1_as10 + Chain 1 K12@1x + T*=age600,
-# N0 4.30, L_max,USD = K*N0 = 51.60. Finalist keys: as_skew_vol_scale_ref: 5.
+# N0 4.30, L_max,USD = K*N0 = 51.60. Finalist keys: as_skew_vol_scale_ref: 5, aging_add_stop_mode: soft, clip_taper_p: 2.
 # Intermediate ruler: engine.usd_cap_stop_mult: 0.5, engine.usd_cap_exposure_mult: 1.5 ->
 #   kill_switch_loss_usd 25.80 = 0.5*51.60; max_exposure_usd 77.40 = 1.5*51.60; equity floor E_min 25.80/0.07 = $368.57
 #   (a floor top-up is $368.58; equity $1,970.76 covers it). Requires the up-live-keys release (per-profile s/e).
@@ -61,6 +61,8 @@ engine:
   usd_cap_stop_mult: 0.5
   usd_cap_exposure_mult: 1.5
   aging_add_stop_s: 600
+  aging_add_stop_mode: soft
+  clip_taper_p: 2
   # C1_as10 skew: proportional inventory skew OFF, A-S 10 bps steady ON (schedule row skew=10 below), comfort L0 (50 ct).
   linear_skew_off: true
   as_skew_steady: true
