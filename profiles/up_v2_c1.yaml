@@ -57,9 +57,12 @@ engine:
   log_shadow_state: true  # log-only V1 shadow columns in the order record (okx-v1-shadow-2026-12-19); no strategy/matching change
   target_notional_usd: 4.30  # I1 N0: dimensionless per-order; clip=10 ct at the 0.0413 mark; L_max,USD = K*N0
   # Chain 1 UP v2 (owner 2026-12-23 00:58): usd_cap_k 12 -> L0_ct(P)=max(1,floor(12*4.30/(P*10))) per view (room lock on,
-  # A-S comfort follows L0_ct), aging_add_stop_s 600 -> T*=age600. No A1 keys (A1 = NO).
+  # A-S comfort follows L0_ct), aging_add_stop_s 600 -> T*=age600. SK2 interim: soft mode + taper p=2 (A1 keys
+  # already in the 91-key binary; soft needs aging_add_stop_s>0 and clip_taper_p>0; no size change).
   usd_cap_k: 12
   aging_add_stop_s: 600
+  aging_add_stop_mode: soft
+  clip_taper_p: 2
   # C1_as10 skew: proportional inventory skew OFF, A-S 10 bps steady ON (schedule row skew=10 below), comfort L0 (50 ct).
   linear_skew_off: true
   as_skew_steady: true
