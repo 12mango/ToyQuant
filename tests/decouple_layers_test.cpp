@@ -72,12 +72,66 @@ void test_seat_envelope()
     near(iteration::kUsdCapExposureMult, decouple::seat::kExposureMult, 0.0, "iteration re-export e");
     static_assert(std::is_same_v<decltype(iteration::kUsdCapStopMult), const double>);
 }
+void test_market_state()
+{
+    // Layer 1: tick bps, the aging distance, diffusion and tick-scaled thresholds, the activity rate and the
+    // tick-scaled budget rate.  Moved verbatim from iteration_policy.h; the defaults and the fallbacks are pinned.
+    near(decouple::market::tick_bps_at(0.0001, 0.0344), 0.0001 / 0.0344 * 1e4, 1e-12, "tick bps");
+    assert(decouple::market::tick_bps_at(0.0001, 0.0) == 0.0);
+    assert(decouple::market::tick_bps_at(0.0001, -1.0) == 0.0);
+    // d_target=15 bps snaps to max(2, round(15/29.0698)) = 2 ticks = 58.1395 bps.
+    near(decouple::market::aging_effective_distance_bps(15.0, 0.0001 / 0.0344 * 1e4), 2.0 * (0.0001 / 0.0344 * 1e4),
+         1e-12, "aging effective distance");
+    assert(decouple::market::aging_effective_distance_bps(0.0, 29.0) == 0.0);
+    near(decouple::market::aging_diffusion_tau_s(1.0, 58.1395, 100.0, 60.0, 1800.0),
+         60.0, 1e-12, "diffusion tau clamps up to min_s");
+    near(decouple::market::aging_diffusion_tau_s(1.0, 58.1395, 50.0, 60.0, 1800.0),
+         60.0 * (58.1395 / 50.0) * (58.1395 / 50.0), 1e-9, "diffusion tau quadratic");
+    near(decouple::market::aging_diffusion_tau_s(1.0, 58.1395, 0.0, 60.0, 1800.0),
+         decouple::market::kAgingDiffusionWarmupFallbackS, 0.0, "diffusion cold fallback");
+    assert(decouple::market::aging_diffusion_tau_s(0.0, 58.1395, 50.0, 60.0, 1800.0) == 0.0);
+    near(decouple::market::aging_tick_scaled_tau_s(600.0, 20.0, 40.0, 1800.0, false), 1200.0, 1e-12, "tick tau linear");
+    near(decouple::market::aging_tick_scaled_tau_s(600.0, 20.0, 40.0, 1800.0, true), 600.0 * std::sqrt(2.0), 1e-12,
+         "tick tau sqrt");
+    near(decouple::market::aging_tick_scaled_tau_s(600.0, 20.0, 100.0, 1000.0, false), 1000.0, 1e-12, "tick tau max");
+    near(decouple::market::aging_tick_scaled_tau_s(600.0, 20.0, 10.0, 1800.0, false), 600.0, 1e-12,
+         "tick tau max(1, ratio)");
+    assert(decouple::market::aging_tick_scaled_tau_s(0.0, 20.0, 40.0, 1800.0, false) == 0.0);
+    // activity rate: r = clamp(short/median, lo, hi); dead -> lo, burst with no median -> hi, invalid -> 1.
+    near(decouple::market::activity_clock_rate(0.0, 0.0, 0.25, 4.0), 0.25, 0.0, "activity dead book");
+    near(decouple::market::activity_clock_rate(10.0, 0.0, 0.25, 4.0), 4.0, 0.0, "activity burst");
+    near(decouple::market::activity_clock_rate(10.0, 10.0, 0.25, 4.0), 1.0, 0.0, "activity median");
+    near(decouple::market::activity_clock_rate(10.0, 2.0, 0.25, 4.0), 4.0, 0.0, "activity clamp hi");
+    near(decouple::market::activity_clock_rate(2.0, 10.0, 0.25, 4.0), 0.25, 0.0, "activity clamp lo");
+    near(decouple::market::activity_clock_rate(-1.0, 10.0, 0.25, 4.0), 1.0, 0.0, "activity invalid");
+    // tick budget rate: 1/f(max(1, d_actual/d_target)); invalid distances leave the clock at wall speed.
+    near(decouple::market::aging_budget_tick_rate(20.0, 40.0, false), 0.5, 1e-15, "budget tick linear");
+    near(decouple::market::aging_budget_tick_rate(20.0, 40.0, true), 1.0 / std::sqrt(2.0), 1e-15, "budget tick sqrt");
+    near(decouple::market::aging_budget_tick_rate(20.0, 10.0, false), 1.0, 0.0, "budget tick max(1, ratio)");
+    near(decouple::market::aging_budget_tick_rate(0.0, 40.0, false), 1.0, 0.0, "budget tick invalid");
+    // The iteration re-exports are the same functions (qualified lookup through the using-declarations).
+    near(iteration::tick_bps_at(0.0001, 0.0344), decouple::market::tick_bps_at(0.0001, 0.0344), 0.0, "re-export tick");
+    near(iteration::aging_effective_distance_bps(15.0, 29.0), decouple::market::aging_effective_distance_bps(15.0, 29.0),
+         0.0, "re-export distance");
+    near(iteration::aging_diffusion_tau_s(1.0, 58.1395, 50.0, 60.0, 1800.0),
+         decouple::market::aging_diffusion_tau_s(1.0, 58.1395, 50.0, 60.0, 1800.0), 0.0, "re-export diffusion tau");
+    near(iteration::aging_tick_scaled_tau_s(600.0, 20.0, 40.0, 1800.0, true),
+         decouple::market::aging_tick_scaled_tau_s(600.0, 20.0, 40.0, 1800.0, true), 0.0, "re-export tick tau");
+    near(iteration::activity_clock_rate(10.0, 2.0, 0.25, 4.0),
+         decouple::market::activity_clock_rate(10.0, 2.0, 0.25, 4.0), 0.0, "re-export activity");
+    near(iteration::aging_budget_tick_rate(20.0, 40.0, true),
+         decouple::market::aging_budget_tick_rate(20.0, 40.0, true), 0.0, "re-export budget tick");
+    near(iteration::kAgingDiffusionWarmupFallbackS, decouple::market::kAgingDiffusionWarmupFallbackS, 0.0,
+         "re-export diffusion fallback");
+}
 }  // namespace
 
 int main()
 {
     test_seat_envelope();
+    test_market_state();
     std::printf("decouple_layers_test OK (SeatEnvelope: anchor L_max/L0_ct, native s/e ruler, epsilon boundary, off "
-                "sentinels, iteration re-exports)\n");
+                "sentinels, iteration re-exports; MarketState & Clocks: tick bps, aging distance, diffusion/tick "
+                "thresholds, activity rate, budget tick rate, re-exports)\n");
     return 0;
 }

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "strategy/decouple/seat_envelope.h"
+#include "strategy/decouple/market_state.h"
 
 /*
 -------------------------------------------
@@ -139,11 +140,6 @@ struct PolicyConfig
                l5_guard || dyn_budget || usd_cap_k > 0.0;
     }
 };
-
-inline double tick_bps_at(double tick_size, double price)
-{
-    return price > 0.0 ? tick_size / price * 1e4 : 0.0;
-}
 
 inline double as5_q_bps(double q_contracts)
 {
@@ -367,73 +363,15 @@ inline double usd_cap_linked_exposure_usd(double l_max_usd, double exposure_mult
 // Port of the two 2026-12-21 aging-clock branches (out/agingdistwork 565308b, out/agingclockwork be32dd8) and the
 // new integral u dt budget.  Pure arithmetic so the strategy, the unit tests and the design note read one formula.
 //
-// Diffusion clock (aging-add-stop-diffusion-k): tau*_s = clamp(60*K*(d_eff/sigma_min)^2, min_s, max_s), where d_eff
-// is the snap-to-tick quote half width in bps and sigma_min = sigma_short*sqrt(60) (causal 30 s EWMA); while sigma is
-// not warm the threshold falls back to 300 s.
-inline constexpr double kAgingDiffusionWarmupFallbackS = 300.0;
-
-inline double aging_effective_distance_bps(double quote_distance_bps, double tick_bps)
-{
-    if (!(quote_distance_bps > 0.0) || !(tick_bps > 0.0) || !std::isfinite(quote_distance_bps) ||
-        !std::isfinite(tick_bps))
-        return 0.0;
-    const double ticks = std::max(2.0, std::round(quote_distance_bps / tick_bps));
-    return ticks * tick_bps;
-}
-
-inline double aging_diffusion_tau_s(double kappa, double d_eff_bps, double sigma_min_bps, double min_s, double max_s)
-{
-    if (!(kappa > 0.0)) return 0.0;
-    if (!(sigma_min_bps > 0.0) || !std::isfinite(sigma_min_bps) || !(d_eff_bps > 0.0) || !std::isfinite(d_eff_bps))
-        return kAgingDiffusionWarmupFallbackS;
-    const double ratio = d_eff_bps / sigma_min_bps;
-    const double tau = 60.0 * kappa * ratio * ratio;
-    if (!std::isfinite(tau)) return max_s;
-    return std::clamp(tau, min_s, max_s);
-}
-
-// Distance-scaled window (aging-add-stop-tick-scale=linear|sqrt): tau*_s = min(tau_max, tau0 * f(max(1, d_actual/d_target))).
-inline double aging_tick_scaled_tau_s(double tau0_s, double d_target_bps, double d_actual_bps, double tau_max_s,
-                                      bool sqrt_scale)
-{
-    if (!(tau0_s > 0.0) || !(d_target_bps > 0.0) || !(d_actual_bps > 0.0) || !std::isfinite(tau0_s) ||
-        !std::isfinite(d_target_bps) || !std::isfinite(d_actual_bps))
-        return 0.0;
-    const double ratio = std::max(1.0, d_actual_bps / d_target_bps);
-    const double factor = sqrt_scale ? std::sqrt(ratio) : ratio;
-    const double tau = tau0_s * factor;
-    return (tau_max_s > 0.0 && std::isfinite(tau_max_s)) ? std::min(tau, tau_max_s) : tau;
-}
-
-// The activity/turnover clock rate: r = clamp(short/median, lo, hi) where short is the traded-notional proxy over the
-// short window and median is the rolling median of the short-window buckets across the median window.  A dead book
-// (no trades anywhere in the window) runs at lo; a burst on a quiet book runs at hi; a book with no median yet is the
-// dead-book case unless the short window has traded (then it is a burst).  The proxy is price*quantity in engine
-// units; the ratio is scale-free.
-inline double activity_clock_rate(double short_notional, double median_bucket_notional, double lo, double hi)
-{
-    if (!(lo > 0.0) || !(hi >= lo) || !std::isfinite(lo) || !std::isfinite(hi) || !(short_notional >= 0.0) ||
-        !std::isfinite(short_notional))
-        return 1.0;
-    double r;
-    if (median_bucket_notional > 0.0 && std::isfinite(median_bucket_notional))
-        r = short_notional / median_bucket_notional;
-    else
-        r = short_notional > 0.0 ? hi : lo;
-    if (!std::isfinite(r)) r = hi;
-    return std::clamp(r, lo, hi);
-}
-
-// Tick-scaled budget clock rate: the analog of tau*_s = tau0*f(max(1, d_actual/d_target)) is a clock that runs
-// slower when the quote snaps wider than the target: rate = 1 / f(max(1, d_actual/d_target)).  Invalid distances leave
-// the clock at wall speed.
-inline double aging_budget_tick_rate(double d_target_bps, double d_actual_bps, bool sqrt_scale)
-{
-    if (!(d_target_bps > 0.0) || !(d_actual_bps > 0.0) || !std::isfinite(d_target_bps) || !std::isfinite(d_actual_bps))
-        return 1.0;
-    const double ratio = std::max(1.0, d_actual_bps / d_target_bps);
-    return 1.0 / (sqrt_scale ? std::sqrt(ratio) : ratio);
-}
+// Engine-decouple layer 1 (MarketState & Clocks) owns the tick/distance/clock arithmetic; re-exported here so the
+// strategy, the unit tests and the design note keep one spelling (moved verbatim, bit-exact).
+using decouple::market::kAgingDiffusionWarmupFallbackS;
+using decouple::market::tick_bps_at;
+using decouple::market::aging_effective_distance_bps;
+using decouple::market::aging_diffusion_tau_s;
+using decouple::market::aging_tick_scaled_tau_s;
+using decouple::market::activity_clock_rate;
+using decouple::market::aging_budget_tick_rate;
 
 // The ∫u dt budget's add-side taper: m(b) = 1 - (b/B_u)^p while b < B_u, and m = 0 (hard seal) at or after B_u.
 inline double aging_budget_factor(double b, double b_u, double p)
