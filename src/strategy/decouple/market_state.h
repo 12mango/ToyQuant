@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <vector>
 
 /*
 -------------------------------------------
@@ -91,4 +92,14 @@ inline double aging_budget_tick_rate(double d_target_bps, double d_actual_bps, b
     const double ratio = std::max(1.0, d_actual_bps / d_target_bps);
     return 1.0 / (sqrt_scale ? std::sqrt(ratio) : ratio);
 }
+// Median of a sample (even count: the mean of the two middle values; empty: 0).  The strategy builds the per-side
+// queue samples and this is the one median the q_med estimator uses.
+inline double sample_median(std::vector<double> values)
+{
+    if (values.empty()) return 0.0;
+    std::sort(values.begin(), values.end());
+    const size_t n = values.size();
+    return n % 2 == 1 ? values[n / 2] : 0.5 * (values[n / 2 - 1] + values[n / 2]);
+}
+
 }  // namespace decouple::market

@@ -124,14 +124,100 @@ void test_market_state()
     near(iteration::kAgingDiffusionWarmupFallbackS, decouple::market::kAgingDiffusionWarmupFallbackS, 0.0,
          "re-export diffusion fallback");
 }
+void test_quoting_core()
+{
+    // Layer 2: the A half-spread, skew curve, clip taper, P1 clip/room, target notional, layer split, budget taper,
+    // and sample_median (moved to layer 1).  Arithmetic and clamps are the ones the engine ran before the split.
+    const double tick_bps = 0.0001 / 0.0344 * 1e4;  // 29.0698
+    near(decouple::quoting::as5_q_bps(0.0), 17.583 - 7.745, 1e-12, "AS5(0)");
+    near(decouple::quoting::e_as_bps(tick_bps, 0.0), 2.4 * tick_bps, 1e-12, "E[AS] tick floor wins at 29 bps");
+    near(decouple::quoting::e_as_bps(1.0, 0.0), 17.583, 1e-12, "E[AS] 5 s floor");
+    near(decouple::quoting::delta0_bps(tick_bps, 25.0, 0.0), 2.0 + 2.4 * tick_bps + 25.0 * std::sqrt(0.498), 1e-12,
+         "delta0 bps");
+    assert(decouple::quoting::delta0_ticks(tick_bps, 25.0, 0.0) == 3);
+    near(decouple::quoting::delta0_bps(tick_bps, 0.0, 0.0), 2.0 + 2.4 * tick_bps, 1e-12, "delta0 negative sigma clamp");
+    // Skew curve: linear f(u)=u; convex sign(u)|u|^p; stepped sign(u) max(0,|u|-k)/(1-k); u clamped to [-1,1].
+    near(decouple::quoting::skew_curve_value(0.5, decouple::quoting::SkewCurve::Linear, 2.0, 0.5), 0.5, 0.0, "skew linear");
+    near(decouple::quoting::skew_curve_value(0.5, decouple::quoting::SkewCurve::Convex, 2.0, 0.5), 0.25, 0.0,
+         "skew convex");
+    near(decouple::quoting::skew_curve_value(-0.8, decouple::quoting::SkewCurve::Stepped, 2.0, 0.5), -0.6, 1e-12,
+         "skew stepped negative");
+    near(decouple::quoting::skew_curve_value(1.7, decouple::quoting::SkewCurve::Linear, 2.0, 0.5), 1.0, 0.0, "skew clamp");
+    near(decouple::quoting::skew_curve_value(0.4, decouple::quoting::SkewCurve::Stepped, 2.0, 0.5), 0.0, 0.0,
+         "skew stepped knee");
+    // M2a/A1 clip taper: (1-u)^p, floored to the lot and raised to the venue minimum, never zero unless input zero.
+    near(decouple::quoting::clip_taper_factor(0.5, 2.0), 0.25, 0.0, "taper factor");
+    near(decouple::quoting::clip_taper_factor(1.5, 2.0), 0.0, 0.0, "taper factor clamp");
+    near(decouple::quoting::clip_taper_factor(-0.5, 2.0), 1.0, 0.0, "taper factor low clamp");
+    assert(decouple::quoting::clip_taper_quantity(100, 0.5, 2.0, 10.0, 10) == 20);  // floor(100*0.25)=25 -> 20
+    assert(decouple::quoting::clip_taper_quantity(100, 0.99, 2.0, 10.0, 10) == 10);  // min clamp
+    assert(decouple::quoting::clip_taper_quantity(0, 0.5, 2.0, 10.0, 10) == 0);
+    // ∫u dt budget taper m(b) and quantity: round in contracts, raised to the taper_min floor, hard seal at b >= B_u.
+    near(decouple::quoting::aging_budget_factor(0.3, 1.0, 2.0), 1.0 - 0.3 * 0.3, 1e-12, "budget factor");
+    near(decouple::quoting::aging_budget_factor(1.0, 1.0, 2.0), 0.0, 0.0, "budget hard seal");
+    near(decouple::quoting::aging_budget_factor(0.0, 1.0, 2.0), 1.0, 0.0, "budget at zero");
+    assert(decouple::quoting::aging_budget_quantity(100, 0.5, 1.0, 2.0, 0.0, 10.0, 10) == 80);  // 10ct*0.75=7.5 -> 8ct
+    assert(decouple::quoting::aging_budget_quantity(100, 1.0, 1.0, 2.0, 0.0, 10.0, 10) == 0);    // hard seal
+    assert(decouple::quoting::aging_budget_quantity(100, 0.9, 1.0, 2.0, 2.0, 10.0, 10) == 20);   // taper_min 2ct floor
+    // P1 clip rule: clip = min(target, floor_lot(S_MAX*q_med), room); thin-book cap or room below min -> 0.
+    {
+        bool share = false, room = false, fallback = false;
+        assert(decouple::quoting::p1_clip_contracts(10, 20.0, 0.5, 20, 10, 10, &share, &room, &fallback) == 10);
+        assert(!share && !room && !fallback);
+        assert(decouple::quoting::p1_clip_contracts(10, 8.0, 0.5, 20, 10, 10, &share, &room, &fallback) == 0);
+        assert(decouple::quoting::p1_clip_contracts(20, 100.0, 0.5, 10, 10, 10, &share, &room, &fallback) == 10);
+        assert(room && !share && !fallback);
+        assert(decouple::quoting::p1_clip_contracts(20, 0.0, 0.5, 20, 10, 10, &share, &room, &fallback) == 20);
+        assert(fallback && !share && !room);
+        assert(decouple::quoting::p1_clip_contracts(0, 20.0, 0.5, 20, 10, 10) == 0);
+        assert(decouple::quoting::p1_clip_contracts(20, 100.0, 0.5, 5, 10, 10, &share, &room, &fallback) == 0);
+        assert(room);
+    }
+    // Room: per-order room = floor((limit - |position| - working) / (upc * orders_per_side)); exhausted -> 0.
+    assert(decouple::quoting::adding_room_contracts(1000, 200, 100, 1.0, 2) == 350);
+    assert(decouple::quoting::adding_room_contracts(1000, -200, 100, 1.0, 2) == 350);
+    assert(decouple::quoting::adding_room_contracts(1000, 900, 100, 1.0, 2) == 0);
+    assert(decouple::quoting::adding_room_contracts(0, 0, 0, 1.0, 2) == 0);
+    // Target notional: round(target/(P*ctVal)), lot grid, [min, max]; half-away rounding (12.5 -> 13).
+    assert(decouple::quoting::target_notional_contracts(4.30, 0.0344, 10.0, 1, 0, 1) == 13);
+    assert(decouple::quoting::target_notional_contracts(4.30, 0.0344, 10.0, 1, 0, 10) == 10);
+    assert(decouple::quoting::target_notional_contracts(4.30, 0.0344, 10.0, 15, 0, 1) == 15);
+    assert(decouple::quoting::target_notional_contracts(0.0, 0.0344, 10.0, 1, 0, 1) == 0);
+    // Layer split: T=0 -> (0,0); T=1 -> (1,0); T>=2 -> L1=clamp(round_half_away(F*T),1,T-1), L2=T-L1.
+    assert((decouple::quoting::layer_split_contracts(0, 0.5) == std::pair<int64_t, int64_t>{0, 0}));
+    assert((decouple::quoting::layer_split_contracts(1, 0.5) == std::pair<int64_t, int64_t>{1, 0}));
+    assert((decouple::quoting::layer_split_contracts(10, 0.5) == std::pair<int64_t, int64_t>{5, 5}));
+    assert((decouple::quoting::layer_split_contracts(5, 0.5) == std::pair<int64_t, int64_t>{3, 2}));
+    // sample_median (layer 1): even count -> mean of the two middle values; empty -> 0.
+    near(decouple::market::sample_median({3.0, 1.0, 2.0}), 2.0, 0.0, "median odd");
+    near(decouple::market::sample_median({1.0, 2.0, 3.0, 4.0}), 2.5, 0.0, "median even");
+    near(decouple::market::sample_median({}), 0.0, 0.0, "median empty");
+    // The iteration re-exports are the same functions; SkewCurve is the same enum.
+    static_assert(std::is_same_v<iteration::SkewCurve, decouple::quoting::SkewCurve>);
+    near(iteration::delta0_bps(tick_bps, 25.0, 0.0), decouple::quoting::delta0_bps(tick_bps, 25.0, 0.0), 0.0,
+         "re-export delta0");
+    assert(iteration::delta0_ticks(tick_bps, 25.0, 0.0) == decouple::quoting::delta0_ticks(tick_bps, 25.0, 0.0));
+    near(iteration::skew_curve_value(0.5, iteration::SkewCurve::Convex, 2.0, 0.5),
+         decouple::quoting::skew_curve_value(0.5, decouple::quoting::SkewCurve::Convex, 2.0, 0.5), 0.0,
+         "re-export skew");
+    assert(iteration::clip_taper_quantity(100, 0.5, 2.0, 10.0, 10) ==
+           decouple::quoting::clip_taper_quantity(100, 0.5, 2.0, 10.0, 10));
+    assert(iteration::p1_clip_contracts(10, 20.0, 0.5, 20, 10, 10) ==
+           decouple::quoting::p1_clip_contracts(10, 20.0, 0.5, 20, 10, 10));
+    assert(iteration::aging_budget_quantity(100, 0.5, 1.0, 2.0, 0.0, 10.0, 10) ==
+           decouple::quoting::aging_budget_quantity(100, 0.5, 1.0, 2.0, 0.0, 10.0, 10));
+    near(iteration::sample_median({1.0, 2.0, 3.0, 4.0}), 2.5, 0.0, "re-export sample_median");
+}
 }  // namespace
 
 int main()
 {
     test_seat_envelope();
     test_market_state();
+    test_quoting_core();
     std::printf("decouple_layers_test OK (SeatEnvelope: anchor L_max/L0_ct, native s/e ruler, epsilon boundary, off "
                 "sentinels, iteration re-exports; MarketState & Clocks: tick bps, aging distance, diffusion/tick "
-                "thresholds, activity rate, budget tick rate, re-exports)\n");
+                "thresholds, activity rate, budget tick rate, sample_median, re-exports; QuotingCore: E[AS]/delta0, "
+                "skew curves, clip/aging-budget tapers, P1 clip/room, target notional, layer split, re-exports)\n");
     return 0;
 }
