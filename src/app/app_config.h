@@ -613,6 +613,17 @@ struct AppConfig
     // cancelled and withheld (imb >= X the ask, imb <= -X the bid), with no hysteresis or cooldown. 0 leaves it off,
     // so every recorded run stands; absent from the live-key schema.
     double obi_cancel_threshold = 0.0;
+    // NES signal-lab Experiment A (replay-only, default off): a sliding-window signed trade-flow imbalance, with an
+    // optional 500 ms top-five depth-drop confirmation, arms the side the flow is hitting and cancels withholds it (or
+    // widens it `flow_imbalance_widen_ticks` further out) while the other side keeps quoting. `flow_imbalance_window_ms`
+    // 0 leaves the plugin off, so every recorded run is bit-identical; absent from the live-key schema.
+    uint64_t flow_imbalance_window_ms = 0;
+    double flow_imbalance_enter = 0.0;
+    double flow_imbalance_exit = 0.0;
+    double flow_imbalance_widen_ticks = 0.0;
+    uint64_t flow_imbalance_hold_ms = 0;
+    double flow_imbalance_depth_pct = 0.0;
+    bool flow_imbalance_depth_and = false;
     double jump_ticks = 0.0;
     uint64_t jump_cooldown_ms = 0;
     // The same cooldown written in basis points of the current mid: when `jump_bps > 0` the trigger compares the

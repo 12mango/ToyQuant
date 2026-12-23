@@ -5,7 +5,9 @@
 #include <deque>
 #include <utility>
 
+#include "common/market_event.h"
 #include "orderbook/l2_market_view.h"
+#include "strategy/decouple/market_state.h"
 
 /*
 -------------------------------------------
@@ -43,10 +45,15 @@ struct ColdPluginSwitches
     bool edge_cover{false};
     bool wind_down{false};
     bool max_hold{false};
+    // NES signal-lab Experiment A (2026-12-24): the sliding-window signed trade-flow imbalance plugin. A switch of its
+    // own so the hot trade/view callbacks run no work and allocate nothing while the plugin is off; `any()` includes
+    // it so callers that ask "is any cold plugin on?" stay complete.
+    bool flow_imbalance{false};
 
     [[nodiscard]] bool any() const
     {
-        return depth_depletion || markout_cover || own_share_cap || dyn_budget || edge_cover || wind_down || max_hold;
+        return depth_depletion || markout_cover || own_share_cap || dyn_budget || edge_cover || wind_down || max_hold ||
+               flow_imbalance;
     }
 
     // The 500 ms top-five window is shared with the ML gate; a disabled #4 still needs it only when the ML gate runs.
@@ -129,6 +136,177 @@ struct DepthDepletionPlugin
             ask_recovered = false;
             ++triggers_ask;
         }
+    }
+};
+
+// Experiment A of the NES signal lab (2026-12-24, replay-only, default off): a local sliding-window signed trade-flow
+// imbalance, with an optional 500 ms top-five depth-drop confirmation, drives a one-sided action on the side the flow
+// is hitting. Buyers lifting the book arm the ask (the side they lift) and sellers hitting it arm the bid; the other
+// side keeps its resting queue and its new quotes. The imbalance is the quantity-weighted signed trade share over
+// `window_ms`, I = (Q_buy - Q_sell) / (Q_buy + Q_sell), read from the venue's own aggressor side -- unlike the base's
+// print-count `trade_imbalance()` and the Hawkes nowcast (exponential decay, tau 1-3 s), the window is time-bounded.
+// The `enter`/`exit` band and the optional `hold_ms` keep a flow hovering at the threshold from churning the side off
+// and on. The optional depth component is a trigger confirmation only (the standalone #4 stays `DepthDepletionPlugin`,
+// unchanged): `depth_and` false arms on flow OR depth, true only on both. The caller applies the side-specific cancel
+// and the optional widen (`widen_ticks == 0` = cancel/withhold, N > 0 = cancel + re-quote N ticks further out); an
+// unarmed side is never touched, and a plugin with window_ms == 0 does no work and changes no order.
+struct SignedFlowParams
+{
+    uint64_t window_ms{0};    // sliding trade-flow window; 0 leaves the plugin off (the bit-identical default)
+    double enter{0.0};        // |I| at or above which the hit side arms
+    double exit{0.0};         // |I| at or below which a latched side releases (0 = no hysteresis: release below enter)
+    double widen_ticks{0.0};  // 0 = cancel/withhold the hit side only; >0 = cancel and re-quote this many ticks further
+    uint64_t hold_ms{0};      // minimum ms a latched side stays latched after arming (0 = none)
+    double depth_pct{0.0};    // optional top-five depth-drop percentage over the 500 ms window (0 = no depth component)
+    bool depth_and{false};    // false = flow OR depth; true = flow AND depth (only read when depth_pct > 0)
+};
+
+struct SignedFlowImbalancePlugin
+{
+    struct FlowTrade
+    {
+        uint64_t ts{0};
+        double signed_qty{0.0};  // +quantity for a buy aggressor, -quantity for a sell aggressor
+    };
+    std::deque<FlowTrade> trades;
+    double buy_qty{0.0};
+    double sell_qty{0.0};
+    // The 500 ms top-five depth window (the #4's ruler), kept only while a depth component is named.
+    std::deque<std::pair<uint64_t, std::pair<uint64_t, uint64_t>>> depth_samples;
+    // Per-side toxic latches and their arming clocks. The counters are run observations: reset_view() leaves them alone.
+    bool bid_toxic{false};
+    bool ask_toxic{false};
+    uint64_t bid_armed_ts{0};
+    uint64_t ask_armed_ts{0};
+    uint64_t triggers_bid{0};
+    uint64_t triggers_ask{0};
+    uint64_t views_bid{0};
+    uint64_t views_ask{0};
+    uint64_t views_total{0};
+
+    void reset_view()
+    {
+        trades.clear();
+        buy_qty = 0.0;
+        sell_qty = 0.0;
+        depth_samples.clear();
+        bid_toxic = false;
+        ask_toxic = false;
+        bid_armed_ts = 0;
+        ask_armed_ts = 0;
+    }
+
+    // Drop trades at or before `now_ms - window_ms`, keeping the signed sums equal to the deque's contents. The
+    // boundary is `ts + window_ms <= now_ms`, so a trade exactly one window old has left the window.
+    void trim(uint64_t now_ms, uint64_t window_ms)
+    {
+        if (now_ms == 0 || window_ms == 0) return;
+        while (!trades.empty() && trades.front().ts + window_ms <= now_ms)
+        {
+            const FlowTrade stale = trades.front();
+            trades.pop_front();
+            if (stale.signed_qty >= 0.0)
+                buy_qty = std::max(0.0, buy_qty - stale.signed_qty);
+            else
+                sell_qty = std::max(0.0, sell_qty + stale.signed_qty);
+        }
+    }
+
+    // Every aggressive trade enters the window (signed by its aggressor). The caller runs this only while the switch
+    // is on; trimming on the trade's own clock keeps the deque bounded even if views are sparse.
+    void on_trade(const MarketTrade& trade, const SignedFlowParams& p)
+    {
+        if (p.window_ms == 0 || trade.ts == 0) return;
+        if (trade.aggressor_side != Side::Buy && trade.aggressor_side != Side::Sell) return;
+        const double qty = static_cast<double>(trade.quantity);
+        if (trade.aggressor_side == Side::Buy)
+        {
+            buy_qty += qty;
+            trades.push_back({trade.ts, qty});
+        }
+        else
+        {
+            sell_qty += qty;
+            trades.push_back({trade.ts, -qty});
+        }
+        trim(trade.ts, p.window_ms);
+    }
+
+    [[nodiscard]] double imbalance() const { return decouple::market::flow_imbalance(buy_qty, sell_qty); }
+    [[nodiscard]] bool bid_hit() const { return bid_toxic; }
+    [[nodiscard]] bool ask_hit() const { return ask_toxic; }
+
+    // One view's latch update. The flow window is trimmed to the view's own clock (so a sparsely viewed book does not
+    // carry stale trades), the optional 500 ms top-five drop is measured against the same baseline the #4 uses, and the
+    // two components are combined into per-side arm/stay predicates. A latch arms on `arm` and releases when `stay` is
+    // false and the optional hold has elapsed; `triggers_*` count arming transitions, `views_*` count latched views.
+    void update_view(const L2MarketView& view, const SignedFlowParams& p)
+    {
+        if (view.ts == 0 || p.window_ms == 0) return;
+        ++views_total;
+        trim(view.ts, p.window_ms);
+        bool depth_bid = false;
+        bool depth_ask = false;
+        if (p.depth_pct > 0.0)
+        {
+            depth_samples.emplace_back(view.ts, std::make_pair(view.bid_top5_depth, view.ask_top5_depth));
+            while (depth_samples.size() > 1 && view.ts - depth_samples[1].first > 500) depth_samples.pop_front();
+            const auto& baseline = depth_samples.front();
+            if (baseline.first < view.ts)
+            {
+                const double threshold = p.depth_pct / 100.0;
+                depth_bid =
+                    decouple::market::depth_drop_fraction(baseline.second.first, view.bid_top5_depth) >= threshold;
+                depth_ask =
+                    decouple::market::depth_drop_fraction(baseline.second.second, view.ask_top5_depth) >= threshold;
+            }
+        }
+        const double imb = imbalance();
+        const bool bid_flow_arm = imb <= -p.enter;
+        const bool ask_flow_arm = imb >= p.enter;
+        const bool bid_flow_stay = p.exit > 0.0 ? imb < -p.exit : bid_flow_arm;
+        const bool ask_flow_stay = p.exit > 0.0 ? imb > p.exit : ask_flow_arm;
+        bool bid_arm = bid_flow_arm;
+        bool bid_stay = bid_flow_stay;
+        bool ask_arm = ask_flow_arm;
+        bool ask_stay = ask_flow_stay;
+        if (p.depth_pct > 0.0 && p.depth_and)
+        {
+            bid_arm = bid_flow_arm && depth_bid;
+            bid_stay = bid_flow_stay && depth_bid;
+            ask_arm = ask_flow_arm && depth_ask;
+            ask_stay = ask_flow_stay && depth_ask;
+        }
+        else if (p.depth_pct > 0.0)
+        {
+            bid_arm = bid_flow_arm || depth_bid;
+            bid_stay = bid_flow_stay || depth_bid;
+            ask_arm = ask_flow_arm || depth_ask;
+            ask_stay = ask_flow_stay || depth_ask;
+        }
+        const auto latch = [&](bool& latched, uint64_t& armed_ts, uint64_t& triggers, bool arm, bool stay)
+        {
+            const bool held = latched && p.hold_ms > 0 && armed_ts > 0 && view.ts >= armed_ts &&
+                              view.ts - armed_ts < p.hold_ms;
+            if (!latched)
+            {
+                if (arm)
+                {
+                    latched = true;
+                    armed_ts = view.ts;
+                    ++triggers;
+                }
+            }
+            else if (!stay && !held)
+            {
+                latched = false;
+                armed_ts = 0;
+            }
+        };
+        latch(bid_toxic, bid_armed_ts, triggers_bid, bid_arm, bid_stay);
+        latch(ask_toxic, ask_armed_ts, triggers_ask, ask_arm, ask_stay);
+        if (bid_toxic) ++views_bid;
+        if (ask_toxic) ++views_ask;
     }
 };
 

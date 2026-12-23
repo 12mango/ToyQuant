@@ -230,6 +230,15 @@ struct StrategyFactoryConfig
     // The B5 top-1 imbalance guard: the magnitude at or above which the at-risk side is cancelled and withheld
     // (0 = off). Replay-only, active_l2's quote path.
     double obi_cancel_threshold = 0.0;
+    // NES signal-lab Experiment A's signed-flow imbalance plugin (replay-only, default off): the sliding trade window,
+    // hysteresis band, optional widen, hold and depth confirmation; `flow_imbalance_window_ms` 0 leaves it off.
+    uint64_t flow_imbalance_window_ms = 0;
+    double flow_imbalance_enter = 0.0;
+    double flow_imbalance_exit = 0.0;
+    double flow_imbalance_widen_ticks = 0.0;
+    uint64_t flow_imbalance_hold_ms = 0;
+    double flow_imbalance_depth_pct = 0.0;
+    bool flow_imbalance_depth_and = false;
     // The forced-flow cooldown: a mid-price range of `jump_ticks` inside `jump_window_ms` pulls the quotes and holds
     // them off for `jump_cooldown_ms`. Any of the three at zero leaves it off.
     uint64_t jump_window_ms = 0;

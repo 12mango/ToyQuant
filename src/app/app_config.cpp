@@ -115,6 +115,15 @@ constexpr std::string_view kObiCancelThresholdPrefix = "--obi-cancel-threshold="
 constexpr std::string_view kFlowGuardPrefix = "--flow-guard=";
 constexpr std::string_view kTradeWindowPrefix = "--trade-window=";
 constexpr std::string_view kToxicityFlowThresholdPrefix = "--toxicity-flow-threshold=";
+// NES signal-lab Experiment A (replay-only, default off): the sliding-window signed trade-flow imbalance, its
+// hysteresis band, the one-sided action and the optional 500 ms top-five depth confirmation.
+constexpr std::string_view kFlowImbalanceWindowPrefix = "--flow-imbalance-window-ms=";
+constexpr std::string_view kFlowImbalanceEnterPrefix = "--flow-imbalance-enter=";
+constexpr std::string_view kFlowImbalanceExitPrefix = "--flow-imbalance-exit=";
+constexpr std::string_view kFlowImbalanceWidenPrefix = "--flow-imbalance-widen-ticks=";
+constexpr std::string_view kFlowImbalanceHoldPrefix = "--flow-imbalance-hold-ms=";
+constexpr std::string_view kFlowImbalanceDepthPctPrefix = "--flow-imbalance-depth-pct=";
+constexpr std::string_view kFlowImbalanceDepthModePrefix = "--flow-imbalance-depth-mode=";
 constexpr std::string_view kToxicityImbalancePrefix = "--toxicity-imbalance=";
 // The time-decaying skew and the clock it counts down from: Avellaneda-Stoikov's `T - t` needs a session start, and the
 // wind-down's end is the same minute-of-day the rest of the tail logic reads.
@@ -540,6 +549,13 @@ void print_usage(const char* executable)
         std::cerr << "   flow bias: --single-sided-enter=W --single-sided-exit=W2 pause the side the recent trade "
                      "imbalance is hitting when it reaches W one-sided, and resume it below W2 (the hysteresis band; "
                      "off by default)\n";
+        std::cerr << "   signed-flow imbalance (NES signal lab, replay-only, default off): --flow-imbalance-window-ms=W "
+                     "--flow-imbalance-enter=F --flow-imbalance-exit=F2 cancel and withhold (or, with "
+                     "--flow-imbalance-widen-ticks=T, cancel and re-quote T ticks further out) only the side the "
+                     "signed trade-flow imbalance over the last W ms is hitting, keeping the other side quoting; "
+                     "--flow-imbalance-hold-ms=H keeps a latched side latched for at least H ms, and "
+                     "--flow-imbalance-depth-pct=P (with --flow-imbalance-depth-mode=or|and) adds the 500 ms top-five "
+                     "depth-drop confirmation\n";
         std::cerr << "   wall gate: --wall-gate-ms=N makes the depth reference count a book level only after it has "
                      "stood for N ms, --wall-gate-binary=on|off zeroes a young level instead of weighting it by its "
                      "age, and --wall-gate-norm=raw|credible (default credible) normalises the gated imbalance by the "
@@ -2156,6 +2172,85 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.obi_cancel_threshold = threshold;
             }
+            // NES signal-lab Experiment A (replay-only, default off): the sliding-window signed trade-flow imbalance
+            // and its one-sided action. Ranges are checked here; the cross-flag rules (the window is required, the exit
+            // band sits below enter, the depth mode needs a depth threshold) are checked in validate() by name.
+            else if (flag.compare(0, kFlowImbalanceWindowPrefix.size(), kFlowImbalanceWindowPrefix) == 0)
+            {
+                uint64_t window = 0;
+                std::istringstream stream(flag.substr(kFlowImbalanceWindowPrefix.size()));
+                if (!(stream >> window) || window > 60000ULL)
+                {
+                    error = "--flow-imbalance-window-ms is the sliding trade-flow window in ms, 0 (off) to 60000";
+                    return false;
+                }
+                cfg.flow_imbalance_window_ms = window;
+            }
+            else if (flag.compare(0, kFlowImbalanceEnterPrefix.size(), kFlowImbalanceEnterPrefix) == 0)
+            {
+                double enter = 0.0;
+                std::istringstream stream(flag.substr(kFlowImbalanceEnterPrefix.size()));
+                if (!(stream >> enter) || enter < 0.0 || enter > 1.0)
+                {
+                    error = "--flow-imbalance-enter is a signed trade-imbalance threshold in [0, 1] (0 = unset)";
+                    return false;
+                }
+                cfg.flow_imbalance_enter = enter;
+            }
+            else if (flag.compare(0, kFlowImbalanceExitPrefix.size(), kFlowImbalanceExitPrefix) == 0)
+            {
+                double exit = 0.0;
+                std::istringstream stream(flag.substr(kFlowImbalanceExitPrefix.size()));
+                if (!(stream >> exit) || exit < 0.0 || exit > 1.0)
+                {
+                    error = "--flow-imbalance-exit is a release threshold in [0, 1] (0 = no hysteresis)";
+                    return false;
+                }
+                cfg.flow_imbalance_exit = exit;
+            }
+            else if (flag.compare(0, kFlowImbalanceWidenPrefix.size(), kFlowImbalanceWidenPrefix) == 0)
+            {
+                double ticks = 0.0;
+                std::istringstream stream(flag.substr(kFlowImbalanceWidenPrefix.size()));
+                if (!(stream >> ticks) || ticks < 0.0 || ticks > 20.0)
+                {
+                    error = "--flow-imbalance-widen-ticks is the hit side's widening in ticks, 0 to 20 (0 = cancel only)";
+                    return false;
+                }
+                cfg.flow_imbalance_widen_ticks = ticks;
+            }
+            else if (flag.compare(0, kFlowImbalanceHoldPrefix.size(), kFlowImbalanceHoldPrefix) == 0)
+            {
+                uint64_t hold = 0;
+                std::istringstream stream(flag.substr(kFlowImbalanceHoldPrefix.size()));
+                if (!(stream >> hold) || hold > 60000ULL)
+                {
+                    error = "--flow-imbalance-hold-ms is the minimum hold of a latched side in ms, 0 to 60000";
+                    return false;
+                }
+                cfg.flow_imbalance_hold_ms = hold;
+            }
+            else if (flag.compare(0, kFlowImbalanceDepthPctPrefix.size(), kFlowImbalanceDepthPctPrefix) == 0)
+            {
+                double pct = 0.0;
+                std::istringstream stream(flag.substr(kFlowImbalanceDepthPctPrefix.size()));
+                if (!(stream >> pct) || pct < 0.0 || pct > 100.0)
+                {
+                    error = "--flow-imbalance-depth-pct is a top-five depth drop percentage in [0, 100] (0 = off)";
+                    return false;
+                }
+                cfg.flow_imbalance_depth_pct = pct;
+            }
+            else if (flag.compare(0, kFlowImbalanceDepthModePrefix.size(), kFlowImbalanceDepthModePrefix) == 0)
+            {
+                const std::string mode = std::string(flag.substr(kFlowImbalanceDepthModePrefix.size()));
+                if (mode != "and" && mode != "or")
+                {
+                    error = "--flow-imbalance-depth-mode is and or or";
+                    return false;
+                }
+                cfg.flow_imbalance_depth_and = mode == "and";
+            }
             else if (flag.compare(0, kFlowGuardPrefix.size(), kFlowGuardPrefix) == 0)
             {
                 const std::string mode = std::string(flag.substr(kFlowGuardPrefix.size()));
@@ -2794,6 +2889,25 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             {
                 error = "--obi-cancel-threshold is replay-only: a live seat has no B5 cell until the owner promotes "
                         "one";
+                return false;
+            }
+        }
+        // NES signal-lab Experiment A is a replay arm: the live-key schema does not carry the flow-imbalance flags,
+        // so a live run is refused by name rather than silently ignored (no NES live change in this run).
+        if (cfg.flow_imbalance_window_ms > 0 || cfg.flow_imbalance_enter > 0.0 || cfg.flow_imbalance_exit > 0.0 ||
+            cfg.flow_imbalance_widen_ticks > 0.0 || cfg.flow_imbalance_hold_ms > 0 ||
+            cfg.flow_imbalance_depth_pct > 0.0 || cfg.flow_imbalance_depth_and)
+        {
+            if (cfg.mode != AppMode::L2Replay)
+            {
+                error = "--flow-imbalance-* is replay-only: the Experiment A plugin has no live cell, and the live-key "
+                        "schema does not carry it";
+                return false;
+            }
+            if (cfg.live_orders)
+            {
+                error = "--flow-imbalance-* is replay-only: a live seat has no Experiment A cell until the owner "
+                        "promotes one";
                 return false;
             }
         }
@@ -3532,6 +3646,51 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         {
             error = "--single-sided-exit must not exceed --single-sided-enter (the band would re-arm itself)";
             return false;
+        }
+        // NES signal-lab Experiment A: the window is required, the exit band sits strictly below enter (a band that
+        // touched or crossed enter would re-arm itself), the depth confirmation needs its percentage, and the plugin is
+        // active_l2's only.
+        {
+            const bool flow_named =
+                cfg.flow_imbalance_enter > 0.0 || cfg.flow_imbalance_exit > 0.0 ||
+                cfg.flow_imbalance_widen_ticks > 0.0 || cfg.flow_imbalance_hold_ms > 0 ||
+                cfg.flow_imbalance_depth_pct > 0.0 || cfg.flow_imbalance_depth_and;
+            if (flow_named && cfg.flow_imbalance_window_ms == 0)
+            {
+                error = "--flow-imbalance-* needs --flow-imbalance-window-ms=W (the sliding trade-flow window)";
+                return false;
+            }
+            if (cfg.flow_imbalance_window_ms > 0)
+            {
+                if (cfg.flow_imbalance_window_ms < 1000 || cfg.flow_imbalance_window_ms > 60000)
+                {
+                    error = "--flow-imbalance-window-ms is the sliding trade-flow window in ms, 1000 to 60000 (0 = off)";
+                    return false;
+                }
+                if (cfg.flow_imbalance_enter <= 0.0)
+                {
+                    error = "--flow-imbalance-window-ms needs --flow-imbalance-enter=F (the |I| at which the hit side "
+                            "arms)";
+                    return false;
+                }
+                if (cfg.flow_imbalance_exit >= cfg.flow_imbalance_enter)
+                {
+                    error = "--flow-imbalance-exit must sit below --flow-imbalance-enter (0 = no hysteresis; a band at "
+                            "or above enter would re-arm itself)";
+                    return false;
+                }
+                if (cfg.flow_imbalance_depth_and && cfg.flow_imbalance_depth_pct <= 0.0)
+                {
+                    error = "--flow-imbalance-depth-mode=and needs --flow-imbalance-depth-pct>0 (the depth drop it "
+                            "conjoins)";
+                    return false;
+                }
+                if (cfg.strategy_name != "active_l2" && cfg.strategy_name != "adaptive_l2")
+                {
+                    error = "--flow-imbalance-* is the active_l2 signed-flow plugin: it needs --strategy active_l2";
+                    return false;
+                }
+            }
         }
         if (cfg.hawkes_hold_ms > 0 && cfg.hawkes_ratio <= 0)
         {

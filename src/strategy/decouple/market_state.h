@@ -92,6 +92,25 @@ inline double aging_budget_tick_rate(double d_target_bps, double d_actual_bps, b
     const double ratio = std::max(1.0, d_actual_bps / d_target_bps);
     return 1.0 / (sqrt_scale ? std::sqrt(ratio) : ratio);
 }
+// NES signal-lab Experiment A (2026-12-24): the sliding-window signed trade-flow imbalance, (buy - sell) / (buy + sell),
+// over the trades inside the window; 0 when the window holds no volume so an empty or invalid window cannot arm a side.
+// The signed quantities are the venue's own aggressor side (+quantity for a buy aggressor, -quantity for a sell one),
+// which makes this the trade-flow counterpart of the base's print-count `trade_imbalance()`.
+inline double flow_imbalance(double buy_qty, double sell_qty)
+{
+    const double total = buy_qty + sell_qty;
+    return total > 0.0 && std::isfinite(total) && std::isfinite(buy_qty) && std::isfinite(sell_qty)
+               ? (buy_qty - sell_qty) / total
+               : 0.0;
+}
+
+// Depth depletion over a window: the fractional fall from the baseline depth to the current depth; 0 without a
+// baseline, so a missing earlier sample reads as "no drop", never as a full depletion.
+inline double depth_drop_fraction(uint64_t before, uint64_t now)
+{
+    return before > 0 ? (static_cast<double>(before) - static_cast<double>(now)) / static_cast<double>(before) : 0.0;
+}
+
 // Median of a sample (even count: the mean of the two middle values; empty: 0).  The strategy builds the per-side
 // queue samples and this is the one median the q_med estimator uses.
 inline double sample_median(std::vector<double> values)

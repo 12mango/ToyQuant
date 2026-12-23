@@ -406,6 +406,15 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         active_config.depth_depletion_pct = config.depth_depletion_pct;
         active_config.depth_depletion_ticks = config.depth_depletion_ticks;
         active_config.depth_depletion_ttl_ms = config.depth_depletion_ttl_ms;
+        // NES signal-lab Experiment A (replay-only, default off): every field is zero/false unless named, so a run
+        // that does not ask for the plugin keeps the recorded path exactly.
+        active_config.flow_imbalance_window_ms = config.flow_imbalance_window_ms;
+        active_config.flow_imbalance_enter = config.flow_imbalance_enter;
+        active_config.flow_imbalance_exit = config.flow_imbalance_exit;
+        active_config.flow_imbalance_widen_ticks = config.flow_imbalance_widen_ticks;
+        active_config.flow_imbalance_hold_ms = config.flow_imbalance_hold_ms;
+        active_config.flow_imbalance_depth_pct = config.flow_imbalance_depth_pct;
+        active_config.flow_imbalance_depth_and = config.flow_imbalance_depth_and;
         active_config.ml_toxicity_quantile = config.ml_toxicity_quantile;
         active_config.ml_toxicity_ticks = config.ml_toxicity_ticks;
         active_config.ml_toxicity_ttl_ms = config.ml_toxicity_ttl_ms;

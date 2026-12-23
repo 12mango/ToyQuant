@@ -4783,4 +4783,155 @@ int main()
         }
     }
 
+    // NES signal-lab Experiment A (--flow-imbalance-*, replay-only, default off): a sliding-window signed trade-flow
+    // imbalance arms the side the flow is hitting and cancels/withholds it (or widens it N ticks), while the other side
+    // keeps its resting order and its new quote. With the window at zero the strategy is the baseline bit-for-bit, its
+    // [STRATEGY_METRICS] line carries no flow fields, and no side is touched.
+    {
+        const auto flow_view = [](double bid, double ask, uint64_t ts)
+        {
+            L2OrderBook book;
+            book.apply_snapshot(MarketDepthSnapshot{.ts = ts,
+                                                    .symbol = "POLY-TEST",
+                                                    .sequence = 1,
+                                                    .bids = {{bid, 500}},
+                                                    .asks = {{ask, 500}},
+                                                    .exchange = "polymarket"});
+            return book.market_view();
+        };
+        const auto flow_config = [](double widen)
+        {
+            ActiveL2MarketMakerConfig config{};
+            config.base.risk.inventory_limit = 100;
+            config.base.quote.order_size = 10;
+            config.base.quote.base_spread = 0.5;
+            config.base.quote.tick_size = 0.5;
+            config.base.signal.signal_mode = L2SignalMode::Baseline;
+            config.base.signal.flow_guard = false;
+            config.volatility_alpha = 0.0;
+            config.pause_after_ticks_per_second = 1.0e9;
+            config.flow_imbalance_window_ms = 5000;
+            config.flow_imbalance_enter = 0.60;
+            config.flow_imbalance_exit = 0.20;
+            config.flow_imbalance_widen_ticks = widen;
+            return config;
+        };
+        const auto trade = [](uint64_t ts, uint64_t qty, Side side)
+        {
+            return MarketTrade{.ts = ts, .symbol = "POLY-TEST", .price = 1.25, .quantity = qty, .aggressor_side = side};
+        };
+        const auto by_side = [](const std::vector<StrategyOrder>& orders, Side side) -> const StrategyOrder*
+        {
+            for (const auto& order : orders)
+                if (order.side == side) return &order;
+            return nullptr;
+        };
+
+        // Off: window 0 -> the plugin does no work, the orders are the base's two-sided quote and the metrics line
+        // carries no flow fields (the default-off line is character-for-character the recorded one).
+        {
+            ActiveL2MarketMakerConfig off = flow_config(0.0);
+            off.flow_imbalance_window_ms = 0;
+            ActiveL2MarketMaker plain(off);
+            const auto v0 = flow_view(1.0, 1.5, 1000);
+            const auto p0 = plain.on_l2_market_view(v0);
+            assert(p0.size() == 2);
+            assert(p0[0].side == Side::Buy && p0[1].side == Side::Sell);
+            const StrategyMetrics metrics = plain.metrics();
+            assert(!metrics.flow_imbalance_enabled && metrics.flow_imbalance_triggers_ask == 0 &&
+                   metrics.flow_imbalance_views_ask == 0);
+            assert(metrics.to_log_string().find("flow_imbalance") == std::string::npos);
+        }
+
+        // Buy-side flow (80 vs 20 over 5 s = +0.60, enter inclusive) arms the ask only: on a view with no refresh, the
+        // resting ask is cancelled through the side-specific cancel and the safe bid is not; the other side's order is
+        // kept. This is the one-sided onset cancel the experiment asks for.
+        {
+            ActiveL2MarketMaker strategy(flow_config(0.0));
+            const auto v0 = flow_view(1.0, 1.5, 1000);
+            const auto placed = strategy.on_l2_market_view(v0);
+            assert(placed.size() == 2);
+            const uint64_t bid_id = 71;
+            const uint64_t ask_id = 72;
+            strategy.on_order_submitted(StrategyOrder{Side::Buy, "POLY-TEST", placed[0].price, 10, bid_id});
+            strategy.on_order_submitted(StrategyOrder{Side::Sell, "POLY-TEST", placed[1].price, 10, ask_id});
+            strategy.on_market_trade(trade(1400, 80, Side::Buy));
+            strategy.on_market_trade(trade(1500, 20, Side::Sell));
+            // Same touch: no refresh, so the base returns no new order; the plugin's cancel is the whole action.
+            const auto toxic_view = strategy.on_l2_market_view(flow_view(1.0, 1.5, 1600));
+            assert(toxic_view.empty());
+            const auto cancels = strategy.cancel_requests();
+            assert(cancels.size() == 1 && cancels[0] == ask_id);
+            const StrategyMetrics metrics = strategy.metrics();
+            assert(metrics.flow_imbalance_enabled && metrics.flow_imbalance_triggers_ask == 1 &&
+                   metrics.flow_imbalance_triggers_bid == 0 && metrics.flow_imbalance_views_ask == 1 &&
+                   metrics.flow_imbalance_views_bid == 0);
+            assert(metrics.to_log_string().find("flow_imbalance_triggers_ask=1") != std::string::npos);
+        }
+
+        // On a refresh the at-risk side is withheld while the safe side's new quote goes out unchanged: the ask is
+        // absent, the bid matches the plain baseline's bid; a widened arm (2 ticks) keeps the ask but re-quotes it 1.0
+        // (2 x 0.5) further out, with the bid still matching the baseline.
+        {
+            const auto v0 = flow_view(1.0, 1.5, 1000);
+            const auto v1 = flow_view(1.5, 2.0, 2000);
+            ActiveL2MarketMakerConfig plain_off = flow_config(0.0);
+            plain_off.flow_imbalance_window_ms = 0;
+            ActiveL2MarketMaker plain(plain_off);
+            plain.on_l2_market_view(v0);
+            const auto plain_orders = plain.on_l2_market_view(v1);
+            assert(plain_orders.size() == 2);
+            const StrategyOrder* plain_bid = by_side(plain_orders, Side::Buy);
+            const StrategyOrder* plain_ask = by_side(plain_orders, Side::Sell);
+            assert(plain_bid != nullptr && plain_ask != nullptr);
+
+            ActiveL2MarketMaker hold(flow_config(0.0));
+            hold.on_l2_market_view(v0);
+            hold.on_market_trade(trade(1400, 80, Side::Buy));
+            hold.on_market_trade(trade(1500, 20, Side::Sell));
+            const auto held_orders = hold.on_l2_market_view(v1);
+            assert(held_orders.size() == 1);
+            assert(held_orders[0].side == Side::Buy);
+            assert(std::abs(held_orders[0].price - plain_bid->price) < 1e-12);
+            assert(held_orders[0].quantity == plain_bid->quantity);
+
+            ActiveL2MarketMaker widen(flow_config(2.0));
+            widen.on_l2_market_view(v0);
+            widen.on_market_trade(trade(1400, 80, Side::Buy));
+            widen.on_market_trade(trade(1500, 20, Side::Sell));
+            const auto widened = widen.on_l2_market_view(v1);
+            assert(widened.size() == 2);
+            const StrategyOrder* wide_bid = by_side(widened, Side::Buy);
+            const StrategyOrder* wide_ask = by_side(widened, Side::Sell);
+            assert(wide_bid != nullptr && wide_ask != nullptr);
+            assert(std::abs(wide_bid->price - plain_bid->price) < 1e-12);
+            assert(std::abs(wide_ask->price - (plain_ask->price + 2.0 * 0.5)) < 1e-12);
+        }
+
+        // Sell-side flow arms the bid instead and leaves the ask quoting: the mirror image, so the side naming is
+        // symmetric and the safe side keeps its new quote.
+        {
+            ActiveL2MarketMakerConfig off = flow_config(0.0);
+            off.flow_imbalance_window_ms = 0;
+            ActiveL2MarketMaker plain(off);
+            const auto v0 = flow_view(1.0, 1.5, 1000);
+            const auto v1 = flow_view(1.5, 2.0, 2000);
+            plain.on_l2_market_view(v0);
+            const auto plain_orders = plain.on_l2_market_view(v1);
+            const StrategyOrder* plain_ask = by_side(plain_orders, Side::Sell);
+            assert(plain_ask != nullptr);
+
+            ActiveL2MarketMaker bid_hit(flow_config(0.0));
+            bid_hit.on_l2_market_view(v0);
+            bid_hit.on_market_trade(trade(1400, 80, Side::Sell));
+            bid_hit.on_market_trade(trade(1500, 20, Side::Buy));
+            const auto orders = bid_hit.on_l2_market_view(v1);
+            assert(orders.size() == 1);
+            assert(orders[0].side == Side::Sell);
+            assert(std::abs(orders[0].price - plain_ask->price) < 1e-12);
+            const StrategyMetrics metrics = bid_hit.metrics();
+            assert(metrics.flow_imbalance_triggers_bid == 1 && metrics.flow_imbalance_triggers_ask == 0);
+        }
+    }
+
 }

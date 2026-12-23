@@ -450,6 +450,204 @@ void test_plugins()
         assert(buy == 100 && sell == 100 && r.edge_gate_skips == 0 && r.markout_gate_skips == 0);
     }
 }
+
+// NES signal-lab Experiment A: the signed-flow imbalance helper and the plugin's window, hysteresis, hold, depth
+// confirmation, one-sided arming and counters. The pure helper and the plugin's arithmetic are pinned here so the
+// strategy's one-sided cancel/widen is a thin caller.
+MarketTrade flow_trade_at(uint64_t ts, uint64_t quantity, Side aggressor)
+{
+    return MarketTrade{.ts = ts, .symbol = "NES-USDT-SWAP", .price = 0.2000, .quantity = quantity,
+                       .aggressor_side = aggressor};
+}
+
+void test_signed_flow_imbalance_plugin()
+{
+    // MarketState helpers: the signed share is (buy - sell)/(buy + sell), 0 for an empty or invalid window; the depth
+    // drop is fractional and 0 without a baseline (a missing earlier sample never reads as a full depletion).
+    near(decouple::market::flow_imbalance(80.0, 20.0), 0.6, 1e-12, "flow imbalance 80/20");
+    near(decouple::market::flow_imbalance(20.0, 80.0), -0.6, 1e-12, "flow imbalance 20/80");
+    assert(decouple::market::flow_imbalance(0.0, 0.0) == 0.0);
+    assert(decouple::market::flow_imbalance(-1.0, 1.0) == 0.0);
+    near(decouple::market::depth_drop_fraction(100, 80), 0.2, 1e-12, "depth drop 20%");
+    near(decouple::market::depth_drop_fraction(100, 120), -0.2, 1e-12, "depth refill negative");
+    assert(decouple::market::depth_drop_fraction(0, 50) == 0.0);
+
+    // Switch: off by default; turning it on is visible to any().
+    {
+        decouple::plugins::ColdPluginSwitches sw;
+        assert(!sw.flow_imbalance && !sw.any());
+        sw.flow_imbalance = true;
+        assert(sw.any());
+    }
+
+    // No trades: nothing arms; window 0 is the off sentinel and does no work.
+    {
+        decouple::plugins::SignedFlowImbalancePlugin off;
+        const decouple::plugins::SignedFlowParams zero{};  // window_ms == 0
+        off.on_trade(flow_trade_at(1000, 100, Side::Buy), zero);
+        off.update_view(view_at(1000, 0, 0), zero);
+        assert(!off.bid_hit() && !off.ask_hit() && off.imbalance() == 0.0);
+        assert(off.trades.empty() && off.triggers_bid == 0 && off.triggers_ask == 0);
+    }
+
+    // Buy-side flow arms the ask (the side buyers lift), not the bid. 80 buy vs 20 sell over a 5 s window: I = +0.60;
+    // enter 0.60 is inclusive. The counter counts the arming transition and the views count each latched view.
+    {
+        decouple::plugins::SignedFlowImbalancePlugin p;
+        decouple::plugins::SignedFlowParams params{};
+        params.window_ms = 5000;
+        params.enter = 0.60;
+        params.exit = 0.20;
+        p.on_trade(flow_trade_at(2000, 70, Side::Buy), params);
+        p.on_trade(flow_trade_at(2100, 20, Side::Sell), params);
+        p.on_trade(flow_trade_at(2200, 10, Side::Buy), params);
+        assert(p.trades.size() == 3);
+        near(p.imbalance(), 0.60, 1e-12, "plugin imbalance");
+        p.update_view(view_at(2300, 0, 0), params);
+        assert(p.ask_hit() && !p.bid_hit());
+        assert(p.triggers_ask == 1 && p.triggers_bid == 0 && p.views_ask == 1 && p.views_bid == 0);
+        assert(p.views_total == 1);
+        // Hysteresis: sell 10 -> I = 0.4545 (> exit 0.20) keeps the ask latched with no new trigger.
+        p.on_trade(flow_trade_at(2350, 10, Side::Sell), params);
+        p.update_view(view_at(2400, 0, 0), params);
+        assert(p.ask_hit() && p.triggers_ask == 1 && p.views_ask == 2 && p.views_total == 2);
+        // Sell 20 more (sell 50 vs buy 80) -> I = 30/130 = 0.2308 (> 0.20): still latched, a third armed view.
+        p.on_trade(flow_trade_at(2450, 20, Side::Sell), params);
+        p.update_view(view_at(2500, 0, 0), params);
+        assert(p.ask_hit() && p.triggers_ask == 1 && p.views_ask == 3);
+        // Sell 10 more (sell 60 vs buy 80) -> I = 20/140 = 0.1429 (< 0.20): the band releases.
+        p.on_trade(flow_trade_at(2550, 10, Side::Sell), params);
+        p.update_view(view_at(2600, 0, 0), params);
+        assert(!p.ask_hit() && !p.bid_hit() && p.triggers_ask == 1 && p.views_ask == 3);
+        // Re-arm: buys restore I = 220/340 = 0.647; a second arming transition is counted and the view counts.
+        p.on_trade(flow_trade_at(2650, 200, Side::Buy), params);
+        p.update_view(view_at(2700, 0, 0), params);
+        assert(p.ask_hit() && p.triggers_ask == 2 && p.views_ask == 4);
+        // Symmetric side: sells dominate -> the bid arms (sellers hit it), the ask does not.
+        decouple::plugins::SignedFlowImbalancePlugin q;
+        q.on_trade(flow_trade_at(2000, 80, Side::Sell), params);
+        q.on_trade(flow_trade_at(2100, 20, Side::Buy), params);
+        q.update_view(view_at(2200, 0, 0), params);
+        assert(q.bid_hit() && !q.ask_hit() && q.triggers_bid == 1 && q.views_bid == 1);
+    }
+
+    // Window trim: the window at the view's own clock drops a trade exactly one window old, and the signed sums stay
+    // equal to the remaining contents. With an exit of 0 (no hysteresis) the flow below enter releases the latch.
+    {
+        decouple::plugins::SignedFlowImbalancePlugin p;
+        decouple::plugins::SignedFlowParams params{};
+        params.window_ms = 5000;
+        params.enter = 0.60;
+        params.exit = 0.0;
+        p.on_trade(flow_trade_at(2000, 80, Side::Buy), params);
+        p.on_trade(flow_trade_at(2000, 20, Side::Sell), params);
+        p.update_view(view_at(2500, 0, 0), params);
+        assert(p.ask_hit() && p.trades.size() == 2);
+        // At t=7000 the 2000 trades are exactly one window old -> dropped; 7000 + 100 buy has no sell -> I = +1.0.
+        p.on_trade(flow_trade_at(7000, 100, Side::Buy), params);
+        p.update_view(view_at(7000, 0, 0), params);
+        assert(p.trades.size() == 1);
+        near(p.buy_qty, 100.0, 0.0, "trimmed buy sum");
+        near(p.sell_qty, 0.0, 0.0, "trimmed sell sum");
+        near(p.imbalance(), 1.0, 1e-12, "trimmed imbalance");
+        assert(p.ask_hit());
+        // The remaining buy leaves the window too: I = 0, no stay, releases; the balance can never drift negative.
+        p.update_view(view_at(12000, 0, 0), params);
+        assert(p.trades.empty() && p.buy_qty == 0.0 && p.sell_qty == 0.0);
+        assert(!p.ask_hit() && !p.bid_hit() && p.imbalance() == 0.0);
+    }
+
+    // Hold: a latched side stays latched for at least hold_ms after arming even after the flow leaves the band; once the
+    // hold has elapsed it releases unless the flow still holds it.
+    {
+        decouple::plugins::SignedFlowImbalancePlugin p;
+        decouple::plugins::SignedFlowParams params{};
+        params.window_ms = 5000;
+        params.enter = 0.60;
+        params.exit = 0.20;
+        params.hold_ms = 1000;
+        p.on_trade(flow_trade_at(2000, 80, Side::Buy), params);
+        p.on_trade(flow_trade_at(2100, 20, Side::Sell), params);
+        p.update_view(view_at(2300, 0, 0), params);
+        assert(p.ask_hit() && p.ask_armed_ts == 2300);
+        // Balanced flow at t=2500: the band is left, but 200 ms < 1000 ms hold keeps the latch.
+        p.on_trade(flow_trade_at(2400, 60, Side::Sell), params);
+        p.update_view(view_at(2500, 0, 0), params);
+        assert(p.ask_hit() && p.triggers_ask == 1);
+        // At t=3300 the hold (1000 ms) has elapsed and the flow is still outside the band: releases.
+        p.update_view(view_at(3300, 0, 0), params);
+        assert(!p.ask_hit());
+        // A latched side that the flow still holds at the end of the hold does not release.
+        p.on_trade(flow_trade_at(3400, 300, Side::Buy), params);
+        p.update_view(view_at(3500, 0, 0), params);
+        assert(p.ask_hit() && p.triggers_ask == 2);  // buys 380 vs sells 80 -> I = 0.652 >= enter
+        p.update_view(view_at(4600, 0, 0), params);  // hold elapsed, but I = 0.652 > exit 0.20: stays latched
+        assert(p.ask_hit());
+    }
+
+    // Depth confirmation: the 500 ms top-five drop against the baseline sample at or before t-500 ms. With depth_pct 40
+    // and balanced flow, OR arms the dropped side and AND does not; with flow on that side too, AND arms as well. The
+    // baseline is the last sample at or before t-500 ms (the #4's ruler), and the trim keeps a sample exactly at t-500.
+    {
+        const auto depth_view = [](uint64_t ts, uint64_t bid, uint64_t ask)
+        {
+            L2MarketView v;
+            v.ts = ts;
+            v.bid_top5_depth = bid;
+            v.ask_top5_depth = ask;
+            v.top.bid_price = 0.2000;
+            v.top.ask_price = 0.2001;
+            return v;
+        };
+        decouple::plugins::SignedFlowParams or_params{};
+        or_params.window_ms = 5000;
+        or_params.enter = 0.60;
+        or_params.exit = 0.20;
+        or_params.depth_pct = 40.0;
+        decouple::plugins::SignedFlowImbalancePlugin or_plugin;
+        or_plugin.update_view(depth_view(1000, 100, 100), or_params);
+        or_plugin.update_view(depth_view(1500, 40, 100), or_params);  // baseline 1000: bid drop 60% >= 40%
+        assert(or_plugin.bid_hit() && !or_plugin.ask_hit());
+        // Balanced flow plus depth: AND requires both, so only the 40% bid drop alone does not arm.
+        decouple::plugins::SignedFlowParams and_params = or_params;
+        and_params.depth_and = true;
+        decouple::plugins::SignedFlowImbalancePlugin and_depth_only;
+        and_depth_only.update_view(depth_view(1000, 100, 100), and_params);
+        and_depth_only.update_view(depth_view(1500, 40, 100), and_params);
+        assert(!and_depth_only.bid_hit() && !and_depth_only.ask_hit());
+        // Put flow on the bid side too (sells 80, buys 20) inside the window: AND arms the bid.
+        decouple::plugins::SignedFlowImbalancePlugin and_both;
+        and_both.on_trade(flow_trade_at(1400, 80, Side::Sell), and_params);
+        and_both.on_trade(flow_trade_at(1450, 20, Side::Buy), and_params);
+        and_both.update_view(depth_view(1000, 100, 100), and_params);
+        and_both.update_view(depth_view(1500, 40, 100), and_params);
+        assert(and_both.bid_hit() && !and_both.ask_hit());
+        // A drop below the threshold does not arm, and a missing baseline (one sample) reads as no drop.
+        decouple::plugins::SignedFlowImbalancePlugin small;
+        small.update_view(depth_view(1000, 100, 100), or_params);
+        small.update_view(depth_view(1500, 70, 100), or_params);  // 30% < 40%
+        assert(!small.bid_hit() && !small.ask_hit());
+        decouple::plugins::SignedFlowImbalancePlugin no_baseline;
+        no_baseline.update_view(depth_view(1000, 100, 100), or_params);
+        assert(!no_baseline.bid_hit() && !no_baseline.ask_hit());
+    }
+
+    // reset_view() clears the window and latches but keeps the run's counters, and a fresh window starts balanced.
+    {
+        decouple::plugins::SignedFlowImbalancePlugin p;
+        decouple::plugins::SignedFlowParams params{};
+        params.window_ms = 5000;
+        params.enter = 0.60;
+        params.exit = 0.20;
+        p.on_trade(flow_trade_at(2000, 80, Side::Buy), params);
+        p.on_trade(flow_trade_at(2000, 20, Side::Sell), params);
+        p.update_view(view_at(2300, 0, 0), params);
+        assert(p.ask_hit() && p.triggers_ask == 1 && p.views_ask == 1);
+        p.reset_view();
+        assert(!p.ask_hit() && !p.bid_hit() && p.trades.empty() && p.buy_qty == 0.0 && p.sell_qty == 0.0);
+        assert(p.triggers_ask == 1 && p.views_ask == 1 && p.views_total == 1);
+    }
+}
 }  // namespace
 
 int main()
@@ -459,11 +657,13 @@ int main()
     test_quoting_core();
     test_risk_guardrails();
     test_plugins();
+    test_signed_flow_imbalance_plugin();
     std::printf("decouple_layers_test OK (SeatEnvelope: anchor L_max/L0_ct, native s/e ruler, epsilon boundary, off "
                 "sentinels, iteration re-exports; MarketState & Clocks: tick bps, aging distance, diffusion/tick "
-                "thresholds, activity rate, budget tick rate, sample_median, re-exports; QuotingCore: E[AS]/delta0, "
-                "skew curves, clip/aging-budget tapers, P1 clip/room, target notional, layer split, re-exports; "
-                "RiskGuardrails: L5 EV/silent, dyn scale/contracts, jump ruler, speed halt, jump/pause state machine, "
-                "re-exports; Phase C plugins: switches, DepthDepletionPlugin, edge/markout cover gate)\n");
+                "thresholds, activity rate, budget tick rate, sample_median, flow imbalance/depth drop, re-exports; "
+                "QuotingCore: E[AS]/delta0, skew curves, clip/aging-budget tapers, P1 clip/room, target notional, layer "
+                "split, re-exports; RiskGuardrails: L5 EV/silent, dyn scale/contracts, jump ruler, speed halt, "
+                "jump/pause state machine, re-exports; Phase C plugins: switches, DepthDepletionPlugin, edge/markout "
+                "cover gate; Experiment A: SignedFlowImbalancePlugin window/hysteresis/hold/depth/counters)\n");
     return 0;
 }

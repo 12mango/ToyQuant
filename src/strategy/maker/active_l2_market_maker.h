@@ -80,6 +80,17 @@ struct ActiveL2MarketMakerConfig
     double depth_depletion_pct{0.0};
     double depth_depletion_ticks{0.0};
     double depth_depletion_ttl_ms{0.0};
+    // NES signal-lab Experiment A (2026-12-24, replay-only, default off): the sliding-window signed trade-flow
+    // imbalance (+ optional 500 ms top-five depth-drop confirmation) arms the side the flow is hitting and cancels and
+    // withholds it, or widens it `widen_ticks` further out, while the other side keeps quoting. `window_ms` 0 leaves
+    // the plugin off, so every recorded run stays bit-identical. See `decouple::plugins::SignedFlowImbalancePlugin`.
+    uint64_t flow_imbalance_window_ms{0};
+    double flow_imbalance_enter{0.0};
+    double flow_imbalance_exit{0.0};
+    double flow_imbalance_widen_ticks{0.0};
+    uint64_t flow_imbalance_hold_ms{0};
+    double flow_imbalance_depth_pct{0.0};
+    bool flow_imbalance_depth_and{false};
     // The ML toxicity gate (the M2 line, replay-only until the screening passes): the cal-frozen GBDT-B's p over the
     // frozen quantile retreats a side with `ml_toxicity_ticks` for `ml_toxicity_ttl_ms` -- the #4's own 2-tick/300 ms
     // action, and the union of the two latches retreats each side once. `ml_toxicity_quantile` is 1/2/5 (the cal top
@@ -157,6 +168,10 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
             const decouple::plugins::ColdPluginSwitches cold = cold_switches();
             if (cold.depth_window_needed(cold_ml_active())) depth_plugin_.update_window(view);
             if (cold.depth_depletion) depth_plugin_.update(view, depth_params());
+            // NES signal-lab Experiment A: update the trade-flow latch on every active view (before the warmup/pause
+            // early returns, so the state the first quote sees is the current one); the caller's switch means a run
+            // with the plugin off does no work and allocates nothing.
+            if (cold.flow_imbalance) flow_plugin_.update_view(view, flow_imbalance_params());
         }
         update_ml_toxicity(view);
         if (view.top.bid_price > 0.0 && view.top.ask_price > 0.0) ++valid_views_;
@@ -164,6 +179,7 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         if (should_pause(view.ts)) return pause();
         std::vector<StrategyOrder> orders = L2MarketMakerBase::on_l2_market_view(view);
         apply_retreats(orders, view);
+        apply_flow_imbalance(orders, view);
         apply_inventory_clip(orders);
         if (!config_.jump_directional) return orders;
         // The directional shield: pull the frozen side only (a cancel queued by the ledger if the order is still in
@@ -448,6 +464,51 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         }
     }
 
+    // NES signal-lab Experiment A's one-sided action: a side the signed-flow plugin armed is cancelled and either
+    // withheld (orders dropped; the side re-enters when the latch clears) or, with `widen_ticks > 0`, re-quoted that
+    // many ticks further from the touch. The other side keeps its resting queue and its new quotes; a run with the
+    // plugin off never reaches here, and a view with no armed side is left exactly as the base built it.
+    void apply_flow_imbalance(std::vector<StrategyOrder>& orders, const L2MarketView& view)
+    {
+        const decouple::plugins::SignedFlowParams params = flow_imbalance_params();
+        if (params.window_ms == 0 || view.ts == 0) return;
+        const bool bid = flow_plugin_.bid_hit();
+        const bool ask = flow_plugin_.ask_hit();
+        if (!bid && !ask) return;
+        const double tick = config_.base.quote.tick_size;
+        const double widen = params.widen_ticks > 0.0 && tick > 0.0 ? params.widen_ticks * tick : 0.0;
+        if (bid)
+        {
+            request_cancel_side(Side::Buy);
+            if (widen > 0.0)
+            {
+                for (auto& order : orders)
+                    if (order.side == Side::Buy && order.price - widen > 0.0) order.price -= widen;
+            }
+            else
+            {
+                orders.erase(std::remove_if(orders.begin(), orders.end(),
+                                            [](const StrategyOrder& order) { return order.side == Side::Buy; }),
+                             orders.end());
+            }
+        }
+        if (ask)
+        {
+            request_cancel_side(Side::Sell);
+            if (widen > 0.0)
+            {
+                for (auto& order : orders)
+                    if (order.side == Side::Sell) order.price += widen;
+            }
+            else
+            {
+                orders.erase(std::remove_if(orders.begin(), orders.end(),
+                                            [](const StrategyOrder& order) { return order.side == Side::Sell; }),
+                             orders.end());
+            }
+        }
+    }
+
     // The inventory-scaled clip (the large-tick volume skew): the adding side's new quotes shrink with the carried
     // inventory while the price stays at the live spread. The closing side and every price are untouched; the floor is
     // the venue's minimum quantity, so a scaled quote is never refused by its own size.
@@ -489,6 +550,7 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         volatility_ticks_ = 0.0;
         jump_state_.reset_view();
         depth_plugin_.reset_view();
+        flow_plugin_.reset_view();
         market_trades_ = 0;
         valid_views_ = 0;
     }
@@ -497,6 +559,9 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     {
         L2MarketMakerBase::on_market_trade(trade);
         ++market_trades_;
+        // NES signal-lab Experiment A: the flow plugin's sliding window reads the venue's own aggressor side; the
+        // switch keeps the default-off path free of work and allocation.
+        if (config_.flow_imbalance_window_ms > 0) flow_plugin_.on_trade(trade, flow_imbalance_params());
         // The ML gate's taker-share window: the aggressor-signed notional over the last 500 ms.
         if ((config_.ml_toxicity_quantile > 0 || static_cast<bool>(config_.ml_feature_sink) ||
              static_cast<bool>(config_.ml_flat_model)) &&
@@ -526,6 +591,14 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         result.depth_depletion_triggers_ask = depth_plugin_.triggers_ask;
         result.ml_toxicity_triggers_bid = ml_toxicity_triggers_bid_;
         result.ml_toxicity_triggers_ask = ml_toxicity_triggers_ask_;
+        // NES signal-lab Experiment A: the flow plugin's per-side arming transitions and armed views. Printed only
+        // when the plugin is on, so the default-off [STRATEGY_METRICS] line stays character-for-character as recorded.
+        result.flow_imbalance_triggers_bid = flow_plugin_.triggers_bid;
+        result.flow_imbalance_triggers_ask = flow_plugin_.triggers_ask;
+        result.flow_imbalance_views_bid = flow_plugin_.views_bid;
+        result.flow_imbalance_views_ask = flow_plugin_.views_ask;
+        result.flow_imbalance_views_total = flow_plugin_.views_total;
+        result.flow_imbalance_enabled = config_.flow_imbalance_window_ms > 0;
         return result;
     }
 
@@ -559,6 +632,7 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         s.edge_cover = config_.base.quote.edge_cover_ticks > 0.0;
         s.wind_down = config_.base.risk.wind_down_skew_minutes > 0 && config_.base.risk.wind_down_end_minute > 0.0;
         s.max_hold = config_.base.risk.max_hold_seconds > 0.0;
+        s.flow_imbalance = config_.flow_imbalance_window_ms > 0;
         return s;
     }
 
@@ -571,6 +645,18 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     decouple::plugins::DepthDepletionParams depth_params() const
     {
         return {config_.depth_depletion_pct, config_.depth_depletion_ticks, config_.depth_depletion_ttl_ms};
+    }
+
+    // NES signal-lab Experiment A's parameter block (all zero leaves the plugin off and the recorded runs unchanged).
+    decouple::plugins::SignedFlowParams flow_imbalance_params() const
+    {
+        return {config_.flow_imbalance_window_ms,
+                config_.flow_imbalance_enter,
+                config_.flow_imbalance_exit,
+                config_.flow_imbalance_widen_ticks,
+                config_.flow_imbalance_hold_ms,
+                config_.flow_imbalance_depth_pct,
+                config_.flow_imbalance_depth_and};
     }
 
     // The jump/pause state machine lives in the RiskGuardrails layer (decouple::risk::JumpPauseState); these are the
@@ -719,6 +805,10 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     // The depth-depletion plugin (Phase C): the 500 ms top-five window, per-side retreat clocks and arming counters
     // live in decouple::plugins::DepthDepletionPlugin; the strategy asks cold_switches() before running it.
     decouple::plugins::DepthDepletionPlugin depth_plugin_;
+    // The signed-flow imbalance plugin (NES signal-lab Experiment A): the sliding trade window, the optional 500 ms
+    // top-five depth-confirm window, the per-side toxic latches and counters live in
+    // decouple::plugins::SignedFlowImbalancePlugin; the strategy asks cold_switches() before running it.
+    decouple::plugins::SignedFlowImbalancePlugin flow_plugin_;
     uint64_t gate_view_ts_{0};
     // The ML toxicity gate's state: the 500 ms OFI ring (per update), the 500 ms trade ring, the 1 s mid ring, the
     // previous view's level snapshots, the 100 ms evaluation clock and the per-side retreat latches and counters.

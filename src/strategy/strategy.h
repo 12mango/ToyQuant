@@ -114,6 +114,15 @@ struct StrategyMetrics
     // these instead of inferring it from the order stream; zero on every run with the gate off.
     uint64_t ml_toxicity_triggers_bid{0};
     uint64_t ml_toxicity_triggers_ask{0};
+    // The signed-flow imbalance plugin's per-side arming transitions and latched views (NES signal-lab Experiment A,
+    // replay-only, default off). Like the close-give and cancel-adds counters below they print only when the plugin is
+    // on, so a run that does not name it keeps the recorded [STRATEGY_METRICS] line character for character.
+    uint64_t flow_imbalance_triggers_bid{0};
+    uint64_t flow_imbalance_triggers_ask{0};
+    uint64_t flow_imbalance_views_bid{0};
+    uint64_t flow_imbalance_views_ask{0};
+    uint64_t flow_imbalance_views_total{0};
+    bool flow_imbalance_enabled{false};
     // The P1-1a closing-side give and P1-1b cancel-adds latches (replay-only, default off): latch activations, active
     // views and the adding-side working orders present at a 1b activation. They print in [STRATEGY_METRICS] only when
     // the corresponding flag is on, so a run that names neither keeps the recorded line character for character.
@@ -164,6 +173,12 @@ struct StrategyMetrics
             stream << " cancel_adds_events=" << cancel_adds_events
                    << " cancel_adds_views=" << cancel_adds_views
                    << " cancel_adds_orders=" << cancel_adds_orders;
+        if (flow_imbalance_enabled)
+            stream << " flow_imbalance_triggers_bid=" << flow_imbalance_triggers_bid
+                   << " flow_imbalance_triggers_ask=" << flow_imbalance_triggers_ask
+                   << " flow_imbalance_views_bid=" << flow_imbalance_views_bid
+                   << " flow_imbalance_views_ask=" << flow_imbalance_views_ask
+                   << " flow_imbalance_views_total=" << flow_imbalance_views_total;
         return stream.str();
     }
 };
