@@ -642,6 +642,174 @@ inline InstrumentSpec okx_dood_swap_spec(uint64_t quantity_scale = 1000000)
     return okx_swap_spec("DOOD-USDT-SWAP", 0.000001, 1000.0, quantity_scale);
 }
 
+// The wide-pool screen's 32 unregistered crypto perpetuals (2026-12-24 snapshot: tickSz and ctVal are the
+// venue's own instrument table, `research/okx_wide_pool/raw/instruments.json`; the frozen candidate list is
+// `research/okx_wide_pool/candidates_2026-12-24.csv`). Pure metadata on the same OKX convention as the specs
+// above: tick and contract size from the venue, quantity scale 1e6, maker/taker 2/5 bps, no parser default,
+// no live key; adding them moves no existing symbol. The `--target-notional-usd` / `--usd-cap-k` paths size
+// integer real contracts, so a name whose one contract exceeds $4.30 is a coarse-contract cell in the P2
+// matrix and is reported separately.
+
+inline InstrumentSpec okx_ondo_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("ONDO-USDT-SWAP", 0.0001, 10.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_kaito_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("KAITO-USDT-SWAP", 0.0001, 1.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_atom_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("ATOM-USDT-SWAP", 0.001, 1.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_kat_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("KAT-USDT-SWAP", 0.000001, 100.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_xpl_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("XPL-USDT-SWAP", 0.00001, 10.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_lab_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("LAB-USDT-SWAP", 0.00001, 10.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_ldo_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("LDO-USDT-SWAP", 0.0001, 1.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_meme_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("MEME-USDT-SWAP", 0.0000001, 100.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_tia_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("TIA-USDT-SWAP", 0.0001, 1.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_pengu_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("PENGU-USDT-SWAP", 0.000001, 100.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_near_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("NEAR-USDT-SWAP", 0.001, 10.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_ake_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("AKE-USDT-SWAP", 0.0000001, 100.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_ethfi_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("ETHFI-USDT-SWAP", 0.0001, 1.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_pump_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("PUMP-USDT-SWAP", 0.000001, 1000.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_inj_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("INJ-USDT-SWAP", 0.001, 0.1, quantity_scale);
+}
+
+inline InstrumentSpec okx_op_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("OP-USDT-SWAP", 0.00001, 1.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_fil_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("FIL-USDT-SWAP", 0.0001, 0.1, quantity_scale);
+}
+
+inline InstrumentSpec okx_apt_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("APT-USDT-SWAP", 0.0001, 1.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_grass_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("GRASS-USDT-SWAP", 0.0001, 1.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_aave_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("AAVE-USDT-SWAP", 0.01, 0.1, quantity_scale);
+}
+
+inline InstrumentSpec okx_sui_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("SUI-USDT-SWAP", 0.0001, 1.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_chz_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("CHZ-USDT-SWAP", 0.000001, 10.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_shib_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("SHIB-USDT-SWAP", 0.000000001, 1e+06, quantity_scale);
+}
+
+inline InstrumentSpec okx_dash_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("DASH-USDT-SWAP", 0.01, 0.01, quantity_scale);
+}
+
+inline InstrumentSpec okx_hbar_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("HBAR-USDT-SWAP", 0.00001, 100.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_data_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("DATA-USDT-SWAP", 0.00001, 10.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_avax_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("AVAX-USDT-SWAP", 0.001, 1.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_cc_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("CC-USDT-SWAP", 0.00001, 10.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_okb_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("OKB-USDT-SWAP", 0.01, 0.01, quantity_scale);
+}
+
+inline InstrumentSpec okx_gram_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("GRAM-USDT-SWAP", 0.0001, 1.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_xlm_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("XLM-USDT-SWAP", 0.00001, 100.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_doge_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("DOGE-USDT-SWAP", 0.00001, 1000.0, quantity_scale);
+}
+
 // Binary outcome shares on Polymarket and Kalshi (the 2026-12-15 Phase A cut): one quantity unit is one share
 // of a YES contract on a binary market, which pays $1 at resolution and $0 otherwise. So `unit_notional_usd`
 // is zero and one share is worth its traded price in dollars -- the traded probability -- exactly as the spot
@@ -1023,6 +1191,198 @@ inline bool instrument_spec_of(const std::string& symbol, InstrumentSpec& out)
     if (symbol == "KALSHI-BIN-001")
     {
         out = kalshi_bin_001_spec();
+        return true;
+    }
+
+    if (symbol == "ONDO-USDT-SWAP")
+    {
+        out = okx_ondo_swap_spec();
+        return true;
+    }
+
+    if (symbol == "KAITO-USDT-SWAP")
+    {
+        out = okx_kaito_swap_spec();
+        return true;
+    }
+
+    if (symbol == "ATOM-USDT-SWAP")
+    {
+        out = okx_atom_swap_spec();
+        return true;
+    }
+
+    if (symbol == "KAT-USDT-SWAP")
+    {
+        out = okx_kat_swap_spec();
+        return true;
+    }
+
+    if (symbol == "XPL-USDT-SWAP")
+    {
+        out = okx_xpl_swap_spec();
+        return true;
+    }
+
+    if (symbol == "LAB-USDT-SWAP")
+    {
+        out = okx_lab_swap_spec();
+        return true;
+    }
+
+    if (symbol == "LDO-USDT-SWAP")
+    {
+        out = okx_ldo_swap_spec();
+        return true;
+    }
+
+    if (symbol == "MEME-USDT-SWAP")
+    {
+        out = okx_meme_swap_spec();
+        return true;
+    }
+
+    if (symbol == "TIA-USDT-SWAP")
+    {
+        out = okx_tia_swap_spec();
+        return true;
+    }
+
+    if (symbol == "PENGU-USDT-SWAP")
+    {
+        out = okx_pengu_swap_spec();
+        return true;
+    }
+
+    if (symbol == "NEAR-USDT-SWAP")
+    {
+        out = okx_near_swap_spec();
+        return true;
+    }
+
+    if (symbol == "AKE-USDT-SWAP")
+    {
+        out = okx_ake_swap_spec();
+        return true;
+    }
+
+    if (symbol == "ETHFI-USDT-SWAP")
+    {
+        out = okx_ethfi_swap_spec();
+        return true;
+    }
+
+    if (symbol == "PUMP-USDT-SWAP")
+    {
+        out = okx_pump_swap_spec();
+        return true;
+    }
+
+    if (symbol == "INJ-USDT-SWAP")
+    {
+        out = okx_inj_swap_spec();
+        return true;
+    }
+
+    if (symbol == "OP-USDT-SWAP")
+    {
+        out = okx_op_swap_spec();
+        return true;
+    }
+
+    if (symbol == "FIL-USDT-SWAP")
+    {
+        out = okx_fil_swap_spec();
+        return true;
+    }
+
+    if (symbol == "APT-USDT-SWAP")
+    {
+        out = okx_apt_swap_spec();
+        return true;
+    }
+
+    if (symbol == "GRASS-USDT-SWAP")
+    {
+        out = okx_grass_swap_spec();
+        return true;
+    }
+
+    if (symbol == "AAVE-USDT-SWAP")
+    {
+        out = okx_aave_swap_spec();
+        return true;
+    }
+
+    if (symbol == "SUI-USDT-SWAP")
+    {
+        out = okx_sui_swap_spec();
+        return true;
+    }
+
+    if (symbol == "CHZ-USDT-SWAP")
+    {
+        out = okx_chz_swap_spec();
+        return true;
+    }
+
+    if (symbol == "SHIB-USDT-SWAP")
+    {
+        out = okx_shib_swap_spec();
+        return true;
+    }
+
+    if (symbol == "DASH-USDT-SWAP")
+    {
+        out = okx_dash_swap_spec();
+        return true;
+    }
+
+    if (symbol == "HBAR-USDT-SWAP")
+    {
+        out = okx_hbar_swap_spec();
+        return true;
+    }
+
+    if (symbol == "DATA-USDT-SWAP")
+    {
+        out = okx_data_swap_spec();
+        return true;
+    }
+
+    if (symbol == "AVAX-USDT-SWAP")
+    {
+        out = okx_avax_swap_spec();
+        return true;
+    }
+
+    if (symbol == "CC-USDT-SWAP")
+    {
+        out = okx_cc_swap_spec();
+        return true;
+    }
+
+    if (symbol == "OKB-USDT-SWAP")
+    {
+        out = okx_okb_swap_spec();
+        return true;
+    }
+
+    if (symbol == "GRAM-USDT-SWAP")
+    {
+        out = okx_gram_swap_spec();
+        return true;
+    }
+
+    if (symbol == "XLM-USDT-SWAP")
+    {
+        out = okx_xlm_swap_spec();
+        return true;
+    }
+
+    if (symbol == "DOGE-USDT-SWAP")
+    {
+        out = okx_doge_swap_spec();
         return true;
     }
 
