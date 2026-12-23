@@ -188,6 +188,21 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.aging_taker_s = config.aging_taker_s;
         base_config.risk.aging_taker_slice_ct = config.aging_taker_slice_ct;
         base_config.risk.clip_taper_p = config.clip_taper_p;
+        base_config.risk.aging_add_stop_min_adverse_bps = config.aging_add_stop_min_adverse_bps;
+        base_config.risk.aging_add_stop_diffusion_k = config.aging_add_stop_diffusion_k;
+        base_config.risk.aging_add_stop_min_s = config.aging_add_stop_min_s;
+        base_config.risk.aging_add_stop_max_s = config.aging_add_stop_max_s;
+        base_config.risk.aging_add_stop_tick_scale = config.aging_add_stop_tick_scale;
+        base_config.risk.aging_add_stop_clock = config.aging_add_stop_clock;
+        base_config.risk.aging_budget_u_s = config.aging_budget_u_s;
+        base_config.risk.aging_budget_taper_p = config.aging_budget_taper_p;
+        base_config.risk.aging_budget_taper_min = config.aging_budget_taper_min;
+        base_config.risk.aging_budget_clock = config.aging_budget_clock;
+        base_config.risk.aging_budget_tick_scale = config.aging_budget_tick_scale;
+        base_config.risk.aging_activity_short_s = config.aging_activity_short_s;
+        base_config.risk.aging_activity_median_s = config.aging_activity_median_s;
+        base_config.risk.aging_activity_lo = config.aging_activity_lo;
+        base_config.risk.aging_activity_hi = config.aging_activity_hi;
         base_config.risk.state_taker_u_safe = config.state_taker_u_safe;
         base_config.risk.state_taker_t = config.state_taker_t;
         base_config.risk.state_taker_slice_frac = config.state_taker_slice_frac;
@@ -227,6 +242,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
             base_config.risk.hold_skew_ticks = config.hold_skew_ticks;
         // The time-decaying skew: its size and the clock it counts down from, zero when the run names neither.
         base_config.risk.as_skew_bps = config.as_skew_bps;
+        base_config.risk.as_skew_ticks = config.as_skew_ticks;
         base_config.risk.session_start_minute = config.session_start_minute;
         base_config.risk.linear_skew_off = config.linear_skew_off;
         // The depth cap: a size the book can absorb, and its rungs.
@@ -317,6 +333,21 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.aging_taker_s = config.aging_taker_s;
         base_config.risk.aging_taker_slice_ct = config.aging_taker_slice_ct;
         base_config.risk.clip_taper_p = config.clip_taper_p;
+        base_config.risk.aging_add_stop_min_adverse_bps = config.aging_add_stop_min_adverse_bps;
+        base_config.risk.aging_add_stop_diffusion_k = config.aging_add_stop_diffusion_k;
+        base_config.risk.aging_add_stop_min_s = config.aging_add_stop_min_s;
+        base_config.risk.aging_add_stop_max_s = config.aging_add_stop_max_s;
+        base_config.risk.aging_add_stop_tick_scale = config.aging_add_stop_tick_scale;
+        base_config.risk.aging_add_stop_clock = config.aging_add_stop_clock;
+        base_config.risk.aging_budget_u_s = config.aging_budget_u_s;
+        base_config.risk.aging_budget_taper_p = config.aging_budget_taper_p;
+        base_config.risk.aging_budget_taper_min = config.aging_budget_taper_min;
+        base_config.risk.aging_budget_clock = config.aging_budget_clock;
+        base_config.risk.aging_budget_tick_scale = config.aging_budget_tick_scale;
+        base_config.risk.aging_activity_short_s = config.aging_activity_short_s;
+        base_config.risk.aging_activity_median_s = config.aging_activity_median_s;
+        base_config.risk.aging_activity_lo = config.aging_activity_lo;
+        base_config.risk.aging_activity_hi = config.aging_activity_hi;
         base_config.risk.state_taker_u_safe = config.state_taker_u_safe;
         base_config.risk.state_taker_t = config.state_taker_t;
         base_config.risk.state_taker_slice_frac = config.state_taker_slice_frac;
@@ -358,6 +389,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
             base_config.risk.hold_skew_ticks = config.hold_skew_ticks;
         // The time-decaying skew: its size and the clock it counts down from, zero when the run names neither.
         base_config.risk.as_skew_bps = config.as_skew_bps;
+        base_config.risk.as_skew_ticks = config.as_skew_ticks;
         base_config.risk.session_start_minute = config.session_start_minute;
         base_config.risk.linear_skew_off = config.linear_skew_off;
         // The depth cap: no rung larger than a share of the displayed touch size, and a ladder for a larger quote.

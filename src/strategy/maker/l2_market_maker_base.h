@@ -72,6 +72,24 @@ struct L2MarketMakerBaseConfig
         // M2a clip taper (--clip-taper-p=P, replay-only): adding-side clip x (1-u)^p, u=|position|/L0; closing side 100%;
         // room/share unchanged; min lot respected. Zero = off (every recorded run).
         double clip_taper_p{0.0};
+        // NES native Phase 0 (replay-only, default off): aging clocks and the ∫u dt position-time budget.
+        // Diffusion/tick/min-adverse clocks replace or qualify the add-stop threshold; activity scales the aging clock;
+        // the budget keys are documented in iteration_policy.h (aging_budget_factor / aging_budget_quantity).
+        double aging_add_stop_min_adverse_bps{0.0};
+        double aging_add_stop_diffusion_k{0.0};
+        double aging_add_stop_min_s{60.0};
+        double aging_add_stop_max_s{1800.0};
+        std::string aging_add_stop_tick_scale;
+        std::string aging_add_stop_clock{"wall"};
+        double aging_budget_u_s{0.0};
+        double aging_budget_taper_p{2.0};
+        double aging_budget_taper_min{0.0};
+        std::string aging_budget_clock{"wall"};
+        std::string aging_budget_tick_scale{"linear"};
+        double aging_activity_short_s{60.0};
+        double aging_activity_median_s{900.0};
+        double aging_activity_lo{0.25};
+        double aging_activity_hi{4.0};
         // M3 state-conditional active exit (--state-taker-*, replay-only; protocol §5): enter when |position|/L0 >= u_safe
         // AND the market state is active (rv15 >= rv_mult*27.5 bps/sqrt(min), the #4 retreat active, or |mid_t-mid_{t-5s}|
         // >= move_ticks); adding side silent and closing side walks in `passive_ticks` while latched; after `state_taker_t`
@@ -152,6 +170,8 @@ struct L2MarketMakerBaseConfig
         // that cannot be told apart on a two-hour window, and the clock is the same UTC minute-of-day the wind-down reads.
         // Zero, the default, adds nothing and leaves every recorded row standing.
         double as_skew_bps{0.0};
+        // Tick-scaled A-S ruler (--as-skew-ticks=N): skew = N * tick_bps at the reference mid; replay-only; 0 = off.
+        double as_skew_ticks{0.0};
         // Minutes of the UTC day, -1 when no --session-start was named: 00:00 is a real midnight start, not the unset
         // value (treating 0 as unset silently turned the finite-session clock off for a midnight-to-midnight session).
         double session_start_minute{-1.0};
@@ -545,6 +565,9 @@ class L2MarketMakerBase : public Strategy
                 mid_1s_ts_ = view.ts;
             }
         }
+        // NES native Phase 0: advance the activity aging clock / ∫u dt budget against the previous view's timestamp
+        // before last_view_ts_ moves to this view. With the new clocks off this returns immediately.
+        update_aging_clocks(view);
         last_view_ts_ = view.ts;
         last_view_mid_ = (view.top.bid_price + view.top.ask_price) / 2.0;
         if (view.top.bid_price <= 0.0 || view.top.ask_price <= 0.0)
@@ -569,6 +592,11 @@ class L2MarketMakerBase : public Strategy
             if (trade.aggressor_side == Side::Buy) buy_intensity_ += static_cast<double>(trade.quantity);
             else sell_intensity_ += static_cast<double>(trade.quantity);
         }
+        // NES native Phase 0 activity/turnover clock: traded-notional proxy (price x quantity, scale-free in the
+        // ratio) for the short-window vs median-window rate. Only recorded when an activity clock is configured, so a
+        // default run allocates nothing.
+        if (uses_activity_clock())
+            activity_trades_.emplace_back(trade.ts, trade.price * static_cast<double>(trade.quantity));
         recent_trades_.push_back({trade.aggressor_side, trade.quantity});
         if (trade.aggressor_side == Side::Buy)
             buy_volume_ += trade.quantity;
@@ -961,14 +989,148 @@ class L2MarketMakerBase : public Strategy
     double aging_age_seconds() const
     {
         if (position_ == 0 || last_view_ts_ == 0) return 0.0;
-        if (config_.risk.aging_add_stop_s <= 0.0 && config_.risk.aging_walk_s <= 0.0 &&
+        if (config_.risk.aging_add_stop_s <= 0.0 && config_.risk.aging_add_stop_diffusion_k <= 0.0 &&
+            config_.risk.aging_add_stop_tick_scale.empty() && config_.risk.aging_walk_s <= 0.0 &&
             config_.risk.aging_taker_s <= 0.0)
             return 0.0;
+        // NES native Phase 0: --aging-add-stop-clock=activity returns the turnover-scaled integral (∫ r dt since the
+        // anchor, accumulated in update_aging_clocks); the default wall clock is the recorded arithmetic below.
+        if (config_.risk.aging_add_stop_clock == "activity") return aging_activity_s_;
         const uint64_t since = last_reduce_ts_ > 0 ? last_reduce_ts_ : position_opened_ts_;
         if (since == 0) return 0.0;
         const uint64_t units = clock_units_per_second(last_view_ts_);
         if (units == 0) return 0.0;
         return static_cast<double>(last_view_ts_ - since) / static_cast<double>(units);
+    }
+
+    // The aging add-stop threshold in force for this view (seconds; 0 = no add-stop).  The distance-scaled window
+    // (--aging-add-stop-tick-scale) and the diffusion clock (--aging-add-stop-diffusion-k) replace the static
+    // --aging-add-stop-s threshold; with neither named this is the static value (default-off bit-identical).
+    double aging_add_stop_threshold_seconds(const std::string& symbol, const TopOfBook& top) const
+    {
+        if (!config_.risk.aging_add_stop_tick_scale.empty())
+        {
+            const double ref_price = 0.5 * (top.bid_price + top.ask_price);
+            const double tick_bps = iteration::tick_bps_at(config_.quote.tick_size, ref_price);
+            const double d_actual = iteration::aging_effective_distance_bps(config_.quote.base_spread_bps, tick_bps);
+            return iteration::aging_tick_scaled_tau_s(config_.risk.aging_add_stop_s, config_.quote.base_spread_bps,
+                                                      d_actual, config_.risk.aging_add_stop_max_s,
+                                                      config_.risk.aging_add_stop_tick_scale == "sqrt");
+        }
+        if (!(config_.risk.aging_add_stop_diffusion_k > 0.0)) return config_.risk.aging_add_stop_s;
+        const double ref_price = 0.5 * (top.bid_price + top.ask_price);
+        const double tick_bps = iteration::tick_bps_at(config_.quote.tick_size, ref_price);
+        const double d_eff = iteration::aging_effective_distance_bps(config_.quote.base_spread_bps, tick_bps);
+        const double sigma_short = shadow_ != nullptr ? shadow_->sigma_short_bps(symbol) : 0.0;
+        const double sigma_min = (std::isfinite(sigma_short) && sigma_short > 0.0) ? sigma_short * std::sqrt(60.0) : 0.0;
+        return iteration::aging_diffusion_tau_s(config_.risk.aging_add_stop_diffusion_k, d_eff, sigma_min,
+                                               config_.risk.aging_add_stop_min_s, config_.risk.aging_add_stop_max_s);
+    }
+
+    bool uses_activity_clock() const
+    {
+        return config_.risk.aging_add_stop_clock == "activity" ||
+               (config_.risk.aging_budget_u_s > 0.0 && config_.risk.aging_budget_clock == "activity");
+    }
+
+    // Turnover rate at `now_ts` on the view clock: short-window traded-notional proxy over the rolling median of
+    // short-window bucket totals across the median window, clamped [lo, hi].  Trades older than the median window are
+    // dropped; an empty book runs at lo; trades in the short window with no median yet run at hi.
+    double activity_rate_at(uint64_t now_ts, uint64_t units)
+    {
+        const double lo = config_.risk.aging_activity_lo;
+        const double hi = config_.risk.aging_activity_hi;
+        if (units == 0 || activity_trades_.empty()) return iteration::activity_clock_rate(0.0, 0.0, lo, hi);
+        const uint64_t short_u = static_cast<uint64_t>(std::llround(config_.risk.aging_activity_short_s * units));
+        const uint64_t med_u = static_cast<uint64_t>(std::llround(config_.risk.aging_activity_median_s * units));
+        if (short_u == 0 || med_u < short_u) return iteration::activity_clock_rate(0.0, 0.0, lo, hi);
+        while (!activity_trades_.empty() && now_ts > med_u && activity_trades_.front().first < now_ts - med_u)
+            activity_trades_.pop_front();
+        double short_sum = 0.0;
+        for (const auto& tr : activity_trades_)
+            if (tr.first + short_u > now_ts) short_sum += tr.second;
+        const std::size_t n = std::max<std::size_t>(1, (med_u + short_u - 1) / short_u);
+        const uint64_t start = now_ts > n * short_u ? now_ts - n * short_u : 0;
+        std::vector<double> buckets(n, 0.0);
+        for (const auto& tr : activity_trades_)
+        {
+            if (tr.first < start || tr.first > now_ts) continue;
+            const std::size_t idx = std::min<std::size_t>(n - 1, (tr.first - start) / short_u);
+            buckets[idx] += tr.second;
+        }
+        std::sort(buckets.begin(), buckets.end());
+        const double median = n % 2 == 1 ? buckets[n / 2] : 0.5 * (buckets[n / 2 - 1] + buckets[n / 2]);
+        return iteration::activity_clock_rate(short_sum, median, lo, hi);
+    }
+
+    // Advance the activity aging clock and the ∫u dt position-time budget by this view's dt; called once per view
+    // before the quote build.  With the new flags off it is not called into until after the early return.
+    void update_aging_clocks(const L2MarketView& view)
+    {
+        const bool aging_activity = config_.risk.aging_add_stop_clock == "activity";
+        const bool budget_on = config_.risk.aging_budget_u_s > 0.0;
+        if ((!aging_activity && !budget_on) || view.ts == 0 || last_view_ts_ == 0 || view.ts <= last_view_ts_) return;
+        const uint64_t units = clock_units_per_second(view.ts);
+        if (units == 0) return;
+        const uint64_t anchor = last_reduce_ts_ > 0 ? last_reduce_ts_ : position_opened_ts_;
+        const bool active = position_ != 0 && anchor != 0;
+        if (aging_activity)
+        {
+            if (!active)
+            {
+                aging_activity_s_ = 0.0;
+                aging_activity_ts_ = 0;
+                aging_activity_anchor_ = 0;
+            }
+            else
+            {
+                if (aging_activity_anchor_ != anchor || aging_activity_ts_ == 0 || aging_activity_ts_ < anchor)
+                {
+                    aging_activity_anchor_ = anchor;
+                    aging_activity_ts_ = anchor;
+                    aging_activity_s_ = 0.0;
+                }
+                const double dt = static_cast<double>(view.ts - aging_activity_ts_) / static_cast<double>(units);
+                aging_activity_s_ += dt * activity_rate_at(view.ts, units);
+                aging_activity_ts_ = view.ts;
+            }
+        }
+        if (budget_on)
+        {
+            if (!active)
+            {
+                budget_b_ = 0.0;
+                budget_ts_ = 0;
+                budget_anchor_ = 0;
+            }
+            else
+            {
+                if (budget_anchor_ != anchor || budget_ts_ == 0 || budget_ts_ < anchor)
+                {
+                    budget_anchor_ = anchor;
+                    budget_ts_ = anchor;
+                    budget_b_ = 0.0;
+                }
+                double rate = 1.0;
+                if (config_.risk.aging_budget_clock == "activity")
+                    rate = activity_rate_at(view.ts, units);
+                else if (config_.risk.aging_budget_clock == "tick")
+                {
+                    const double ref_price = 0.5 * (view.top.bid_price + view.top.ask_price);
+                    const double tick_bps = iteration::tick_bps_at(config_.quote.tick_size, ref_price);
+                    const double d_actual = iteration::aging_effective_distance_bps(config_.quote.base_spread_bps, tick_bps);
+                    rate = iteration::aging_budget_tick_rate(config_.quote.base_spread_bps, d_actual,
+                                                             config_.risk.aging_budget_tick_scale == "sqrt");
+                }
+                const double dt = static_cast<double>(view.ts - budget_ts_) / static_cast<double>(units);
+                const double u = risk_limit() > 0
+                                     ? std::clamp(std::abs(static_cast<double>(position_)) /
+                                                      static_cast<double>(risk_limit()), 0.0, 1.0)
+                                     : 0.0;
+                budget_b_ += u * dt * rate;
+                budget_ts_ = view.ts;
+            }
+        }
     }
 
     // The safe-side re-price one-shot request (the directional shield): the next quote build replaces both resting
@@ -1322,8 +1484,15 @@ class L2MarketMakerBase : public Strategy
         // The time-decaying half of the reservation price: Avellaneda-Stoikov's skew is `q*gamma*sigma^2*(T - t)`, and
         // folding the greeks into one bps figure leaves `inventory_ratio * as_skew_bps * remaining`. It is added to the
         // proportional shift above rather than replacing it, so a run that names neither knob behaves as every recorded row.
+        // The tick-scaled ruler (--as-skew-ticks=N, replay-only): skew = N * tick_bps at this view's fair, in bps, so
+        // the A-S shift is a fixed number of ticks across tick regimes; it replaces --as-skew-bps/the row skew while
+        // named and then runs the same arithmetic and outward rounding below.
+        const double as_skew_bps_eff =
+            config_.risk.as_skew_ticks > 0.0 && fair_price > 0.0 && config_.quote.tick_size > 0.0
+                ? config_.risk.as_skew_ticks * iteration::tick_bps_at(config_.quote.tick_size, fair_price)
+                : config_.risk.as_skew_bps;
         double as_skew_shift = 0.0;
-        if (config_.risk.as_skew_bps > 0.0 && fair_price > 0.0)
+        if (as_skew_bps_eff > 0.0 && fair_price > 0.0)
         {
             // The clock: the session fraction (T - t) for the finite windows, the steady-state constant tau for a
             // 24/7 seat (owner 2026-12-10: UP/NES are continuous sessions; DNA/PI keep the session clock).
@@ -1340,7 +1509,7 @@ class L2MarketMakerBase : public Strategy
                     scale = std::min(2.5, std::max(0.5, ratio * ratio));
                 }
             }
-            as_skew_shift = skew_ratio * (config_.risk.as_skew_bps / 1e4) * fair_price * clock * scale;
+            as_skew_shift = skew_ratio * (as_skew_bps_eff / 1e4) * fair_price * clock * scale;
         }
         double total_shift = inventory_shift + as_skew_shift;
         // The state-conditional inventory tier: a step of the center toward the side that would reduce the position,
@@ -1378,7 +1547,7 @@ class L2MarketMakerBase : public Strategy
         // the trade when its target sits at least 0.3 of a tick into the move -- on UP's 5.56 bps tick a sub-tick skew
         // otherwise rounds away and the first adverse contracts are never worked. The touch clamps below keep both
         // sides passive.
-        if (config_.risk.as_skew_inward_round && config_.risk.as_skew_bps > 0.0 &&
+        if (config_.risk.as_skew_inward_round && as_skew_bps_eff > 0.0 &&
             config_.quote.tick_size > 0.0 && position_ != 0)
         {
             const double inward_frac = 0.3;
@@ -2073,9 +2242,25 @@ class L2MarketMakerBase : public Strategy
         // the closing side keeps working. Zero leaves the recorded quotes unchanged.  The A1 v3.1 soft-age substitute
         // (--aging-add-stop-mode=soft) replaces this silence with the age-gated taper below (adding side stays quoted,
         // closing side unchanged); hard is the existing silence exactly.
+        // NES native Phase 0: the add-stop threshold is the static aging_add_stop_s, or the distance-scaled window /
+        // diffusion clock when named; --aging-add-stop-min-adverse-bps=B>0 turns the stop (hard or soft) into the
+        // conjunction age >= threshold AND -open_pnl_bps() >= B. With all new flags absent this is the recorded rule.
         const bool aging_soft = config_.risk.aging_add_stop_mode == "soft";
-        if (!aging_soft && config_.risk.aging_add_stop_s > 0.0 &&
-            aging_age_seconds() >= config_.risk.aging_add_stop_s)
+        const double aging_stop_s = aging_add_stop_threshold_seconds(symbol, top);
+        const bool aging_stop_active = aging_stop_s > 0.0 && aging_age_seconds() >= aging_stop_s &&
+                                       (config_.risk.aging_add_stop_min_adverse_bps <= 0.0 ||
+                                        -open_pnl_bps() >= config_.risk.aging_add_stop_min_adverse_bps);
+        if (!aging_soft && aging_stop_active)
+        {
+            if (position_ > 0)
+                buy_quantity = 0;
+            else if (position_ < 0)
+                sell_quantity = 0;
+        }
+        // NES native Phase 0 ∫u dt budget, hard seal: once b >= B_u the adding side is silent until the anchor resets
+        // (a reduction or flat); the closing side keeps working. The b < B_u soft taper is applied after clip taper.
+        const bool budget_on = config_.risk.aging_budget_u_s > 0.0;
+        if (budget_on && position_ != 0 && budget_b_ >= config_.risk.aging_budget_u_s)
         {
             if (position_ > 0)
                 buy_quantity = 0;
@@ -2253,8 +2438,7 @@ class L2MarketMakerBase : public Strategy
         // m_floor = min_order_quantity/base_clip. Hard (default) keeps the continuous M2a taper exactly as before.
         if (config_.risk.clip_taper_p > 0.0 && position_ != 0 && risk_limit() > 0)
         {
-            const bool taper_active = !aging_soft || (config_.risk.aging_add_stop_s > 0.0 &&
-                                                      aging_age_seconds() >= config_.risk.aging_add_stop_s);
+            const bool taper_active = !aging_soft || aging_stop_active;
             if (taper_active)
             {
                 const double u = std::min(1.0, std::abs(static_cast<double>(position_)) /
@@ -2270,6 +2454,26 @@ class L2MarketMakerBase : public Strategy
                     sell_quantity = iteration::clip_taper_quantity(sell_quantity, u, config_.risk.clip_taper_p, upc,
                                                                    config_.quote.min_order_quantity);
             }
+        }
+        // NES native Phase 0 ∫u dt budget, soft-in half (b < B_u): the adding side's clip is multiplied by
+        // m = max(m_min, 1 - (b/B_u)^p); m_min = min(1, taper_min_contracts/base_clip) is the contract floor; the
+        // closing side stays 100%; the hard seal (b >= B_u) was applied in the add-stop block above. b is the integral
+        // of u = |position|/risk_limit() over the selected clock since the last reduction/open (wall/tick/activity).
+        if (budget_on && position_ != 0 && risk_limit() > 0 && budget_b_ < config_.risk.aging_budget_u_s)
+        {
+            const double upc = config_.quote.units_per_contract > 0.0 ? config_.quote.units_per_contract : 1.0;
+            if (position_ > 0)
+                buy_quantity = iteration::aging_budget_quantity(buy_quantity, budget_b_,
+                                                                config_.risk.aging_budget_u_s,
+                                                                config_.risk.aging_budget_taper_p,
+                                                                config_.risk.aging_budget_taper_min, upc,
+                                                                config_.quote.min_order_quantity);
+            else
+                sell_quantity = iteration::aging_budget_quantity(sell_quantity, budget_b_,
+                                                                 config_.risk.aging_budget_u_s,
+                                                                 config_.risk.aging_budget_taper_p,
+                                                                 config_.risk.aging_budget_taper_min, upc,
+                                                                 config_.quote.min_order_quantity);
         }
         // The prices come from the one function that computes them, and every gate below reads them without moving
         // them: the closing side, the clamp outside the touch and the neutral quote are inside `target_prices`.
@@ -3200,6 +3404,14 @@ class L2MarketMakerBase : public Strategy
     KillMode kill_mode_{KillMode::None};
     uint64_t kill_ts_{0};
     uint64_t last_reduce_ts_{0};
+    // NES native Phase 0 state: activity/turnover trade ring (ts, notional proxy), activity aging clock and ∫u dt budget.
+    std::deque<std::pair<uint64_t, double>> activity_trades_;
+    double aging_activity_s_{0.0};
+    uint64_t aging_activity_ts_{0};
+    uint64_t aging_activity_anchor_{0};
+    double budget_b_{0.0};
+    uint64_t budget_ts_{0};
+    uint64_t budget_anchor_{0};
     // The directional pull's two flags: one per side, so a bid freeze does not pull the ask.
     bool cancel_side_pending_bid_{false};
     bool cancel_side_pending_ask_{false};

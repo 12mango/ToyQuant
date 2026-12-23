@@ -374,4 +374,113 @@ inline double usd_cap_linked_exposure_usd(double l_max_usd, double exposure_mult
     if (!(l_max_usd > 0.0) || !(exposure_mult > 0.0)) return 0.0;
     return l_max_usd * exposure_mult;
 }
+
+// ---------------------------------------------------------------------------------------------------------
+// NES native Phase 0: aging clocks and the position-time budget (replay-only, default off)
+// ---------------------------------------------------------------------------------------------------------
+// Port of the two 2026-12-21 aging-clock branches (out/agingdistwork 565308b, out/agingclockwork be32dd8) and the
+// new integral u dt budget.  Pure arithmetic so the strategy, the unit tests and the design note read one formula.
+//
+// Diffusion clock (aging-add-stop-diffusion-k): tau*_s = clamp(60*K*(d_eff/sigma_min)^2, min_s, max_s), where d_eff
+// is the snap-to-tick quote half width in bps and sigma_min = sigma_short*sqrt(60) (causal 30 s EWMA); while sigma is
+// not warm the threshold falls back to 300 s.
+inline constexpr double kAgingDiffusionWarmupFallbackS = 300.0;
+
+inline double aging_effective_distance_bps(double quote_distance_bps, double tick_bps)
+{
+    if (!(quote_distance_bps > 0.0) || !(tick_bps > 0.0) || !std::isfinite(quote_distance_bps) ||
+        !std::isfinite(tick_bps))
+        return 0.0;
+    const double ticks = std::max(2.0, std::round(quote_distance_bps / tick_bps));
+    return ticks * tick_bps;
+}
+
+inline double aging_diffusion_tau_s(double kappa, double d_eff_bps, double sigma_min_bps, double min_s, double max_s)
+{
+    if (!(kappa > 0.0)) return 0.0;
+    if (!(sigma_min_bps > 0.0) || !std::isfinite(sigma_min_bps) || !(d_eff_bps > 0.0) || !std::isfinite(d_eff_bps))
+        return kAgingDiffusionWarmupFallbackS;
+    const double ratio = d_eff_bps / sigma_min_bps;
+    const double tau = 60.0 * kappa * ratio * ratio;
+    if (!std::isfinite(tau)) return max_s;
+    return std::clamp(tau, min_s, max_s);
+}
+
+// Distance-scaled window (aging-add-stop-tick-scale=linear|sqrt): tau*_s = min(tau_max, tau0 * f(max(1, d_actual/d_target))).
+inline double aging_tick_scaled_tau_s(double tau0_s, double d_target_bps, double d_actual_bps, double tau_max_s,
+                                      bool sqrt_scale)
+{
+    if (!(tau0_s > 0.0) || !(d_target_bps > 0.0) || !(d_actual_bps > 0.0) || !std::isfinite(tau0_s) ||
+        !std::isfinite(d_target_bps) || !std::isfinite(d_actual_bps))
+        return 0.0;
+    const double ratio = std::max(1.0, d_actual_bps / d_target_bps);
+    const double factor = sqrt_scale ? std::sqrt(ratio) : ratio;
+    const double tau = tau0_s * factor;
+    return (tau_max_s > 0.0 && std::isfinite(tau_max_s)) ? std::min(tau, tau_max_s) : tau;
+}
+
+// The activity/turnover clock rate: r = clamp(short/median, lo, hi) where short is the traded-notional proxy over the
+// short window and median is the rolling median of the short-window buckets across the median window.  A dead book
+// (no trades anywhere in the window) runs at lo; a burst on a quiet book runs at hi; a book with no median yet is the
+// dead-book case unless the short window has traded (then it is a burst).  The proxy is price*quantity in engine
+// units; the ratio is scale-free.
+inline double activity_clock_rate(double short_notional, double median_bucket_notional, double lo, double hi)
+{
+    if (!(lo > 0.0) || !(hi >= lo) || !std::isfinite(lo) || !std::isfinite(hi) || !(short_notional >= 0.0) ||
+        !std::isfinite(short_notional))
+        return 1.0;
+    double r;
+    if (median_bucket_notional > 0.0 && std::isfinite(median_bucket_notional))
+        r = short_notional / median_bucket_notional;
+    else
+        r = short_notional > 0.0 ? hi : lo;
+    if (!std::isfinite(r)) r = hi;
+    return std::clamp(r, lo, hi);
+}
+
+// Tick-scaled budget clock rate: the analog of tau*_s = tau0*f(max(1, d_actual/d_target)) is a clock that runs
+// slower when the quote snaps wider than the target: rate = 1 / f(max(1, d_actual/d_target)).  Invalid distances leave
+// the clock at wall speed.
+inline double aging_budget_tick_rate(double d_target_bps, double d_actual_bps, bool sqrt_scale)
+{
+    if (!(d_target_bps > 0.0) || !(d_actual_bps > 0.0) || !std::isfinite(d_target_bps) || !std::isfinite(d_actual_bps))
+        return 1.0;
+    const double ratio = std::max(1.0, d_actual_bps / d_target_bps);
+    return 1.0 / (sqrt_scale ? std::sqrt(ratio) : ratio);
+}
+
+// The ∫u dt budget's add-side taper: m(b) = 1 - (b/B_u)^p while b < B_u, and m = 0 (hard seal) at or after B_u.
+inline double aging_budget_factor(double b, double b_u, double p)
+{
+    if (!(b_u > 0.0) || !(p > 0.0) || !std::isfinite(b) || !std::isfinite(b_u) || !std::isfinite(p)) return 1.0;
+    if (b <= 0.0) return 1.0;
+    if (b >= b_u) return 0.0;
+    return std::clamp(1.0 - std::pow(b / b_u, p), 0.0, 1.0);
+}
+
+// Apply the budget to an adding-side quantity (engine units): hard seal at b >= B_u; otherwise round(quantity*m) to the
+// nearest contract, raised to the taper-min floor in contracts (min_ct; 0 = none), never above the base quantity, and
+// never below the venue minimum.  Rounding to the nearest contract (not floor) keeps a small b from dropping a whole
+// contract while m is still ~1.  Quantities are the same engine units `clip_taper_quantity` takes; upc = units per
+// contract (1 in unit tests).
+inline uint64_t aging_budget_quantity(uint64_t quantity, double b, double b_u, double p, double min_ct, double upc,
+                                      uint64_t min_order_quantity)
+{
+    if (quantity == 0) return 0;
+    if (b_u > 0.0 && b >= b_u) return 0;
+    const double factor = aging_budget_factor(b, b_u, p);
+    const double units = upc > 0.0 ? upc : 1.0;
+    const uint64_t lot = std::max<uint64_t>(1, static_cast<uint64_t>(std::llround(units)));
+    // Round in contracts (not in raw units): 10 ct * 0.75 = 7.5 ct -> 8 ct, not 7.5 ct floored to 7 ct.
+    const double base_ct = static_cast<double>(quantity) / units;
+    uint64_t t = static_cast<uint64_t>(std::llround(base_ct * factor)) * lot;
+    if (t > quantity) t = (quantity / lot) * lot;
+    if (min_ct > 0.0 && upc > 0.0)
+    {
+        const uint64_t floor_units = static_cast<uint64_t>(std::llround(min_ct * upc));
+        if (floor_units > 0) t = std::max(t, std::min(quantity, floor_units));
+    }
+    if (t < min_order_quantity) t = std::min(quantity, min_order_quantity);
+    return t;
+}
 }  // namespace iteration

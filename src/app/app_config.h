@@ -177,6 +177,29 @@ struct AppConfig
     std::string aging_add_stop_mode = "hard";
     // M2a clip taper (--clip-taper-p, replay-only): adding-side clip x (1-|position|/L0)^p; closing side 100%; 0 = off.
     double clip_taper_p = 0.0;
+    // NES native Phase 0 clocks/budget (live keys from research/up-live-keys where promoted; diffusion/min-adverse
+    // remain replay-only):
+    //   aging clocks: --aging-add-stop-tick-scale=linear|sqrt, --aging-add-stop-diffusion-k=K (+ --aging-add-stop-min-s/
+    //   --aging-add-stop-max-s), --aging-add-stop-min-adverse-bps=B, --aging-add-stop-clock=wall|activity;
+    //   position-time budget: --aging-budget-u-s=B_u (0 = off), --aging-budget-taper-p=P, --aging-budget-taper-min=M
+    //   (contracts floor, 0 = none), --aging-budget-clock=wall|tick|activity, --aging-budget-tick-scale=linear|sqrt;
+    //   activity clock: --aging-activity-short-s=60, --aging-activity-median-s=900, --aging-activity-lo=0.25,
+    //   --aging-activity-hi=4.0 (short traded-notional window vs rolling median of short-window buckets).
+    double aging_add_stop_min_adverse_bps = 0.0;
+    double aging_add_stop_diffusion_k = 0.0;
+    double aging_add_stop_min_s = 60.0;
+    double aging_add_stop_max_s = 1800.0;
+    std::string aging_add_stop_tick_scale;
+    std::string aging_add_stop_clock = "wall";
+    double aging_budget_u_s = 0.0;
+    double aging_budget_taper_p = 2.0;
+    double aging_budget_taper_min = 0.0;
+    std::string aging_budget_clock = "wall";
+    std::string aging_budget_tick_scale = "linear";
+    double aging_activity_short_s = 60.0;
+    double aging_activity_median_s = 900.0;
+    double aging_activity_lo = 0.25;
+    double aging_activity_hi = 4.0;
     // M3 state-conditional active exit (--state-taker-*, replay-only; frozen protocol §5): enter when |position|/L0 >=
     // u_safe and the market state is active; adding side silent + closing side walks in `passive_ticks`; after `t` s
     // latched, reduce-only IOC slices of min(room, round(slice_frac*L0)) at touch -/+ `walk_ticks` ticks, until flat or
@@ -215,8 +238,8 @@ struct AppConfig
     // kill_switch_loss_usd = s * L_max,USD and max_exposure_usd = e * L_max,USD, with the 1x K=4 ratios
     // s = 32/17.20 and e = 132.8/17.20; `--usd-cap-stop-mult`/`--usd-cap-exposure-mult` override s/e. Off at 0.
     double usd_cap_k = 0.0;
-    double usd_cap_stop_mult = 32.0 / 17.20;
-    double usd_cap_exposure_mult = 132.8 / 17.20;
+    double usd_cap_stop_mult = 1.8604651162790697;      // 32/17.20, the 1x K=4 anchor; live key since research/up-live-keys
+    double usd_cap_exposure_mult = 7.720930232558141;   // 132.8/17.20; live key since research/up-live-keys
     // Owner P1 (2026-12-20) merged rule on the I1 target-notional path: --own-share-cap=S_MAX (a fraction in
     // (0,1]; 0 = off; thin-book cap clip <= S_MAX * q_med) and --q-med-window-sec=W (the rolling-median window, 60 s
     // default; needs the cap).  The room lock (clip <= L0 - |position| on the adding side) rides with the cap.
@@ -311,6 +334,10 @@ struct AppConfig
     // dimension -- bps of price shift at full inventory and a full session remaining -- and the session's start as the
     // clock it counts down from. Zero, the default, adds nothing and leaves every recorded row where it was.
     double as_skew_bps = 0.0;
+    // Replay-only tick-scaled A-S ruler (--as-skew-ticks=N): the A-S skew is N * tick_bps at the view's reference mid
+    // (so 10 at UP's 5.56 bps tick = 55.6 bps), same outward rounding as --as-skew-bps; 0 = off; exclusive with
+    // --as-skew-bps; takes precedence over a schedule-row skew while named.
+    double as_skew_ticks = 0.0;
     // Phase 5a: the regime table, one `start-stop,mode,clip,cap,spread,skew` row a session joined by ';'. The
     // live_config reader serializes the seat's `schedule:` block into this one argument; `parse_schedule` validates
     // the tiling (00:00 to 24:00, no gap or overlap). The live session's FSM that consumes it is the next increment;
