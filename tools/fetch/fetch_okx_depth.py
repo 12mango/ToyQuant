@@ -17,6 +17,15 @@ tape's UTC+8). This tool refuses a file whose member is not there, whose first r
 it asked for, or whose first stamp falls outside the named day -- the three properties
 `tools/fetch/okx_depth_align.py` and `tools/study/check_okx_book.py` then read in depth.
 
+**A short read is a failed day, not a file (measured 2026-12-24).** Under heavy parallel load the CDN closed
+connections early and `download()` read to EOF without checking the response's `Content-Length`: 19,917,282 of
+19,981,677 bytes were kept for MEME 2026-12-17, and the first-snapshot check still passed it. The profile then hit
+`EOFError: Compressed file ended before the end-of-stream marker`; an archive audit found the same truncation on
+ETHFI 12-16, NEAR 12-09, FIL 12-10, SUI 12-09/12-14, AVAX 12-17 and four BTC days (`archive_integrity_2026-12-24.csv`).
+`download()` now compares the bytes written with `Content-Length`, retries twice on a short/long read, and raises
+`RuntimeError` when they still differ, so the day is named as failed and the caller's `--skip-existing` re-run fetches
+it; it never installs a truncated file.
+
 Usage:
     python3 tools/fetch/fetch_okx_depth.py --symbol UP-USDT-SWAP --date 2026-11-15
     python3 tools/fetch/fetch_okx_depth.py --symbol UP-USDT-SWAP --from 2026-10-30 --to 2026-11-26 --skip-existing
@@ -55,17 +64,40 @@ def download(url, path):
     """Stream to a `.part` beside the target, so a killed fetch never leaves a file that looks like data.
 
     The read timeout is short for the reason `fetch_okx_trades.py` records: a CDN read that stalls does not raise, so a
-    prefetch can sit behind one chunk for hours unless the timeout is shorter than the patience of the run.
+    prefetch can sit behind one chunk for hours unless the timeout is shorter than the patience of the run. The read
+    stops at EOF, which is **not** the same as a complete body: the CDN closes a connection early under parallel load,
+    so the bytes written are compared with the response's own `Content-Length` and a short or long body is retried
+    (twice) and then refused rather than installed (measured 2026-12-24; see the module docstring).
     """
     partial = path.with_suffix(path.suffix + ".part")
-    with urllib.request.urlopen(urllib.request.Request(url, headers=HEADERS), timeout=120) as response:
-        with partial.open("wb") as target:
-            while True:
-                chunk = response.read(1 << 20)
-                if not chunk:
-                    break
-                target.write(chunk)
-    partial.replace(path)
+    expected = None
+    written = 0
+    for attempt in (1, 2, 3):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=HEADERS), timeout=120) as response:
+                declared = response.headers.get("Content-Length")
+                expected = int(declared) if declared and declared.isdigit() else None
+                written = 0
+                with partial.open("wb") as target:
+                    while True:
+                        chunk = response.read(1 << 20)
+                        if not chunk:
+                            break
+                        target.write(chunk)
+                        written += len(chunk)
+        except (urllib.error.URLError, OSError) as error:
+            if attempt == 3:
+                raise RuntimeError(f"download failed after 3 attempts: {error}") from error
+            time.sleep(2 * attempt)
+            continue
+        if expected is None or written == expected:
+            partial.replace(path)
+            return
+        if attempt == 3:
+            break
+        time.sleep(2 * attempt)
+    partial.unlink(missing_ok=True)
+    raise RuntimeError(f"short/long read: wrote {written} bytes, Content-Length {expected}; not installed")
 
 
 def check_archive(path, symbol, day):
