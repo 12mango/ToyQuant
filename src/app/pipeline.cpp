@@ -809,7 +809,10 @@ WindDownSummary Pipeline::send_close_order(uint64_t ts)
     StrategyOrder order(position > 0 ? Side::Sell : Side::Buy, symbol, exit_price,
                         static_cast<uint64_t>(std::llabs(position)), 0);
     order.time_in_force = TimeInForce::Ioc;
-    order.reduce_only = venue_pump_ != nullptr;
+    // A live flatten is a reduce-only market order; in replay the same order is an IOC limit at the band. Under a
+    // global --post-only override the flag would cancel it before it could cross (a post-only IOC never fills), so
+    // --flatten-reduce-only marks the order reduce-only here too and the override leaves it alone.
+    order.reduce_only = venue_pump_ != nullptr || flatten_reduce_only_;
     const uint64_t submitted_before = submitted_orders_;
     const double cash_before = portfolio_.metrics().cash;
     const double fees_before = portfolio_.metrics().fees_paid;

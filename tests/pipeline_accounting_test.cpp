@@ -721,6 +721,63 @@ int main()
         assert(band_flat != nullptr && band_flat->quantity == 0);
     }
 
+    // A global --post-only override cancels the flatten order in replay (a post-only IOC never fills), so the
+    // residual stays on the ledger; --flatten-reduce-only marks the order reduce-only so the close crosses like the
+    // live one and the account is actually flat. Measured 2026-12-24 on the LAB 12-08 S2 stop frontier: without the
+    // flag every close reported `closed=0 no_liquidity=1` and the residual was marked at the EOD bid.
+    {
+        test_support::TempFile po_orders_file("pipeline_close_out_postonly_orders.csv");
+        test_support::TempFile po_trades_file("pipeline_close_out_postonly_trades.csv");
+        std::ofstream po_orders = po_orders_file.open();
+        std::ofstream po_trades = po_trades_file.open();
+        L2MarketMakerBase po_strategy(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 10,
+                .base_spread = 0.5,
+                .tick_size = 1.0,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Baseline,
+            },
+        });
+        MatchingEngine po_engine(1.0, FeeSchedule{.maker_rate = 0.0002,
+                                                  .taker_rate = 0.0005,
+                                                  .quantity_scale = 1,
+                                                  .unit_notional_usd = 10.0});
+        Portfolio po_portfolio(1, 1000.0, 10.0);
+        Pipeline po_pipeline(po_orders, po_trades, po_strategy, po_engine, po_portfolio, 1.0);
+        po_pipeline.set_collateral(1000.0, 10.0, 1, 1.0);
+        po_pipeline.set_post_only(true);
+        po_pipeline.set_close_out_cross_bps(50.0);
+        po_pipeline.process_l2_market_view(L2MarketView{.symbol = "PO",
+                                                        .ts = 10,
+                                                        .top = TopOfBook{100.0, 100, 101.0, 100},
+                                                        .micro_price = 100.5});
+        po_pipeline.process_l2_market_trade(MarketTrade{11, "PO", 100.0, 200, Side::Sell, 1, "deribit"});
+        const auto* po_open = po_portfolio.find_position("PO");
+        assert(po_open != nullptr && po_open->quantity == 10);
+        po_pipeline.process_l2_market_view(L2MarketView{.symbol = "PO",
+                                                        .ts = 12,
+                                                        .top = TopOfBook{100.0, 100, 101.0, 100},
+                                                        .micro_price = 100.5});
+        const WindDownSummary cancelled = po_pipeline.close_out(13);
+        assert(cancelled.attempted());
+        assert(cancelled.closed_quantity == 0);
+        assert(cancelled.no_liquidity);
+        const auto* po_still_open = po_portfolio.find_position("PO");
+        assert(po_still_open != nullptr && po_still_open->quantity == 10);
+        po_pipeline.set_flatten_reduce_only(true);
+        const WindDownSummary closed = po_pipeline.close_out(14);
+        assert(closed.attempted());
+        assert(closed.closed_quantity == 10);
+        assert(closed.residual == 0);
+        const auto* po_flat = po_portfolio.find_position("PO");
+        assert(po_flat != nullptr && po_flat->quantity == 0);
+    }
+
     // A close the venue cannot finish says so. The exit is an IOC, so it takes what the touch displays and leaves the
     // rest: reporting a partial close as a finished one would be the same lie as marking it.
     {
