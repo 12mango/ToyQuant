@@ -657,6 +657,22 @@ params:
     unit: bps
     evidence_ref: "ROADMAP pre-trade risk"
     okx_status: active
+  engine.flatten_reduce_only:
+    name: engine.flatten_reduce_only
+    type: boolean
+    default: false  # app_config.h: flatten_reduce_only = false
+    range: {values: [true, false]}  # the flag's presence: it is a switch, not an argument
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--flatten-reduce-only"
+    cpp_field: flatten_reduce_only
+    quadrant: boundary
+    kind: independent
+    authority: OWNER_ONLY
+    unit: switch
+    evidence_ref: "plan review 2026-12-24 (Q1 stop frontier: --post-only cancels replay close orders); live flatten-path audit 2026-12-24 (session pump across the daily close; end-of-feed close-out delivered at the last book)"
+    okx_status: active
   engine.hold_skew_ticks:
     name: engine.hold_skew_ticks
     type: number

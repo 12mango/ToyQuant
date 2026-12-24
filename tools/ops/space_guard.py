@@ -413,10 +413,14 @@ def collect_plan(repo: Path, out_root: Path, data_root: Path, tmp_root: Path, po
         for candidate in sorted(repo_out.iterdir()) if repo_out.is_dir() else []:
             if candidate.name == "build" or not candidate.is_dir() or not (candidate / ".git").exists():
                 continue
-            if protected(candidate, policy) or _under_active(candidate, active):
+            build = candidate / "out" / "build"
+            # Check the build directory itself as well as the worktree root: a protect pattern like
+            # `{repo}/out/deployc1work/**` matches the children and not the worktree directory, so before
+            # 2026-12-24 the candidate was planned and then refused at delete time ("protected at delete time"),
+            # which made every timer tick exit 1 (282/295 actions from 12-21 to 12-24 carried that failure).
+            if protected(candidate, policy) or protected(build, policy) or _under_active(candidate, active):
                 plan.skipped.append(f"active/protected worktree {candidate}")
                 continue
-            build = candidate / "out" / "build"
             if not build.is_dir() or _recent(build, age_cutoff):
                 continue
             try:
@@ -546,7 +550,12 @@ def _desktop_dir(policy: dict, override: str | None) -> Path | None:
         path = Path(override)
         path.mkdir(parents=True, exist_ok=True)
         return path
-    for candidate in sorted(Path("/").glob(policy.get("windows_desktop_glob", "").lstrip("/"))):
+    # An empty pattern means "no Desktop channel": `Path.glob("")` raises in Python 3.14, so return before
+    # globbing (2026-12-24: the desktop was disabled by emptying the policy key and the guard died on it).
+    pattern = (policy.get("windows_desktop_glob") or "").strip()
+    if not pattern:
+        return None
+    for candidate in sorted(Path("/").glob(pattern.lstrip("/"))):
         if candidate.is_dir():
             try:
                 probe = candidate / ".toyquant_space_probe"
@@ -809,9 +818,10 @@ def self_test() -> int:
             "thresholds_gb": {"ok": 40, "warn": 30, "stop_heavy": 20, "emergency": 15, "reclaim_below": 40},
             "age_hours": 1, "active_minutes": 15, "min_heavy_mb": 0.00001, "scan_cut_age_days": 1,
             "protect_windows": ["protected"],
-            "protect": ["{repo}/out/runtime/**", "{out}/runtime/**", "{out}/cuts/up-live-full/**", "{data}/**"],
+            "protect": ["{repo}/out/runtime/**", "{out}/runtime/**", "{out}/cuts/up-live-full/**", "{data}/**",
+                        "{repo}/out/protectedwork/**"],
             "heavy_names": DEFAULT_POLICY["heavy_names"], "keep_names": DEFAULT_POLICY["keep_names"],
-            "prune_scan_cuts": True, "prune_stale_worktree_builds": False,
+            "prune_scan_cuts": True, "prune_stale_worktree_builds": True,
         }
         policy_path.write_text(json.dumps(policy), encoding="utf-8")
         # Old closed run: heavy orders/log pruned, table/report/arms/fills kept.
@@ -831,6 +841,11 @@ def self_test() -> int:
         _write_file(out_root / "cuts" / "scan" / "new.jsonl", "x", old_hours=0)
         _write_file(out_root / "cuts" / "up-live-full" / "old.jsonl", "x", old_hours=48)
         _write_file(data_root / "v2" / "crypto" / "old.bin", "x", old_hours=48)
+        # A stale worktree build under a protected tree is skipped, never planned-then-refused: the pre-2026-12-24
+        # guard added `deployc1work/out/build` and then failed on it at delete time, exiting 1 every timer tick.
+        protected_worktree = repo / "out" / "protectedwork"
+        _write_file(protected_worktree / "out" / "build" / "CMakeCache.txt", "x", old_hours=24)
+        (protected_worktree / ".git").mkdir(parents=True, exist_ok=True)
         args = argparse.Namespace(policy=str(policy_path), protect=None, repo=str(repo), out_root=str(out_root),
                                   data_root=str(data_root), tmp_root=str(tmp_root), apply=False, alert=False,
                                   c_free_override_gb=45.0, no_poly=True, heavy=True, no_reclaim=True,
@@ -843,6 +858,7 @@ def self_test() -> int:
         assert "fills.csv" not in names and "new.jsonl" not in names and "old.bin" not in names, names
         assert not any("protected" in a.path for a in plan.actions), [a.path for a in plan.actions]
         assert not any("lat250" in a.path for a in plan.actions), [a.path for a in plan.actions]
+        assert not any("protectedwork" in a.path for a in plan.actions), [a.path for a in plan.actions]
         assert not any("/B/" in a.path for a in plan.actions), [a.path for a in plan.actions]
         # Dry run deletes nothing; apply deletes the planned files only.
         assert cmd_reclaim(argparse.Namespace(apply=False, alert=False, c_free_override_gb=45.0, no_poly=True),
@@ -867,6 +883,10 @@ def self_test() -> int:
         rc = cmd_test_alert(argparse.Namespace(c_free_override_gb=12.0, desktop_dir=str(desktop), no_popup=True,
                                                top=False), pol, out_root, repo, data_root, tmp_root)
         assert rc == 0
+        # An empty windows_desktop_glob means no Desktop channel (and must not crash Path.glob in Python 3.14).
+        pol_nod = dict(pol)
+        pol_nod["windows_desktop_glob"] = ""
+        assert _desktop_dir(pol_nod, None) is None
         alert_file = desktop / "ToyQuant_SPACE_ALERT_TEST.txt"
         assert alert_file.exists() and "TEST ALERT" in alert_file.read_text(encoding="utf-8")
         assert "C: free 12.0 GB" in alert_file.read_text(encoding="utf-8")

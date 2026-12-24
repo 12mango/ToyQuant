@@ -229,6 +229,14 @@
     "quadrant": "boundary",
     "unit": "bps"
   },
+  "engine.flatten_reduce_only": {
+    "authority": "OWNER_ONLY",
+    "evidence_ref": "plan review 2026-12-24 (Q1 stop frontier: --post-only cancels replay close orders); live flatten-path audit 2026-12-24 (session pump across the daily close; end-of-feed close-out delivered at the last book)",
+    "kind": "independent",
+    "okx_status": "active",
+    "quadrant": "boundary",
+    "unit": "switch"
+  },
   "engine.delta0_spread": {
     "applies_when": "tick-anchored A ruler; silently takes precedence over base_spread_ticks; never paired with quote_distance_bps in an arm",
     "authority": "OWNER_ONLY",

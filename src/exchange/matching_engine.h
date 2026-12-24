@@ -159,6 +159,12 @@ class IMatchingEngine
     virtual ~IMatchingEngine() = default;
 
     virtual void send_order(const exchange::Order& order) = 0;
+    // Delivers one order that is still in flight, at the book the engine holds now, ignoring its arrival time.
+    // The end-of-feed close-out is the caller (see Pipeline::close_out): the tape's last event leaves no later clock
+    // to advance the order with, and an order still in flight past the tape is a position the live venue would already
+    // have filled. False when the id is not in flight (already delivered or unknown), which is every engine that
+    // delivers synchronously.
+    virtual bool deliver_pending_order(uint64_t /*order_id*/) { return false; }
     virtual void process_bbo(const BboQuote& quote) = 0;
     virtual void process_l2_top(const BboQuote& quote)
     {
@@ -301,6 +307,9 @@ class MatchingEngine : public IMatchingEngine
     }
 
     void send_order(const exchange::Order& order) override;
+    // Delivers one in-flight order at the current book now; the latency decides when an order exists, and this is the
+    // one place the tape's end leaves no clock to reach that moment (see Pipeline::close_out's deliver_at_end).
+    bool deliver_pending_order(uint64_t order_id) override;
     void process_bbo(const BboQuote& quote) override;
     void process_l2_top(const BboQuote& quote) override;
     void process_l2_depth(const BboQuote& quote, const ExternalLevel* bids, std::size_t bid_count,

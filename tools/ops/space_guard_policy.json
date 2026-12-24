@@ -70,6 +70,7 @@
   ],
   "prune_scan_cuts": true,
   "prune_stale_worktree_builds": true,
-  "windows_desktop_glob": "/mnt/c/Users/*/Desktop",
+  "_desktop_alerts_note": "Desktop alert/status files were disabled 2026-12-24 on the owner's instruction (no logs on the PC desktop): an empty glob matches no directory, so send_alert writes its archive row and mails instead; the status text stays in {out}/runtime/space_guard_alerts.jsonl and space_guard.log",
+  "windows_desktop_glob": "",
   "vhdx_glob": "/mnt/c/Users/*/AppData/Local/Packages/CanonicalGroupLimited.Ubuntu*/LocalState/ext4.vhdx"
 }

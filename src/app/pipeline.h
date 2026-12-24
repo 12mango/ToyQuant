@@ -152,6 +152,10 @@ class Pipeline
     // the ledger. The pump is that drain; the close-out uses it for a bounded wait. Unset -- every replay -- leaves the
     // synchronous read exactly as it was.
     void set_venue_pump(std::function<void()> pump) { venue_pump_ = std::move(pump); }
+    // Whether a pump is installed. The close-out keeps a pump it did not install (the session pump of a live run)
+    // instead of clearing it: clearing it sent every later kill-switch close down the replay branch, where the global
+    // --post-only override turns the flatten into a post-only limit order that never fills (audit 2026-12-24).
+    [[nodiscard]] bool has_venue_pump() const { return static_cast<bool>(venue_pump_); }
 
     // How long the close waits for that report, in milliseconds. 1000 is the live default; a test shortens it, so the
     // bound is a measured property rather than a sleep in a test.
@@ -161,8 +165,12 @@ class Pipeline
     // called the difference PnL; nobody can close at the midpoint, so this sends the position out as an IOC at the
     // touch and reports what the exit cost -- the half spread it gave up and the taker fee it paid, in basis points
     // of the notional. It runs after the feed has finished and before the final mark, so the account it reports is a
-    // closed one.
-    WindDownSummary close_out(uint64_t ts);
+    // closed one. `deliver_at_end` is for the close that runs after the feed has ended: a replay's in-process venue
+    // holds the order until its arrival time, and with the last event already behind it that moment never comes, so
+    // with --flatten-reduce-only the reduce-only market order is delivered here against the last book (the exit the
+    // live venue receives, at most one latency stale). Flag-off replays keep the recorded convention: the post-only
+    // IOC is cancelled or never lands and the residual settles at the end-of-day bid.
+    WindDownSummary close_out(uint64_t ts, bool deliver_at_end = false);
     // What the position left at the end would cost to hand over, priced the way a session that has to be flat would
     // pay it: the far side of the touch, moved `slippage_ticks` past it, and a taker fee on the notional. `close_out`
     // above cannot price that in a replay -- an IOC at the touch finds no counterparty once the input ends, so the
@@ -175,6 +183,9 @@ class Pipeline
     // price, and the IOC then closes nothing (`no_liquidity=1`). A small band puts the limit through the venue's book;
     // the fill is still the venue's own best price, so the band is the ceiling the summary reports, not the price.
     void set_close_out_cross_bps(double bps) { close_out_cross_bps_ = bps; }
+    // From --flatten-reduce-only: mark a flatten order reduce-only in replay so a global --post-only override does
+    // not cancel it (a live flatten already is reduce-only). Off by default; a recorded run's settled numbers stand.
+    void set_flatten_reduce_only(bool enabled) { flatten_reduce_only_ = enabled; }
     // The in-session reduction slice: the boundary is `frac * cap_units`, where `cap_units` is the same
     // `--inventory-limit` the strategy is held to, and it is sampled where the pipeline sees the position -- every
     // event, after its own effects. The risk gate's own position limit is a *different* number (an exposure ceiling),
@@ -489,6 +500,7 @@ class Pipeline
     uint64_t last_sell_queue_ahead_consumed_{0};
     uint64_t filtered_market_trades_{0};
     double close_out_cross_bps_{0.0};
+    bool flatten_reduce_only_{false};
     std::function<void()> venue_pump_;
     int close_out_wait_ms_{1000};
     // The closing order's id and the venue's answer to it, so a refusal and an empty book can be told apart. Set around
@@ -515,7 +527,7 @@ class Pipeline
     // One implementation of "close what this book is holding, at the touch, and price it": the end of the session
     // uses it and so does a latched kill switch, so a halt and a `--close-out` cannot disagree about what an exit
     // costs. Returns an empty summary when there is nothing to close.
-    WindDownSummary send_close_order(uint64_t ts);
+    WindDownSummary send_close_order(uint64_t ts, bool deliver_at_end = false);
 
     // The in-session reduction slice's one sample: called at the end of every event, so the position it reads is the one
     // that event left. Cheap when the run did not ask (one comparison on a zero boundary).
