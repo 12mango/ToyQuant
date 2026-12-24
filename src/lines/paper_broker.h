@@ -116,6 +116,10 @@ class PaperBroker : public IMatchingEngine
     uint64_t rejected_orders() const override;
     // Forwarded: a broker refusal does not spend the venue's session budget; the venue's own answer is the cap.
     bool session_cap_reached() const override;
+    // Forwarded: the end-of-feed close-out reaches the venue through the broker. An order the broker is still holding
+    // through a simulated outage never reached the venue, so there is nothing there to deliver and it stays held --
+    // that fault model's own answer.
+    bool deliver_pending_order(uint64_t order_id) override { return venue_.deliver_pending_order(order_id); }
 
     uint64_t queue_ahead_consumed() const override;
     uint64_t queue_ahead_consumed(Side side) const override;

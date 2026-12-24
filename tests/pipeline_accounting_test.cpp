@@ -2,6 +2,7 @@
 #include <cassert>
 #include <cmath>
 #include <fstream>
+#include <memory>
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
@@ -13,6 +14,7 @@
 #include "app/pipeline.h"
 #include "app/tick_recorder.h"
 #include "exchange/matching_engine.h"
+#include "lines/recorded_venue.h"
 #include "market/funding_rate.h"
 #include "orderbook/top_of_book.h"
 #include "strategy/maker/l2_market_maker_base.h"
@@ -936,7 +938,7 @@ int main()
     // delivered, so their recorded numbers do not move. The clock is an epoch in milliseconds, as an OKX cut is: a
     // fixture counting from zero is read as microseconds and 250 ms would be 250,000 ticks (see clock_units.h).
     {
-        auto case_run = [](bool flatten, bool deliver, int64_t& remaining, WindDownSummary& out)
+        auto case_run = [](bool flatten, bool deliver, bool record, int64_t& remaining, WindDownSummary& out)
         {
             constexpr uint64_t kT0 = 1'800'000'000'000ULL;
             test_support::TempFile eod_orders_file("pipeline_eod_orders.csv");
@@ -955,7 +957,14 @@ int main()
                                                   .unit_notional_usd = 10.0},
                                       MatchingEngineConfig{.order_latency_us = 250'000});
             Portfolio eod_portfolio(1, 1000.0, 10.0);
-            Pipeline eod_pipeline(eod_orders, eod_trades, eod_strategy, eod_engine, eod_portfolio, 1.0);
+            // The recorded path is the decorator every recorded cell goes through (`--record-orders`): a call it
+            // does not forward answers the interface's default, which is how the first delivery fix stayed a no-op
+            // in every run that recorded its orders.
+            test_support::TempFile eod_rec_file("pipeline_eod_rec_orders.csv");
+            std::unique_ptr<RecordingEngine> eod_recorder;
+            if (record) eod_recorder = std::make_unique<RecordingEngine>(eod_engine, eod_rec_file.path().string());
+            IMatchingEngine& eod_venue = eod_recorder ? static_cast<IMatchingEngine&>(*eod_recorder) : eod_engine;
+            Pipeline eod_pipeline(eod_orders, eod_trades, eod_strategy, eod_venue, eod_portfolio, 1.0);
             eod_pipeline.set_collateral(1000.0, 10.0, 1, 1.0);
             eod_pipeline.set_post_only(true);
             eod_pipeline.set_close_out_cross_bps(50.0);
@@ -981,20 +990,28 @@ int main()
         WindDownSummary summary;
 
         // Flag off: the recorded convention, unchanged even when the end-of-feed delivery is asked for.
-        case_run(false, true, remaining, summary);
+        case_run(false, true, false, remaining, summary);
         assert(summary.attempted());
         assert(summary.closed_quantity == 0);
         assert(summary.no_liquidity);
         assert(remaining == 10);
 
         // Flag on, no delivery: the bug this fixes -- the order sits in flight past the tape and the residual is left.
-        case_run(true, false, remaining, summary);
+        case_run(true, false, false, remaining, summary);
         assert(summary.closed_quantity == 0);
         assert(summary.no_liquidity);
         assert(remaining == 10);
 
         // Flag on, end-of-feed close: the reduce-only market order lands at the last book and fills at the touch.
-        case_run(true, true, remaining, summary);
+        case_run(true, true, false, remaining, summary);
+        assert(summary.closed_quantity == 10);
+        assert(summary.residual == 0);
+        assert(!summary.no_liquidity);
+        assert(remaining == 0);
+
+        // The same close with the order recorder around the engine (`--record-orders`, every recorded cell): the
+        // delivery has to reach the venue through the decorator, or the run's fills are the old convention again.
+        case_run(true, true, true, remaining, summary);
         assert(summary.closed_quantity == 10);
         assert(summary.residual == 0);
         assert(!summary.no_liquidity);

@@ -115,6 +115,11 @@ class OrderGateway : public IMatchingEngine
         return venue_.session_cap_reached();
     }
 
+    // Forwarded: the end-of-feed close-out delivers its order through this call, and the gateway holds no queue of
+    // its own -- the order was passed to the venue on submission, and the report the venue emits on delivery comes
+    // back through this gateway's callback to clear its tracking table.
+    bool deliver_pending_order(uint64_t order_id) override { return venue_.deliver_pending_order(order_id); }
+
     // The reconciliation query goes to the venue, not to the client table: the question is what the venue
     // holds, not what the gateway hoped it had sent.
     OrderQuery query_order(uint64_t order_id) const override
