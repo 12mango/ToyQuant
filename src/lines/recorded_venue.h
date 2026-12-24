@@ -111,6 +111,13 @@ class RecordingEngine : public IMatchingEngine
     // and a latch it hid would let the pipeline keep building quotes into the exhausted cap.
     bool session_cap_reached() const override { return venue_.session_cap_reached(); }
 
+    // Forwarded, because every recorded cell goes through this decorator: `--record-orders` wraps the engine in it,
+    // and a call the decorator does not forward answers the interface's default. The end-of-feed close-out delivers
+    // its reduce-only market order through this call, so without the forward the delivery was a no-op in every run
+    // that recorded its orders and the residual settled at the end-of-day bid again (measured 2026-12-24). The
+    // report the venue emits while delivering comes back through this recorder's callback like any other fill.
+    bool deliver_pending_order(uint64_t order_id) override { return venue_.deliver_pending_order(order_id); }
+
     OrderRecorder& recorder() { return recorder_; }
 
    private:
