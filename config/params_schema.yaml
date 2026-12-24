@@ -584,7 +584,7 @@ params:
     kind: independent
     authority: OWNER_ONLY
     unit: switch
-    evidence_ref: "plan review 2026-12-24 (Q1 stop frontier: --post-only cancels replay close orders)"
+    evidence_ref: "plan review 2026-12-24 (Q1 stop frontier: --post-only cancels replay close orders); live flatten-path audit 2026-12-24 (session pump across the daily close; end-of-feed close-out delivered at the last book)"
   engine.hold_skew_ticks:
     name: engine.hold_skew_ticks
     type: number

@@ -407,8 +407,9 @@ FLAG_NOTES = {
         "its book is not the market leg's last snapshot."),
     "engine.flatten_reduce_only": (
         "Mark the flatten order reduce-only in replay, as it already is on a live venue, so a global --post-only",
-        "override does not cancel it before it can cross. Off by default: every recorded run's settled numbers keep",
-        "the EOD-bid convention."),
+        "override does not cancel it before it can cross, and deliver the close that runs after the feed has ended at",
+        "the last book so it fills under order latency. Off by default: every recorded run's settled numbers keep the",
+        "EOD-bid convention."),
     "engine.quote_distance_bps": (
         "The quote distance as an economic distance rather than a tick count, and the one-sided retreat at high",
         "inventory."),
@@ -430,7 +431,7 @@ HELP_PARAGRAPHS = {
     'end of session': (
         ('engine.close_out', 'engine.close_out_cross_bps', 'engine.flatten_reduce_only'),
         (
-            "   end of session: --close-out flattens whatever the run is holding at the end of the input, at the touch, and prints [WIND-DOWN] with the half spread and the taker fee the exit cost in basis points. Without it a run that stops with a position has marked it at the last midpoint rather than closed it, and its [PNL] is that mark. --close-out-cross-bps=N puts the closing IOC N basis points through the midpoint, which a live venue needs because its book is not the market leg's last snapshot. --flatten-reduce-only marks the flatten order reduce-only in replay as it already is on a live venue, so a global --post-only override does not cancel it before it can cross; off by default, so recorded runs keep their EOD-bid settle convention\n"
+            "   end of session: --close-out flattens whatever the run is holding at the end of the input, at the touch, and prints [WIND-DOWN] with the half spread and the taker fee the exit cost in basis points. Without it a run that stops with a position has marked it at the last midpoint rather than closed it, and its [PNL] is that mark. --close-out-cross-bps=N puts the closing IOC N basis points through the midpoint, which a live venue needs because its book is not the market leg's last snapshot. --flatten-reduce-only marks the flatten order reduce-only in replay as it already is on a live venue, so a global --post-only override does not cancel it before it can cross, and it delivers the close that runs after the feed has ended at the last book, because that order's arrival is one order latency past the tape's last event and a replay has no later event to advance it with; off by default, so recorded runs keep their EOD-bid settle convention\n"
         ),
     ),
     'order leg': (

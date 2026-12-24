@@ -819,8 +819,8 @@ int Application::run_l2_session_mode() const
     recorder.open_market_recording();
     // The graceful stop, on the thread that can see the venue: stop new orders, cancel what it still holds, and end
     // the session once it answers zero.
-    CloseOutController close_out(cfg_, logger, session.pipeline(), session.portfolio(), &live_driver,
-                                 recorder);
+    CloseOutController close_out(cfg_, logger, session.pipeline(), session.portfolio(), &live_driver, recorder,
+                                 live_driver.enabled());
     session.start_heartbeat();
     session.set_close_out(close_out);
     install_reload_signal();
@@ -828,7 +828,7 @@ int Application::run_l2_session_mode() const
 
     // The session's end, before the final mark: closing the position is what makes the [PNL] below a realized
     // result rather than a mark, and pricing the exit is the only way to say what the mark was optimistic by.
-    if (cfg_.close_out) close_out.close_out();
+    if (cfg_.close_out) close_out.close_out(true);
     close_out.final_mark(session.final_mid());
     const MarketDataValidationSummary& validation = session.validation_summary();
     logger.log("[L2 DATA] events=", validation.events, " trades=", validation.trades,

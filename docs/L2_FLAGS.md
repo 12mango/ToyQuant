@@ -110,7 +110,15 @@ A replay that also passes `--post-only` cancels both close orders: the global ad
 order post-only and a post-only IOC never fills, so the residual stays on the ledger and settles at the bid. That is
 the convention every recorded probe and stress run was measured under. `--flatten-reduce-only` marks the flatten order
 reduce-only in replay as it already is on a live venue, so the close crosses the book instead; off by default, it
-changes no recorded number and exists for stop-loss and tail measurements that need the exit to be real.
+changes no recorded number and exists for stop-loss and tail measurements that need the exit to be real. With the flag
+on, the close that runs after the feed has ended is delivered at the last book as well: its arrival is one order
+latency past the tape's last event and a replay has no later event to advance the clock with, so the reduce-only
+market order used to stay in flight and the residual settled at the end-of-day bid anyway (measured 2026-12-24: a
+250 ms close-out never filled). Flag-off runs are not delivered and keep that recorded convention. A live close needs
+none of this: the live flatten is already a reduce-only market order, the `--post-only` override never applies to a
+reduce-only order, and the live session's venue pump outlives the daily standby close (the close-out used to clear
+it, which sent a later kill-switch exit down the replay branch -- fixed in the same commit; the audit is
+`private/docs/research/okx-live-flatten-path-audit-2026-12-24.md`).
 
 `--settle-residual` is the exit a replay cannot print. Once the input ends the touch is a displayed quantity no print
 restores, so the closing IOC above finds no counterparty, fills nothing, and the residual is marked again -- measured on
