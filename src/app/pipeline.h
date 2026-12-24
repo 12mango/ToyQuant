@@ -175,6 +175,9 @@ class Pipeline
     // price, and the IOC then closes nothing (`no_liquidity=1`). A small band puts the limit through the venue's book;
     // the fill is still the venue's own best price, so the band is the ceiling the summary reports, not the price.
     void set_close_out_cross_bps(double bps) { close_out_cross_bps_ = bps; }
+    // From --flatten-reduce-only: mark a flatten order reduce-only in replay so a global --post-only override does
+    // not cancel it (a live flatten already is reduce-only). Off by default; a recorded run's settled numbers stand.
+    void set_flatten_reduce_only(bool enabled) { flatten_reduce_only_ = enabled; }
     // The in-session reduction slice: the boundary is `frac * cap_units`, where `cap_units` is the same
     // `--inventory-limit` the strategy is held to, and it is sampled where the pipeline sees the position -- every
     // event, after its own effects. The risk gate's own position limit is a *different* number (an exposure ceiling),
@@ -489,6 +492,7 @@ class Pipeline
     uint64_t last_sell_queue_ahead_consumed_{0};
     uint64_t filtered_market_trades_{0};
     double close_out_cross_bps_{0.0};
+    bool flatten_reduce_only_{false};
     std::function<void()> venue_pump_;
     int close_out_wait_ms_{1000};
     // The closing order's id and the venue's answer to it, so a refusal and an empty book can be told apart. Set around

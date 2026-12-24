@@ -106,6 +106,12 @@ against a mark of 64,368.86 put a 40 bps sell at 63,993, under the 64,047 floor,
 64,122. The fill is still the venue's own best price, so the band is the ceiling `spread_bps` reports, not the price the
 exit gets.
 
+A replay that also passes `--post-only` cancels both close orders: the global add-liquidity rule marks the flatten
+order post-only and a post-only IOC never fills, so the residual stays on the ledger and settles at the bid. That is
+the convention every recorded probe and stress run was measured under. `--flatten-reduce-only` marks the flatten order
+reduce-only in replay as it already is on a live venue, so the close crosses the book instead; off by default, it
+changes no recorded number and exists for stop-loss and tail measurements that need the exit to be real.
+
 `--settle-residual` is the exit a replay cannot print. Once the input ends the touch is a displayed quantity no print
 restores, so the closing IOC above finds no counterparty, fills nothing, and the residual is marked again -- measured on
 2026-11-25, `--close-out` over an eight-hour window returned numbers identical to the same run without it, to the last

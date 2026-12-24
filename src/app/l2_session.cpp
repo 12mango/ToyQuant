@@ -287,6 +287,7 @@ void L2Session::configure(const std::function<void(Pipeline&)>& apply_limits)
     pipeline_->set_collateral(starting_cash_usd_, instrument_.unit_notional_usd, instrument_.quantity_scale,
                               instrument_.multiplier);
     pipeline_->set_close_out_cross_bps(cfg_.close_out_cross_bps);
+    pipeline_->set_flatten_reduce_only(cfg_.flatten_reduce_only);
     pipeline_->set_inv_above_limit(cfg_.inventory_limit_override, cfg_.inv_above_frac);
     pipeline_->set_profiler(profiler_);
     apply_limits(*pipeline_);

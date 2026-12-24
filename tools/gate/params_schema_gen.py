@@ -405,6 +405,10 @@ FLAG_NOTES = {
     "engine.close_out_cross_bps": (
         "How far through the touch a live close may cross. 0 is the in-process touch; a live venue needs a band because",
         "its book is not the market leg's last snapshot."),
+    "engine.flatten_reduce_only": (
+        "Mark the flatten order reduce-only in replay, as it already is on a live venue, so a global --post-only",
+        "override does not cancel it before it can cross. Off by default: every recorded run's settled numbers keep",
+        "the EOD-bid convention."),
     "engine.quote_distance_bps": (
         "The quote distance as an economic distance rather than a tick count, and the one-sided retreat at high",
         "inventory."),
@@ -424,9 +428,9 @@ FLAG_NOTES = {
 # hand-written one -- stay in `app_config.cpp`, because moving them would move a field this stage does not generate.
 HELP_PARAGRAPHS = {
     'end of session': (
-        ('engine.close_out', 'engine.close_out_cross_bps'),
+        ('engine.close_out', 'engine.close_out_cross_bps', 'engine.flatten_reduce_only'),
         (
-            "   end of session: --close-out flattens whatever the run is holding at the end of the input, at the touch, and prints [WIND-DOWN] with the half spread and the taker fee the exit cost in basis points. Without it a run that stops with a position has marked it at the last midpoint rather than closed it, and its [PNL] is that mark. --close-out-cross-bps=N puts the closing IOC N basis points through the midpoint, which a live venue needs because its book is not the market leg's last snapshot\n"
+            "   end of session: --close-out flattens whatever the run is holding at the end of the input, at the touch, and prints [WIND-DOWN] with the half spread and the taker fee the exit cost in basis points. Without it a run that stops with a position has marked it at the last midpoint rather than closed it, and its [PNL] is that mark. --close-out-cross-bps=N puts the closing IOC N basis points through the midpoint, which a live venue needs because its book is not the market leg's last snapshot. --flatten-reduce-only marks the flatten order reduce-only in replay as it already is on a live venue, so a global --post-only override does not cancel it before it can cross; off by default, so recorded runs keep their EOD-bid settle convention\n"
         ),
     ),
     'order leg': (

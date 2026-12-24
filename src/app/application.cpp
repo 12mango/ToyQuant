@@ -986,6 +986,7 @@ void Application::run_multi_book_mode() const
         leg.pipeline->set_collateral(cfg_.starting_cash_usd, leg.instrument.unit_notional_usd,
                                      leg.instrument.quantity_scale, leg.instrument.multiplier);
         leg.pipeline->set_close_out_cross_bps(cfg_.close_out_cross_bps);
+        leg.pipeline->set_flatten_reduce_only(cfg_.flatten_reduce_only);
         leg.pipeline->set_inv_above_limit(cfg_.inventory_limit_override, cfg_.inv_above_frac);
         leg.pipeline->set_profiler(profiler);
         apply_pipeline_limits(*leg.pipeline);
