@@ -104,7 +104,9 @@ std::vector<WindDownSummary> MultiBook::close_out()
     std::vector<WindDownSummary> summaries;
     for (const auto& leg : legs_)
     {
-        WindDownSummary summary = leg->pipeline->close_out(leg->pipeline->last_event_ts());
+        // The close runs once every stream has ended, so a replay's flatten order is delivered at the last book there
+        // (see Pipeline::close_out; it is a no-op unless --flatten-reduce-only is on).
+        WindDownSummary summary = leg->pipeline->close_out(leg->pipeline->last_event_ts(), /*deliver_at_end=*/true);
         if (summary.attempted()) summaries.push_back(std::move(summary));
     }
     return summaries;

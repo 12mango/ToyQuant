@@ -32,12 +32,13 @@ uint64_t steady_ms()
 
 CloseOutController::CloseOutController(const AppConfig& cfg, Logger& logger, Pipeline& pipeline,
                                        Portfolio& portfolio, LiveVenueDriver* live,
-                                       TickRecorder& recorder)
+                                       TickRecorder& recorder, bool live_enabled)
     : cfg_(cfg),
       logger_(logger),
       pipeline_(pipeline),
       portfolio_(portfolio),
       live_(live),
+      live_enabled_(live_enabled),
       recorder_(recorder)
 {
 }
@@ -143,16 +144,24 @@ void CloseOutController::tick()
     }
 }
 
-void CloseOutController::close_out()
+void CloseOutController::close_out(bool deliver_at_end)
 {
     // The session's end, before the final mark: closing the position is what makes the [PNL] below a realized
     // result rather than a mark, and pricing the exit is the only way to say what the mark was optimistic by.
     // A live venue's fill is a report, not a return value: the close needs the same drain the run uses, for a
     // bounded moment, or a filled exit is reported as `no_liquidity=1` and its position stays on the ledger.
-    if (live_ != nullptr && live_->enabled())
-        pipeline_.set_venue_pump([this] { live_->drain(); });
-    const WindDownSummary wind_down = pipeline_.close_out(pipeline_.last_event_ts());
-    if (live_ != nullptr && live_->enabled()) pipeline_.set_venue_pump(nullptr);
+    //
+    // The pump it installs is momentary and only when the run has none; the session-wide pump installed for a live run
+    // (`Application::run_l2_session_mode`) is kept. Until 2026-12-24 every close cleared it, and `close_out()` runs on
+    // the daily STANDBY boundary (00:00-00:01 in both live profiles): after that boundary `send_close_order` saw
+    // `venue_pump_ == nullptr`, took the replay branch, the global `--post-only` override marked the kill-switch close
+    // a post-only limit order (`ORDER ... PostOnly`, not a reduce-only `CLOSE`), it never filled, the wait was skipped
+    // and the tripped seat kept its position on the account for the rest of the session.
+    const bool had_pump = pipeline_.has_venue_pump();
+    if (live_enabled_ && !had_pump)
+        pipeline_.set_venue_pump([this] { if (live_ != nullptr) live_->drain(); });
+    const WindDownSummary wind_down = pipeline_.close_out(pipeline_.last_event_ts(), deliver_at_end);
+    if (live_enabled_ && !had_pump) pipeline_.set_venue_pump(nullptr);
     if (wind_down.attempted()) logger_.log("[WIND-DOWN] ", wind_down.to_log_string());
 }
 

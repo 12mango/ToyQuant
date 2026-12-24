@@ -2348,14 +2348,22 @@ class L2MarketMakerBase : public Strategy
         {
             const uint64_t carried = static_cast<uint64_t>(position_ < 0 ? -position_ : position_);
             const uint64_t quantity = std::min(carried, config_.quote.order_size);
+            // Both flags are set on the exit itself: the size makes it reduce-only and the touch makes it a taker, and
+            // without `reduce_only` a run whose quotes are post-only had the global override mark this order post-only
+            // too -- a post-only IOC never fills, so the wind-down clock would have flattened nothing (audit
+            // 2026-12-24; inert today because no profile configures a wind-down clock with reduce_only_exit).
             if (position_ > 0 && quantity > 0)
             {
                 orders.emplace_back(Side::Sell, symbol, top.bid_price, quantity, 0);
+                orders.back().reduce_only = true;
+                orders.back().post_only = false;
                 last_placed_ask_ = top.bid_price;
             }
             else if (position_ < 0 && quantity > 0)
             {
                 orders.emplace_back(Side::Buy, symbol, top.ask_price, quantity, 0);
+                orders.back().reduce_only = true;
+                orders.back().post_only = false;
                 last_placed_bid_ = top.ask_price;
             }
             if (!orders.empty())

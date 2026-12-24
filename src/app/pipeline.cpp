@@ -635,9 +635,9 @@ std::string WindDownSummary::to_log_string() const
     return stream.str();
 }
 
-WindDownSummary Pipeline::close_out(uint64_t ts)
+WindDownSummary Pipeline::close_out(uint64_t ts, bool deliver_at_end)
 {
-    return send_close_order(ts);
+    return send_close_order(ts, deliver_at_end);
 }
 
 ResidualSettlement Pipeline::settle_residual(double taker_bps, double slippage_ticks) const
@@ -749,7 +749,7 @@ void Pipeline::finalize_inventory_cap()
 }
 
 
-WindDownSummary Pipeline::send_close_order(uint64_t ts)
+WindDownSummary Pipeline::send_close_order(uint64_t ts, bool deliver_at_end)
 {
     WindDownSummary summary;
     int64_t position = fill_accounting_.position();
@@ -830,6 +830,13 @@ WindDownSummary Pipeline::send_close_order(uint64_t ts)
         summary.residual = position;
         return summary;
     }
+
+    // A replay's close after the feed has ended has no later event to advance the order with: its arrival is one
+    // latency past the tape's last event, and without a delivery the order stays in flight and the run reports a
+    // position it actually closed. With --flatten-reduce-only the exit is the reduce-only market order the live venue
+    // receives, so deliver it here against the last book the tape left. Flag-off runs keep the recorded convention:
+    // the post-only IOC is cancelled or never lands and the residual settles at the end-of-day bid.
+    if (deliver_at_end && flatten_reduce_only_ && !venue_pump_) engine_.deliver_pending_order(close_order_id_);
 
     // In-process the fill is already on the book. On a live venue it is a report that arrives after the placement is
     // acknowledged, and only the caller's drain books it: without this wait a close that filled at the venue would be

@@ -141,8 +141,10 @@ struct AppConfig
     // the in-process book; a live run passes a band because the venue's book is not the market leg's last snapshot.
     double close_out_cross_bps = 0.0;
     // From --flatten-reduce-only: mark the kill-switch close and the --close-out flatten order reduce-only in
-    // replay, so a global --post-only override does not cancel it (a live flatten order is already reduce-only).
-    // Off by default: every recorded run's settle convention stays exactly where it was.
+    // replay, so a global --post-only override does not cancel it (a live flatten order is already reduce-only), and
+    // deliver the end-of-feed close-out at the last book so it fills under order latency (2026-12-24: the order used
+    // to sit in flight past the tape end). Off by default: every recorded run's settle convention stays exactly where
+    // it was.
     bool flatten_reduce_only = false;
     // What a leftover position would cost to hand over, printed as its own [SETTLE] line: the far side of the touch,
     // `settle_slippage_ticks` past it, plus `settle_taker_bps` of taker fee. A replay's `--close-out` cannot price this

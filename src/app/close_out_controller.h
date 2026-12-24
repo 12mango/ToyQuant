@@ -15,14 +15,19 @@ struct AppConfig;
 class CloseOutController
 {
    public:
+    // `live_enabled` is the caller's verdict on the venue leg (`LiveVenueDriver::enabled()` in production). It is a
+    // parameter rather than a call here because the pump the close-out manages belongs to the session, and a test can
+    // then pin the live path without a socket (2026-12-24 audit: the close-out used to clear the session pump).
     CloseOutController(const AppConfig& cfg, Logger& logger, Pipeline& pipeline, Portfolio& portfolio,
-                       LiveVenueDriver* live, TickRecorder& recorder);
+                       LiveVenueDriver* live, TickRecorder& recorder, bool live_enabled);
 
     // The graceful stop, driven from the consumer and the feed's idle hook.
     void tick();
 
     // The session's end, before the final mark: closing the position is what makes [PNL] a realized result.
-    void close_out();
+    // `deliver_at_end` is true for the close that runs once the feed has ended: with --flatten-reduce-only a replay
+    // delivers the flatten order at the last book there, because its arrival time is past the tape (see Pipeline).
+    void close_out(bool deliver_at_end = false);
 
     // The final mark, and the missing-midpoint line when the feed ended on a book with no bid or offer.
     void final_mark(double final_mid);
@@ -39,6 +44,7 @@ class CloseOutController
     Pipeline& pipeline_;
     Portfolio& portfolio_;
     LiveVenueDriver* live_;
+    bool live_enabled_{false};
     TickRecorder& recorder_;
     SessionShutdown shutdown_;
     bool shutdown_flushed_{false};
