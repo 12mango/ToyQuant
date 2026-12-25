@@ -199,6 +199,16 @@ constexpr std::string_view kStateTakerPostTroughCrashPrefix = "--state-taker-pos
 constexpr std::string_view kStateTakerPostTroughAdversePrefix = "--state-taker-post-trough-adverse-bps=";
 constexpr std::string_view kStateTakerPostTroughDeepPrefix = "--state-taker-post-trough-deep-bps=";
 constexpr std::string_view kStateTakerPostTroughReentryPrefix = "--state-taker-post-trough-reentry-block=";
+// D3-dimensionless (NES signal lab, replay-only, default off): the dimensionless post-trough state.
+constexpr std::string_view kStateTakerDimK1Prefix = "--state-taker-dim-k1=";
+constexpr std::string_view kStateTakerDimK2Prefix = "--state-taker-dim-k2=";
+constexpr std::string_view kStateTakerDimK3Prefix = "--state-taker-dim-k3=";
+constexpr std::string_view kStateTakerDimFloorPrefix = "--state-taker-dim-floor=";
+constexpr std::string_view kStateTakerDimBounceKPrefix = "--state-taker-dim-bounce-k=";
+constexpr std::string_view kStateTakerDimUnlockPrefix = "--state-taker-dim-unlock-ratio=";
+constexpr std::string_view kStateTakerDimSigmaRollPrefix = "--state-taker-dim-sigma-rolling-min=";
+constexpr std::string_view kStateTakerDimSigmaLocalPrefix = "--state-taker-dim-sigma-local-min=";
+constexpr std::string_view kStateTakerDimBandPrefix = "--state-taker-dim-band-min=";
 constexpr std::string_view kLayerFracPrefix = "--layer-frac=";
 // Chain 1 USD-ized position cap (live key since ops/up-live-usd-cap, default off): L_max,USD = K * --target-notional-usd,
 // the contract cap recomputed per view at the reference mid.  Since research/up-live-keys the linked s/e multipliers
@@ -473,7 +483,13 @@ void print_usage(const char* executable)
                      "--state-taker-post-trough-adverse-bps=F and --state-taker-post-trough-deep-bps=D set the "
                      "stabilization band, crash drawdown, material new-low break, adverse floor and displacement; "
                      "--state-taker-post-trough-reentry-block=0|1 silences the adding side after a D3 slice while the "
-                     "post-trough state holds; "
+                     "post-trough state holds; D3-dimensionless (replay-only, default off; when "
+                     "--state-taker-dim-k1=K1>0 it replaces the M3 state and latch): --state-taker-dim-k2=K2, "
+                     "--state-taker-dim-k3=K3, --state-taker-dim-floor=F, --state-taker-dim-bounce-k=B and "
+                     "--state-taker-dim-unlock-ratio=R set the sigma multiples and the L_eff floor, and "
+                     "--state-taker-dim-sigma-rolling-min=15 --state-taker-dim-sigma-local-min=5 "
+                     "--state-taker-dim-band-min=30 set the horizon-consistent 15-min/5-min sigma windows and the "
+                     "30-min band; the deep gate is --state-taker-u-safe and the slice cap --state-taker-slice-frac; "
                      "the P1-1 arms are replay-only and default off: --close-give-ct-on=N with --close-give-ct-off=M "
                      "and --close-give-ticks=T compresses the closing side's primary quote to at most T ticks behind "
                      "its touch once |position| reaches N contracts, staying active until |position| falls below M "
@@ -2100,6 +2116,106 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.state_taker_post_trough_reentry_block = on != 0;
             }
+            // D3-dimensionless (NES signal lab, replay-only, default off): the dimensionless post-trough state.
+            else if (flag.compare(0, kStateTakerDimK1Prefix.size(), kStateTakerDimK1Prefix) == 0)
+            {
+                double k1 = 0.0;
+                std::istringstream stream(flag.substr(kStateTakerDimK1Prefix.size()));
+                if (!(stream >> k1) || k1 < 0.0)
+                {
+                    error = "--state-taker-dim-k1 is the adverse open-PnL multiple of sigma_rolling, 0 = off";
+                    return false;
+                }
+                cfg.state_taker_dim_k1 = k1;
+            }
+            else if (flag.compare(0, kStateTakerDimK2Prefix.size(), kStateTakerDimK2Prefix) == 0)
+            {
+                double k2 = 0.0;
+                std::istringstream stream(flag.substr(kStateTakerDimK2Prefix.size()));
+                if (!(stream >> k2) || !(k2 > 0.0))
+                {
+                    error = "--state-taker-dim-k2 is the break multiple of sigma_local, > 0";
+                    return false;
+                }
+                cfg.state_taker_dim_k2 = k2;
+            }
+            else if (flag.compare(0, kStateTakerDimK3Prefix.size(), kStateTakerDimK3Prefix) == 0)
+            {
+                double k3 = 0.0;
+                std::istringstream stream(flag.substr(kStateTakerDimK3Prefix.size()));
+                if (!(stream >> k3) || !(k3 > 0.0))
+                {
+                    error = "--state-taker-dim-k3 is the cap-decay width in sigma_local, > 0";
+                    return false;
+                }
+                cfg.state_taker_dim_k3 = k3;
+            }
+            else if (flag.compare(0, kStateTakerDimFloorPrefix.size(), kStateTakerDimFloorPrefix) == 0)
+            {
+                double f = 0.0;
+                std::istringstream stream(flag.substr(kStateTakerDimFloorPrefix.size()));
+                if (!(stream >> f) || !(f > 0.0) || f > 1.0)
+                {
+                    error = "--state-taker-dim-floor is the L_eff floor fraction in (0, 1]";
+                    return false;
+                }
+                cfg.state_taker_dim_floor = f;
+            }
+            else if (flag.compare(0, kStateTakerDimBounceKPrefix.size(), kStateTakerDimBounceKPrefix) == 0)
+            {
+                double k = 0.0;
+                std::istringstream stream(flag.substr(kStateTakerDimBounceKPrefix.size()));
+                if (!(stream >> k) || !(k > 0.0))
+                {
+                    error = "--state-taker-dim-bounce-k is the band-setting bounce multiple of sigma_local, > 0";
+                    return false;
+                }
+                cfg.state_taker_dim_bounce_k = k;
+            }
+            else if (flag.compare(0, kStateTakerDimUnlockPrefix.size(), kStateTakerDimUnlockPrefix) == 0)
+            {
+                double r = 0.0;
+                std::istringstream stream(flag.substr(kStateTakerDimUnlockPrefix.size()));
+                if (!(stream >> r) || !(r > 0.0) || r > 1.0)
+                {
+                    error = "--state-taker-dim-unlock-ratio is the sigma_local/sigma_armed unlock ratio in (0, 1]";
+                    return false;
+                }
+                cfg.state_taker_dim_unlock_ratio = r;
+            }
+            else if (flag.compare(0, kStateTakerDimSigmaRollPrefix.size(), kStateTakerDimSigmaRollPrefix) == 0)
+            {
+                double m = 0.0;
+                std::istringstream stream(flag.substr(kStateTakerDimSigmaRollPrefix.size()));
+                if (!(stream >> m) || !(m > 0.0))
+                {
+                    error = "--state-taker-dim-sigma-rolling-min is the rolling sigma horizon in minutes, > 0";
+                    return false;
+                }
+                cfg.state_taker_dim_sigma_rolling_min = m;
+            }
+            else if (flag.compare(0, kStateTakerDimSigmaLocalPrefix.size(), kStateTakerDimSigmaLocalPrefix) == 0)
+            {
+                double m = 0.0;
+                std::istringstream stream(flag.substr(kStateTakerDimSigmaLocalPrefix.size()));
+                if (!(stream >> m) || !(m > 0.0))
+                {
+                    error = "--state-taker-dim-sigma-local-min is the local sigma horizon in minutes, > 0";
+                    return false;
+                }
+                cfg.state_taker_dim_sigma_local_min = m;
+            }
+            else if (flag.compare(0, kStateTakerDimBandPrefix.size(), kStateTakerDimBandPrefix) == 0)
+            {
+                double m = 0.0;
+                std::istringstream stream(flag.substr(kStateTakerDimBandPrefix.size()));
+                if (!(stream >> m) || !(m > 0.0))
+                {
+                    error = "--state-taker-dim-band-min is the stabilization-band extremum window in minutes, > 0";
+                    return false;
+                }
+                cfg.state_taker_dim_band_min = m;
+            }
             else if (flag.compare(0, kLayerFracPrefix.size(), kLayerFracPrefix) == 0)
             {
                 std::istringstream stream(flag.substr(kLayerFracPrefix.size()));
@@ -3457,12 +3573,22 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 error = "--state-taker-post-trough-* need --state-taker-post-trough-bps>0 (D3 is off at 0)";
                 return false;
             }
+            const bool dim_extra = cfg.state_taker_dim_k2 != 1.5 || cfg.state_taker_dim_k3 != 2.0 ||
+                                   cfg.state_taker_dim_floor != 0.25 || cfg.state_taker_dim_bounce_k != 1.0 ||
+                                   cfg.state_taker_dim_unlock_ratio != 0.7 ||
+                                   cfg.state_taker_dim_sigma_rolling_min != 15.0 ||
+                                   cfg.state_taker_dim_sigma_local_min != 5.0 || cfg.state_taker_dim_band_min != 30.0;
+            if (dim_extra && cfg.state_taker_dim_k1 <= 0.0)
+            {
+                error = "--state-taker-dim-* parameters need --state-taker-dim-k1>0 (the dimensionless state is off at 0)";
+                return false;
+            }
             const bool state_extra = cfg.state_taker_t != 600.0 || cfg.state_taker_slice_frac != 0.25 ||
                                      cfg.state_taker_walk_ticks != 5.0 || cfg.state_taker_passive_ticks != 1.0 ||
                                      cfg.state_taker_rv_mult != 1.5 || cfg.state_taker_move_ticks != 2.0 ||
                                      cfg.state_taker_move_window_s != 5.0 || cfg.state_taker_adverse_bps > 0.0 ||
                                      cfg.state_taker_episode_ticks > 0.0 || cfg.state_taker_post_trough_bps > 0.0 ||
-                                     post_trough_extra;
+                                     cfg.state_taker_dim_k1 > 0.0 || post_trough_extra || dim_extra;
             if (state_extra && cfg.state_taker_u_safe <= 0.0)
             {
                 error = "--state-taker-t/slice-frac/walk-ticks/passive-ticks/rv-mult/move-ticks/move-window-s need --state-taker-u-safe";

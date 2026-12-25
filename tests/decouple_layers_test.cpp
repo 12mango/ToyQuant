@@ -701,6 +701,135 @@ void test_signed_flow_imbalance_plugin()
         assert(!z.observe(1.0, 50.0, 0.01, -5000.0, off).state_active);
     }
 
+    // D3-dimensionless tracker: sigma_rolling = sqrt(sum r^2 over the rolling window), sigma_local = sqrt(sum over the
+    // local window) on the 1 s grid; armed on deep + open_pnl <= -k1*sigma_rolling; band = origin extremum of a bounce
+    // of at least k_b*sigma_local off the trailing extremum; break at k2*sigma_local beyond the band (floor 1 tick)
+    // with a continuous cap decay; unlock when the mid re-enters the band or sigma_local collapses; short mirror; off.
+    {
+        decouple::plugins::DimD3Params p;
+        p.k1 = 3.0; p.k2 = 1.5; p.k3 = 2.0; p.floor_frac = 0.25; p.bounce_k = 1.0; p.unlock_ratio = 0.7;
+        p.sigma_rolling_s = 10.0; p.sigma_local_s = 5.0; p.band_s = 60.0; p.deep_ratio = 0.5;
+        const double tick = 0.01;
+        // 10 s of 100.5 / 100.0 (r = +-49.9 bps, r^2 = 2490): sigma_rolling = 157.8 bps, sigma_local = 111.6 bps, low 100.
+        const auto warm = [&](decouple::plugins::DimD3Tracker& t)
+        {
+            for (int i = 1; i <= 10; ++i)
+                (void)t.observe(static_cast<double>(i), (i % 2 == 1) ? 100.5 : 100.0, tick, 0.0, 0.0, p);
+        };
+        // A two-step bounce to 101.8 sets the long band at 100.0 (the 5 s sigma at 101.8 is 153.7 bps, threshold 101.54).
+        const auto to_band = [&](decouple::plugins::DimD3Tracker& t, double& tn)
+        {
+            warm(t);
+            tn = 11.0;
+            (void)t.observe(tn, 101.0, tick, 0.0, 0.0, p);
+            tn += 1.0;
+            return t.observe(tn, 101.8, tick, 0.0, 0.0, p);
+        };
+        // Warm-up: before the 10 s rolling window is full, sigma_rolling is 0 and a huge adverse mark cannot arm.
+        {
+            decouple::plugins::DimD3Tracker t;
+            decouple::plugins::DimD3Observation o;
+            for (int i = 1; i <= 5; ++i)
+                o = t.observe(static_cast<double>(i), (i % 2 == 1) ? 100.5 : 100.0, tick, -5000.0, 0.8, p);
+            assert(!o.armed && o.sigma_rolling == 0.0);
+        }
+        // Band and armed gates: deep + adverse at/beyond -k1*sigma_rolling (below the band so the state persists).
+        {
+            decouple::plugins::DimD3Tracker t;
+            double tn = 0.0;
+            auto o = to_band(t, tn);
+            assert(o.sigma_rolling > 0.0 && o.sigma_local > 100.0);
+            const double sr = o.sigma_rolling;
+            (void)t.observe(++tn, 100.5, tick, 0.0, 0.0, p);   // still above the band
+            auto not_deep = t.observe(++tn, 99.8, tick, -1e5, 0.4, p);
+            assert(!not_deep.armed);                            // |pos|/L0 = 0.4 < 0.5
+            auto mild = t.observe(++tn, 99.8, tick, -0.5 * p.k1 * sr, 0.8, p);
+            assert(!mild.armed);                                // -1.5*sigma_rolling is not at/beyond -3*sigma_rolling
+            auto armed = t.observe(++tn, 99.8, tick, -1e5, 0.8, p);
+            assert(armed.armed && armed.side == 1 && armed.band == 100.0);
+            assert(armed.cap_frac == 1.0);                      // no break yet (break = 1.5*sigma_local below 100)
+        }
+        // Continuous cap decay: stepping the mid down below the band decays the cap continuously to the floor; the
+        // mid re-entering the band unlocks.
+        {
+            decouple::plugins::DimD3Tracker t;
+            double tn = 0.0;
+            (void)to_band(t, tn);
+            (void)t.observe(++tn, 100.5, tick, 0.0, 0.0, p);
+            auto o = t.observe(++tn, 99.8, tick, -1e5, 0.8, p);
+            assert(o.armed && o.side == 1);
+            double prev_cap = 1.0;
+            bool seen_decay = false, seen_floor = false;
+            double mid = 99.8;
+            for (int i = 0; i < 30 && !(seen_decay && seen_floor); ++i)
+            {
+                mid -= 1.0;
+                o = t.observe(++tn, mid, tick, -1e5, 0.8, p);
+                assert(o.armed);                    // monotone decline, below the band: stays armed
+                if (o.cap_frac < 1.0) seen_decay = true;
+                if (o.cap_frac <= p.floor_frac + 1e-12) seen_floor = true;
+                assert(o.cap_frac <= prev_cap + 1e-12);
+                prev_cap = o.cap_frac;
+            }
+            assert(seen_decay && seen_floor);
+            assert(prev_cap == p.floor_frac);
+            // Mid back above the band re-enters B: unlock.
+            o = t.observe(++tn, 100.5, tick, -1e5, 0.8, p);
+            assert(!o.armed && o.cap_frac == 1.0);
+        }
+        // Sigma collapse unlock: constant mid lets sigma_local fall below 0.7*sigma_armed while still below the band.
+        {
+            decouple::plugins::DimD3Tracker t;
+            double tn = 0.0;
+            (void)to_band(t, tn);
+            (void)t.observe(++tn, 100.5, tick, 0.0, 0.0, p);
+            auto o = t.observe(++tn, 99.8, tick, -1e5, 0.8, p);
+            assert(o.armed);
+            for (int i = 0; i < 8; ++i) o = t.observe(++tn, 99.8, tick, -1e5, 0.8, p);
+            assert(!o.armed && o.sigma_local < 1.0);
+        }
+        // Short mirror: pullback to 98.2 sets the high band at 100.0; a rising mid arms the short and decays the cap.
+        {
+            decouple::plugins::DimD3Tracker t;
+            double tn = 0.0;
+            warm(t);
+            tn = 11.0;
+            (void)t.observe(tn, 99.0, tick, 0.0, 0.0, p);
+            tn += 1.0;
+            auto o = t.observe(tn, 98.2, tick, 0.0, 0.0, p);
+            assert(o.sigma_local > 100.0);
+            (void)t.observe(++tn, 100.2, tick, 0.0, 0.0, p);
+            o = t.observe(++tn, 100.6, tick, -1e5, -0.8, p);
+            assert(o.armed && o.side == -1 && o.band == 100.5);  // trailing 30-min high is the 100.5 oscillation peak
+            double prev = 1.0;
+            bool floor_seen = false;
+            double mid = 100.6;
+            for (int i = 0; i < 30 && !floor_seen; ++i)
+            {
+                mid += 1.0;
+                o = t.observe(++tn, mid, tick, -1e5, -0.8, p);
+                assert(o.armed);
+                if (o.cap_frac <= p.floor_frac + 1e-12) floor_seen = true;
+                assert(o.cap_frac <= prev + 1e-12);
+                prev = o.cap_frac;
+            }
+            assert(floor_seen);
+            // Mid below the band re-enters B for a short: unlock.
+            o = t.observe(++tn, 99.5, tick, -1e5, -0.8, p);
+            assert(!o.armed);
+        }
+        // Off (k1 = 0): never armed, cap stays 1.
+        {
+            decouple::plugins::DimD3Params off = p;
+            off.k1 = 0.0;
+            decouple::plugins::DimD3Tracker t;
+            decouple::plugins::DimD3Observation o;
+            for (int i = 1; i <= 60; ++i)
+                o = t.observe(static_cast<double>(i), (i % 2 == 1) ? 90.0 : 110.0, tick, -1e5, 0.9, off);
+            assert(!o.armed && o.cap_frac == 1.0 && o.band == 0.0);
+        }
+    }
+
     // reset_view() clears the window and latches but keeps the run's counters, and a fresh window starts balanced.
     {
         decouple::plugins::SignedFlowImbalancePlugin p;

@@ -4330,6 +4330,121 @@ int main()
                 assert(quote_qty(resumed, Side::Buy) == 100u && quote_qty(resumed, Side::Sell) == 100u);
             }
         }
+
+        // ---- D3-dimensionless (--state-taker-dim-*, replay-only, default off): the sigma-multiple state replaces
+        // the M3 predicate/latch. Short 5 s / 2 s windows in the test; 6 s of a 0.5-tick oscillation warm the sigma
+        // grid, a two-step bounce to 6427 sets the long band at 6421.00, a deep long entered at 6425 then falls:
+        // the state arms once open PnL is at/beyond -3*sigma_rolling (deep) and the mid is beyond the break
+        // (1.5*sigma_local below the band), decays the cap and emits a reduce-only IOC slice AT THE TOUCH (top bid)
+        // while the adding side is silent. Off (dim-k1=0) never emits a slice on the same path.
+        {
+            const auto dim_cfg = [&]()
+            {
+                L2MarketMakerBaseConfig c = base_cfg;
+                c.quote.order_size = 100;
+                c.quote.extra_layers = 0;
+                c.risk.state_taker_u_safe = 0.50;
+                c.risk.state_taker_slice_frac = 0.50;  // slice cap round(0.50*10) = 5 units
+                c.risk.state_taker_dim_k1 = 3.0;
+                c.risk.state_taker_dim_k2 = 1.5;
+                c.risk.state_taker_dim_k3 = 2.0;
+                c.risk.state_taker_dim_floor = 0.25;
+                c.risk.state_taker_dim_bounce_k = 1.0;
+                c.risk.state_taker_dim_unlock_ratio = 0.7;
+                c.risk.state_taker_dim_sigma_rolling_min = 5.0 / 60.0;  // 5 s rolling window
+                c.risk.state_taker_dim_sigma_local_min = 2.0 / 60.0;    // 2 s local window
+                c.risk.state_taker_dim_band_min = 30.0 / 60.0;          // 30 s band ring
+                return c;
+            };
+            const auto run_long = [&](L2MarketMakerBase& m, bool& slice_found, StrategyOrder& slice, double& slice_mid)
+            {
+                // 6 views (t=0..5 s) of 6421.25 / 6421.00 -> 5 returns; then a two-step bounce 6424, 6427.
+                for (int i = 0; i <= 5; ++i)
+                    (void)m.on_l2_market_view(book_view((i % 2 == 0) ? 6421.25 : 6421.00, (1'000'000ULL * (i + 1))));
+                (void)m.on_l2_market_view(book_view(6424.00, 7'000'000));
+                (void)m.on_l2_market_view(book_view(6427.00, 8'000'000));
+                // Deep long, 8 of 10 units, entered at 6425.
+                m.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6425.0, 8, 801});
+                m.on_order_update(ExecutionReport{.order_id = 801, .side = exchange::Side::Buy,
+                                                  .exec_type = ExecType::Trade, .symbol = view.symbol.str(),
+                                                  .price = 6425.0, .quantity = 8, .owner = "MarketMaker"});
+                // Step the mid down 2.0 per second from 6427; the first reduce-only IOC is the state's slice.
+                for (int i = 1; i <= 12; ++i)
+                {
+                    const double mid = 6427.0 - 2.0 * static_cast<double>(i);
+                    const auto o = m.on_l2_market_view(book_view(mid, 1'000'000ULL * (8 + i)));
+                    for (const auto& ord : o)
+                    {
+                        if (ord.reduce_only && ord.time_in_force == TimeInForce::Ioc)
+                        {
+                            slice_found = true;
+                            slice = ord;
+                            slice_mid = mid;
+                            return;
+                        }
+                    }
+                }
+            };
+            {
+                L2MarketMakerBase m(dim_cfg());
+                bool found = false;
+                StrategyOrder sl{};
+                double smid = 0.0;
+                run_long(m, found, sl, smid);
+                assert(found);
+                assert(sl.side == Side::Sell && sl.reduce_only && !sl.post_only);
+                assert(sl.time_in_force == TimeInForce::Ioc);
+                assert(sl.quantity >= 1u && sl.quantity <= 5u);
+                assert(sl.price == smid - 0.25);  // top bid: the slice is at the touch, no walk
+                assert(smid <= 6421.0);           // only beyond the band
+            }
+            // Off (dim-k1 = 0): the same path produces no reduce-only IOC slice.
+            {
+                L2MarketMakerBaseConfig c = dim_cfg();
+                c.risk.state_taker_dim_k1 = 0.0;
+                c.risk.state_taker_u_safe = 0.0;  // nothing else in the state-taker family is set
+                L2MarketMakerBase m(c);
+                bool found = false;
+                StrategyOrder sl{};
+                double smid = 0.0;
+                run_long(m, found, sl, smid);
+                assert(!found);
+            }
+            // Short mirror: a two-step pullback to 6415 sets the high band at 6421.25; a deep short at 6421 then
+            // rises and emits a reduce-only IOC BUY at the touch (top ask).
+            {
+                L2MarketMakerBase m(dim_cfg());
+                for (int i = 0; i <= 5; ++i)
+                    (void)m.on_l2_market_view(book_view((i % 2 == 0) ? 6421.25 : 6421.00, (1'000'000ULL * (i + 1))));
+                (void)m.on_l2_market_view(book_view(6418.0, 7'000'000));
+                (void)m.on_l2_market_view(book_view(6415.0, 8'000'000));
+                m.on_order_submitted(StrategyOrder{Side::Sell, view.symbol.str(), 6421.0, 8, 802});
+                m.on_order_update(ExecutionReport{.order_id = 802, .side = exchange::Side::Sell,
+                                                  .exec_type = ExecType::Trade, .symbol = view.symbol.str(),
+                                                  .price = 6421.0, .quantity = 8, .owner = "MarketMaker"});
+                bool found = false;
+                StrategyOrder sl{};
+                double smid = 0.0;
+                for (int i = 1; i <= 12 && !found; ++i)
+                {
+                    const double mid = 6415.0 + 2.0 * static_cast<double>(i);
+                    const auto o = m.on_l2_market_view(book_view(mid, 1'000'000ULL * (8 + i)));
+                    for (const auto& ord : o)
+                        if (ord.reduce_only && ord.time_in_force == TimeInForce::Ioc)
+                        {
+                            found = true;
+                            sl = ord;
+                            smid = mid;
+                            break;
+                        }
+                }
+                assert(found);
+                assert(sl.side == Side::Buy && sl.reduce_only && !sl.post_only);
+                assert(sl.time_in_force == TimeInForce::Ioc);
+                assert(sl.quantity >= 1u && sl.quantity <= 5u);
+                assert(sl.price == smid + 0.25);  // top ask: at the touch
+            }
+        }
     }
 
     // ---------------------------------------------------------------------------------------------------------

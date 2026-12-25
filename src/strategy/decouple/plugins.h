@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <deque>
 #include <utility>
@@ -411,6 +412,220 @@ class PostTroughTracker
     bool has_high_{false};
     double high_{0.0};
     bool has_band_{false};
+    double band_{0.0};
+};
+
+// Experiment D3-dimensionless of the NES signal lab (2026-12-25 late, replay-only, default off): the dimensionless
+// post-trough / impact-exhaustion state. Every threshold is a multiple of a horizon-consistent sigma:
+//   sigma_rolling = RMS of trailing 15-min 1 s log mid returns * sqrt(900)  (bps; = rv15 * sqrt(15))
+//   sigma_local   = RMS of trailing  5-min 1 s log mid returns * sqrt(300)  (bps; = rv5  * sqrt(5))
+// on a dense 1 s mid grid built from the strategy's two-sided L2 views (forward-filled across quiet seconds). The armed
+// gate is `open_pnl_bps <= -k1*sigma_rolling` and `|pos|/L0 >= deep_ratio` (symmetric by position sign; no absolute
+// PnL floor, no crash precondition); the stabilization band B is the origin extremum of the last bounce/pullback of at
+// least k_b*sigma_local off the trailing 30-min adverse extremum (long: low, short: high), sticky and updated only by a
+// lower/higher bounce; the break is k2*sigma_local beyond B with a 1-tick floor; severity is the break distance in
+// sigma_local; the cap decays continuously `cap_frac = clip(1 - (sev-k2)/k3, floor, 1)`; the state unlocks when the
+// mid re-enters B or sigma_local < unlock_ratio*sigma_armed. No fixed timer. `k1 <= 0` is off and the strategy never
+// calls the tracker, so every recorded run stays bit-identical.
+struct DimD3Params
+{
+    double k1{0.0};                // adverse open-PnL multiple of sigma_rolling; <= 0 = off
+    double k2{1.5};                // break multiple of sigma_local beyond the band
+    double k3{2.0};                // cap-decay width in sigma_local after the break
+    double floor_frac{0.25};       // L_eff floor as a fraction of L0
+    double bounce_k{1.0};          // bounce/pullback that sets the band, in sigma_local
+    double unlock_ratio{0.7};      // unlock when sigma_local < ratio * sigma_armed
+    double sigma_rolling_s{900.0}; // 15-min horizon
+    double sigma_local_s{300.0};   // 5-min horizon
+    double band_s{1800.0};         // 30-min adverse-extremum ring
+    double deep_ratio{0.5};        // |pos|/L0 deep gate
+};
+
+struct DimD3Observation
+{
+    bool armed{false};
+    int side{0};              // +1 long, -1 short
+    double severity{0.0};     // break distance in sigma_local
+    double cap_frac{1.0};     // L_eff / L0 in [floor_frac, 1]
+    double sigma_rolling{0.0};
+    double sigma_local{0.0};
+    double band{0.0};
+    double sigma_armed{0.0};
+};
+
+class DimD3Tracker
+{
+  public:
+    DimD3Observation observe(double now_s, double mid, double tick_size, double open_pnl_bps, double pos_ratio,
+                             const DimD3Params& p)
+    {
+        DimD3Observation out;
+        if (p.k1 <= 0.0 || mid <= 0.0 || tick_size <= 0.0) return out;
+        const int64_t sec = static_cast<int64_t>(std::floor(now_s));
+        if (!have_grid_)
+        {
+            have_grid_ = true;
+            last_sec_ = sec;
+            last_mid_ = mid;
+        }
+        else if (sec > last_sec_)
+        {
+            // Seconds between views are forward-filled with the last mid (r = 0); the current second closes the move.
+            const int64_t gap = sec - last_sec_;
+            for (int64_t k = 0; k + 1 < gap; ++k) push_r2(0.0, p);
+            const double r = std::log(mid / last_mid_) * 1e4;
+            push_r2(r * r, p);
+            last_sec_ = sec;
+            last_mid_ = mid;
+            // Re-sum the two windows once per new second: the running-sum subtraction accumulates rounding residue
+            // and a quiet window left a tiny positive sigma that bypassed the sigma_local > 0 arm guard.
+            double s9 = 0.0;
+            for (const double x : r2_900_) s9 += x;
+            double s3 = 0.0;
+            for (const double x : r2_300_) s3 += x;
+            sigma_roll_ = std::sqrt(s9);
+            sigma_loc_ = std::sqrt(s3);
+        }
+        const size_t need_r = static_cast<size_t>(std::max<int64_t>(1, std::llround(p.sigma_rolling_s)));
+        const size_t need_l = static_cast<size_t>(std::max<int64_t>(1, std::llround(p.sigma_local_s)));
+        const bool ok_r = r2_900_.size() >= need_r;
+        const bool ok_l = r2_300_.size() >= need_l;
+        const double sr = ok_r ? sigma_roll_ : 0.0;
+        const double sl = ok_l ? sigma_loc_ : 0.0;
+        out.sigma_rolling = sr;
+        out.sigma_local = sl;
+        // trailing 30-min adverse extremum for each side (monotonic deques)
+        while (!low_ring_.empty() && low_ring_.front().first < now_s - p.band_s) low_ring_.pop_front();
+        while (!low_ring_.empty() && low_ring_.back().second >= mid) low_ring_.pop_back();
+        low_ring_.emplace_back(now_s, mid);
+        while (!high_ring_.empty() && high_ring_.front().first < now_s - p.band_s) high_ring_.pop_front();
+        while (!high_ring_.empty() && high_ring_.back().second <= mid) high_ring_.pop_back();
+        high_ring_.emplace_back(now_s, mid);
+        if (ok_l && sl > 0.0)
+        {
+            const double rl = low_ring_.front().second;
+            const double rh = high_ring_.front().second;
+            if (mid >= rl * (1.0 + p.bounce_k * sl / 1e4) && (!has_blong_ || rl < blong_))
+            {
+                blong_ = rl;
+                has_blong_ = true;
+            }
+            if (mid <= rh * (1.0 - p.bounce_k * sl / 1e4) && (!has_bshort_ || rh > bshort_))
+            {
+                bshort_ = rh;
+                has_bshort_ = true;
+            }
+        }
+        if (!armed_)
+        {
+            // sl > 0: an exactly quiet 5-min window must not arm with sigma_armed = 0 (the collapse unlock would
+            // then be vacuous); a live window's sigma is always positive.
+            if (ok_r && ok_l && sl > 0.0 && pos_ratio != 0.0 && std::abs(pos_ratio) >= p.deep_ratio &&
+                open_pnl_bps <= -p.k1 * sr)
+            {
+                const int side = pos_ratio > 0.0 ? 1 : -1;
+                const bool has_band = side > 0 ? has_blong_ : has_bshort_;
+                if (has_band)
+                {
+                    armed_ = true;
+                    side_ = side;
+                    sigma_armed_ = sl;
+                    band_ = side > 0 ? blong_ : bshort_;
+                }
+            }
+        }
+        else
+        {
+            const bool same_sign = pos_ratio != 0.0 && ((pos_ratio > 0.0) == (side_ > 0));
+            const double cur_band = side_ > 0 ? blong_ : bshort_;
+            const bool reentered = side_ > 0 ? (mid > cur_band) : (mid < cur_band);
+            if (!same_sign || reentered || (ok_l && sl < p.unlock_ratio * sigma_armed_))
+            {
+                armed_ = false;
+                side_ = 0;
+                band_ = 0.0;
+                sigma_armed_ = 0.0;
+            }
+            else
+            {
+                band_ = cur_band;
+            }
+        }
+        out.armed = armed_;
+        out.side = side_;
+        out.band = band_;
+        out.sigma_armed = sigma_armed_;
+        if (armed_ && sl > 0.0)
+        {
+            if (side_ > 0)
+            {
+                out.severity = std::max(0.0, (band_ - mid) / mid * 1e4 / sl);
+                const double brk = band_ - std::max(band_ * p.k2 * sl / 1e4, tick_size);
+                if (mid <= brk && out.severity > p.k2)
+                    out.cap_frac = std::min(1.0, std::max(p.floor_frac, 1.0 - (out.severity - p.k2) / p.k3));
+            }
+            else
+            {
+                out.severity = std::max(0.0, (mid - band_) / mid * 1e4 / sl);
+                const double brk = band_ + std::max(band_ * p.k2 * sl / 1e4, tick_size);
+                if (mid >= brk && out.severity > p.k2)
+                    out.cap_frac = std::min(1.0, std::max(p.floor_frac, 1.0 - (out.severity - p.k2) / p.k3));
+            }
+        }
+        return out;
+    }
+    void reset()
+    {
+        have_grid_ = false;
+        last_sec_ = 0;
+        last_mid_ = 0.0;
+        r2_900_.clear();
+        r2_300_.clear();
+        sigma_roll_ = 0.0;
+        sigma_loc_ = 0.0;
+        low_ring_.clear();
+        high_ring_.clear();
+        has_blong_ = false;
+        has_bshort_ = false;
+        blong_ = 0.0;
+        bshort_ = 0.0;
+        armed_ = false;
+        side_ = 0;
+        sigma_armed_ = 0.0;
+        band_ = 0.0;
+    }
+    bool armed() const { return armed_; }
+    int side() const { return side_; }
+    double band() const { return band_; }
+    double sigma_rolling() const { return sigma_roll_; }
+    double sigma_local() const { return sigma_loc_; }
+
+  private:
+    void push_r2(double r2, const DimD3Params& p)
+    {
+        r2_900_.push_back(r2);
+        const size_t cap900 = static_cast<size_t>(std::max<int64_t>(1, std::llround(p.sigma_rolling_s)));
+        while (r2_900_.size() > cap900) r2_900_.pop_front();
+        r2_300_.push_back(r2);
+        const size_t cap300 = static_cast<size_t>(std::max<int64_t>(1, std::llround(p.sigma_local_s)));
+        while (r2_300_.size() > cap300) r2_300_.pop_front();
+    }
+    bool have_grid_{false};
+    int64_t last_sec_{0};
+    double last_mid_{0.0};
+    std::deque<double> r2_900_;
+    std::deque<double> r2_300_;
+    double sigma_roll_{0.0};
+    double sigma_loc_{0.0};
+    std::deque<std::pair<double, double>> low_ring_;
+    std::deque<std::pair<double, double>> high_ring_;
+    bool has_blong_{false};
+    bool has_bshort_{false};
+    double blong_{0.0};
+    double bshort_{0.0};
+    bool armed_{false};
+    int side_{0};
+    double sigma_armed_{0.0};
     double band_{0.0};
 };
 

@@ -125,6 +125,20 @@ struct L2MarketMakerBaseConfig
         double state_taker_post_trough_adverse_bps{500.0};
         double state_taker_post_trough_deep_bps{300.0};
         bool state_taker_post_trough_reentry_block{false};
+        // D3-dimensionless (NES signal lab, 2026-12-25 late, replay-only, default off): the dimensionless post-trough
+        // state. `state_taker_dim_k1 > 0` enables it and it replaces the M3 state predicate / latch / timer path;
+        // every threshold is a multiple of the horizon-consistent sigma (15-min / 5-min horizon RMS move, bps) — see
+        // PREREG_D3_DIM. Deep gate = state_taker_u_safe, slice cap = state_taker_slice_frac. `dim_k1 = 0` is off and
+        // leaves every recorded run bit-identical.
+        double state_taker_dim_k1{0.0};
+        double state_taker_dim_k2{1.5};
+        double state_taker_dim_k3{2.0};
+        double state_taker_dim_floor{0.25};
+        double state_taker_dim_bounce_k{1.0};
+        double state_taker_dim_unlock_ratio{0.7};
+        double state_taker_dim_sigma_rolling_min{15.0};
+        double state_taker_dim_sigma_local_min{5.0};
+        double state_taker_dim_band_min{30.0};
         // M4 layer allocation (--layer-frac=F, replay-only; protocol §6): Base's per-side total T = 2*q_base split
         // L1=round(F*T), L2=T-L1; F=0.50 reproduces Base exactly. Zero = off.
         double layer_frac{0.0};
@@ -2092,12 +2106,98 @@ class L2MarketMakerBase : public Strategy
         // continuous time above the threshold rather than only the views that reach the cap block.
         update_high_price_short_cap_state(fair_price > 0.0 ? fair_price : (top.bid_price + top.ask_price) / 2.0);
 
+        // D3-dimensionless (--state-taker-dim-k1>0, replay-only, default off; PREREG_D3_DIM): the dimensionless
+        // post-trough / impact-exhaustion state replaces the M3 state predicate and latch. It arms on deep + adverse
+        // against the horizon-consistent sigma, decays the cap continuously `L_eff = L0*clip(1-(sev-k2)/k3, floor, 1)`
+        // beyond the break, works the position toward L_eff with reduce-only IOC slices at the touch (one in flight),
+        // caps the adding side at L_eff, and unlocks when the mid re-enters the stabilization band or sigma_local <
+        // 0.7*sigma_armed; no fixed timer, no absolute PnL/bps constant, no crash precondition (same numbers per coin).
+        if (config_.risk.state_taker_dim_k1 > 0.0 && last_view_ts_ > 0 && top.bid_price > 0.0 && top.ask_price > 0.0)
+        {
+            const double d3_mid = (top.bid_price + top.ask_price) * 0.5;
+            const uint64_t d3_units = clock_units_per_second(last_view_ts_);
+            if (kill_mode_ != KillMode::None)
+            {
+                dim_d3_.reset();
+                dim_d3_armed_ = false;
+                dim_d3_side_ = 0;
+                dim_d3_cap_frac_ = 1.0;
+            }
+            else if (d3_units > 0 && risk_limit() > 0)
+            {
+                decouple::plugins::DimD3Params dp;
+                dp.k1 = config_.risk.state_taker_dim_k1;
+                dp.k2 = config_.risk.state_taker_dim_k2;
+                dp.k3 = config_.risk.state_taker_dim_k3;
+                dp.floor_frac = config_.risk.state_taker_dim_floor;
+                dp.bounce_k = config_.risk.state_taker_dim_bounce_k;
+                dp.unlock_ratio = config_.risk.state_taker_dim_unlock_ratio;
+                dp.sigma_rolling_s = config_.risk.state_taker_dim_sigma_rolling_min * 60.0;
+                dp.sigma_local_s = config_.risk.state_taker_dim_sigma_local_min * 60.0;
+                dp.band_s = config_.risk.state_taker_dim_band_min * 60.0;
+                dp.deep_ratio = config_.risk.state_taker_u_safe;
+                const double now_s = static_cast<double>(last_view_ts_) / static_cast<double>(d3_units);
+                const double pos_ratio = static_cast<double>(position_) / static_cast<double>(risk_limit());
+                const auto obs = dim_d3_.observe(now_s, d3_mid, config_.quote.tick_size, open_pnl_bps(), pos_ratio, dp);
+                dim_d3_armed_ = obs.armed;
+                dim_d3_side_ = obs.side;
+                dim_d3_cap_frac_ = obs.cap_frac;
+                dim_d3_sigma_rolling_ = obs.sigma_rolling;
+                dim_d3_sigma_local_ = obs.sigma_local;
+                dim_d3_band_ = obs.band;
+                if (dim_d3_armed_ && position_ != 0)
+                {
+                    const double upc = config_.quote.units_per_contract > 0.0 ? config_.quote.units_per_contract : 1.0;
+                    const double l0_ct = static_cast<double>(risk_limit()) / upc;
+                    const double l_eff_ct = l0_ct * dim_d3_cap_frac_;
+                    const double pos_ct = static_cast<double>(position_ < 0 ? -position_ : position_) / upc;
+                    // Contracts above the decaying cap (rounded up: any cap decay past a contract is worked down).
+                    const int64_t excess_ct =
+                        static_cast<int64_t>(std::ceil(pos_ct - l_eff_ct - 1e-9));
+                    if (excess_ct >= 0)
+                    {
+                        // The adding side is silent at/above the cap: pull its resting quotes.
+                        if (position_ > 0 && has_working_order(Side::Buy)) request_cancel_side(Side::Buy);
+                        if (position_ < 0 && has_working_order(Side::Sell)) request_cancel_side(Side::Sell);
+                    }
+                    if (excess_ct > 0 && !flatten_pending_)
+                    {
+                        const int64_t slice_ct = std::max<int64_t>(
+                            1, static_cast<int64_t>(std::llround(config_.risk.state_taker_slice_frac * l0_ct)));
+                        const int64_t qty_ct = std::min(excess_ct, slice_ct);
+                        const uint64_t qty = static_cast<uint64_t>(qty_ct) *
+                                             static_cast<uint64_t>(std::llround(upc));
+                        if (qty >= config_.quote.min_order_quantity)
+                        {
+                            const bool closing_is_sell = position_ > 0;
+                            const double limit = closing_is_sell ? top.bid_price : top.ask_price;  // at the touch
+                            StrategyOrder taker(closing_is_sell ? Side::Sell : Side::Buy, symbol, limit, qty, 0,
+                                                TimeInForce::Ioc);
+                            taker.reduce_only = true;
+                            taker.post_only = false;
+                            orders.push_back(taker);
+                            ++config_.counters.flatten_orders;
+                            config_.counters.flatten_quantity += qty;
+                            last_fair_price_ = d3_mid;
+                            last_market_mid_ = d3_mid;
+                            quote_age_ = 0;
+                            queue_activity_ = 0;
+                            queue_hold_count_ = 0;
+                            maybe_log_iteration(true);
+                            return orders;
+                        }
+                    }
+                }
+            }
+        }
+
         // M3 state-conditional active exit (--state-taker-*, replay-only; frozen protocol §5): the market-only state
         // (rv15 >= rv_mult*sigma_ref OR the #4 retreat OR a 2-tick 5 s mid move), the latch (enter when |position|/L0 >=
         // u_safe and the state is active; reset on flat or state inactive), the adding-side silence + closing-side walk
         // while latched, and the reduce-only IOC taker slices once T seconds have passed latched.
         state_taker_state_active_ = false;
-        if (config_.risk.state_taker_u_safe > 0.0 && last_view_ts_ > 0 && top.bid_price > 0.0 && top.ask_price > 0.0)
+        if (config_.risk.state_taker_dim_k1 <= 0.0 && config_.risk.state_taker_u_safe > 0.0 && last_view_ts_ > 0 &&
+            top.bid_price > 0.0 && top.ask_price > 0.0)
         {
             const double st_mid = (top.bid_price + top.ask_price) * 0.5;
             const uint64_t st_units = clock_units_per_second(last_view_ts_);
@@ -2240,7 +2340,7 @@ class L2MarketMakerBase : public Strategy
                 return orders;
             }
         }
-        else if (config_.risk.state_taker_u_safe > 0.0)
+        else if (config_.risk.state_taker_dim_k1 <= 0.0 && config_.risk.state_taker_u_safe > 0.0)
         {
             state_taker_latched_ = false;
             state_taker_entry_ts_ = 0;
@@ -2525,6 +2625,22 @@ class L2MarketMakerBase : public Strategy
         {
             if (position_ >= 0) buy_quantity = 0;
             if (position_ <= 0) sell_quantity = 0;
+        }
+        // D3-dimensionless cap: while armed, the adding side may add only up to L_eff = L0 * cap_frac; the closing side
+        // is untouched and the reduce-only slices above work any excess down. Off when dim-k1 is 0.
+        if (config_.risk.state_taker_dim_k1 > 0.0 && dim_d3_armed_ && position_ != 0 && risk_limit() > 0)
+        {
+            const double upc = config_.quote.units_per_contract > 0.0 ? config_.quote.units_per_contract : 1.0;
+            const double l_eff_units = static_cast<double>(risk_limit()) * dim_d3_cap_frac_;
+            const double pos_abs = static_cast<double>(position_ < 0 ? -position_ : position_);
+            const Side adding = position_ > 0 ? Side::Buy : Side::Sell;
+            uint64_t working_add = 0;
+            for (const auto& entry : open_orders_)
+                if (entry.second.side == adding) working_add += entry.second.quantity;
+            const double room = l_eff_units - pos_abs - static_cast<double>(working_add);
+            const uint64_t cap_units = room > 0.0 ? static_cast<uint64_t>(room) : 0ULL;
+            if (position_ > 0) buy_quantity = std::min(buy_quantity, cap_units);
+            else sell_quantity = std::min(sell_quantity, cap_units);
         }
         // P1-1b (--cancel-adds-ct-on/off, replay-only): while the adding-side cancel latch is active the adding side
         // places nothing; its working orders were cancelled on the transition and the latch keeps requesting the pull
@@ -3602,6 +3718,14 @@ class L2MarketMakerBase : public Strategy
     decouple::plugins::PostTroughTracker post_trough_;
     bool state_taker_post_trough_market_{false};
     bool state_taker_reentry_block_{false};
+    // D3-dimensionless: the tracker and the last observation (armed/side/cap fraction), used by the adding-side cap.
+    decouple::plugins::DimD3Tracker dim_d3_;
+    bool dim_d3_armed_{false};
+    int dim_d3_side_{0};
+    double dim_d3_cap_frac_{1.0};
+    double dim_d3_sigma_rolling_{0.0};
+    double dim_d3_sigma_local_{0.0};
+    double dim_d3_band_{0.0};
     uint64_t flatten_order_id_{0};
     double last_view_mid_{0.0};
     // The single-sided pause state per side: once the flow pauses the against-flow side, it stays paused until the
