@@ -110,6 +110,21 @@ struct L2MarketMakerBaseConfig
         // displacement is at least that many ticks. Both 0 leave M3 and every recorded run exactly as recorded.
         double state_taker_adverse_bps{0.0};
         double state_taker_episode_ticks{0.0};
+        // D3 (NES signal lab, 2026-12-25, replay-only, default off): the post-trough / impact-exhaustion state. When
+        // `state_taker_post_trough_bps > 0` the D3 state replaces the M3 state predicate (rv15/move/retreat/D2 legs
+        // are not ORed in): a crash-level stabilization low `B` (origin low of the last >= R bps bounce off the
+        // trailing running low), a material new low below `B` (at least `low_ticks` ticks and `break_bps` bps) or a
+        // `deep_bps` displacement below `B` while the session is in a crash drawdown, and the carried position at or
+        // beyond the `adverse_bps` open-PnL floor. `reentry_block` silences the adding side after a D3 slice while
+        // the post-trough market state holds. All 0 leave every recorded run unchanged.
+        double state_taker_post_trough_bps{0.0};
+        double state_taker_post_trough_ring_s{1800.0};
+        double state_taker_post_trough_low_ticks{2.0};
+        double state_taker_post_trough_break_bps{200.0};
+        double state_taker_post_trough_crash_bps{1000.0};
+        double state_taker_post_trough_adverse_bps{500.0};
+        double state_taker_post_trough_deep_bps{300.0};
+        bool state_taker_post_trough_reentry_block{false};
         // M4 layer allocation (--layer-frac=F, replay-only; protocol §6): Base's per-side total T = 2*q_base split
         // L1=round(F*T), L2=T-L1; F=0.50 reproduces Base exactly. Zero = off.
         double layer_frac{0.0};
@@ -2117,7 +2132,30 @@ class L2MarketMakerBase : public Strategy
                                      decouple::plugins::adverse_excursion_cut_active(
                                          open_pnl_bps(), config_.risk.state_taker_adverse_bps,
                                          episode_adverse_ticks(), config_.risk.state_taker_episode_ticks);
-            state_taker_state_active_ = rv_hot || retreat || jump_hot || adverse_hot;
+            state_taker_post_trough_market_ = false;
+            if (config_.risk.state_taker_post_trough_bps > 0.0)
+            {
+                // D3: the post-trough / impact-exhaustion state replaces the M3 state predicate. The tracker needs the
+                // view clock in seconds for its trailing ring; `st_units` is that conversion (1000 or 1e6).
+                decouple::plugins::PostTroughParams pp;
+                pp.bounce_bps = config_.risk.state_taker_post_trough_bps;
+                pp.ring_s = config_.risk.state_taker_post_trough_ring_s;
+                pp.low_ticks = config_.risk.state_taker_post_trough_low_ticks;
+                pp.break_bps = config_.risk.state_taker_post_trough_break_bps;
+                pp.crash_bps = config_.risk.state_taker_post_trough_crash_bps;
+                pp.adverse_bps = config_.risk.state_taker_post_trough_adverse_bps;
+                pp.deep_bps = config_.risk.state_taker_post_trough_deep_bps;
+                const double now_s = st_units > 0 ? static_cast<double>(last_view_ts_) / static_cast<double>(st_units)
+                                                  : 0.0;
+                const auto obs = post_trough_.observe(now_s, st_mid, config_.quote.tick_size, open_pnl_bps(), pp);
+                state_taker_post_trough_market_ = obs.market_active;
+                state_taker_state_active_ = obs.state_active;
+                if (!state_taker_post_trough_market_) state_taker_reentry_block_ = false;
+            }
+            else
+            {
+                state_taker_state_active_ = rv_hot || retreat || jump_hot || adverse_hot;
+            }
             const bool deep = position_ != 0 && risk_limit() > 0 &&
                               std::abs(static_cast<double>(position_)) >=
                                   config_.risk.state_taker_u_safe * static_cast<double>(risk_limit());
@@ -2125,6 +2163,8 @@ class L2MarketMakerBase : public Strategy
             {
                 state_taker_latched_ = false;
                 state_taker_entry_ts_ = 0;
+                state_taker_reentry_block_ = false;
+                state_taker_post_trough_market_ = false;
             }
             else
             {
@@ -2143,6 +2183,14 @@ class L2MarketMakerBase : public Strategy
                     // Adding side silent: pull its resting quotes (the closing side is allowed to keep walking in).
                     if (position_ > 0 && has_working_order(Side::Buy)) request_cancel_side(Side::Buy);
                     if (position_ < 0 && has_working_order(Side::Sell)) request_cancel_side(Side::Sell);
+                }
+                // D3 re-entry block: after a D3 slice, the adding side stays silent (both sides when flat) while the
+                // post-trough market state holds, so a continued decline cannot be re-bought. It never sets before a
+                // slice, so a day with no D3 cut is unchanged.
+                if (state_taker_reentry_block_ && config_.risk.state_taker_post_trough_bps > 0.0)
+                {
+                    if (position_ >= 0 && has_working_order(Side::Buy)) request_cancel_side(Side::Buy);
+                    if (position_ <= 0 && has_working_order(Side::Sell)) request_cancel_side(Side::Sell);
                 }
             }
             // Taker phase: latched, state still active, and T seconds since entry.
@@ -2175,6 +2223,11 @@ class L2MarketMakerBase : public Strategy
                         orders.push_back(taker);
                         ++config_.counters.flatten_orders;
                         config_.counters.flatten_quantity += quantity;
+                        // D3: from the first slice of a post-trough state episode, keep the adding side silent while
+                        // the market state holds (the M3 latch's own silence already covers the latched position).
+                        if (config_.risk.state_taker_post_trough_bps > 0.0 &&
+                            config_.risk.state_taker_post_trough_reentry_block && state_taker_post_trough_market_)
+                            state_taker_reentry_block_ = true;
                         last_fair_price_ = st_mid;
                         last_market_mid_ = st_mid;
                         quote_age_ = 0;
@@ -2191,6 +2244,7 @@ class L2MarketMakerBase : public Strategy
         {
             state_taker_latched_ = false;
             state_taker_entry_ts_ = 0;
+            state_taker_post_trough_market_ = false;
         }
 
         // The B5 imbalance guard's onset cancel (--obi-cancel-threshold): the thin side of a one-sided touch is the
@@ -2456,6 +2510,13 @@ class L2MarketMakerBase : public Strategy
         {
             if (position_ > 0) buy_quantity = 0;
             else if (position_ < 0) sell_quantity = 0;
+        }
+        // D3 re-entry block: after a D3 slice the adding side stays silent (both sides when flat) while the
+        // post-trough market state holds, so a continued decline cannot be re-bought. Never sets before a slice.
+        if (state_taker_reentry_block_ && config_.risk.state_taker_post_trough_bps > 0.0)
+        {
+            if (position_ >= 0) buy_quantity = 0;
+            if (position_ <= 0) sell_quantity = 0;
         }
         // P1-1b (--cancel-adds-ct-on/off, replay-only): while the adding-side cancel latch is active the adding side
         // places nothing; its working orders were cancelled on the transition and the latch keeps requesting the pull
@@ -3528,6 +3589,11 @@ class L2MarketMakerBase : public Strategy
     bool state_taker_latched_{false};
     uint64_t state_taker_entry_ts_{0};
     bool state_taker_state_active_{false};
+    // D3 post-trough state: the tracker (ring + session high + stabilization band), whether the market leg holds,
+    // and the re-entry block set after the first D3 slice of an episode.
+    decouple::plugins::PostTroughTracker post_trough_;
+    bool state_taker_post_trough_market_{false};
+    bool state_taker_reentry_block_{false};
     uint64_t flatten_order_id_{0};
     double last_view_mid_{0.0};
     // The single-sided pause state per side: once the flow pauses the against-flow side, it stays paused until the

@@ -215,6 +215,16 @@ struct AppConfig
     // D2 (NES signal lab, replay-only, default off): adverse-excursion components of the M3 state (0 = off).
     double state_taker_adverse_bps = 0.0;
     double state_taker_episode_ticks = 0.0;
+    // D3 (NES signal lab, replay-only, default off): post-trough / impact-exhaustion state (0 = off; the D3 state
+    // replaces the M3 state predicate when state_taker_post_trough_bps > 0).
+    double state_taker_post_trough_bps = 0.0;
+    double state_taker_post_trough_ring_s = 1800.0;
+    double state_taker_post_trough_low_ticks = 2.0;
+    double state_taker_post_trough_break_bps = 200.0;
+    double state_taker_post_trough_crash_bps = 1000.0;
+    double state_taker_post_trough_adverse_bps = 500.0;
+    double state_taker_post_trough_deep_bps = 300.0;
+    bool state_taker_post_trough_reentry_block = false;
     // M4 layer allocation (--layer-frac=F, replay-only; frozen protocol §6): Base's per-side total T = 2*q_base split into
     // L1 = clamp(round(F*T), 1, T-1) at the primary price and L2 = T-L1 at the layer-1 price; F=0.50 = Base. 0 = off.
     double layer_frac = 0.0;

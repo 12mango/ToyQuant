@@ -324,6 +324,96 @@ inline bool adverse_excursion_cut_active(double open_pnl_bps, double adverse_bps
     return false;
 }
 
+// Experiment D3 of the NES signal lab (2026-12-25, replay-only, default off): the post-trough / impact-exhaustion
+// state. M3's latch, adding-side silence, passive walk and reduce-only IOC slice are reused unchanged; when
+// `bounce_bps > 0` this state replaces M3's market-state predicate. It cannot arm at a crash trough: it needs a
+// crash-level session drawdown, a stabilization low `band` (the origin low of the last bounce of at least
+// `bounce_bps` off the trailing running low), and then either a material new low below `band` (the post-trough
+// new-low leg: at least K ticks AND at least `break_bps` bps below) or a `deep_bps` displacement below `band` while
+// the current mid is in a crash-level drawdown (the deep-displacement leg); both legs also need the carried position
+// at or beyond the `adverse_bps` open-PnL floor. Every input is causal: the ring, the session high and `band` read
+// only mids at or before the current view. The ring is a monotonic deque, so the running low is O(1) per view;
+// `bounce_bps == 0` leaves every recorded run unchanged (the strategy does not call the tracker).
+struct PostTroughParams
+{
+    double bounce_bps{0.0};    // R; 0 = the D3 state is off
+    double ring_s{1800.0};     // trailing mid ring for the running low (>= 30 min)
+    double low_ticks{2.0};     // K; new-low buffer in ticks
+    double break_bps{200.0};   // X; material break below the stabilization low
+    double crash_bps{1000.0};  // C; session drawdown for a crash-level low / current mid
+    double adverse_bps{500.0}; // F; adverse open-PnL floor for both legs
+    double deep_bps{300.0};    // D; deep-displacement break below the stabilization low
+};
+
+struct PostTroughObservation
+{
+    bool market_active{false}; // post-trough new low or deep displacement below the stabilization band
+    bool state_active{false};  // market_active and the carried position is at/beyond the adverse floor
+};
+
+class PostTroughTracker
+{
+  public:
+    PostTroughObservation observe(double now_s, double mid, double tick_size, double open_pnl_bps,
+                                  const PostTroughParams& p)
+    {
+        PostTroughObservation out;
+        if (p.bounce_bps <= 0.0 || mid <= 0.0 || tick_size <= 0.0) return out;
+        while (!ring_.empty() && ring_.front().t < now_s - p.ring_s) ring_.pop_front();
+        while (!ring_.empty() && ring_.back().m >= mid) ring_.pop_back();
+        ring_.push_back({now_s, mid});
+        if (!has_high_ || mid > high_)
+        {
+            high_ = mid;
+            has_high_ = true;
+        }
+        const double running_low = ring_.front().m;
+        // A bounce of at least R bps off the trailing running low sets (or lowers) the stabilization band.
+        if (mid >= running_low * (1.0 + p.bounce_bps / 1e4))
+        {
+            if (!has_band_ || running_low < band_)
+            {
+                band_ = running_low;
+                has_band_ = true;
+            }
+        }
+        if (!has_band_ || high_ <= 0.0) return out;
+        // (high - x) * 1e4 / high, not (1 - x/high) * 1e4: the latter lands a hair below the exact integer at a
+        // 10 % boundary (e.g. 90/100) and would make the crash floor depend on the binary representation.
+        const bool crash_low = (high_ - band_) * 1e4 / high_ >= p.crash_bps;
+        const bool crash_now = (high_ - mid) * 1e4 / high_ >= p.crash_bps;
+        const bool new_low = crash_low && mid <= band_ - p.low_ticks * tick_size &&
+                             mid <= band_ * (1.0 - p.break_bps / 1e4);
+        const bool deep_disp = crash_now && mid <= band_ * (1.0 - p.deep_bps / 1e4);
+        out.market_active = new_low || deep_disp;
+        out.state_active = out.market_active && open_pnl_bps <= -p.adverse_bps;
+        return out;
+    }
+    bool has_band() const { return has_band_; }
+    double band() const { return band_; }
+    double high() const { return high_; }
+    void reset()
+    {
+        ring_.clear();
+        has_high_ = false;
+        high_ = 0.0;
+        has_band_ = false;
+        band_ = 0.0;
+    }
+
+  private:
+    struct Point
+    {
+        double t;
+        double m;
+    };
+    std::deque<Point> ring_;
+    bool has_high_{false};
+    double high_{0.0};
+    bool has_band_{false};
+    double band_{0.0};
+};
+
 // The markout estimate the edge gate reads (the base's markout_estimate_ fields, passed by value).
 struct MarkoutCoverEstimate
 {

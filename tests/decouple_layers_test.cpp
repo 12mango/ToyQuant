@@ -642,6 +642,65 @@ void test_signed_flow_imbalance_plugin()
     assert(decouple::plugins::adverse_excursion_cut_active(0.0, 0.0, 14.9, 15.0) == false);
     assert(decouple::plugins::adverse_excursion_cut_active(0.0, 0.0, 100.0, 0.0) == false);
 
+    // D3 post-trough tracker: a crash low plus a bounce of at least R bps sets the stabilization band; the arm needs
+    // a material new low below the band (K ticks AND break_bps), a crash-level drawdown and the adverse open-PnL
+    // floor; a sub-R bounce never sets the band, a 2-tick break is not material, the floor is inclusive at -F, and a
+    // recovery above the break floor clears the state. The deep-displacement leg fires when the band's low was not
+    // itself crash-level but the current mid is, and the ring forgets an old low.
+    {
+        decouple::plugins::PostTroughParams p;
+        p.bounce_bps = 100.0;  // R = 1 %
+        p.ring_s = 30.0;
+        p.low_ticks = 2.0;
+        p.break_bps = 200.0;  // X = 2 %
+        p.crash_bps = 1000.0; // C = 10 %
+        p.adverse_bps = 500.0;
+        p.deep_bps = 300.0;
+        decouple::plugins::PostTroughTracker t;
+        assert(!t.observe(0.0, 100.0, 0.01, 0.0, p).market_active);  // first observation: high 100
+        assert(!t.observe(1.0, 90.0, 0.01, 0.0, p).market_active);   // low 90 (10 % drawdown), no band yet
+        assert(!t.has_band());
+        assert(!t.observe(2.0, 90.5, 0.01, 0.0, p).market_active);   // +55 bps bounce: below R, no band
+        assert(!t.has_band());
+        auto o = t.observe(3.0, 91.0, 0.01, 0.0, p);                 // +111 bps bounce -> band = 90
+        assert(t.has_band() && t.band() == 90.0);
+        assert(!o.market_active && !o.state_active);                 // 91 > breakout, crash_now 9 % < 10 %
+        o = t.observe(4.0, 89.9, 0.01, -600.0, p);                   // 0.1 % break: not material
+        assert(!o.market_active && !o.state_active);
+        o = t.observe(5.0, 87.5, 0.01, -499.9, p);                   // 2.78 % break -> new low; floor not reached
+        assert(o.market_active && !o.state_active);
+        o = t.observe(6.0, 87.5, 0.01, -500.0, p);                   // floor inclusive
+        assert(o.market_active && o.state_active);
+        o = t.observe(7.0, 89.5, 0.01, -500.0, p);                   // above the break floor (88.2) -> cleared
+        assert(!o.market_active && !o.state_active);
+        // Deep displacement: band 91.5 is only an 8.5 % drawdown (not crash-level, so the new-low leg is off), then the
+        // mid drops 3.8 % below the band while 12 % below the session high -> the deep-displacement leg alone arms it.
+        decouple::plugins::PostTroughTracker d;
+        assert(!d.observe(0.0, 100.0, 0.01, 0.0, p).market_active);
+        assert(!d.observe(1.0, 91.5, 0.01, 0.0, p).market_active);
+        o = d.observe(2.0, 92.5, 0.01, 0.0, p);                      // +109 bps bounce -> band = 91.5
+        assert(d.has_band() && d.band() == 91.5 && !o.market_active);
+        o = d.observe(3.0, 88.0, 0.01, -600.0, p);                   // crash_now 12 %, 3.8 % below 91.5 -> deep leg
+        assert(o.market_active && o.state_active);
+        // Ring expiry: with a 10 s ring the t=1 low is forgotten by t=12, so a t=12 bounce cannot re-anchor the band
+        // from it (the band is sticky at 99, not re-set from a stale low).
+        decouple::plugins::PostTroughParams r = p;
+        r.ring_s = 10.0;
+        r.crash_bps = 0.0;
+        decouple::plugins::PostTroughTracker e;
+        e.observe(0.0, 100.0, 0.01, 0.0, r);
+        e.observe(1.0, 99.0, 0.01, 0.0, r);
+        assert(e.observe(2.0, 100.0, 0.01, 0.0, r).market_active == false);
+        assert(e.has_band() && e.band() == 99.0);
+        (void)e.observe(12.0, 100.0, 0.01, 0.0, r);
+        assert(e.has_band() && e.band() == 99.0);
+        // Off (bounce_bps = 0): no band, never active.
+        decouple::plugins::PostTroughParams off;
+        decouple::plugins::PostTroughTracker z;
+        assert(!z.observe(0.0, 100.0, 0.01, -5000.0, off).market_active);
+        assert(!z.observe(1.0, 50.0, 0.01, -5000.0, off).state_active);
+    }
+
     // reset_view() clears the window and latches but keeps the run's counters, and a fresh window starts balanced.
     {
         decouple::plugins::SignedFlowImbalancePlugin p;

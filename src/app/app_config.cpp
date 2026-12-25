@@ -190,6 +190,15 @@ constexpr std::string_view kStateTakerMoveWindowPrefix = "--state-taker-move-win
 // D2 (NES signal lab, replay-only, default off): the adverse-excursion components of the M3 state.
 constexpr std::string_view kStateTakerAdverseBpsPrefix = "--state-taker-adverse-bps=";
 constexpr std::string_view kStateTakerEpisodeTicksPrefix = "--state-taker-episode-ticks=";
+// D3 (NES signal lab, replay-only, default off): the post-trough / impact-exhaustion state components.
+constexpr std::string_view kStateTakerPostTroughBpsPrefix = "--state-taker-post-trough-bps=";
+constexpr std::string_view kStateTakerPostTroughRingPrefix = "--state-taker-post-trough-ring-s=";
+constexpr std::string_view kStateTakerPostTroughLowTicksPrefix = "--state-taker-post-trough-low-ticks=";
+constexpr std::string_view kStateTakerPostTroughBreakPrefix = "--state-taker-post-trough-break-bps=";
+constexpr std::string_view kStateTakerPostTroughCrashPrefix = "--state-taker-post-trough-crash-bps=";
+constexpr std::string_view kStateTakerPostTroughAdversePrefix = "--state-taker-post-trough-adverse-bps=";
+constexpr std::string_view kStateTakerPostTroughDeepPrefix = "--state-taker-post-trough-deep-bps=";
+constexpr std::string_view kStateTakerPostTroughReentryPrefix = "--state-taker-post-trough-reentry-block=";
 constexpr std::string_view kLayerFracPrefix = "--layer-frac=";
 // Chain 1 USD-ized position cap (live key since ops/up-live-usd-cap, default off): L_max,USD = K * --target-notional-usd,
 // the contract cap recomputed per view at the reference mid.  Since research/up-live-keys the linked s/e multipliers
@@ -453,11 +462,18 @@ void print_usage(const char* executable)
                      "L1=round(F*T) at the primary price and L2=T-L1 at the layer-1 price (F=0.50 reproduces Base); and the "
                      "state-conditional exit (M3) enters when |position|/L0 >= --state-taker-u-safe and the market state is "
                      "active (rv15 >= --state-taker-rv-mult*27.5 bps/sqrt(min), the #4 retreat, |mid change over "
-                     "--state-taker-move-window-s| >= --state-taker-move-ticks ticks, or D2's --state-taker-adverse-bps=B / "
-                     "--state-taker-episode-ticks=T), silences the adding side and walks the "
+                     "--state-taker-move-window-s| >= --state-taker-move-ticks ticks, D2's --state-taker-adverse-bps=B / "
+                     "--state-taker-episode-ticks=T, or D3's post-trough state), silences the adding side and walks the "
                      "closing side in --state-taker-passive-ticks while latched, then after --state-taker-t s sends reduce-only "
                      "IOC slices of min(room, round(--state-taker-slice-frac*L0)) at touch -/+ --state-taker-walk-ticks ticks "
                      "(the matcher walks the displayed ladder; taker fee 5 bps) until flat or the state clears; "
+                     "D3 (replay-only, default off; when --state-taker-post-trough-bps=R>0 it replaces the M3 state): "
+                     "--state-taker-post-trough-ring-s=S (mid ring), --state-taker-post-trough-low-ticks=K, "
+                     "--state-taker-post-trough-break-bps=X, --state-taker-post-trough-crash-bps=C, "
+                     "--state-taker-post-trough-adverse-bps=F and --state-taker-post-trough-deep-bps=D set the "
+                     "stabilization band, crash drawdown, material new-low break, adverse floor and displacement; "
+                     "--state-taker-post-trough-reentry-block=0|1 silences the adding side after a D3 slice while the "
+                     "post-trough state holds; "
                      "the P1-1 arms are replay-only and default off: --close-give-ct-on=N with --close-give-ct-off=M "
                      "and --close-give-ticks=T compresses the closing side's primary quote to at most T ticks behind "
                      "its touch once |position| reaches N contracts, staying active until |position| falls below M "
@@ -1995,6 +2011,95 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.state_taker_episode_ticks = ticks;
             }
+            // D3 (NES signal lab, replay-only, default off): the post-trough / impact-exhaustion state components.
+            else if (flag.compare(0, kStateTakerPostTroughBpsPrefix.size(), kStateTakerPostTroughBpsPrefix) == 0)
+            {
+                double bps = 0.0;
+                std::istringstream stream(flag.substr(kStateTakerPostTroughBpsPrefix.size()));
+                if (!(stream >> bps) || bps < 0.0)
+                {
+                    error = "--state-taker-post-trough-bps is the bounce confirmation off the running low in bps, 0 = off";
+                    return false;
+                }
+                cfg.state_taker_post_trough_bps = bps;
+            }
+            else if (flag.compare(0, kStateTakerPostTroughRingPrefix.size(), kStateTakerPostTroughRingPrefix) == 0)
+            {
+                double seconds = 0.0;
+                std::istringstream stream(flag.substr(kStateTakerPostTroughRingPrefix.size()));
+                if (!(stream >> seconds) || !(seconds > 0.0))
+                {
+                    error = "--state-taker-post-trough-ring-s must be a positive number of seconds";
+                    return false;
+                }
+                cfg.state_taker_post_trough_ring_s = seconds;
+            }
+            else if (flag.compare(0, kStateTakerPostTroughLowTicksPrefix.size(), kStateTakerPostTroughLowTicksPrefix) == 0)
+            {
+                double ticks = 0.0;
+                std::istringstream stream(flag.substr(kStateTakerPostTroughLowTicksPrefix.size()));
+                if (!(stream >> ticks) || ticks < 0.0)
+                {
+                    error = "--state-taker-post-trough-low-ticks is the new-low buffer in ticks, >= 0";
+                    return false;
+                }
+                cfg.state_taker_post_trough_low_ticks = ticks;
+            }
+            else if (flag.compare(0, kStateTakerPostTroughBreakPrefix.size(), kStateTakerPostTroughBreakPrefix) == 0)
+            {
+                double bps = 0.0;
+                std::istringstream stream(flag.substr(kStateTakerPostTroughBreakPrefix.size()));
+                if (!(stream >> bps) || bps < 0.0)
+                {
+                    error = "--state-taker-post-trough-break-bps is the material new-low break in bps, >= 0";
+                    return false;
+                }
+                cfg.state_taker_post_trough_break_bps = bps;
+            }
+            else if (flag.compare(0, kStateTakerPostTroughCrashPrefix.size(), kStateTakerPostTroughCrashPrefix) == 0)
+            {
+                double bps = 0.0;
+                std::istringstream stream(flag.substr(kStateTakerPostTroughCrashPrefix.size()));
+                if (!(stream >> bps) || bps < 0.0)
+                {
+                    error = "--state-taker-post-trough-crash-bps is the session crash drawdown in bps, >= 0";
+                    return false;
+                }
+                cfg.state_taker_post_trough_crash_bps = bps;
+            }
+            else if (flag.compare(0, kStateTakerPostTroughAdversePrefix.size(), kStateTakerPostTroughAdversePrefix) == 0)
+            {
+                double bps = 0.0;
+                std::istringstream stream(flag.substr(kStateTakerPostTroughAdversePrefix.size()));
+                if (!(stream >> bps) || bps < 0.0)
+                {
+                    error = "--state-taker-post-trough-adverse-bps is the adverse open-PnL floor in bps, >= 0";
+                    return false;
+                }
+                cfg.state_taker_post_trough_adverse_bps = bps;
+            }
+            else if (flag.compare(0, kStateTakerPostTroughDeepPrefix.size(), kStateTakerPostTroughDeepPrefix) == 0)
+            {
+                double bps = 0.0;
+                std::istringstream stream(flag.substr(kStateTakerPostTroughDeepPrefix.size()));
+                if (!(stream >> bps) || bps < 0.0)
+                {
+                    error = "--state-taker-post-trough-deep-bps is the deep-displacement break below the band in bps, >= 0";
+                    return false;
+                }
+                cfg.state_taker_post_trough_deep_bps = bps;
+            }
+            else if (flag.compare(0, kStateTakerPostTroughReentryPrefix.size(), kStateTakerPostTroughReentryPrefix) == 0)
+            {
+                int on = 0;
+                std::istringstream stream(flag.substr(kStateTakerPostTroughReentryPrefix.size()));
+                if (!(stream >> on) || (on != 0 && on != 1))
+                {
+                    error = "--state-taker-post-trough-reentry-block is 0 or 1 (silence the adding side after a D3 slice)";
+                    return false;
+                }
+                cfg.state_taker_post_trough_reentry_block = on != 0;
+            }
             else if (flag.compare(0, kLayerFracPrefix.size(), kLayerFracPrefix) == 0)
             {
                 std::istringstream stream(flag.substr(kLayerFracPrefix.size()));
@@ -3342,11 +3447,22 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             return false;
         }
         {
+            const bool post_trough_extra =
+                cfg.state_taker_post_trough_ring_s != 1800.0 || cfg.state_taker_post_trough_low_ticks != 2.0 ||
+                cfg.state_taker_post_trough_break_bps != 200.0 || cfg.state_taker_post_trough_crash_bps != 1000.0 ||
+                cfg.state_taker_post_trough_adverse_bps != 500.0 || cfg.state_taker_post_trough_deep_bps != 300.0 ||
+                cfg.state_taker_post_trough_reentry_block;
+            if (post_trough_extra && cfg.state_taker_post_trough_bps <= 0.0)
+            {
+                error = "--state-taker-post-trough-* need --state-taker-post-trough-bps>0 (D3 is off at 0)";
+                return false;
+            }
             const bool state_extra = cfg.state_taker_t != 600.0 || cfg.state_taker_slice_frac != 0.25 ||
                                      cfg.state_taker_walk_ticks != 5.0 || cfg.state_taker_passive_ticks != 1.0 ||
                                      cfg.state_taker_rv_mult != 1.5 || cfg.state_taker_move_ticks != 2.0 ||
                                      cfg.state_taker_move_window_s != 5.0 || cfg.state_taker_adverse_bps > 0.0 ||
-                                     cfg.state_taker_episode_ticks > 0.0;
+                                     cfg.state_taker_episode_ticks > 0.0 || cfg.state_taker_post_trough_bps > 0.0 ||
+                                     post_trough_extra;
             if (state_extra && cfg.state_taker_u_safe <= 0.0)
             {
                 error = "--state-taker-t/slice-frac/walk-ticks/passive-ticks/rv-mult/move-ticks/move-window-s need --state-taker-u-safe";

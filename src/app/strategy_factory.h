@@ -126,6 +126,16 @@ struct StrategyFactoryConfig
     // D2 (NES signal lab, replay-only, default off): adverse-excursion components of the M3 state (0 = off).
     double state_taker_adverse_bps = 0.0;
     double state_taker_episode_ticks = 0.0;
+    // D3 (NES signal lab, replay-only, default off): post-trough / impact-exhaustion state (0 = off; the D3 state
+    // replaces the M3 state predicate when state_taker_post_trough_bps > 0).
+    double state_taker_post_trough_bps = 0.0;
+    double state_taker_post_trough_ring_s = 1800.0;
+    double state_taker_post_trough_low_ticks = 2.0;
+    double state_taker_post_trough_break_bps = 200.0;
+    double state_taker_post_trough_crash_bps = 1000.0;
+    double state_taker_post_trough_adverse_bps = 500.0;
+    double state_taker_post_trough_deep_bps = 300.0;
+    bool state_taker_post_trough_reentry_block = false;
     double layer_frac = 0.0;
     // P1-1a closing-side give and P1-1b cancel in-flight adds (replay-only, default off): the two |position| hysteresis
     // pairs in contracts and the closing-side distance in ticks; all off at zero and 1.0.

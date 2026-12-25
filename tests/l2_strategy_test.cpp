@@ -4228,6 +4228,104 @@ int main()
                 assert(taker.size() == 1u && taker[0].reduce_only && taker[0].time_in_force == TimeInForce::Ioc);
             }
         }
+
+        // ---- D3 post-trough / impact-exhaustion state (--state-taker-post-trough-*, replay-only, default off): the
+        // same M3 latch/silence/passive-walk/IOC-slice path, with the M3 market state REPLACED by the D3 state. A
+        // session high 6421.25 drops to 6350.25 (a 110 bps crash), bounces to 6382.25 (+50 bps, band = 6350.25), then
+        // breaks to 6280.25 (a 110 bps material new low, 220 bps below the high) while a deep long is 224 bps adverse:
+        // the state arms, the latch silences the adding side and, after t=1 s, the reduce-only IOC slices work the
+        // position flat; the re-entry block then keeps the adding side silent while the market stays below the band
+        // and clears on the recovery bounce. Off (post-trough bps = 0) keeps both sides quoting on the same path.
+        {
+            const auto d3_cfg = [&]()
+            {
+                L2MarketMakerBaseConfig c = base_cfg;
+                c.quote.order_size = 100;
+                c.quote.extra_layers = 0;
+                c.risk.state_taker_u_safe = 0.50;
+                c.risk.state_taker_t = 1.0;
+                c.risk.state_taker_slice_frac = 0.25;  // round(0.25 * 10) = 3 units
+                c.risk.state_taker_walk_ticks = 5.0;
+                c.risk.state_taker_passive_ticks = 1.0;
+                c.risk.state_taker_rv_mult = 1.0e9;    // M3 rv leg off
+                c.risk.state_taker_move_ticks = 1.0e9; // M3 move leg off
+                c.risk.state_taker_post_trough_bps = 50.0;
+                c.risk.state_taker_post_trough_ring_s = 600.0;
+                c.risk.state_taker_post_trough_low_ticks = 1.0;
+                c.risk.state_taker_post_trough_break_bps = 100.0;
+                c.risk.state_taker_post_trough_crash_bps = 100.0;
+                c.risk.state_taker_post_trough_adverse_bps = 20.0;
+                c.risk.state_taker_post_trough_deep_bps = 100.0;
+                c.risk.state_taker_post_trough_reentry_block = true;
+                return c;
+            };
+            const auto d3_open = [&](L2MarketMakerBase& maker)
+            {
+                maker.on_l2_market_view(book_view(6421.25, 1'000'000));
+                maker.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.25, 8, 701});
+                maker.on_order_update(ExecutionReport{.order_id = 701, .side = exchange::Side::Buy,
+                                                      .exec_type = ExecType::Trade, .symbol = view.symbol.str(),
+                                                      .price = 6421.25, .quantity = 8, .owner = "MarketMaker"});
+            };
+            const auto d3_fill_slice = [&](L2MarketMakerBase& maker, const StrategyOrder& slice, uint64_t order_id)
+            {
+                StrategyOrder sent = slice;
+                sent.order_id = order_id;
+                maker.on_order_submitted(sent);
+                maker.on_order_update(ExecutionReport{.order_id = order_id, .side = exchange::Side::Sell,
+                                                      .exec_type = ExecType::Trade, .symbol = view.symbol.str(),
+                                                      .price = slice.price, .quantity = slice.quantity,
+                                                      .owner = "MarketMaker"});
+                maker.on_order_update(ExecutionReport{.order_id = order_id, .side = exchange::Side::Sell,
+                                                      .exec_type = ExecType::Filled, .symbol = view.symbol.str(),
+                                                      .price = slice.price, .quantity = slice.quantity,
+                                                      .owner = "MarketMaker"});
+            };
+            // Off (post-trough bps = 0): the same crash path, no latch, both sides still quote.
+            {
+                L2MarketMakerBaseConfig c = d3_cfg();
+                c.risk.state_taker_post_trough_bps = 0.0;
+                c.risk.state_taker_post_trough_reentry_block = false;
+                L2MarketMakerBase off(c);
+                d3_open(off);
+                (void)off.on_l2_market_view(book_view(6350.25, 3'000'000));
+                (void)off.on_l2_market_view(book_view(6382.25, 4'000'000));
+                const auto o = off.on_l2_market_view(book_view(6280.25, 5'000'000));
+                assert(quote_qty(o, Side::Buy) == 100u && quote_qty(o, Side::Sell) == 100u);
+            }
+            {
+                L2MarketMakerBase m(d3_cfg());
+                d3_open(m);
+                (void)m.on_l2_market_view(book_view(6421.25, 2'000'000));
+                (void)m.on_l2_market_view(book_view(6350.25, 3'000'000));  // crash low, no band yet
+                (void)m.on_l2_market_view(book_view(6382.25, 4'000'000));  // +50 bps bounce -> band 6350.25
+                // Material new low at 6280.25, 224 bps adverse on the deep long: latch, adding side silent, closing
+                // side keeps quoting (walked in one tick), no taker on the arming view.
+                const auto latched = m.on_l2_market_view(book_view(6280.25, 5'000'000));
+                assert(quote_qty(latched, Side::Buy) == 0u);
+                assert(quote_qty(latched, Side::Sell) == 100u);
+                // t=1 s: reduce-only IOC sell for min(8, 3) = 3 at top bid 6280.0 - 5 ticks.
+                const auto first = m.on_l2_market_view(book_view(6280.25, 6'100'000));
+                assert(first.size() == 1u && first[0].side == Side::Sell && first[0].reduce_only);
+                assert(first[0].time_in_force == TimeInForce::Ioc && first[0].quantity == 3u);
+                assert(first[0].price == 6280.0 - 2.5);
+                d3_fill_slice(m, first[0], 702);
+                // 5 carried: 3 -> 2 -> flat.
+                const auto second = m.on_l2_market_view(book_view(6280.25, 7'200'000));
+                assert(second.size() == 1u && second[0].quantity == 3u && second[0].reduce_only);
+                d3_fill_slice(m, second[0], 703);
+                const auto third = m.on_l2_market_view(book_view(6280.25, 8'300'000));
+                assert(third.size() == 1u && third[0].quantity == 2u && third[0].reduce_only);
+                d3_fill_slice(m, third[0], 704);
+                // Flat, market still below the band: the re-entry block keeps BOTH sides silent (no re-buy).
+                const auto blocked = m.on_l2_market_view(book_view(6280.25, 9'400'000));
+                assert(quote_qty(blocked, Side::Buy) == 0u && quote_qty(blocked, Side::Sell) == 0u);
+                // Recovery bounce (+119 bps off the running low 6280.25): the band lowers to 6280.25, the market
+                // state clears and the block releases; plain two-sided quoting resumes.
+                const auto resumed = m.on_l2_market_view(book_view(6355.25, 10'500'000));
+                assert(quote_qty(resumed, Side::Buy) == 100u && quote_qty(resumed, Side::Sell) == 100u);
+            }
+        }
     }
 
     // ---------------------------------------------------------------------------------------------------------
