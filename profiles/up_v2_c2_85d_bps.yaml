@@ -1,0 +1,95 @@
+# STAGED, NOT LIVE — UP c2 "85d all-bps" profile: 85d-anchored physical geometry + the chosen A-S vol reference (32 bps/s).
+#
+# Owner 06:30 12-26 directive: reconstruct the 85d scale_pre distribution, choose as_skew_vol_scale_ref_bps 32 vs 125,
+# and generate the all-bps profiles. Decision (lead, after the 85d activation table; SCALE_85D.md): **32** — the 85d
+# old R=5 ticks/s carried a real tail (all views: 95.70% floor / 4.30% activated / 1.09% clamp / mean 0.541), and
+# R_bps=32 preserves it (96.35% / 3.65% / 0.90% / 0.534), while R_bps=125 flattens the old activation to 0.26% /
+# 0.03% clamp / mean 0.502. Caveat: in the current low-price tick>=8 regime old R=5 = 5*tick_bps = 40-150 bps/s, so
+# 32 is more active than old there (all views 1.88% -> 4.25% activation; I1 clamp 0.24% -> 4.34%); 125 is the
+# low-sensitivity alternative, and the true 12-25 tick flow is still pending.
+#
+# This profile is the "85d_allbps" smoke arm for the integrated binary (compiled UP tick 0.00001): the tick-scaled
+# c2 fields are written in the physical bps they realised at the 85d tick (p50 tick_bps 7.13 old = price ~0.14;
+# old 1 tick = 6.4-7.1 bps; old 2 ticks = 12.8-14.2 bps), and the vol reference is the decided 32 bps/s.
+# It is NOT the live profile and is NOT an 0.0001 drop-in; live profiles/up_v2_c2.yaml is untouched.
+#
+# Realised values at the 0.00001 tick (exact quantisation, tables/profile_quantized.md):
+#   quote 15 bps   : 6 ticks = 15.29 bps at 0.03925; 23 ticks = 14.74 bps at 0.156; 7 ticks = 15.18 at 0.0461;
+#                    8 ticks = 15.30 at 0.0523. (Old 0.0001 c2 realised 2 ticks: 12.84 bps at 0.156, 50.96 at 0.03925.)
+#   layer 7 bps    : 3 ticks = 7.64 bps at 0.03925 (2 ticks = 5.10 is below 7, so 3 ticks); 4 ticks = 8.68 at 0.0461;
+#                    11 ticks = 7.05 bps at 0.156. (Old 1 tick: 6.41 bps at 0.156, 25.48 at 0.03925.)
+#   refresh 7 bps  : physical 7 bps (old 1 tick 6.41 at 0.156 / 25.48 at 0.03925).
+#   jump 20 bps    : physical 20 bps (old max(20, 1.5*tick_bps): 20 at 85d median tick 7.13; 38.2 at 0.03925).
+#   depth 13 bps   : physical 13 bps full-imbalance shift (old 2 ticks: 12.82 at 0.156 / 50.96 at 0.03925).
+#   vol ref 32 bps/s : physical (old 5 ticks/s = 35.6 bps/s at 85d median tick 7.13; 127.4 at 0.03925; R=32 is
+#                      the 85d-median old reference, R=125 the current-price old reference).
+# Note the anchor is mixed by construction: geometry follows the 85d tick distribution (so at the current 0.03925
+# price this profile is much narrower than live: quote 15 vs 51 bps, layer 7.6 vs 25.5), while the vol reference
+# follows the 32 decision (the 85d-median old physical reference; see the tick>=8 caveat above).
+#
+# Everything else is live profiles/up_v2_c2.yaml at main 8c67eb0 (aging, caps, USD ruler, venue limits, logs, A-S 10
+# bps steady, linear skew off, depth_noguard). Tick keys refresh_price_ticks, jump_bps_per_tick and
+# as_skew_vol_scale_ref are removed; their bps forms are below.
+#
+# Gate note (lead 06:55 12-26): G2 = layer_step_bps=7, anchor at 0.03925 in [6, 8] bps AND no realized pair <6 bps;
+# 12-24 preflight: anchor 7.643, min 7.35, median 8.23 -> PASS; 85d_allbps passed all six preflight gates.
+engine:
+  symbol: UP-USDT-SWAP
+  strategy: active_l2
+  signal_mode: depth_noguard
+  quote_distance_bps: 15      # 85d-anchored: 6 ticks = 15.29 bps at 0.03925, 23 ticks = 14.74 at 0.156
+  refresh_price_bps: 7        # 85d old 1 tick ~6.4-7.1 bps; physical
+  order_size: 100000000
+  inventory_limit: 500000000
+  extra_layers: 1
+  layer_step_bps: 7           # 3 ticks = 7.64 bps at 0.03925; 11 ticks = 7.05 at 0.156
+  post_only: true
+  advance_debounce_ms: 5000
+  # Jump: 85d old floor (max(20, 1.5*tick_bps) = 20 while tick_bps <= 13.3; at 0.03925 old was 38.2)
+  jump_window_ms: 1000
+  jump_bps: 20
+  jump_cooldown_ms: 5000
+  # depth_noguard's fixed 2-tick depth shift: 85d old 2 ticks = 12.8 bps; physical 13 bps
+  depth_shift_bps: 13
+  pause_bps_per_second: 100
+  fat_finger_bps: 200
+  order_burst: 4
+  max_orders_per_second: 20
+  max_exposure_usd: 77.4
+  kill_switch_loss_usd: 25.8
+  settle_residual: true
+  settle_slippage_ticks: 0.0
+  close_out: true
+  close_out_cross_bps: 20
+  record_orders: /var/lib/toyquant/live
+  log_queue_book: true
+  log_shadow_state: true
+  target_notional_usd: 4.30
+  usd_cap_k: 12
+  usd_cap_stop_mult: 0.5
+  usd_cap_exposure_mult: 1.5
+  aging_add_stop_s: 600
+  aging_budget_clock: activity
+  aging_budget_taper_min: 1
+  aging_budget_taper_p: 2
+  aging_budget_u_s: 600
+  linear_skew_off: true
+  as_skew_steady: true
+  as_skew_vol_scale_ref_bps: 32
+  live_orders: true
+  starting_cash: venue
+link:
+  market_endpoint: 127.0.0.1:8765
+  venue_endpoint: 127.0.0.1:8766
+  order_latency_us: 100000
+  cancel_latency_us: 100000
+  venue_max_orders: 200000
+  venue_orders_per_second: 20
+  venue_max_notional: 50
+
+# The row's spread field stays 3 (tiling convention; the bps ruler takes precedence); skew 10 bps active with
+# as_skew_steady. Any tick-count geometry (base_spread_ticks / delta0) must move this row's spread with it because
+# set_regime applies spread_ticks * tick on every view.
+schedule:
+  boundary: "00:00-00:01 standby 0 0 3 0"
+  day: "00:01-24:00 active 100000000 500000000 3 10"
