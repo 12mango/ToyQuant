@@ -266,8 +266,8 @@ inline InstrumentSpec okx_eth_swap_spec(uint64_t quantity_scale = 1000000)
 // registered to be measured and not because it is expected to pass.
 inline InstrumentSpec okx_up_swap_spec(uint64_t quantity_scale = 1000000)
 {
-    // Tick 0.00001 from 2026-12-25 (OKX cut tickSz 0.0001 -> 0.00001; earliest off-grid UP print 03:05:00.021Z).
-    return okx_swap_spec("UP-USDT-SWAP", 0.00001, 10.0, quantity_scale);
+    // P1 RESEARCH ONLY: compiled 0.0001 for the old-grid volref 32-vs-125 test (not the live switch spec).
+    return okx_swap_spec("UP-USDT-SWAP", 0.0001, 10.0, quantity_scale);
 }
 // The second instrument the screen's capture column ranked, and the first whose 400-level depth came from the venue's
 // portal rather than from a public route (`tools/fetch/fetch_okx_trades.py` names that limit): a tenth of a cent tick, one
