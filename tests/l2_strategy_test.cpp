@@ -4445,6 +4445,138 @@ int main()
                 assert(sl.price == smid + 0.25);  // top ask: at the touch
             }
         }
+
+        // ---- D3-Budget (--state-taker-dim-budget-usd, replay-only, default off): the ONE lever over the dim state
+        // is the armed gate: open loss USD >= budget_usd (ct_val = contract_size*multiplier = 1 in this config),
+        // instead of open_pnl_bps <= -3*sigma_rolling; the rest (band, break, L_eff, slices, deep gate, unlock) is
+        // frozen. Same path as the dim test: 8 u long at 6425, band 6421; the bps gate would arm at 6411 (open loss
+        // 112 USD < 120), so a budget of 120 must NOT slice there; at 6409 (loss 128 USD >= 120) it slices 5 u at the
+        // touch. budget 1000 never slices; off (k1=0, budget=0) never slices.
+        {
+            const auto budget_cfg = [&](double budget_usd, double deep_ratio = 0.0)
+            {
+                L2MarketMakerBaseConfig c = base_cfg;
+                c.quote.order_size = 100;
+                c.quote.extra_layers = 0;
+                c.risk.state_taker_u_safe = 0.50;  // required by the state-taker flag validation; ignored in budget mode
+                c.risk.state_taker_slice_frac = 0.50;
+                c.risk.state_taker_dim_k1 = 0.0;
+                c.risk.state_taker_dim_budget_usd = budget_usd;
+                c.risk.state_taker_dim_budget_deep_ratio = deep_ratio;
+                c.risk.state_taker_dim_k2 = 1.5;
+                c.risk.state_taker_dim_k3 = 2.0;
+                c.risk.state_taker_dim_floor = 0.25;
+                c.risk.state_taker_dim_bounce_k = 1.0;
+                c.risk.state_taker_dim_unlock_ratio = 0.7;
+                c.risk.state_taker_dim_sigma_rolling_min = 5.0 / 60.0;
+                c.risk.state_taker_dim_sigma_local_min = 2.0 / 60.0;
+                c.risk.state_taker_dim_band_min = 30.0 / 60.0;
+                return c;
+            };
+            const auto run_budget_long = [&](L2MarketMakerBase& m, bool& found, StrategyOrder& slice, double& smid)
+            {
+                for (int i = 0; i <= 5; ++i)
+                    (void)m.on_l2_market_view(book_view((i % 2 == 0) ? 6421.25 : 6421.00, (1'000'000ULL * (i + 1))));
+                (void)m.on_l2_market_view(book_view(6424.00, 7'000'000));
+                (void)m.on_l2_market_view(book_view(6427.00, 8'000'000));
+                m.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6425.0, 8, 801});
+                m.on_order_update(ExecutionReport{.order_id = 801, .side = exchange::Side::Buy,
+                                                  .exec_type = ExecType::Trade, .symbol = view.symbol.str(),
+                                                  .price = 6425.0, .quantity = 8, .owner = "MarketMaker"});
+                for (int i = 1; i <= 12; ++i)
+                {
+                    const double mid = 6427.0 - 2.0 * static_cast<double>(i);
+                    const auto o = m.on_l2_market_view(book_view(mid, 1'000'000ULL * (8 + i)));
+                    for (const auto& ord : o)
+                        if (ord.reduce_only && ord.time_in_force == TimeInForce::Ioc)
+                        {
+                            found = true;
+                            slice = ord;
+                            smid = mid;
+                            return;
+                        }
+                }
+            };
+            {
+                L2MarketMakerBase m(budget_cfg(120.0));
+                bool found = false;
+                StrategyOrder sl{};
+                double smid = 0.0;
+                run_budget_long(m, found, sl, smid);
+                assert(found);
+                assert(smid == 6409.0);  // not at 6411 (loss 112 < 120); at 6409 (loss 128 >= 120)
+                assert(sl.side == Side::Sell && sl.reduce_only && !sl.post_only);
+                assert(sl.time_in_force == TimeInForce::Ioc);
+                assert(sl.quantity >= 1u && sl.quantity <= 5u);
+                assert(sl.price == smid - 0.25);
+            }
+            // Budget above the path's open loss (max 8 u * 40 pts = 320 USD): never slices.
+            {
+                L2MarketMakerBase m(budget_cfg(1000.0));
+                bool found = false;
+                StrategyOrder sl{};
+                double smid = 0.0;
+                run_budget_long(m, found, sl, smid);
+                assert(!found);
+            }
+            // Off: k1=0 and budget=0 -> no slice (and no dim state).
+            {
+                L2MarketMakerBase m(budget_cfg(0.0));
+                bool found = false;
+                StrategyOrder sl{};
+                double smid = 0.0;
+                run_budget_long(m, found, sl, smid);
+                assert(!found);
+            }
+            // Primary budget arm has NO deep gate (the USD budget scales with size): a 4 u long (|pos|/L0 = 0.4)
+            // at 6425 with budget 60 has loss 56 at 6411 (no arm) and 64 at 6409 (arms -> slice 2 u at the touch).
+            // The optional secondary arm (budget_deep_ratio=0.5) keeps the old deep gate and never arms at 0.4.
+            const auto run_budget_small = [&](L2MarketMakerBase& m, bool& found, StrategyOrder& slice, double& smid)
+            {
+                for (int i = 0; i <= 5; ++i)
+                    (void)m.on_l2_market_view(book_view((i % 2 == 0) ? 6421.25 : 6421.00, (1'000'000ULL * (i + 1))));
+                (void)m.on_l2_market_view(book_view(6424.00, 7'000'000));
+                (void)m.on_l2_market_view(book_view(6427.00, 8'000'000));
+                m.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6425.0, 4, 803});
+                m.on_order_update(ExecutionReport{.order_id = 803, .side = exchange::Side::Buy,
+                                                  .exec_type = ExecType::Trade, .symbol = view.symbol.str(),
+                                                  .price = 6425.0, .quantity = 4, .owner = "MarketMaker"});
+                for (int i = 1; i <= 12; ++i)
+                {
+                    const double mid = 6427.0 - 2.0 * static_cast<double>(i);
+                    const auto o = m.on_l2_market_view(book_view(mid, 1'000'000ULL * (8 + i)));
+                    for (const auto& ord : o)
+                        if (ord.reduce_only && ord.time_in_force == TimeInForce::Ioc)
+                        {
+                            found = true;
+                            slice = ord;
+                            smid = mid;
+                            return;
+                        }
+                }
+            };
+            {
+                L2MarketMakerBase m(budget_cfg(60.0));  // primary: no deep gate
+                bool found = false;
+                StrategyOrder sl{};
+                double smid = 0.0;
+                run_budget_small(m, found, sl, smid);
+                assert(found);
+                assert(smid == 6409.0);
+                assert(sl.side == Side::Sell && sl.reduce_only);
+                assert(sl.time_in_force == TimeInForce::Ioc);
+                assert(sl.quantity >= 1u && sl.quantity <= 2u);
+                assert(sl.price == smid - 0.25);
+            }
+            {
+                L2MarketMakerBase m(budget_cfg(60.0, 0.5));  // secondary arm: old deep gate |pos|/L0 >= 0.5
+                bool found = false;
+                StrategyOrder sl{};
+                double smid = 0.0;
+                run_budget_small(m, found, sl, smid);
+                assert(!found);
+            }
+        }
     }
 
     // ---------------------------------------------------------------------------------------------------------

@@ -139,6 +139,10 @@ struct StrategyFactoryConfig
     // D3-dimensionless (NES signal lab, replay-only, default off): the dimensionless post-trough state; dim_k1 > 0
     // enables it (replaces the M3 predicate); every threshold is a multiple of the 15-min / 5-min horizon sigma.
     double state_taker_dim_k1 = 0.0;
+    // D3-Budget (replay-only, default off): when > 0 the armed gate is the open loss USD budget; k1 ignored.
+    double state_taker_dim_budget_usd = 0.0;
+    // D3-Budget secondary-arm deep gate: |pos|/L0 >= ratio; 0 = no deep gate (primary).
+    double state_taker_dim_budget_deep_ratio = 0.0;
     double state_taker_dim_k2 = 1.5;
     double state_taker_dim_k3 = 2.0;
     double state_taker_dim_floor = 0.25;

@@ -131,6 +131,11 @@ struct L2MarketMakerBaseConfig
         // PREREG_D3_DIM. Deep gate = state_taker_u_safe, slice cap = state_taker_slice_frac. `dim_k1 = 0` is off and
         // leaves every recorded run bit-identical.
         double state_taker_dim_k1{0.0};
+        // D3-Budget (2026-12-25 late, replay-only, default off): when > 0 the armed gate is the open loss USD budget
+        // instead of the k1*sigma_rolling crossing (k1 ignored; sigma_rolling's value not read). See PREREG_D3B.
+        double state_taker_dim_budget_usd{0.0};
+        // Optional secondary-arm deep gate in budget mode: |pos|/L0 >= ratio; 0 = no deep gate (primary D3-Budget).
+        double state_taker_dim_budget_deep_ratio{0.0};
         double state_taker_dim_k2{1.5};
         double state_taker_dim_k3{2.0};
         double state_taker_dim_floor{0.25};
@@ -2112,7 +2117,9 @@ class L2MarketMakerBase : public Strategy
         // beyond the break, works the position toward L_eff with reduce-only IOC slices at the touch (one in flight),
         // caps the adding side at L_eff, and unlocks when the mid re-enters the stabilization band or sigma_local <
         // 0.7*sigma_armed; no fixed timer, no absolute PnL/bps constant, no crash precondition (same numbers per coin).
-        if (config_.risk.state_taker_dim_k1 > 0.0 && last_view_ts_ > 0 && top.bid_price > 0.0 && top.ask_price > 0.0)
+        const bool dim_enabled =
+            config_.risk.state_taker_dim_k1 > 0.0 || config_.risk.state_taker_dim_budget_usd > 0.0;
+        if (dim_enabled && last_view_ts_ > 0 && top.bid_price > 0.0 && top.ask_price > 0.0)
         {
             const double d3_mid = (top.bid_price + top.ask_price) * 0.5;
             const uint64_t d3_units = clock_units_per_second(last_view_ts_);
@@ -2127,6 +2134,8 @@ class L2MarketMakerBase : public Strategy
             {
                 decouple::plugins::DimD3Params dp;
                 dp.k1 = config_.risk.state_taker_dim_k1;
+                dp.budget_usd = config_.risk.state_taker_dim_budget_usd;
+                dp.budget_deep_ratio = config_.risk.state_taker_dim_budget_deep_ratio;
                 dp.k2 = config_.risk.state_taker_dim_k2;
                 dp.k3 = config_.risk.state_taker_dim_k3;
                 dp.floor_frac = config_.risk.state_taker_dim_floor;
@@ -2138,7 +2147,23 @@ class L2MarketMakerBase : public Strategy
                 dp.deep_ratio = config_.risk.state_taker_u_safe;
                 const double now_s = static_cast<double>(last_view_ts_) / static_cast<double>(d3_units);
                 const double pos_ratio = static_cast<double>(position_) / static_cast<double>(risk_limit());
-                const auto obs = dim_d3_.observe(now_s, d3_mid, config_.quote.tick_size, open_pnl_bps(), pos_ratio, dp);
+                // D3-Budget: the carried position's unrealized loss at its average entry, in USD (sign-aware):
+                // |contracts| * ctVal * max(0, adverse price move); 0 when flat or in profit.
+                double dim_open_loss_usd = 0.0;
+                {
+                    const double upc_ = config_.quote.units_per_contract > 0.0 ? config_.quote.units_per_contract : 1.0;
+                    const double ct_val_ = (config_.quote.contract_size > 0.0 ? config_.quote.contract_size : 1.0) *
+                                           (config_.quote.multiplier > 0.0 ? config_.quote.multiplier : 1.0);
+                    if (position_ != 0 && average_entry_ > 0.0 && d3_mid > 0.0)
+                    {
+                        const double adverse_ = position_ > 0 ? average_entry_ - d3_mid : d3_mid - average_entry_;
+                        if (adverse_ > 0.0)
+                            dim_open_loss_usd = static_cast<double>(position_ < 0 ? -position_ : position_) / upc_ *
+                                                ct_val_ * adverse_;
+                    }
+                }
+                const auto obs = dim_d3_.observe(now_s, d3_mid, config_.quote.tick_size, open_pnl_bps(), pos_ratio,
+                                                 dp, dim_open_loss_usd);
                 dim_d3_armed_ = obs.armed;
                 dim_d3_side_ = obs.side;
                 dim_d3_cap_frac_ = obs.cap_frac;
@@ -2196,8 +2221,8 @@ class L2MarketMakerBase : public Strategy
         // u_safe and the state is active; reset on flat or state inactive), the adding-side silence + closing-side walk
         // while latched, and the reduce-only IOC taker slices once T seconds have passed latched.
         state_taker_state_active_ = false;
-        if (config_.risk.state_taker_dim_k1 <= 0.0 && config_.risk.state_taker_u_safe > 0.0 && last_view_ts_ > 0 &&
-            top.bid_price > 0.0 && top.ask_price > 0.0)
+        if (config_.risk.state_taker_dim_k1 <= 0.0 && config_.risk.state_taker_dim_budget_usd <= 0.0 &&
+            config_.risk.state_taker_u_safe > 0.0 && last_view_ts_ > 0 && top.bid_price > 0.0 && top.ask_price > 0.0)
         {
             const double st_mid = (top.bid_price + top.ask_price) * 0.5;
             const uint64_t st_units = clock_units_per_second(last_view_ts_);
@@ -2340,7 +2365,8 @@ class L2MarketMakerBase : public Strategy
                 return orders;
             }
         }
-        else if (config_.risk.state_taker_dim_k1 <= 0.0 && config_.risk.state_taker_u_safe > 0.0)
+        else if (config_.risk.state_taker_dim_k1 <= 0.0 && config_.risk.state_taker_dim_budget_usd <= 0.0 &&
+                 config_.risk.state_taker_u_safe > 0.0)
         {
             state_taker_latched_ = false;
             state_taker_entry_ts_ = 0;
@@ -2628,7 +2654,8 @@ class L2MarketMakerBase : public Strategy
         }
         // D3-dimensionless cap: while armed, the adding side may add only up to L_eff = L0 * cap_frac; the closing side
         // is untouched and the reduce-only slices above work any excess down. Off when dim-k1 is 0.
-        if (config_.risk.state_taker_dim_k1 > 0.0 && dim_d3_armed_ && position_ != 0 && risk_limit() > 0)
+        if ((config_.risk.state_taker_dim_k1 > 0.0 || config_.risk.state_taker_dim_budget_usd > 0.0) && dim_d3_armed_ &&
+            position_ != 0 && risk_limit() > 0)
         {
             const double upc = config_.quote.units_per_contract > 0.0 ? config_.quote.units_per_contract : 1.0;
             const double l_eff_units = static_cast<double>(risk_limit()) * dim_d3_cap_frac_;

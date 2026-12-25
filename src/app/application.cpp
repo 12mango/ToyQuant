@@ -288,6 +288,8 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .state_taker_post_trough_deep_bps = cfg_.state_taker_post_trough_deep_bps,
         .state_taker_post_trough_reentry_block = cfg_.state_taker_post_trough_reentry_block,
         .state_taker_dim_k1 = cfg_.state_taker_dim_k1,
+        .state_taker_dim_budget_usd = cfg_.state_taker_dim_budget_usd,
+        .state_taker_dim_budget_deep_ratio = cfg_.state_taker_dim_budget_deep_ratio,
         .state_taker_dim_k2 = cfg_.state_taker_dim_k2,
         .state_taker_dim_k3 = cfg_.state_taker_dim_k3,
         .state_taker_dim_floor = cfg_.state_taker_dim_floor,

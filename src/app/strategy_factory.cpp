@@ -222,6 +222,8 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.state_taker_post_trough_deep_bps = config.state_taker_post_trough_deep_bps;
         base_config.risk.state_taker_post_trough_reentry_block = config.state_taker_post_trough_reentry_block;
         base_config.risk.state_taker_dim_k1 = config.state_taker_dim_k1;
+        base_config.risk.state_taker_dim_budget_usd = config.state_taker_dim_budget_usd;
+        base_config.risk.state_taker_dim_budget_deep_ratio = config.state_taker_dim_budget_deep_ratio;
         base_config.risk.state_taker_dim_k2 = config.state_taker_dim_k2;
         base_config.risk.state_taker_dim_k3 = config.state_taker_dim_k3;
         base_config.risk.state_taker_dim_floor = config.state_taker_dim_floor;
@@ -386,6 +388,8 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.state_taker_post_trough_deep_bps = config.state_taker_post_trough_deep_bps;
         base_config.risk.state_taker_post_trough_reentry_block = config.state_taker_post_trough_reentry_block;
         base_config.risk.state_taker_dim_k1 = config.state_taker_dim_k1;
+        base_config.risk.state_taker_dim_budget_usd = config.state_taker_dim_budget_usd;
+        base_config.risk.state_taker_dim_budget_deep_ratio = config.state_taker_dim_budget_deep_ratio;
         base_config.risk.state_taker_dim_k2 = config.state_taker_dim_k2;
         base_config.risk.state_taker_dim_k3 = config.state_taker_dim_k3;
         base_config.risk.state_taker_dim_floor = config.state_taker_dim_floor;

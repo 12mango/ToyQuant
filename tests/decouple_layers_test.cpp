@@ -828,6 +828,78 @@ void test_signed_flow_imbalance_plugin()
                 o = t.observe(static_cast<double>(i), (i % 2 == 1) ? 90.0 : 110.0, tick, -1e5, 0.9, off);
             assert(!o.armed && o.cap_frac == 1.0 && o.band == 0.0);
         }
+        // D3-Budget gate (budget_usd > 0): armed = open loss USD >= budget (NOT the k1*sigma_rolling crossing).
+        {
+            decouple::plugins::DimD3Params b = p;
+            b.k1 = 0.0;          // budget mode alone enables the state
+            b.budget_usd = 50.0;
+            // Warm-up: the 900 s window must be full -> no arm even with a huge USD loss in the first seconds.
+            {
+                decouple::plugins::DimD3Tracker t;
+                decouple::plugins::DimD3Observation o;
+                for (int i = 1; i <= 5; ++i)
+                    o = t.observe(static_cast<double>(i), (i % 2 == 1) ? 100.5 : 100.0, tick, -1e5, 0.8, b, 1e5);
+                assert(!o.armed);
+            }
+            // Under budget: not armed even when the bps mark is hugely adverse (the gate is USD, not bps/sigma).
+            {
+                decouple::plugins::DimD3Tracker t; double tn = 0.0;
+                (void)to_band(t, tn);
+                (void)t.observe(++tn, 100.5, tick, 0.0, 0.0, b, 0.0);
+                auto o = t.observe(++tn, 99.8, tick, -1e5, 0.8, b, 49.0);
+                assert(!o.armed);
+                // At/above the budget with a zero bps mark: armed (no sigma_rolling value in the gate), band 100.0.
+                o = t.observe(++tn, 99.8, tick, 0.0, 0.8, b, 50.0);
+                assert(o.armed && o.side == 1 && o.band == 100.0);
+                // The cap decay / unlock rules are the frozen ones: stepping down decays to the floor, mid > band unlocks.
+                double prev = 1.0, mid = 99.8;
+                bool floor_seen = false;
+                for (int i = 0; i < 30 && !floor_seen; ++i)
+                {
+                    mid -= 1.0;
+                    o = t.observe(++tn, mid, tick, 0.0, 0.8, b, 100.0);
+                    assert(o.armed);
+                    if (o.cap_frac <= b.floor_frac + 1e-12) floor_seen = true;
+                    assert(o.cap_frac <= prev + 1e-12);
+                    prev = o.cap_frac;
+                }
+                assert(floor_seen);
+                o = t.observe(++tn, 100.5, tick, 0.0, 0.8, b, 100.0);
+                assert(!o.armed);
+            }
+            // Primary budget arm has NO deep gate (the USD risk budget already scales with position size): a
+            // |pos|/L0 = 0.4 position at a huge open loss arms. The optional secondary arm (budget_deep_ratio=0.5)
+            // restores the old |pos|/L0 >= 0.5 gate: 0.4 does not arm, 0.8 does.
+            {
+                decouple::plugins::DimD3Tracker t; double tn = 0.0;
+                (void)to_band(t, tn);
+                (void)t.observe(++tn, 100.5, tick, 0.0, 0.0, b, 0.0);
+                auto o = t.observe(++tn, 99.8, tick, 0.0, 0.4, b, 1e5);
+                assert(o.armed);
+                decouple::plugins::DimD3Params bd = b;
+                bd.budget_deep_ratio = 0.5;
+                decouple::plugins::DimD3Tracker t2; double tn2 = 0.0;
+                (void)to_band(t2, tn2);
+                (void)t2.observe(++tn2, 100.5, tick, 0.0, 0.0, bd, 0.0);
+                auto o2 = t2.observe(++tn2, 99.8, tick, 0.0, 0.4, bd, 1e5);
+                assert(!o2.armed);
+                o2 = t2.observe(++tn2, 99.8, tick, 0.0, 0.8, bd, 1e5);
+                assert(o2.armed);
+            }
+            // k1 > 0 with budget_usd > 0: the budget replaces the k1 crossing (k1 ignored): a huge bps loss under
+            // the USD budget does not arm; a zero bps loss at the USD budget does.
+            {
+                decouple::plugins::DimD3Params kb = p;
+                kb.budget_usd = 50.0;
+                decouple::plugins::DimD3Tracker t; double tn = 0.0;
+                (void)to_band(t, tn);
+                (void)t.observe(++tn, 100.5, tick, 0.0, 0.0, kb, 0.0);
+                auto o = t.observe(++tn, 99.8, tick, -1e5, 0.8, kb, 49.0);
+                assert(!o.armed);
+                o = t.observe(++tn, 99.8, tick, 0.0, 0.8, kb, 50.0);
+                assert(o.armed);
+            }
+        }
     }
 
     // reset_view() clears the window and latches but keeps the run's counters, and a fresh window starts balanced.

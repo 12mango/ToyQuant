@@ -425,11 +425,19 @@ class PostTroughTracker
 // least k_b*sigma_local off the trailing 30-min adverse extremum (long: low, short: high), sticky and updated only by a
 // lower/higher bounce; the break is k2*sigma_local beyond B with a 1-tick floor; severity is the break distance in
 // sigma_local; the cap decays continuously `cap_frac = clip(1 - (sev-k2)/k3, floor, 1)`; the state unlocks when the
-// mid re-enters B or sigma_local < unlock_ratio*sigma_armed. No fixed timer. `k1 <= 0` is off and the strategy never
-// calls the tracker, so every recorded run stays bit-identical.
+// mid re-enters B or sigma_local < unlock_ratio*sigma_armed. No fixed timer. `k1 <= 0 && budget_usd <= 0` is off and
+// the strategy never calls the tracker, so every recorded run stays bit-identical.
+//
+// D3-Budget (2026-12-25 late, replay-only, default off; one lever over the dim state): when `budget_usd > 0` the
+// armed gate becomes `open loss USD >= budget_usd` (the carried position's unrealized loss at its average entry, USD)
+// instead of `open_pnl_bps <= -k1*sigma_rolling`; the sigma_rolling *value* is not read by the gate (k1 is ignored).
+// Everything else -- the 15-min warm-up (the 900 s window must be full), the band, the break, the continuous cap, the
+// slices, the deep gate, the unlock and the symmetry -- is unchanged.
 struct DimD3Params
 {
-    double k1{0.0};                // adverse open-PnL multiple of sigma_rolling; <= 0 = off
+    double k1{0.0};                // adverse open-PnL multiple of sigma_rolling; <= 0 = off (ignored when budget_usd > 0)
+    double budget_usd{0.0};        // risk-budget armed gate: open loss USD >= budget_usd; 0 = off
+    double budget_deep_ratio{0.0}; // budget mode deep gate: |pos|/L0 >= ratio; 0 = no deep gate (primary D3-Budget)
     double k2{1.5};                // break multiple of sigma_local beyond the band
     double k3{2.0};                // cap-decay width in sigma_local after the break
     double floor_frac{0.25};       // L_eff floor as a fraction of L0
@@ -451,16 +459,17 @@ struct DimD3Observation
     double sigma_local{0.0};
     double band{0.0};
     double sigma_armed{0.0};
+    double open_loss_usd{0.0};
 };
 
 class DimD3Tracker
 {
   public:
     DimD3Observation observe(double now_s, double mid, double tick_size, double open_pnl_bps, double pos_ratio,
-                             const DimD3Params& p)
+                             const DimD3Params& p, double open_loss_usd = 0.0)
     {
         DimD3Observation out;
-        if (p.k1 <= 0.0 || mid <= 0.0 || tick_size <= 0.0) return out;
+        if ((p.k1 <= 0.0 && p.budget_usd <= 0.0) || mid <= 0.0 || tick_size <= 0.0) return out;
         const int64_t sec = static_cast<int64_t>(std::floor(now_s));
         if (!have_grid_)
         {
@@ -494,6 +503,7 @@ class DimD3Tracker
         const double sl = ok_l ? sigma_loc_ : 0.0;
         out.sigma_rolling = sr;
         out.sigma_local = sl;
+        out.open_loss_usd = open_loss_usd;
         // trailing 30-min adverse extremum for each side (monotonic deques)
         while (!low_ring_.empty() && low_ring_.front().first < now_s - p.band_s) low_ring_.pop_front();
         while (!low_ring_.empty() && low_ring_.back().second >= mid) low_ring_.pop_back();
@@ -518,10 +528,16 @@ class DimD3Tracker
         }
         if (!armed_)
         {
-            // sl > 0: an exactly quiet 5-min window must not arm with sigma_armed = 0 (the collapse unlock would
-            // then be vacuous); a live window's sigma is always positive.
-            if (ok_r && ok_l && sl > 0.0 && pos_ratio != 0.0 && std::abs(pos_ratio) >= p.deep_ratio &&
-                open_pnl_bps <= -p.k1 * sr)
+            // Armed gate. Dim D3: open_pnl_bps <= -k1*sigma_rolling. D3-Budget (budget_usd > 0): open loss USD >=
+            // budget_usd; sigma_rolling's value is not read. ok_r (900 s window full) is the shared 15-min warm-up, and
+            // sl > 0 keeps an exactly quiet 5-min window from arming with sigma_armed = 0 (vacuous collapse unlock).
+            const bool budget_mode = p.budget_usd > 0.0;
+            const bool gate_ok = budget_mode ? (open_loss_usd >= p.budget_usd) : (open_pnl_bps <= -p.k1 * sr);
+            // D3-Budget primary has NO deep gate: the USD risk budget already scales with position size. The old
+            // |pos|/L0 >= 0.5 gate is kept only for the optional secondary arm (budget_deep_ratio=0.5).
+            const double deep_req = budget_mode ? p.budget_deep_ratio : p.deep_ratio;
+            const bool deep_ok = deep_req <= 0.0 || std::abs(pos_ratio) >= deep_req;
+            if (ok_r && ok_l && sl > 0.0 && pos_ratio != 0.0 && deep_ok && gate_ok)
             {
                 const int side = pos_ratio > 0.0 ? 1 : -1;
                 const bool has_band = side > 0 ? has_blong_ : has_bshort_;

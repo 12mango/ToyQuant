@@ -201,6 +201,8 @@ constexpr std::string_view kStateTakerPostTroughDeepPrefix = "--state-taker-post
 constexpr std::string_view kStateTakerPostTroughReentryPrefix = "--state-taker-post-trough-reentry-block=";
 // D3-dimensionless (NES signal lab, replay-only, default off): the dimensionless post-trough state.
 constexpr std::string_view kStateTakerDimK1Prefix = "--state-taker-dim-k1=";
+constexpr std::string_view kStateTakerDimBudgetPrefix = "--state-taker-dim-budget-usd=";
+constexpr std::string_view kStateTakerDimBudgetDeepPrefix = "--state-taker-dim-budget-deep-ratio=";
 constexpr std::string_view kStateTakerDimK2Prefix = "--state-taker-dim-k2=";
 constexpr std::string_view kStateTakerDimK3Prefix = "--state-taker-dim-k3=";
 constexpr std::string_view kStateTakerDimFloorPrefix = "--state-taker-dim-floor=";
@@ -484,7 +486,11 @@ void print_usage(const char* executable)
                      "stabilization band, crash drawdown, material new-low break, adverse floor and displacement; "
                      "--state-taker-post-trough-reentry-block=0|1 silences the adding side after a D3 slice while the "
                      "post-trough state holds; D3-dimensionless (replay-only, default off; when "
-                     "--state-taker-dim-k1=K1>0 it replaces the M3 state and latch): --state-taker-dim-k2=K2, "
+                     "--state-taker-dim-k1=K1>0 or --state-taker-dim-budget-usd=USD>0 it replaces the M3 state and "
+                     "latch): --state-taker-dim-budget-usd=USD replaces the k1*sigma_rolling armed gate with an open "
+                     "loss USD budget (k1 ignored; sigma_rolling not read by the gate; the primary budget arm has no "
+                     "deep gate; same warm-up/band/break/cap/unlock), --state-taker-dim-budget-deep-ratio=R>0 adds an "
+                     "optional secondary-arm deep gate |pos|/L0>=R (0 = none), and --state-taker-dim-k2=K2, "
                      "--state-taker-dim-k3=K3, --state-taker-dim-floor=F, --state-taker-dim-bounce-k=B and "
                      "--state-taker-dim-unlock-ratio=R set the sigma multiples and the L_eff floor, and "
                      "--state-taker-dim-sigma-rolling-min=15 --state-taker-dim-sigma-local-min=5 "
@@ -2128,6 +2134,29 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.state_taker_dim_k1 = k1;
             }
+            else if (flag.compare(0, kStateTakerDimBudgetPrefix.size(), kStateTakerDimBudgetPrefix) == 0)
+            {
+                double b = 0.0;
+                std::istringstream stream(flag.substr(kStateTakerDimBudgetPrefix.size()));
+                if (!(stream >> b) || b < 0.0)
+                {
+                    error = "--state-taker-dim-budget-usd is the risk-budget armed gate in USD, 0 = off";
+                    return false;
+                }
+                cfg.state_taker_dim_budget_usd = b;
+            }
+            else if (flag.compare(0, kStateTakerDimBudgetDeepPrefix.size(), kStateTakerDimBudgetDeepPrefix) == 0)
+            {
+                double r = 0.0;
+                std::istringstream stream(flag.substr(kStateTakerDimBudgetDeepPrefix.size()));
+                if (!(stream >> r) || r < 0.0 || r > 1.0)
+                {
+                    error = "--state-taker-dim-budget-deep-ratio is the secondary-arm deep gate |pos|/L0 in [0, 1] "
+                            "(0 = no deep gate, the primary D3-Budget)";
+                    return false;
+                }
+                cfg.state_taker_dim_budget_deep_ratio = r;
+            }
             else if (flag.compare(0, kStateTakerDimK2Prefix.size(), kStateTakerDimK2Prefix) == 0)
             {
                 double k2 = 0.0;
@@ -3574,13 +3603,15 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 return false;
             }
             const bool dim_extra = cfg.state_taker_dim_k2 != 1.5 || cfg.state_taker_dim_k3 != 2.0 ||
+                                   cfg.state_taker_dim_budget_deep_ratio != 0.0 ||
                                    cfg.state_taker_dim_floor != 0.25 || cfg.state_taker_dim_bounce_k != 1.0 ||
                                    cfg.state_taker_dim_unlock_ratio != 0.7 ||
                                    cfg.state_taker_dim_sigma_rolling_min != 15.0 ||
                                    cfg.state_taker_dim_sigma_local_min != 5.0 || cfg.state_taker_dim_band_min != 30.0;
-            if (dim_extra && cfg.state_taker_dim_k1 <= 0.0)
+            if (dim_extra && cfg.state_taker_dim_k1 <= 0.0 && cfg.state_taker_dim_budget_usd <= 0.0)
             {
-                error = "--state-taker-dim-* parameters need --state-taker-dim-k1>0 (the dimensionless state is off at 0)";
+                error = "--state-taker-dim-* parameters need --state-taker-dim-k1>0 or --state-taker-dim-budget-usd>0 "
+                        "(the dimensionless state is off at 0)";
                 return false;
             }
             const bool state_extra = cfg.state_taker_t != 600.0 || cfg.state_taker_slice_frac != 0.25 ||
@@ -3588,7 +3619,8 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                                      cfg.state_taker_rv_mult != 1.5 || cfg.state_taker_move_ticks != 2.0 ||
                                      cfg.state_taker_move_window_s != 5.0 || cfg.state_taker_adverse_bps > 0.0 ||
                                      cfg.state_taker_episode_ticks > 0.0 || cfg.state_taker_post_trough_bps > 0.0 ||
-                                     cfg.state_taker_dim_k1 > 0.0 || post_trough_extra || dim_extra;
+                                     cfg.state_taker_dim_k1 > 0.0 || cfg.state_taker_dim_budget_usd > 0.0 || post_trough_extra ||
+                                     dim_extra;
             if (state_extra && cfg.state_taker_u_safe <= 0.0)
             {
                 error = "--state-taker-t/slice-frac/walk-ticks/passive-ticks/rv-mult/move-ticks/move-window-s need --state-taker-u-safe";
