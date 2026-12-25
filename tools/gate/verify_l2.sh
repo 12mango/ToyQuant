@@ -518,17 +518,17 @@ add(t0 + 479000, "sell", "0.0399", "1")
 PY
   synth_sched='00:00-00:06,active,100000000,500000000,3,10;00:06-00:07,standby,0,0,3,0;00:07-24:00,active,100000000,500000000,3,10'
   off_out=$("$BIN" l2_replay "$synth_dir/synth_trades.csv" "$synth_dir/synth_depth.jsonl" UP-USDT-SWAP 0 active_l2 1 \
-    prorata --fast-validation --schedule="$synth_sched" --signal-mode=depth_noguard --quote-distance-bps=15 \
+    prorata --venue-tick-size=0.0001 --venue-tick-ack --fast-validation --schedule="$synth_sched" --signal-mode=depth_noguard --quote-distance-bps=15 \
     --target-notional-usd=4.30 --usd-cap-k=4 --advance-debounce-ms=5000 --as-skew-steady --order-latency-us=250000 \
     --cancel-latency-us=250000 --close-out --settle-residual --settle-taker-bps=5 --own-share-cap=0.5 \
     --q-med-window-sec=180 --log-fair-ref --record-orders="$synth_dir/off" 2>&1) || fairref_ok=1
   nofair_out=$("$BIN" l2_replay "$synth_dir/synth_trades.csv" "$synth_dir/synth_depth.jsonl" UP-USDT-SWAP 0 active_l2 1 \
-    prorata --fast-validation --schedule="$synth_sched" --signal-mode=depth_noguard --quote-distance-bps=15 \
+    prorata --venue-tick-size=0.0001 --venue-tick-ack --fast-validation --schedule="$synth_sched" --signal-mode=depth_noguard --quote-distance-bps=15 \
     --target-notional-usd=4.30 --usd-cap-k=4 --advance-debounce-ms=5000 --as-skew-steady --order-latency-us=250000 \
     --cancel-latency-us=250000 --close-out --settle-residual --settle-taker-bps=5 --own-share-cap=0.5 \
     --q-med-window-sec=180 --record-orders="$synth_dir/nofair" 2>&1) || fairref_ok=1
   on_out=$("$BIN" l2_replay "$synth_dir/synth_trades.csv" "$synth_dir/synth_depth.jsonl" UP-USDT-SWAP 0 active_l2 1 \
-    prorata --fast-validation --schedule="$synth_sched" --signal-mode=depth_noguard --quote-distance-bps=15 \
+    prorata --venue-tick-size=0.0001 --venue-tick-ack --fast-validation --schedule="$synth_sched" --signal-mode=depth_noguard --quote-distance-bps=15 \
     --target-notional-usd=4.30 --usd-cap-k=4 --advance-debounce-ms=5000 --as-skew-steady --order-latency-us=250000 \
     --cancel-latency-us=250000 --close-out --settle-residual --settle-taker-bps=5 --own-share-cap=0.5 \
     --q-med-window-sec=180 --log-fair-ref --continuous-replay --record-orders="$synth_dir/on" 2>&1) || continuous_ok=1

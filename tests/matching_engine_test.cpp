@@ -1062,7 +1062,7 @@ int main()
             double tick;
             double contract;
         };
-        const Expected expected[] = {{"UP-USDT-SWAP", 0.0001, 10.0},    {"DNA-USDT-SWAP", 0.0001, 10.0},
+        const Expected expected[] = {{"UP-USDT-SWAP", 0.00001, 10.0},    {"DNA-USDT-SWAP", 0.0001, 10.0},
                                      {"NES-USDT-SWAP", 0.0001, 10.0},   {"SSV-USDT-SWAP", 0.001, 0.1},
                                      {"CT-USDT-SWAP", 0.00001, 10.0},   {"PIEVERSE-USDT-SWAP", 0.0001, 10.0},
                                      {"OL-USDT-SWAP", 0.000001, 100.0}, {"PROS-USDT-SWAP", 0.0001, 1.0},

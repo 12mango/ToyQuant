@@ -2298,15 +2298,21 @@ int main()
         // Effective venue tick override (replay-only, --venue-tick-size / --venue-tick-ack): a tick differing from the
         // compiled spec is refused without the acknowledgement and accepted with it; a tick matching the compiled spec
         // needs no acknowledgement; the flags are refused on ws and on a two-book replay; bad values are refused by name.
+        // UP compiled tick is 0.00001 from 2026-12-25: a matching tick needs no acknowledgement, a divergent
+        // tick (0.0001) is refused without it and accepted with it.
+        accepted({"--venue-tick-size=0.00001"},
+                 [](const AppConfig& c) {
+                     assert(c.has_venue_tick_size && c.venue_tick_size == 0.00001 && !c.venue_tick_ack);
+                 });
         accepted({"--venue-tick-size=0.00001", "--venue-tick-ack"},
                  [](const AppConfig& c) {
                      assert(c.has_venue_tick_size && c.venue_tick_size == 0.00001 && c.venue_tick_ack);
                  });
-        accepted({"--venue-tick-size=0.0001"},
+        accepted({"--venue-tick-size=0.0001", "--venue-tick-ack"},
                  [](const AppConfig& c) {
-                     assert(c.has_venue_tick_size && c.venue_tick_size == 0.0001 && !c.venue_tick_ack);
+                     assert(c.has_venue_tick_size && c.venue_tick_size == 0.0001 && c.venue_tick_ack);
                  });
-        refused({"--venue-tick-size=0.00001"}, "--venue-tick-ack");
+        refused({"--venue-tick-size=0.0001"}, "--venue-tick-ack");
         refused({"--venue-tick-ack"}, "--venue-tick-size");
         refused({"--venue-tick-size=0"}, "--venue-tick-size");
         refused({"--venue-tick-size=-0.0001"}, "--venue-tick-size");
