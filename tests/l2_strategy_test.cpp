@@ -3525,6 +3525,88 @@ int main()
         const QuotePair step_as10 = quotes(true, 10.0, true, 80);
         assert(step_as10.bid < step_only.bid);
     }
+    // c3 A-S volatility-scale cap (--as-skew-vol-scale-max=C, replay-only): the A-S lean is scaled by
+    // clamp((flow_vol/R)^2, 0.5, 2.5); with the cap named, C replaces the 2.5 upper clamp. A carried long 50/100 at a
+    // 100 fair with 2000 bps A-S leans its bid down by 0.5*20*scale USD. Driving the ActiveL2MarketMaker's tick-speed
+    // EWMA to 200 ticks/s pins the default scale at 2.5, the c3 cap at 1.5, and a 5-ticks/s tape at 1.0 where the cap
+    // is inert; cap 2.5 is the default path bit-for-bit.
+    {
+        const uint64_t t0 = 1'794'834'900'000ULL;
+        const auto run = [&](double cap, bool calm) -> std::pair<double, double>
+        {
+            ActiveL2MarketMaker maker(ActiveL2MarketMakerConfig{
+                .base = L2MarketMakerBaseConfig{
+                    .risk = {
+                        .inventory_limit = 100,
+                        .as_skew_bps = 2000.0,
+                        .as_skew_steady = true,
+                        .as_skew_vol_scale_ref = 5.0,
+                        .as_skew_vol_scale_max = cap,
+                        .linear_skew_off = true,  // isolate the A-S shift (the c2 profile's own setting)
+                    },
+                    .quote = {
+                        .order_size = 1,
+                        .base_spread = 1.5,
+                        .tick_size = 0.5,
+                    },
+                    .signal = {
+                        .signal_mode = L2SignalMode::Baseline,
+                    },
+                },
+                .volatility_alpha = 1.0,
+                .pause_after_ticks_per_second = 1.0e9,
+            });
+            maker.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 100.0, 50, 811});
+            maker.on_order_update(ExecutionReport{.order_id = 811,
+                                                  .side = exchange::Side::Buy,
+                                                  .exec_type = ExecType::Trade,
+                                                  .symbol = view.symbol.str(),
+                                                  .price = 100.0,
+                                                  .quantity = 50,
+                                                  .owner = "MarketMaker"});
+            L2MarketView v = view;
+            v.ts = t0;
+            v.top.bid_price = 99.5;
+            v.top.ask_price = 100.5;
+            maker.on_l2_market_view(v);
+            for (int step = 0; step < 11; ++step)
+            {
+                v.ts += 200;
+                const double bump = calm ? 0.5 : 20.0;  // 1 tick / 200 ms = 5 ticks/s; 40 ticks / 200 ms = 200 ticks/s
+                const bool up = step % 2 == 0;
+                v.top.bid_price = up ? 99.5 + bump : 99.5;
+                v.top.ask_price = up ? 100.5 + bump : 100.5;
+                maker.on_l2_market_view(v);
+            }
+            // Step 10 (even) left the mid at 100+bump; the final view returns it to 100, so the EWMA lands on bump/0.2
+            // ticks/s rather than decaying to zero on a zero-move view.
+            v.ts += 200;
+            v.top.bid_price = 99.5;
+            v.top.ask_price = 100.5;
+            const auto orders = maker.on_l2_market_view(v);
+            double bid = 0.0, ask = 0.0;
+            for (const auto& order : orders)
+            {
+                if (order.side == Side::Buy) bid = order.price;
+                if (order.side == Side::Sell) ask = order.price;
+            }
+            return {bid, ask};
+        };
+        const auto base = run(0.0, false);
+        const auto cap25 = run(2.5, false);
+        const auto cap15 = run(1.5, false);
+        const auto calm_off = run(0.0, true);
+        const auto calm_cap = run(1.5, true);
+        assert(std::abs(base.first - 73.5) < 1e-9);    // 100 - 1.5 - 10*2.5
+        assert(std::abs(cap25.first - base.first) < 1e-9);  // 2.5 is the default clamp, bit-for-bit
+        assert(std::abs(cap15.first - 83.5) < 1e-9);   // 100 - 1.5 - 10*1.5
+        assert(cap15.first > base.first);
+        assert(std::abs(base.second - 100.5) < 1e-9);  // the ask stays on the passive touch (clamped)
+        assert(std::abs(cap15.second - 100.5) < 1e-9);
+        assert(std::abs(calm_off.first - 88.5) < 1e-9);  // 100 - 1.5 - 10*1.0
+        assert(std::abs(calm_cap.first - calm_off.first) < 1e-9);  // 5 ticks/s -> scale 1.0: cap inert
+    }
+
     // Phase 5a: the regime gate. Standby quotes nothing; the reduce-only keeps only the side that closes the carried
     // position; Active is the full quote the earlier blocks exercise. The gate sits in the public `quote`, so every
     // caller -- the replay and the live session -- sees the same state.

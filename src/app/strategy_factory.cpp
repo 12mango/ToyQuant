@@ -400,6 +400,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.reduce_only_taker_after_s = config.reduce_only_taker_after_s;
         base_config.risk.as_skew_steady = config.as_skew_steady;
         base_config.risk.as_skew_vol_scale_ref = config.as_skew_vol_scale_ref;
+        base_config.risk.as_skew_vol_scale_max = config.as_skew_vol_scale_max;
         base_config.risk.as_skew_inward_round = config.as_skew_inward_round;
         apply_iteration_policy(base_config, instrument, config);
         auto active_config = make_active_l2_config(base_config);

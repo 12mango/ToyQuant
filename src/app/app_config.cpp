@@ -119,6 +119,8 @@ constexpr std::string_view kToxicityImbalancePrefix = "--toxicity-imbalance=";
 // The time-decaying skew and the clock it counts down from: Avellaneda-Stoikov's `T - t` needs a session start, and the
 // wind-down's end is the same minute-of-day the rest of the tail logic reads.
 constexpr std::string_view kAsSkewPrefix = "--as-skew-bps=";
+// The c3 cap on the A-S volatility scale (`--as-skew-vol-scale-max=C`, replay-only): replaces the 2.5 upper clamp.
+constexpr std::string_view kAsSkewVolScaleMaxPrefix = "--as-skew-vol-scale-max=";
 constexpr std::string_view kSchedulePrefix = "--schedule=";
 constexpr std::string_view kRuntimeJsonPrefix = "--runtime-json=";
 constexpr std::string_view kSessionStartPrefix = "--session-start=";
@@ -478,7 +480,9 @@ void print_usage(const char* executable)
                      "bps; takes the same clock, outward rounding and inward-round switch; exclusive with --as-skew-bps; "
                      "precedence over a schedule-row skew while named); "
                      "--as-skew-steady keeps a 24/7 seat on a constant tau, --as-skew-vol-scale-ref=R scales B by "
-                     "clamp((sigma_local/R)^2, 0.5, 2.5) and --as-skew-inward-round moves the closing side a whole tick "
+                     "clamp((sigma_local/R)^2, 0.5, 2.5), and the replay-only --as-skew-vol-scale-max=C replaces that "
+                     "2.5 upper clamp with C in [0.5, 2.5] while keeping the 0.5 floor (0 = off; needs a ref; c3 arm); "
+                     "--as-skew-inward-round moves the closing side a whole tick "
                      "in at 0.3 of a tick; --depth-depletion-pct=P with --depth-depletion-ticks=N and "
                      "--depth-depletion-ttl-ms=T retreats one side by N ticks for T ms when its top-five depth falls P "
                      "percent inside 500 ms (the sweep's pre-warning; the other side stays); "
@@ -2214,6 +2218,21 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.as_skew_bps = bps;
             }
+            else if (flag.compare(0, kAsSkewVolScaleMaxPrefix.size(), kAsSkewVolScaleMaxPrefix) == 0)
+            {
+                // The c3 arm: a replay-only upper clamp on the A-S volatility scale (the existing clamp is [0.5, 2.5]).
+                // Zero is the off sentinel = the recorded 2.5; a named cap must lie in [0.5, 2.5] so the 0.5 floor stays
+                // under it.  The exact spelling is consumed, so `=1.5x` is refused rather than read as 1.5.
+                double cap = 0.0;
+                if (!parse_double(flag.substr(kAsSkewVolScaleMaxPrefix.size()), cap) || !std::isfinite(cap) ||
+                    (cap != 0.0 && (cap < 0.5 || cap > 2.5)))
+                {
+                    error = "--as-skew-vol-scale-max is the A-S volatility scale's upper clamp in [0.5, 2.5] "
+                            "(0 = off, the recorded 2.5 clamp)";
+                    return false;
+                }
+                cfg.as_skew_vol_scale_max = cap;
+            }
                         else if (flag.compare(0, kRuntimeJsonPrefix.size(), kRuntimeJsonPrefix) == 0)
             {
                 // The live session's state file (the plan's S5): written atomically at the heartbeat and every regime
@@ -3655,6 +3674,22 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     "or --session-start=HH:MM with --wind-down-end=HH:MM later than the start (the finite-session form); "
                     "without either the term would be a silent no-op (name a clock, or set the skew to 0 for none)";
             return false;
+        }
+        // The c3 volatility-scale cap: replay-only (no live key carries it), and it caps the A-S scale, so it needs
+        // the scale reference to exist; naming it alone would otherwise be a silent no-op.
+        if (cfg.as_skew_vol_scale_max != 0.0)
+        {
+            if (!(cfg.as_skew_vol_scale_ref > 0.0))
+            {
+                error = "--as-skew-vol-scale-max caps the A-S volatility scale and needs --as-skew-vol-scale-ref=R>0";
+                return false;
+            }
+            if (cfg.mode != AppMode::L2Replay || cfg.live_orders)
+            {
+                error = "--as-skew-vol-scale-max is replay-only: the A-S volatility cap is the c3 arm's and no live key "
+                        "carries it";
+                return false;
+            }
         }
                 if (cfg.wind_down_end_minute > 0.0 && cfg.wind_down_skew_minutes == 0 && cfg.as_skew_bps == 0.0 &&
             !schedule_has_skew)

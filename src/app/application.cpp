@@ -348,6 +348,7 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .reduce_only_taker_after_s = cfg_.reduce_only_taker_after_s,
         .as_skew_steady = cfg_.as_skew_steady,
         .as_skew_vol_scale_ref = cfg_.as_skew_vol_scale_ref,
+        .as_skew_vol_scale_max = cfg_.as_skew_vol_scale_max,
         .as_skew_inward_round = cfg_.as_skew_inward_round,
         .depth_depletion_pct = cfg_.depth_depletion_pct,
         .depth_depletion_ticks = cfg_.depth_depletion_ticks,

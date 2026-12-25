@@ -205,6 +205,9 @@ struct L2MarketMakerBaseConfig
         // The A-S skew's clock (a 24/7 seat's steady tau) and its dimensionless volatility scaling (0 = off).
         bool as_skew_steady{false};
         double as_skew_vol_scale_ref{0.0};
+        // The replay-only c3 cap on that scale (--as-skew-vol-scale-max=C): replaces the 2.5 upper clamp while C > 0,
+        // keeping the 0.5 floor; 0 leaves the recorded clamp, so every run without the flag is bit-identical.
+        double as_skew_vol_scale_max{0.0};
         bool as_skew_inward_round{false};
         // Full-stack glue (live key engine.linear_skew_off): zero only the proportional inventory shift
         // (`skew_ratio * half_width`); the A-S term keeps `skew_ratio` and the comfort denominator (L0 unless
@@ -1677,8 +1680,12 @@ class L2MarketMakerBase : public Strategy
                 const double vol = flow_volatility_ticks();
                 if (vol > 0.0)
                 {
-                    const double ratio = vol / config_.risk.as_skew_vol_scale_ref;
-                    scale = std::min(2.5, std::max(0.5, ratio * ratio));
+                    // The c3 cap (--as-skew-vol-scale-max=C, replay-only): C replaces the 2.5 upper clamp; absent/0
+                    // passes 2.5, the recorded clamp, so the expression is bit-identical to the pre-c3 arithmetic.
+                    const double upper = config_.risk.as_skew_vol_scale_max > 0.0
+                                             ? config_.risk.as_skew_vol_scale_max
+                                             : iteration::kAsSkewVolScaleDefaultMax;
+                    scale = iteration::as_skew_vol_scale(vol, config_.risk.as_skew_vol_scale_ref, upper);
                 }
             }
             as_skew_shift = skew_ratio * (as_skew_bps_eff / 1e4) * fair_price * clock * scale;
@@ -3282,6 +3289,25 @@ class L2MarketMakerBase : public Strategy
                              : (pol.skew_curve == iteration::SkewCurve::Stepped ? 2 : 0);
         it_skew_power_ = pol.skew_power;
         it_skew_knee_frac_ = pol.skew_knee_frac;
+        // c3 scale diagnostics (printed only when --as-skew-vol-scale-max is named): the maker's own flow volatility
+        // (ticks/s), the existing [0.5, 2.5] scale (pre) and the capped scale (eff), read from the current view's flow
+        // state -- the same state the target arithmetic reads.  The fields never enter the quote path.
+        it_as_vol_ticks_ = 0.0;
+        it_as_vol_scale_pre_ = 1.0;
+        it_as_vol_scale_ = 1.0;
+        if (config_.risk.as_skew_vol_scale_ref > 0.0)
+        {
+            const double vol = flow_volatility_ticks();
+            if (vol > 0.0)
+            {
+                it_as_vol_ticks_ = vol;
+                it_as_vol_scale_pre_ = iteration::as_skew_vol_scale(vol, config_.risk.as_skew_vol_scale_ref);
+                it_as_vol_scale_ = iteration::as_skew_vol_scale(
+                    vol, config_.risk.as_skew_vol_scale_ref,
+                    config_.risk.as_skew_vol_scale_max > 0.0 ? config_.risk.as_skew_vol_scale_max
+                                                             : iteration::kAsSkewVolScaleDefaultMax);
+            }
+        }
         it_price_ = ref_price;
         it_tick_bps_ = tb;
         it_q_bid_ = q_bid;
@@ -3338,6 +3364,13 @@ class L2MarketMakerBase : public Strategy
             char cap_suffix[96] = "";
             if (pol.usd_cap_k > 0.0)
                 std::snprintf(cap_suffix, sizeof(cap_suffix), " l_max_usd=%.4f L0_ct=%.2f", it_l_max_usd_, it_l0_ct_);
+            // The c3 cap diagnostics are appended only when the replay-only cap flag is named; with the flag absent the
+            // suffix is empty and the [I1] line is byte-identical to the recorded one.
+            char volscale_suffix[128] = "";
+            if (config_.risk.as_skew_vol_scale_max > 0.0)
+                std::snprintf(volscale_suffix, sizeof(volscale_suffix),
+                              " as_vol_ticks=%.4f as_vol_scale_pre=%.4f as_vol_scale=%.4f", it_as_vol_ticks_,
+                              it_as_vol_scale_pre_, it_as_vol_scale_);
             std::fprintf(stdout,
                          "[I1] ts=%llu price=%.6f tick_bps=%.4f sigma_short_bps=%.4f sigma_min_bps=%.4f sigma_warm=%d "
                          "q_ct=%.2f q_bid_ct=%.2f q_ask_ct=%.2f as5_q_bps=%.3f e_as_bps=%.3f delta0_bps=%.3f "
@@ -3347,7 +3380,7 @@ class L2MarketMakerBase : public Strategy
                          "q_med_samples_bid=%d q_med_samples_ask=%d q_med_fallback=%d room_bid_ct=%.2f "
                          "room_ask_ct=%.2f working_bid_ct=%.2f working_ask_ct=%.2f orders_per_side=%llu "
                          "share_bound=%d room_bound=%d inv_ratio=%.4f skew_ratio=%.4f skew_curve=%d skew_power=%.2f "
-                         "skew_knee_frac=%.2f%s%s\n",
+                         "skew_knee_frac=%.2f%s%s%s\n",
                          static_cast<unsigned long long>(ts), it_price_, it_tick_bps_, it_sigma_short_,
                          it_sigma_short_ * std::sqrt(60.0), it_sigma_warm_ ? 1 : 0, it_q_ct_, it_q_bid_, it_q_ask_,
                          it_as5_, it_eas_, it_delta0_bps_, it_delta0_ticks_, it_base_ticks_, it_size_ct_,
@@ -3358,7 +3391,7 @@ class L2MarketMakerBase : public Strategy
                          it_room_ask_ct_, it_working_bid_ct_, it_working_ask_ct_,
                          static_cast<unsigned long long>(it_orders_per_side_), it_share_bound_, it_room_bound_,
                          it_inv_ratio_, it_skew_ratio_, it_skew_curve_, it_skew_power_, it_skew_knee_frac_,
-                         config_.risk.linear_skew_off ? " linear_skew_off=1" : "", cap_suffix);
+                         config_.risk.linear_skew_off ? " linear_skew_off=1" : "", cap_suffix, volscale_suffix);
         }
         if (pol.l5_guard)
         {
@@ -3423,6 +3456,11 @@ class L2MarketMakerBase : public Strategy
     double it_l0_ct_{0.0};
     // Chain 1 USD cap (replay-only): L_max,USD = K*N0, logged in [I1] as `l_max_usd` when --usd-cap-k is on.
     double it_l_max_usd_{0.0};
+    // c3 cap diagnostics (only in the [I1] line when --as-skew-vol-scale-max is named): the maker's flow volatility
+    // (ticks/s), the existing [0.5, 2.5] scale (pre) and the capped scale (eff).  Log-only, never read by the quote path.
+    double it_as_vol_ticks_{0.0};
+    double it_as_vol_scale_pre_{1.0};
+    double it_as_vol_scale_{1.0};
     double it_leff_ct_{0.0};
     double it_c0_ct_{0.0};
     double it_ceff_ct_{0.0};

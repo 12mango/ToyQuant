@@ -245,6 +245,8 @@ struct StrategyFactoryConfig
     double reduce_only_taker_after_s = 0.0;
     bool as_skew_steady = false;
     double as_skew_vol_scale_ref = 0.0;
+    // Replay-only c3 cap on the A-S volatility scale (--as-skew-vol-scale-max=C; 0 = off, the recorded 2.5 clamp).
+    double as_skew_vol_scale_max = 0.0;
     bool as_skew_inward_round = false;
     double depth_depletion_pct = 0.0;
     double depth_depletion_ticks = 0.0;

@@ -31,6 +31,23 @@ inline constexpr double kAsAllInTicks = 2.4;  // 31-day all-in AS; 2.62 on 12-18
 inline constexpr double kRiskC = 1.0;         // c at p90 498 ms
 inline constexpr double kLatencyRiskS = 0.498;
 
+// The A-S volatility scale (--as-skew-vol-scale-ref=R, live key): the A-S bps is multiplied by
+// clamp((flow_vol_ticks_per_s / R)^2, kAsSkewVolScaleFloor, kAsSkewVolScaleDefaultMax).  The squared ratio makes
+// one bps meaningful across volatility regimes but is unbounded on a fast tape, so it is clamped; a cap below the
+// default upper clamp (--as-skew-vol-scale-max=C, replay-only c3 arm) replaces 2.5 while keeping the 0.5 floor.
+// Absent / zero ref returns 1.0, the unscaled arithmetic every recorded run without the flag carries.
+inline constexpr double kAsSkewVolScaleFloor = 0.5;
+inline constexpr double kAsSkewVolScaleDefaultMax = 2.5;
+
+inline double as_skew_vol_scale(double flow_vol_ticks_per_s, double ref_ticks_per_s,
+                                double max_scale = kAsSkewVolScaleDefaultMax)
+{
+    if (!(ref_ticks_per_s > 0.0) || !(flow_vol_ticks_per_s > 0.0)) return 1.0;
+    const double ratio = flow_vol_ticks_per_s / ref_ticks_per_s;
+    const double upper = max_scale > 0.0 ? max_scale : kAsSkewVolScaleDefaultMax;
+    return std::min(upper, std::max(kAsSkewVolScaleFloor, ratio * ratio));
+}
+
 // Owner P1 (2026-12-20): the inventory skew's shape.  The linear curve is the recorded arithmetic (f(u) = u); convex
 // and stepped give less skew at low/mid inventory and reach the same give at |u| = 1 (the inventory cap / comfort).
 //   convex:  f(u) = sign(u) * |u|^power        (power >= 1; power = 1 is linear)

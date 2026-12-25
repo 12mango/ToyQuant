@@ -646,6 +646,10 @@ struct AppConfig
     // The skew's volatility scaling: the A-S bps times clamp((sigma_local / this reference)^2, 0.5, 2.5); 0 disables the
     // scaling and leaves the fixed bps every recorded run carries.
     double as_skew_vol_scale_ref = 0.0;
+    // The replay-only c3 cap (--as-skew-vol-scale-max=C, C in [0.5, 2.5]; 0 = off): replaces the 2.5 upper clamp of
+    // that scale while keeping the 0.5 floor; needs --as-skew-vol-scale-ref>0; refused outside l2_replay / with
+    // --live-orders.  Absent (0) leaves every recorded run's arithmetic and [I1] line bit-identical.
+    double as_skew_vol_scale_max = 0.0;
     // The large-tick inward rounding: with the skew on, the closing side moves a whole tick towards the trade when
     // its shifted target is at least 0.3 tick into the move. Off by default -- it is measured as its own arm, not a
     // side effect of naming a skew.

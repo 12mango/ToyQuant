@@ -528,6 +528,90 @@ int main()
         }
     }
 
+    // The c3 A-S volatility-scale cap (--as-skew-vol-scale-max=C, replay-only, default off): it replaces the 2.5
+    // upper clamp of the A-S volatility scale (--as-skew-vol-scale-ref=R, clamp((sigma/R)^2, 0.5, 2.5)) and keeps the
+    // 0.5 floor; 0 is the off sentinel = the recorded 2.5 clamp; a named value lies in [0.5, 2.5]; it needs a ref to
+    // cap; a malformed/out-of-range value, a legacy replay, a ws run and a --live-orders leg are refused by name.
+    {
+        const auto parse_with = [&](std::vector<std::string> tokens, AppConfig& cfg, std::string& error) {
+            std::vector<char*> argv;
+            for (auto& token : tokens) argv.push_back(token.data());
+            return parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error);
+        };
+        const std::vector<std::string> base_tokens{"toy_quant", "l2_replay", trades_path.string(),
+                                                   depth_path.string(), "BTC-PERPETUAL", "0", "active_l2", "1",
+                                                   "prorata"};
+        const auto l2_with = [&](std::initializer_list<const char*> extra, AppConfig& cfg, std::string& error) {
+            std::vector<std::string> tokens = base_tokens;
+            for (const char* flag : extra) tokens.emplace_back(flag);
+            return parse_with(std::move(tokens), cfg, error);
+        };
+        {
+            AppConfig off;
+            std::string error;
+            assert(l2_with({}, off, error));
+            assert(off.as_skew_vol_scale_max == 0.0);
+            AppConfig capped;
+            std::string capped_error;
+            assert(l2_with({"--as-skew-vol-scale-ref=5", "--as-skew-vol-scale-max=1.5"}, capped, capped_error));
+            assert(capped.as_skew_vol_scale_ref == 5.0 && capped.as_skew_vol_scale_max == 1.5);
+            AppConfig off_named;
+            std::string off_named_error;
+            assert(l2_with({"--as-skew-vol-scale-ref=5", "--as-skew-vol-scale-max=0"}, off_named, off_named_error));
+            assert(off_named.as_skew_vol_scale_max == 0.0);
+            AppConfig half;
+            std::string half_error;
+            assert(l2_with({"--as-skew-vol-scale-ref=5", "--as-skew-vol-scale-max=0.5"}, half, half_error));
+            assert(half.as_skew_vol_scale_max == 0.5);
+            AppConfig full;
+            std::string full_error;
+            assert(l2_with({"--as-skew-vol-scale-ref=5", "--as-skew-vol-scale-max=2.5"}, full, full_error));
+            assert(full.as_skew_vol_scale_max == 2.5);
+        }
+        {
+            // No ref to cap: refused by name rather than silently ignored.
+            AppConfig refused;
+            std::string error;
+            assert(!l2_with({"--as-skew-vol-scale-max=1.5"}, refused, error));
+            assert(error.find("--as-skew-vol-scale-max") != std::string::npos);
+            assert(error.find("--as-skew-vol-scale-ref") != std::string::npos);
+        }
+        for (const char* bad : {"--as-skew-vol-scale-max=0.4", "--as-skew-vol-scale-max=2.6",
+                                "--as-skew-vol-scale-max=-1", "--as-skew-vol-scale-max=abc",
+                                "--as-skew-vol-scale-max=nan", "--as-skew-vol-scale-max=1.5x",
+                                "--as-skew-vol-scale-max="})
+        {
+            AppConfig refused;
+            std::string bad_error;
+            assert(!l2_with({"--as-skew-vol-scale-ref=5", bad}, refused, bad_error));
+            assert(bad_error.find("--as-skew-vol-scale-max") != std::string::npos);
+        }
+        {
+            // Replay-only: the legacy L1 replay, a ws live-rehearsal run and a --live-orders leg are each refused.
+            std::vector<std::string> legacy{"toy_quant", "replay", trades_path.string(), depth_path.string(),
+                                            "AAPL", "0", "optimized", "1000000", "prorata",
+                                            "--as-skew-vol-scale-ref=5", "--as-skew-vol-scale-max=1.5"};
+            AppConfig refused;
+            std::string error;
+            assert(!parse_with(std::move(legacy), refused, error));
+            assert(error.find("--as-skew-vol-scale-max") != std::string::npos);
+            std::vector<std::string> ws{"toy_quant", "ws", "127.0.0.1:1", "BTC-PERPETUAL", "active_l2", "1",
+                                        "prorata", "--as-skew-vol-scale-ref=5", "--as-skew-vol-scale-max=1.5"};
+            AppConfig ws_refused;
+            std::string ws_error;
+            assert(!parse_with(std::move(ws), ws_refused, ws_error));
+            assert(ws_error.find("replay-only") != std::string::npos);
+            std::vector<std::string> live = base_tokens;
+            live.insert(live.end(), {"--as-skew-vol-scale-ref=5", "--as-skew-vol-scale-max=1.5", "--live-orders",
+                                     "--venue-endpoint=127.0.0.1:8768", "--venue-max-orders=100"});
+            AppConfig live_refused;
+            std::string live_error;
+            assert(!parse_with(std::move(live), live_refused, live_error));
+            assert(live_error.find("replay-only") != std::string::npos);
+            assert(live_error.find("--as-skew-vol-scale-max") != std::string::npos);
+        }
+    }
+
     // The P1-1 arms (--close-give-* and --cancel-adds-*, replay-only, default off): the two |position| hysteresis
     // pairs in contracts plus the closing-side distance in ticks parse on l2_replay; zero on-threshold is the off
     // state, zero off-threshold means no hysteresis band, and the malformed/out-of-range/order-broken forms, a ws

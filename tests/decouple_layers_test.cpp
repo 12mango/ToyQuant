@@ -189,6 +189,29 @@ void test_quoting_core()
     assert((decouple::quoting::layer_split_contracts(1, 0.5) == std::pair<int64_t, int64_t>{1, 0}));
     assert((decouple::quoting::layer_split_contracts(10, 0.5) == std::pair<int64_t, int64_t>{5, 5}));
     assert((decouple::quoting::layer_split_contracts(5, 0.5) == std::pair<int64_t, int64_t>{3, 2}));
+    // c3 A-S volatility-scale cap (--as-skew-vol-scale-max=C, replay-only): the existing scale is
+    // clamp((vol/R)^2, 0.5, 2.5); the cap replaces only the 2.5 upper clamp and keeps the 0.5 floor.  The default path
+    // must reproduce the recorded expression bit-for-bit (0.0 tolerance): every recorded run carries it.
+    for (double v : {1.0, 2.0, 3.5355339059327378, 5.0, 6.0, 7.0, 10.0, 33.0})
+    {
+        const double ratio = v / 5.0;
+        const double recorded = std::min(2.5, std::max(0.5, ratio * ratio));
+        near(decouple::quoting::as_skew_vol_scale(v, 5.0), recorded, 0.0, "as_vol_scale default bit-exact");
+        near(decouple::quoting::as_skew_vol_scale(v, 5.0, 2.5), recorded, 0.0, "as_vol_scale cap=2.5 bit-exact");
+    }
+    near(decouple::quoting::as_skew_vol_scale(0.0, 5.0), 1.0, 0.0, "as_vol_scale cold flow");
+    near(decouple::quoting::as_skew_vol_scale(5.0, 0.0), 1.0, 0.0, "as_vol_scale no ref");
+    near(decouple::quoting::as_skew_vol_scale(2.0, 5.0), 0.5, 0.0, "as_vol_scale low clamp");
+    near(decouple::quoting::as_skew_vol_scale(5.0, 5.0), 1.0, 0.0, "as_vol_scale neutral");
+    near(decouple::quoting::as_skew_vol_scale(10.0, 5.0), 2.5, 0.0, "as_vol_scale default high clamp");
+    near(decouple::quoting::as_skew_vol_scale(10.0, 5.0, 1.5), 1.5, 0.0, "as_vol_scale c3 cap binds");
+    near(decouple::quoting::as_skew_vol_scale(5.5, 5.0, 1.5), 1.21, 1e-12, "as_vol_scale below cap unchanged");
+    near(decouple::quoting::as_skew_vol_scale(5.0 * std::sqrt(1.5), 5.0, 1.5), 1.5, 1e-12, "as_vol_scale cap boundary");
+    near(decouple::quoting::as_skew_vol_scale(8.0, 5.0, 2.0), 2.0, 0.0, "as_vol_scale cap=2.0");
+    near(decouple::quoting::as_skew_vol_scale(10.0, 5.0, 0.0), 2.5, 0.0, "as_vol_scale cap=0 is the default clamp");
+    // cap only moves the upper bound: below the 0.5 floor and between 0.5 and the cap both paths agree.
+    near(decouple::quoting::as_skew_vol_scale(4.0, 5.0, 1.5), decouple::quoting::as_skew_vol_scale(4.0, 5.0), 0.0,
+         "as_vol_scale cap does not touch the calm path");
     // sample_median (layer 1): even count -> mean of the two middle values; empty -> 0.
     near(decouple::market::sample_median({3.0, 1.0, 2.0}), 2.0, 0.0, "median odd");
     near(decouple::market::sample_median({1.0, 2.0, 3.0, 4.0}), 2.5, 0.0, "median even");
@@ -201,6 +224,7 @@ void test_quoting_core()
     near(iteration::skew_curve_value(0.5, iteration::SkewCurve::Convex, 2.0, 0.5),
          decouple::quoting::skew_curve_value(0.5, decouple::quoting::SkewCurve::Convex, 2.0, 0.5), 0.0,
          "re-export skew");
+    near(iteration::as_skew_vol_scale(10.0, 5.0, 1.5), 1.5, 0.0, "re-export as_vol_scale");
     assert(iteration::clip_taper_quantity(100, 0.5, 2.0, 10.0, 10) ==
            decouple::quoting::clip_taper_quantity(100, 0.5, 2.0, 10.0, 10));
     assert(iteration::p1_clip_contracts(10, 20.0, 0.5, 20, 10, 10) ==
