@@ -96,6 +96,22 @@ void MatchingEngine::advance_to(uint64_t ts)
     }
 }
 
+bool MatchingEngine::deliver_pending_order(uint64_t order_id)
+{
+    const auto it = std::find_if(in_flight_orders_.begin(), in_flight_orders_.end(),
+                                 [order_id](const auto& entry) { return entry.second.id == order_id; });
+    if (it == in_flight_orders_.end()) return false;
+    const uint64_t arrival = it->first;
+    const exchange::Order order = it->second;
+    in_flight_orders_.erase(it);
+    in_flight_ids_.erase(order.id);
+    // The arrival the latency gave the order is still the moment the venue would have received it, and the book it
+    // trades against is the last one the tape left: there is no later event to advance the clock to.
+    now_ts_ = std::max(now_ts_, arrival);
+    send_order_now(order);
+    return true;
+}
+
 void MatchingEngine::reject_order(const exchange::Order& order, const char* reason)
 {
     ++rejected_orders_;

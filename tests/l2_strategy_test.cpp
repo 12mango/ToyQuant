@@ -374,6 +374,10 @@ int main()
         assert(std::abs(exit_orders[0].price - exit_view.top.bid_price) < 1e-9);
         // What is carried, never more: six units, not the ten-unit clip.
         assert(exit_orders[0].quantity == 6);
+        // The exit carries its own reduce-only taker flags so a run whose quotes are post-only cannot have the global
+        // override cancel it before it flattens (audit 2026-12-24).
+        assert(exit_orders[0].reduce_only);
+        assert(!exit_orders[0].post_only);
         assert(passive_orders.size() == 1 && passive_orders[0].side == Side::Sell);
         assert(passive_orders[0].price > exit_orders[0].price);
         assert(passive_orders[0].quantity == 10);

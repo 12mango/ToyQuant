@@ -1,13 +1,20 @@
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <fstream>
+#include <memory>
 #include <stdexcept>
 #include <unordered_map>
+#include <vector>
 
 #include "accounting/portfolio.h"
+#include "app/app_config.h"
+#include "app/close_out_controller.h"
 #include "app/heartbeat.h"
 #include "app/pipeline.h"
+#include "app/tick_recorder.h"
 #include "exchange/matching_engine.h"
+#include "lines/recorded_venue.h"
 #include "market/funding_rate.h"
 #include "orderbook/top_of_book.h"
 #include "strategy/maker/l2_market_maker_base.h"
@@ -111,6 +118,16 @@ class LateFillVenue : public IMatchingEngine
     void set_session_cap_reached(bool on) { session_cap_reached_ = on; }
     bool session_cap_reached() const override { return session_cap_reached_; }
     std::size_t sent_orders() const { return sent_.size(); }
+    // Every order the venue was handed, in id order: the exchange-level fields (type, reduce_only, post_only) are
+    // what the post-only override is a statement about, and the strategy's own order does not carry them.
+    std::vector<exchange::Order> sent_order_list() const
+    {
+        std::vector<exchange::Order> orders;
+        orders.reserve(sent_.size());
+        for (const auto& entry : sent_) orders.push_back(entry.second);
+        std::sort(orders.begin(), orders.end(), [](const auto& left, const auto& right) { return left.id < right.id; });
+        return orders;
+    }
 
    private:
     void emit(const ExecutionReport& report)
@@ -719,6 +736,286 @@ int main()
         assert(std::abs(banded.spread_bps - 50.0) < 1e-9);
         const auto* band_flat = band_portfolio.find_position("BAND");
         assert(band_flat != nullptr && band_flat->quantity == 0);
+    }
+
+    // A global --post-only override cancels the flatten order in replay (a post-only IOC never fills), so the
+    // residual stays on the ledger; --flatten-reduce-only marks the order reduce-only so the close crosses like the
+    // live one and the account is actually flat. Measured 2026-12-24 on the LAB 12-08 S2 stop frontier: without the
+    // flag every close reported `closed=0 no_liquidity=1` and the residual was marked at the EOD bid.
+    {
+        test_support::TempFile po_orders_file("pipeline_close_out_postonly_orders.csv");
+        test_support::TempFile po_trades_file("pipeline_close_out_postonly_trades.csv");
+        std::ofstream po_orders = po_orders_file.open();
+        std::ofstream po_trades = po_trades_file.open();
+        L2MarketMakerBase po_strategy(L2MarketMakerBaseConfig{
+            .risk = {
+                .inventory_limit = 100,
+            },
+            .quote = {
+                .order_size = 10,
+                .base_spread = 0.5,
+                .tick_size = 1.0,
+            },
+            .signal = {
+                .signal_mode = L2SignalMode::Baseline,
+            },
+        });
+        MatchingEngine po_engine(1.0, FeeSchedule{.maker_rate = 0.0002,
+                                                  .taker_rate = 0.0005,
+                                                  .quantity_scale = 1,
+                                                  .unit_notional_usd = 10.0});
+        Portfolio po_portfolio(1, 1000.0, 10.0);
+        Pipeline po_pipeline(po_orders, po_trades, po_strategy, po_engine, po_portfolio, 1.0);
+        po_pipeline.set_collateral(1000.0, 10.0, 1, 1.0);
+        po_pipeline.set_post_only(true);
+        po_pipeline.set_close_out_cross_bps(50.0);
+        po_pipeline.process_l2_market_view(L2MarketView{.symbol = "PO",
+                                                        .ts = 10,
+                                                        .top = TopOfBook{100.0, 100, 101.0, 100},
+                                                        .micro_price = 100.5});
+        po_pipeline.process_l2_market_trade(MarketTrade{11, "PO", 100.0, 200, Side::Sell, 1, "deribit"});
+        const auto* po_open = po_portfolio.find_position("PO");
+        assert(po_open != nullptr && po_open->quantity == 10);
+        po_pipeline.process_l2_market_view(L2MarketView{.symbol = "PO",
+                                                        .ts = 12,
+                                                        .top = TopOfBook{100.0, 100, 101.0, 100},
+                                                        .micro_price = 100.5});
+        const WindDownSummary cancelled = po_pipeline.close_out(13);
+        assert(cancelled.attempted());
+        assert(cancelled.closed_quantity == 0);
+        assert(cancelled.no_liquidity);
+        const auto* po_still_open = po_portfolio.find_position("PO");
+        assert(po_still_open != nullptr && po_still_open->quantity == 10);
+        po_pipeline.set_flatten_reduce_only(true);
+        const WindDownSummary closed = po_pipeline.close_out(14);
+        assert(closed.attempted());
+        assert(closed.closed_quantity == 10);
+        assert(closed.residual == 0);
+        const auto* po_flat = po_portfolio.find_position("PO");
+        assert(po_flat != nullptr && po_flat->quantity == 0);
+    }
+
+    // 疑点 A (2026-12-24): the post-only override never reaches a reduce-only close, and a live run's session pump has
+    // to survive the close-out. The close-out runs on every daily STANDBY boundary (00:00-00:01 in both live profiles),
+    // and the kill-switch exit later in the day goes through `send_close_order`: without the pump that call takes the
+    // replay branch, the override marks the close a post-only limit order, nothing fills, and the position stays on
+    // the account for the rest of the session. The venue here is the live-shaped one: reduce-only orders fill on
+    // placement, quotes rest, and a refused cancel emits the fill that made it unfillable.
+    {
+        test_support::TempFile live_orders_file("pipeline_live_close_orders.csv");
+        test_support::TempFile live_trades_file("pipeline_live_close_trades.csv");
+        std::ofstream live_orders = live_orders_file.open();
+        std::ofstream live_trades = live_trades_file.open();
+        AppConfig live_cfg;
+        Logger live_logger;
+        L2MarketMakerBase live_strategy(L2MarketMakerBaseConfig{
+            .risk = {.inventory_limit = 100},
+            .quote = {.order_size = 10, .base_spread = 1.0, .tick_size = 0.5},
+            .signal = {.signal_mode = L2SignalMode::Baseline},
+        });
+        LateFillVenue live_venue;
+        Portfolio live_portfolio(1, 1000.0, 10.0);
+        Pipeline live_pipeline(live_orders, live_trades, live_strategy, live_venue, live_portfolio, 0.5);
+        live_pipeline.set_collateral(1000.0, 10.0, 1, 1.0);
+        live_pipeline.set_post_only(true);
+        live_pipeline.set_close_out_cross_bps(50.0);
+        TickRecorder live_recorder(live_cfg);
+        CloseOutController live_close(live_cfg, live_logger, live_pipeline, live_portfolio, nullptr, live_recorder,
+                                      /*live_enabled=*/true);
+        // The session-wide pump a live run installs once (Application::run_l2_session_mode).
+        live_pipeline.set_venue_pump([] {});
+        assert(live_pipeline.has_venue_pump());
+
+        // Open a short through the venue's late-fill shape: the sell quote's cancel is refused and the fill follows.
+        live_venue.fill_next_cancel(1);
+        live_pipeline.process_l2_market_view(L2MarketView{.symbol = "LIVE",
+                                                          .ts = 10,
+                                                          .top = TopOfBook{100.0, 100, 100.5, 100},
+                                                          .micro_price = 100.25});
+        live_pipeline.process_l2_market_view(L2MarketView{.symbol = "LIVE",
+                                                          .ts = 11,
+                                                          .top = TopOfBook{100.5, 100, 101.0, 100},
+                                                          .micro_price = 100.75});
+        const auto* live_open = live_portfolio.find_position("LIVE");
+        assert(live_open != nullptr && live_open->quantity == -10);
+
+        // The daily STANDBY close-out: the exit is the live venue's reduce-only market order, and the session pump
+        // survives it (a pump this call did not install is not its to clear).
+        live_close.close_out();
+        assert(live_pipeline.has_venue_pump());
+        const auto* live_flat = live_portfolio.find_position("LIVE");
+        assert(live_flat != nullptr && live_flat->quantity == 0);
+        auto live_sent = live_venue.sent_order_list();
+        const exchange::Order* standby_close = nullptr;
+        for (const auto& order : live_sent)
+            if (order.time_in_force == TimeInForce::Ioc && order.reduce_only) standby_close = &order;
+        assert(standby_close != nullptr);
+        assert(standby_close->type == exchange::OrderType::Market);
+        assert(standby_close->reduce_only);
+        assert(!standby_close->post_only);
+
+        // Now the kill switch. A fresh short is opened the same way, the market moves against it, and the switch
+        // latches: the close it sends goes down the live branch because the pump is still installed, so it is a
+        // reduce-only market order and it fills.
+        live_pipeline.set_kill_switch_loss_usd(0.0001);
+        live_pipeline.process_l2_market_view(L2MarketView{.symbol = "LIVE",
+                                                          .ts = 12,
+                                                          .top = TopOfBook{100.5, 100, 101.0, 100},
+                                                          .micro_price = 100.75});
+        live_venue.fill_next_cancel(1);
+        live_pipeline.process_l2_market_view(L2MarketView{.symbol = "LIVE",
+                                                          .ts = 13,
+                                                          .top = TopOfBook{101.0, 100, 101.5, 100},
+                                                          .micro_price = 101.25});
+        const auto* live_short = live_portfolio.find_position("LIVE");
+        assert(live_short != nullptr && live_short->quantity < 0);
+        live_pipeline.process_l2_market_view(L2MarketView{.symbol = "LIVE",
+                                                          .ts = 14,
+                                                          .top = TopOfBook{130.0, 100, 130.5, 100},
+                                                          .micro_price = 130.25});
+        auto halted = live_pipeline.summary();
+        assert(halted.kill_switch_triggered);
+        assert(halted.kill_switch_closed_quantity == 10);
+        live_sent = live_venue.sent_order_list();
+        const exchange::Order* halt_close = nullptr;
+        for (const auto& order : live_sent)
+            if (order.time_in_force == TimeInForce::Ioc && order.reduce_only) halt_close = &order;
+        assert(halt_close != nullptr);
+        assert(halt_close->type == exchange::OrderType::Market);
+        assert(halt_close->reduce_only);
+        assert(!halt_close->post_only);
+        const auto* after_halt = live_portfolio.find_position("LIVE");
+        assert(after_halt != nullptr && after_halt->quantity == 0);
+    }
+
+    // The replay branch of the same override, pinned: no session pump and no --flatten-reduce-only means the close is
+    // a plain limit IOC, the override marks it post-only, and it fills nothing -- the convention every recorded run
+    // was measured under, and what the flag exists to change.
+    {
+        test_support::TempFile replay_orders_file("pipeline_replay_close_orders.csv");
+        test_support::TempFile replay_trades_file("pipeline_replay_close_trades.csv");
+        std::ofstream replay_orders = replay_orders_file.open();
+        std::ofstream replay_trades = replay_trades_file.open();
+        L2MarketMakerBase replay_strategy(L2MarketMakerBaseConfig{
+            .risk = {.inventory_limit = 100},
+            .quote = {.order_size = 10, .base_spread = 1.0, .tick_size = 0.5},
+            .signal = {.signal_mode = L2SignalMode::Baseline},
+        });
+        LateFillVenue replay_venue;
+        Portfolio replay_portfolio(1, 1000.0, 10.0);
+        Pipeline replay_pipeline(replay_orders, replay_trades, replay_strategy, replay_venue, replay_portfolio, 0.5);
+        replay_pipeline.set_post_only(true);
+        replay_pipeline.set_close_out_cross_bps(50.0);
+        replay_venue.fill_next_cancel(1);
+        replay_pipeline.process_l2_market_view(L2MarketView{.symbol = "REPLAY",
+                                                            .ts = 10,
+                                                            .top = TopOfBook{100.0, 100, 100.5, 100},
+                                                            .micro_price = 100.25});
+        replay_pipeline.process_l2_market_view(L2MarketView{.symbol = "REPLAY",
+                                                            .ts = 11,
+                                                            .top = TopOfBook{100.5, 100, 101.0, 100},
+                                                            .micro_price = 100.75});
+        const auto* replay_open = replay_portfolio.find_position("REPLAY");
+        assert(replay_open != nullptr && replay_open->quantity == -10);
+        assert(!replay_pipeline.has_venue_pump());
+        const WindDownSummary replay_close = replay_pipeline.close_out(12);
+        assert(replay_close.closed_quantity == 0);
+        assert(replay_close.no_liquidity);
+        const auto replay_sent = replay_venue.sent_order_list();
+        const exchange::Order* replay_exit = nullptr;
+        for (const auto& order : replay_sent)
+            if (order.time_in_force == TimeInForce::Ioc) replay_exit = &order;
+        assert(replay_exit != nullptr);
+        assert(replay_exit->type == exchange::OrderType::Limit);
+        assert(!replay_exit->reduce_only);
+        assert(replay_exit->post_only);
+    }
+
+    // 疑点 B (2026-12-24): with order latency the end-of-feed close-out used to stay in flight past the tape -- its
+    // arrival is one latency after the last event, and no event remains to advance the clock. With
+    // --flatten-reduce-only the replay's close is the live venue's reduce-only market order, so the end-of-feed close
+    // delivers it at the last book; flag-off replays keep the recorded EOD-bid convention and their order is never
+    // delivered, so their recorded numbers do not move. The clock is an epoch in milliseconds, as an OKX cut is: a
+    // fixture counting from zero is read as microseconds and 250 ms would be 250,000 ticks (see clock_units.h).
+    {
+        auto case_run = [](bool flatten, bool deliver, bool record, int64_t& remaining, WindDownSummary& out)
+        {
+            constexpr uint64_t kT0 = 1'800'000'000'000ULL;
+            test_support::TempFile eod_orders_file("pipeline_eod_orders.csv");
+            test_support::TempFile eod_trades_file("pipeline_eod_trades.csv");
+            std::ofstream eod_orders = eod_orders_file.open();
+            std::ofstream eod_trades = eod_trades_file.open();
+            L2MarketMakerBase eod_strategy(L2MarketMakerBaseConfig{
+                .risk = {.inventory_limit = 100},
+                .quote = {.order_size = 10, .base_spread = 0.5, .tick_size = 1.0},
+                .signal = {.signal_mode = L2SignalMode::Baseline},
+            });
+            MatchingEngine eod_engine(1.0,
+                                      FeeSchedule{.maker_rate = 0.0002,
+                                                  .taker_rate = 0.0005,
+                                                  .quantity_scale = 1,
+                                                  .unit_notional_usd = 10.0},
+                                      MatchingEngineConfig{.order_latency_us = 250'000});
+            Portfolio eod_portfolio(1, 1000.0, 10.0);
+            // The recorded path is the decorator every recorded cell goes through (`--record-orders`): a call it
+            // does not forward answers the interface's default, which is how the first delivery fix stayed a no-op
+            // in every run that recorded its orders.
+            test_support::TempFile eod_rec_file("pipeline_eod_rec_orders.csv");
+            std::unique_ptr<RecordingEngine> eod_recorder;
+            if (record) eod_recorder = std::make_unique<RecordingEngine>(eod_engine, eod_rec_file.path().string());
+            IMatchingEngine& eod_venue = eod_recorder ? static_cast<IMatchingEngine&>(*eod_recorder) : eod_engine;
+            Pipeline eod_pipeline(eod_orders, eod_trades, eod_strategy, eod_venue, eod_portfolio, 1.0);
+            eod_pipeline.set_collateral(1000.0, 10.0, 1, 1.0);
+            eod_pipeline.set_post_only(true);
+            eod_pipeline.set_close_out_cross_bps(50.0);
+            if (flatten) eod_pipeline.set_flatten_reduce_only(true);
+            // Quote at T0 arrives at T0+250 ms and rests; the trade at T0+500 fills the bid (queue ahead 100, 200 sold).
+            eod_pipeline.process_l2_market_view(L2MarketView{.symbol = "EOD",
+                                                             .ts = kT0,
+                                                             .top = TopOfBook{100.0, 100, 101.0, 100},
+                                                             .micro_price = 100.5});
+            eod_pipeline.process_l2_market_trade(
+                MarketTrade{kT0 + 500, "EOD", 100.0, 200, Side::Sell, 1, "deribit"});
+            const auto* eod_open = eod_portfolio.find_position("EOD");
+            assert(eod_open != nullptr && eod_open->quantity == 10);
+            eod_pipeline.process_l2_market_view(L2MarketView{.symbol = "EOD",
+                                                             .ts = kT0 + 1000,
+                                                             .top = TopOfBook{100.0, 100, 101.0, 100},
+                                                             .micro_price = 100.5});
+            out = eod_pipeline.close_out(kT0 + 1000, deliver);
+            const auto* eod_after = eod_portfolio.find_position("EOD");
+            remaining = eod_after != nullptr ? eod_after->quantity : 0;
+        };
+        int64_t remaining = 0;
+        WindDownSummary summary;
+
+        // Flag off: the recorded convention, unchanged even when the end-of-feed delivery is asked for.
+        case_run(false, true, false, remaining, summary);
+        assert(summary.attempted());
+        assert(summary.closed_quantity == 0);
+        assert(summary.no_liquidity);
+        assert(remaining == 10);
+
+        // Flag on, no delivery: the bug this fixes -- the order sits in flight past the tape and the residual is left.
+        case_run(true, false, false, remaining, summary);
+        assert(summary.closed_quantity == 0);
+        assert(summary.no_liquidity);
+        assert(remaining == 10);
+
+        // Flag on, end-of-feed close: the reduce-only market order lands at the last book and fills at the touch.
+        case_run(true, true, false, remaining, summary);
+        assert(summary.closed_quantity == 10);
+        assert(summary.residual == 0);
+        assert(!summary.no_liquidity);
+        assert(remaining == 0);
+
+        // The same close with the order recorder around the engine (`--record-orders`, every recorded cell): the
+        // delivery has to reach the venue through the decorator, or the run's fills are the old convention again.
+        case_run(true, true, true, remaining, summary);
+        assert(summary.closed_quantity == 10);
+        assert(summary.residual == 0);
+        assert(!summary.no_liquidity);
+        assert(remaining == 0);
     }
 
     // A close the venue cannot finish says so. The exit is an IOC, so it takes what the touch displays and leaves the

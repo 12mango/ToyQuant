@@ -836,8 +836,8 @@ int Application::run_l2_session_mode() const
     recorder.open_market_recording();
     // The graceful stop, on the thread that can see the venue: stop new orders, cancel what it still holds, and end
     // the session once it answers zero.
-    CloseOutController close_out(cfg_, logger, session.pipeline(), session.portfolio(), &live_driver,
-                                 recorder);
+    CloseOutController close_out(cfg_, logger, session.pipeline(), session.portfolio(), &live_driver, recorder,
+                                 live_driver.enabled());
     session.start_heartbeat();
     session.set_close_out(close_out);
     install_reload_signal();
@@ -845,7 +845,7 @@ int Application::run_l2_session_mode() const
 
     // The session's end, before the final mark: closing the position is what makes the [PNL] below a realized
     // result rather than a mark, and pricing the exit is the only way to say what the mark was optimistic by.
-    if (cfg_.close_out) close_out.close_out();
+    if (cfg_.close_out) close_out.close_out(true);
     close_out.final_mark(session.final_mid());
     const MarketDataValidationSummary& validation = session.validation_summary();
     logger.log("[L2 DATA] events=", validation.events, " trades=", validation.trades,
@@ -1003,6 +1003,7 @@ void Application::run_multi_book_mode() const
         leg.pipeline->set_collateral(cfg_.starting_cash_usd, leg.instrument.unit_notional_usd,
                                      leg.instrument.quantity_scale, leg.instrument.multiplier);
         leg.pipeline->set_close_out_cross_bps(cfg_.close_out_cross_bps);
+        leg.pipeline->set_flatten_reduce_only(cfg_.flatten_reduce_only);
         leg.pipeline->set_inv_above_limit(cfg_.inventory_limit_override, cfg_.inv_above_frac);
         leg.pipeline->set_profiler(profiler);
         apply_pipeline_limits(*leg.pipeline);
