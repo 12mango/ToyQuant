@@ -580,6 +580,10 @@ struct AppConfig
     // 0 means "use the strategy default". This is the other half of the fill-rate question: a quote
     // that is replaced on every twitch never holds a queue position long enough to reach the front.
     uint64_t refresh_price_ticks_override = 0;
+    // The same refresh threshold as basis points of the last quoted fair price, from --refresh-price-bps: a physical
+    // distance that survives a venue tick change (one old tick ~25 bps at 0.04 becomes ~2.5 bps at 0.00001). 0
+    // leaves the tick-count ruler in charge; the parser refuses naming both so a run says which ruler it measured.
+    double refresh_price_bps = 0.0;
     // The decision layer's expected-value gate: a quote must cover the maker fee plus this many extra
     // ticks, and 0 leaves the gate off, which is what every run recorded in the documents asks for.
     double edge_cover_ticks = 0.0;
@@ -655,6 +659,11 @@ struct AppConfig
     // The skew's volatility scaling: the A-S bps times clamp((sigma_local / this reference)^2, 0.5, 2.5); 0 disables the
     // scaling and leaves the fixed bps every recorded run carries.
     double as_skew_vol_scale_ref = 0.0;
+    // The same reference in physical bps/s, from --as-skew-vol-scale-ref-bps: flow speed (volatility_ticks * tick_bps)
+    // over a fixed bps/s reference, so a tick change does not move the ratio (at 0.00001 the same tape reads ~10x the
+    // tick speed and a ticks/s reference squares that into the 2.5 clamp). 0 leaves the ticks/s reference in charge;
+    // the parser refuses naming both.
+    double as_skew_vol_scale_ref_bps = 0.0;
     // The large-tick inward rounding: with the skew on, the closing side moves a whole tick towards the trade when
     // its shifted target is at least 0.3 tick into the move. Off by default -- it is measured as its own arm, not a
     // side effect of naming a skew.
