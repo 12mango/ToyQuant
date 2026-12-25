@@ -1,10 +1,12 @@
 #include "lines/venue_market_decoder.h"
 
+#include <algorithm>
 #include <cmath>
 
 std::string RelayStats::to_log_string() const
 {
-    return "trades=" + std::to_string(trades) + " book_messages=" + std::to_string(book_messages) +
+    return "trades=" + std::to_string(trades) + " trade_prints=" + std::to_string(trade_prints) +
+           " book_messages=" + std::to_string(book_messages) +
            " depth_rows=" + std::to_string(depth_rows) + " gaps=" + std::to_string(gaps) +
            " reconnects=" + std::to_string(reconnects) + " parse_errors=" + std::to_string(parse_errors) +
            " queue_high_water=" + std::to_string(queue_high_water) +
@@ -47,7 +49,7 @@ void VenueDecoder::decode(std::string_view message, std::vector<std::string>& ro
     const std::string name = channel->as_text();
     if (name == "trades")
         decode_trades(root, symbol, rows, stats);
-    else if (name == "books" || name == "books5" || name == "bbo-tbt")
+    else if (name == "books" || name == "books5" || name == "bbo-tbt" || name == "books-l2-tbt")
         decode_books(root, symbol, rows, stats);
 }
 
@@ -70,6 +72,12 @@ void VenueDecoder::decode_trades(const Json& root, const std::string& symbol, st
         const Json* side = trade.find("side");
         const Json* price = trade.find("px");
         const Json* size = trade.find("sz");
+        // The venue may merge several fills of one taker order at one price into a record; `count` is how many
+        // and `tradeId` the last of them (docs: "the last trade ID in the trades aggregation").
+        int64_t print_count = 1;
+        if (const Json* count = trade.find("count"); count != nullptr)
+            print_count = std::max<int64_t>(1, static_cast<int64_t>(std::llround(count->as_double())));
+        stats.trade_prints += static_cast<uint64_t>(print_count);
         std::string row = "okx,";
         row += symbol;
         row += ',';

@@ -213,8 +213,8 @@ tier1() {
   # Declared unconditionally because a mode skips blocks, and `set -u` refuses to read a counter that the skipped
   # block would have declared: the summary asks about every one of them whichever half was run.
   local fields_check=0 prose_check=0 verdict_check=0 risk_check=0 rec_ok=0 thr_ok=0 broker_ok=0 multi_ok=0 \
-        session_ok=0 close_ok=0 halt_ok=0 halted_ok=0 runtime_ok=0 depth_guard_ok=0 doc_check=0 tool_check=0 leak_check=0 live_cfg_ok=0 \
-        stop_ok=0
+        session_ok=0 close_ok=0 fairref_ok=0 continuous_ok=0 halt_ok=0 halted_ok=0 runtime_ok=0 depth_guard_ok=0 \
+        doc_check=0 tool_check=0 leak_check=0 live_cfg_ok=0 stop_ok=0
   # Every metric field a summary prints has to be written somewhere. A field that is read but never
   # written looks exactly like a field whose value is zero, and this project shipped four of those in
   # one line before. Source-level, so it costs nothing and runs on every edit.
@@ -473,7 +473,7 @@ tier1() {
   # three fields must reproduce the default-off run; `--continuous-replay` keeps the view state across the gap:
   # window mode closes out and re-enters flat with fresh q_med samples, continuous mode carries the 11 ct and its
   # 1,200-odd q_med samples and closes out only at the feed end.
-  local fairref_ok=0 continuous_ok=0 synth_dir synth_sched off_out nofair_out on_out fair_line off_reentry on_reentry
+  local synth_dir synth_sched off_out nofair_out on_out fair_line off_reentry on_reentry
   local off_i1 on_i1 off_samples on_samples
   synth_dir=$(mktemp -d)
   python3 - "$synth_dir" <<'PY'

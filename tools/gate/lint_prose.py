@@ -341,6 +341,9 @@ def main():
                         # order channel's four are its listener, its simulated venue and what that venue
                         # writes and caps.
                         "--ping-seconds", "--drop-after-seconds",
+                        # The market leg's channel choice and its raw-frame capture: the relay owns both, and the
+                        # live guide names them for the stream-resolution note (audit 2026-12-26).
+                        "--books-channel", "--capture",
                         "--order-listen", "--simulate-orders", "--order-cap", "--order-capture",
                         # The private route's endpoint. A flag of the relay, not of the engine: the document
                         # that names it is the live guide, and the relay is the tool that dials it.
