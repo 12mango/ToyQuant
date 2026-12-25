@@ -9,6 +9,8 @@
 #include <utility>
 #include <vector>
 
+#include "strategy/decouple/plugins.h"
+#include "strategy/decouple/risk_guardrails.h"
 #include "strategy/maker/l2_market_maker_base.h"
 #include "strategy/maker/ml_toxicity_flat_model.h"
 #include "strategy/maker/ml_toxicity_model.h"
@@ -63,8 +65,8 @@ struct ActiveL2MarketMakerConfig
     // trigger (both require a positive threshold before comparing): invalid data cannot arm a jump.
     double jump_threshold_bps(double tick_size, double mid) const
     {
-        if (!(jump_bps_per_tick > 0.0) || !(tick_size > 0.0) || !(mid > 0.0)) return -1.0;
-        return std::max(kJumpFloorBps, jump_bps_per_tick * tick_size / mid * 1.0e4);
+        // The pure ruler lives in the RiskGuardrails layer (decouple::risk::jump_threshold_bps); same arithmetic.
+        return decouple::risk::jump_threshold_bps(jump_bps_per_tick, tick_size, mid);
     }
 
     // The directional shield: instead of pulling both sides, a downward jump (the mid falls) freezes only the bid for the
@@ -149,8 +151,13 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
             return L2MarketMakerBase::on_l2_market_view(view);
         update_volatility(view.top, view.ts);
         update_jump(view.top, view.ts);
-        update_depth_window(view);
-        update_depth_depletion(view);
+        // Phase C cold plugins: the caller applies the switch, so a disabled depth-depletion runs no work, allocates
+        // nothing and takes no call; the 500 ms window is shared with the ML gate, which still needs it when active.
+        {
+            const decouple::plugins::ColdPluginSwitches cold = cold_switches();
+            if (cold.depth_window_needed(cold_ml_active())) depth_plugin_.update_window(view);
+            if (cold.depth_depletion) depth_plugin_.update(view, depth_params());
+        }
         update_ml_toxicity(view);
         if (view.top.bid_price > 0.0 && view.top.ask_price > 0.0) ++valid_views_;
         if (!warmup_complete()) return {};
@@ -174,59 +181,6 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
                                     }),
                      orders.end());
         return orders;
-    }
-
-    // The v2 #4 detector: the top-five depth drop over the 500 ms window, one side at a time. The retreat is the
-    // affected side only (a bid collapse retreats the bid; the ask is untouched -- the P1 two-sided lesson stands). The
-    // latch is the retreat's own until-bound; a side re-arms only after its drop has recovered below half the threshold,
-    // so a depth flickering at the threshold cannot turn into a cancel/place storm against the venue's rate limits.
-    // The 500 ms top-five window the #4 trigger and the ML gate both read. The sample keeping lives here rather than
-    // in the #4's method because the model-only arm turns the #4's flags off and still needs the window.
-    void update_depth_window(const L2MarketView& view)
-    {
-        const bool depth_depletion_on = config_.depth_depletion_pct > 0.0 && config_.depth_depletion_ticks > 0.0 &&
-                                        config_.depth_depletion_ttl_ms > 0.0;
-        const bool ml_active = config_.ml_toxicity_quantile > 0 || static_cast<bool>(config_.ml_feature_sink) ||
-                               static_cast<bool>(config_.ml_flat_model);
-        if ((!depth_depletion_on && !ml_active) || view.ts == 0) return;
-        depth_samples_.emplace_back(view.ts, std::make_pair(view.bid_top5_depth, view.ask_top5_depth));
-        // Keep the last sample at or before the window's start: the drop is measured against it (the study's
-        // t - 500 ms ruler), so the trim must not drop it before the comparison.
-        while (depth_samples_.size() > 1 && view.ts - depth_samples_[1].first > 500)
-            depth_samples_.pop_front();
-    }
-
-    void update_depth_depletion(const L2MarketView& view)
-    {
-        if (config_.depth_depletion_pct <= 0.0 || config_.depth_depletion_ticks <= 0.0 ||
-            config_.depth_depletion_ttl_ms == 0.0 || view.ts == 0 || depth_samples_.empty())
-            return;
-        const auto& baseline = depth_samples_.front();
-        if (baseline.first >= view.ts) return;
-        const double threshold = config_.depth_depletion_pct / 100.0;
-        const auto drop = [](uint64_t before, uint64_t now)
-        {
-            return before > 0 ? (static_cast<double>(before) - static_cast<double>(now)) / static_cast<double>(before)
-                              : 0.0;
-        };
-        const double bid_drop = drop(baseline.second.first, view.bid_top5_depth);
-        const double ask_drop = drop(baseline.second.second, view.ask_top5_depth);
-        if (bid_drop < threshold * 0.5) bid_depletion_recovered_ = true;
-        if (view.ts >= bid_retreat_until_ && bid_drop >= threshold && bid_depletion_recovered_)
-        {
-            bid_retreat_until_ = view.ts + static_cast<uint64_t>(config_.depth_depletion_ttl_ms);
-            bid_depletion_recovered_ = false;
-            // The v2 plan's counter (P0.1): every arming is one observation, so the live canary can compare the
-            // retreat's rate with the replay's instead of guessing it from the order stream.
-            ++depth_depletion_triggers_bid_;
-        }
-        if (ask_drop < threshold * 0.5) ask_depletion_recovered_ = true;
-        if (view.ts >= ask_retreat_until_ && ask_drop >= threshold && ask_depletion_recovered_)
-        {
-            ask_retreat_until_ = view.ts + static_cast<uint64_t>(config_.depth_depletion_ttl_ms);
-            ask_depletion_recovered_ = false;
-            ++depth_depletion_triggers_ask_;
-        }
     }
 
     // The ML toxicity gate (the M2 line, replay-only until the screening passes): the cal-frozen GBDT-B scored at a
@@ -278,11 +232,12 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     // refill, the spread, L1/L5, the 1 s mid range, the 10 OFI levels summed over 500 ms, the taker share.
     void assemble_ml_features(const L2MarketView& view, MlFeatures& out) const
     {
-        if (depth_samples_.empty()) return;
-        uint64_t bid5_old = depth_samples_.front().second.first;
-        uint64_t ask5_old = depth_samples_.front().second.second;
+        const auto& depth_samples = depth_plugin_.samples;
+        if (depth_samples.empty()) return;
+        uint64_t bid5_old = depth_samples.front().second.first;
+        uint64_t ask5_old = depth_samples.front().second.second;
         uint64_t bid5_min = view.bid_top5_depth, ask5_min = view.ask_top5_depth;
-        for (const auto& sample : depth_samples_)
+        for (const auto& sample : depth_samples)
         {
             bid5_min = std::min(bid5_min, sample.second.first);
             ask5_min = std::min(ask5_min, sample.second.second);
@@ -355,13 +310,13 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         const bool export_on = static_cast<bool>(config_.ml_feature_sink);
         if (config_.ml_toxicity_quantile <= 0 && !export_on && !config_.ml_flat_model) return;
         update_ml_histories(view);
-        if (depth_samples_.empty() || view.top.bid_price <= 0.0 || view.top.ask_price <= 0.0) return;
+        if (depth_plugin_.samples.empty() || view.top.bid_price <= 0.0 || view.top.ask_price <= 0.0) return;
         MlFeatures features;
         assemble_ml_features(view, features);
         // The R1 feature export: every view, in the engine's own numbers (the offline panel's rows).
         if (export_on)
             config_.ml_feature_sink(view.ts, features.mid, features.tick_bps, features.bid, features.ask,
-                                    view.ts < bid_retreat_until_, view.ts < ask_retreat_until_);
+                                    view.ts < depth_plugin_.bid_retreat_until, view.ts < depth_plugin_.ask_retreat_until);
         if (config_.ml_toxicity_quantile <= 0 && !config_.ml_flat_model) return;
         double* x_bid = features.bid;
         double* x_ask = features.ask;
@@ -470,8 +425,8 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         if (view.ts == 0) return;
         const bool dd_on = config_.depth_depletion_ticks > 0.0;
         const bool ml_on = config_.ml_toxicity_ticks > 0.0;
-        const bool bid = (dd_on && view.ts < bid_retreat_until_) || (ml_on && view.ts < ml_bid_retreat_until_);
-        const bool ask = (dd_on && view.ts < ask_retreat_until_) || (ml_on && view.ts < ml_ask_retreat_until_);
+        const bool bid = (dd_on && view.ts < depth_plugin_.bid_retreat_until) || (ml_on && view.ts < ml_bid_retreat_until_);
+        const bool ask = (dd_on && view.ts < depth_plugin_.ask_retreat_until) || (ml_on && view.ts < ml_ask_retreat_until_);
         if (!bid && !ask) return;
         const auto ticks_of = [&](uint64_t dd_until, uint64_t ml_until)
         {
@@ -479,14 +434,14 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         };
         if (bid)
         {
-            const double retreat = ticks_of(bid_retreat_until_, ml_bid_retreat_until_) * config_.base.quote.tick_size;
+            const double retreat = ticks_of(depth_plugin_.bid_retreat_until, ml_bid_retreat_until_) * config_.base.quote.tick_size;
             request_cancel_side(Side::Buy);
             for (auto& order : orders)
                 if (order.side == Side::Buy && order.price - retreat > 0.0) order.price -= retreat;
         }
         if (ask)
         {
-            const double retreat = ticks_of(ask_retreat_until_, ml_ask_retreat_until_) * config_.base.quote.tick_size;
+            const double retreat = ticks_of(depth_plugin_.ask_retreat_until, ml_ask_retreat_until_) * config_.base.quote.tick_size;
             request_cancel_side(Side::Sell);
             for (auto& order : orders)
                 if (order.side == Side::Sell) order.price += retreat;
@@ -532,17 +487,8 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         last_mid_ = 0.0;
         last_ts_ = 0;
         volatility_ticks_ = 0.0;
-        jump_samples_.clear();
-        depth_samples_.clear();
-        bid_retreat_until_ = 0;
-        ask_retreat_until_ = 0;
-        bid_depletion_recovered_ = true;
-        ask_depletion_recovered_ = true;
-        bid_cooldown_until_ = 0;
-        ask_cooldown_until_ = 0;
-        jump_cooldown_until_ = 0;
-        jump_range_ticks_ = 0.0;
-        jump_range_bps_ = 0.0;
+        jump_state_.reset_view();
+        depth_plugin_.reset_view();
         market_trades_ = 0;
         valid_views_ = 0;
     }
@@ -571,13 +517,13 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         result.risk_pause_count = risk_pause_count_;
         // The jump cooldown's own trigger count: `risk_pause_count` above is the aggregate of every pause that pulled
         // working quotes (speed halt plus jump cooldown), and this isolates the jump's triggers.
-        result.jump_pauses = jump_pauses_;
+        result.jump_pauses = jump_state_.jump_pauses;
         result.edge_gate_skips = edge_gate_skips();
         result.min_spread_skips = min_spread_skips();
         // P0.1: the #4 retreat's per-side arming counts, so the run's own line (and the runtime state) names how often
         // the pre-warning fired and on which side.
-        result.depth_depletion_triggers_bid = depth_depletion_triggers_bid_;
-        result.depth_depletion_triggers_ask = depth_depletion_triggers_ask_;
+        result.depth_depletion_triggers_bid = depth_plugin_.triggers_bid;
+        result.depth_depletion_triggers_ask = depth_plugin_.triggers_ask;
         result.ml_toxicity_triggers_bid = ml_toxicity_triggers_bid_;
         result.ml_toxicity_triggers_ask = ml_toxicity_triggers_ask_;
         return result;
@@ -601,17 +547,45 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     // Whether the mid's range over the last `jump_window_ms` is wide enough to be called a jump. This is the state the
     // amend's toxicity switch reads; the pause below is the same detector plus a cooldown. Public because it is the only
     // observable of the window's unit, and a test that cannot see it cannot pin the millisecond arithmetic.
+    // Phase C: the cold-mechanism switches (derived from the flat profile keys) and the plugin parameter blocks.
+    decouple::plugins::ColdPluginSwitches cold_switches() const
+    {
+        decouple::plugins::ColdPluginSwitches s;
+        s.depth_depletion = config_.depth_depletion_pct > 0.0 && config_.depth_depletion_ticks > 0.0 &&
+                            config_.depth_depletion_ttl_ms > 0.0;
+        s.markout_cover = config_.base.quote.markout_cover;
+        s.own_share_cap = config_.base.policy.own_share_cap > 0.0;
+        s.dyn_budget = config_.base.policy.dyn_budget;
+        s.edge_cover = config_.base.quote.edge_cover_ticks > 0.0;
+        s.wind_down = config_.base.risk.wind_down_skew_minutes > 0 && config_.base.risk.wind_down_end_minute > 0.0;
+        s.max_hold = config_.base.risk.max_hold_seconds > 0.0;
+        return s;
+    }
+
+    bool cold_ml_active() const
+    {
+        return config_.ml_toxicity_quantile > 0 || static_cast<bool>(config_.ml_feature_sink) ||
+               static_cast<bool>(config_.ml_flat_model);
+    }
+
+    decouple::plugins::DepthDepletionParams depth_params() const
+    {
+        return {config_.depth_depletion_pct, config_.depth_depletion_ticks, config_.depth_depletion_ttl_ms};
+    }
+
+    // The jump/pause state machine lives in the RiskGuardrails layer (decouple::risk::JumpPauseState); these are the
+    // one-line adapters the strategy keeps so the call sites and hooks stay where they were.
+    decouple::risk::JumpPauseParams jump_pause_params() const
+    {
+        return {config_.jump_ticks, config_.jump_bps, config_.jump_bps_per_tick, config_.base.quote.tick_size,
+                config_.jump_window_ms, config_.jump_cooldown_ms, config_.jump_directional, config_.jump_safe_reprice};
+    }
+
     bool jump_range_active() const
     {
-        if (config_.jump_bps_per_tick > 0.0)
-        {
-            // The same threshold `update_jump` compares against, recomputed from the window's ending mid so the state
-            // and the pause trigger agree on one view's ruler.
-            const double threshold = config_.jump_threshold_bps(config_.base.quote.tick_size, jump_mid_);
-            return threshold > 0.0 && jump_range_bps_ >= threshold;
-        }
-        if (config_.jump_bps > 0.0) return jump_range_bps_ >= config_.jump_bps;
-        return config_.jump_ticks > 0.0 && jump_range_ticks_ >= config_.jump_ticks;
+        // The same threshold update() compares against, recomputed from the window's ending mid so the state and the
+        // pause trigger agree on one view's ruler.
+        return jump_state_.range_active(jump_pause_params());
     }
 
     // The base's exit-size rule asks the #4 pair through this hook (public override of the base's protected one): a
@@ -619,39 +593,35 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     // The base's drift-state hook (public override): a jump trigger on either side within the frozen 30 s window.
     bool drift_state_active() const override
     {
-        if (last_jump_ts_ == 0 || gate_view_ts_ < last_jump_ts_) return false;
+        if (jump_state_.last_jump_ts == 0 || gate_view_ts_ < jump_state_.last_jump_ts) return false;
         const uint64_t units = clock_units_per_second(gate_view_ts_);
         if (units == 0) return false;
-        return gate_view_ts_ - last_jump_ts_ < 30ULL * units;
+        return gate_view_ts_ - jump_state_.last_jump_ts < 30ULL * units;
     }
 
     bool protective_retreat_active() const override
     {
         const uint64_t ts = gate_view_ts_;
-        return ts < bid_retreat_until_ || ts < ask_retreat_until_ ||
-               ts < bid_cooldown_until_ || ts < ask_cooldown_until_;
+        return ts < depth_plugin_.bid_retreat_until || ts < depth_plugin_.ask_retreat_until ||
+               ts < jump_state_.bid_cooldown_until || ts < jump_state_.ask_cooldown_until;
     }
 
     // The directional shield's state per side: a freeze armed by a downward jump covers only the bid, and the ask keeps
     // quoting (and vice versa). Both can be armed at once in a violent two-way tape, which is why there are two clocks.
     bool side_frozen(Side side, uint64_t ts) const
     {
-        if (!config_.jump_directional || ts == 0) return false;
-        return side == Side::Buy ? ts < bid_cooldown_until_ : ts < ask_cooldown_until_;
+        return jump_state_.side_frozen(config_.jump_directional, side == Side::Buy, ts);
     }
 
    private:
     // Which ruler the halt reads. A tick speed is a price speed once the instrument is known, and which ruler is right is
     // a property of the instrument rather than of the rule (see the field's note). Exactly one of the two branches is live:
-    // the parser accepts one flag and the other threshold stays at its default of 0.
+    // the parser accepts one flag and the other threshold stays at its default of 0.  The pure predicate is in
+    // RiskGuardrails (decouple::risk::halted_by_speed).
     bool halted_by_speed() const
     {
-        if (config_.pause_after_bps_per_second > 0.0 && last_mid_ > 0.0 && config_.base.quote.tick_size > 0.0)
-        {
-            const double speed_bps = volatility_ticks_ * config_.base.quote.tick_size / last_mid_ * 1.0e4;
-            return speed_bps >= config_.pause_after_bps_per_second;
-        }
-        return volatility_ticks_ >= config_.pause_after_ticks_per_second;
+        return decouple::risk::halted_by_speed(config_.pause_after_bps_per_second, config_.pause_after_ticks_per_second,
+                                               volatility_ticks_, config_.base.quote.tick_size, last_mid_);
     }
 
     bool should_pause(uint64_t ts) const
@@ -659,7 +629,7 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         if (halted_by_speed()) return true;
         // The cooldown is a property of the clock: a quote that goes out during the sweep is the fill this rule
         // exists to refuse, so the pause holds until the window it was armed for has passed.
-        return ts > 0 && ts < jump_cooldown_until_;
+        return jump_state_.paused(ts);
     }
 
 
@@ -680,68 +650,11 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         if (top.bid_price <= 0.0 || top.ask_price <= 0.0 || config_.base.quote.tick_size <= 0.0) return;
         const uint64_t units = clock_units_per_second(ts);
         if (units == 0) return;
-        jump_samples_.emplace_back(ts, (top.bid_price + top.ask_price) / 2.0);
-        const uint64_t window = config_.jump_window_ms * units / 1'000ULL;
-        while (!jump_samples_.empty() && ts - jump_samples_.front().first > window)
-            jump_samples_.pop_front();
-        // A bound on memory rather than on the rule: a window of tens of milliseconds holds a few samples, and this
-        // only matters for a feed whose timestamps collapse.
-        while (jump_samples_.size() > 256) jump_samples_.pop_front();
-        double low = jump_samples_.front().second;
-        double high = low;
-        for (const auto& sample : jump_samples_)
-        {
-            low = std::min(low, sample.second);
-            high = std::max(high, sample.second);
-        }
-        jump_range_ticks_ = (high - low) / config_.base.quote.tick_size;
-        const double mid_now = (top.bid_price + top.ask_price) / 2.0;
-        jump_mid_ = mid_now;
-        jump_range_bps_ = mid_now > 0.0 ? (high - low) / mid_now * 1.0e4 : 0.0;
-        bool triggered = false;
-        if (config_.jump_bps_per_tick > 0.0)
-        {
-            const double threshold = config_.jump_threshold_bps(config_.base.quote.tick_size, mid_now);
-            triggered = threshold > 0.0 && jump_range_bps_ >= threshold;
-        }
-        else if (config_.jump_bps > 0.0)
-            triggered = jump_range_bps_ >= config_.jump_bps;
-        else
-            triggered = jump_range_ticks_ >= config_.jump_ticks;
-        if (!triggered) return;
-        // The state machine's drift clock: a trigger on either side opens the frozen 30 s window the base's
-        // state-routed exit reads; it is recorded before the cooldown branches so a zero-cooldown detector still arms it.
-        last_jump_ts_ = ts;
-        // Without a cooldown the detector is a state rather than a pull: the toxicity switch reads the range and keeps
-        // the quotes up, and the pause is what a cooldown asks for.
-        if (config_.jump_cooldown_ms == 0) return;
-        const uint64_t until = ts + config_.jump_cooldown_ms * units / 1'000ULL;
-        if (config_.jump_directional)
-        {
-            // The direction is the window's net move: the mid below where the window opened is a downward sweep (the
-            // bid was hit), above is an upward one. Each side has its own freeze clock, so a down-then-up tape arms the
-            // bid and then the ask instead of one overwriting the other.
-            const bool downward = mid_now < jump_samples_.front().second;
-            // The safe-side re-price: only on the view that arms the side (a freeze that was already standing does not
-            // re-price again), force the base's next quote build to replace both resting sides, so the un-hit side
-            // leaves its pre-jump price for the current fair instead of the queue-hold stale quote.
-            if (config_.jump_safe_reprice &&
-                !side_frozen(downward ? Side::Buy : Side::Sell, ts))
-            {
-                request_full_refresh();
-            }
-            if (downward)
-                bid_cooldown_until_ = std::max(bid_cooldown_until_, until);
-            else
-                ask_cooldown_until_ = std::max(ask_cooldown_until_, until);
-            ++jump_pauses_;
-            return;
-        }
-        if (until > jump_cooldown_until_)
-        {
-            jump_cooldown_until_ = until;
-            ++jump_pauses_;
-        }
+        bool request_refresh = false;
+        jump_state_.update(jump_pause_params(), top.bid_price, top.ask_price, ts, units, request_refresh);
+        // The safe-side re-price: only on the view that arms the side; request_full_refresh() only sets the base's
+        // next-quote-build flag, so doing it after the state update is the same decision the old in-update call made.
+        if (request_refresh) request_full_refresh();
     }
 
    protected:
@@ -800,27 +713,13 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     uint64_t last_ts_{0};
     double volatility_ticks_{0.0};
     uint64_t risk_pause_count_{0};
-    // The cooldown's own state: the samples inside the window, when it ends, and how often it was armed.
-    std::deque<std::pair<uint64_t, double>> jump_samples_;
-    // The directional freezes: one clock per side, armed by the jump in that direction (the shield's whole state).
-    // The depth-depletion state: a 500 ms window of the top-five sums and the per-side retreat clocks. The latch is the
-    // retreat's own until-bound; a side re-arms only after its drop has recovered below half the threshold (the
-    // debounce), so a depth flickering at the threshold cannot turn into a cancel/place storm.
-    std::deque<std::pair<uint64_t, std::pair<uint64_t, uint64_t>>> depth_samples_;
-    uint64_t bid_retreat_until_{0};
-    uint64_t ask_retreat_until_{0};
-    bool bid_depletion_recovered_{true};
-    bool ask_depletion_recovered_{true};
+    // The jump/pause state machine (samples, window range/mid, directional freezes, cooldown, trigger count) is the
+    // RiskGuardrails layer's JumpPauseState; the strategy keeps only the adapters above.
+    decouple::risk::JumpPauseState jump_state_;
+    // The depth-depletion plugin (Phase C): the 500 ms top-five window, per-side retreat clocks and arming counters
+    // live in decouple::plugins::DepthDepletionPlugin; the strategy asks cold_switches() before running it.
+    decouple::plugins::DepthDepletionPlugin depth_plugin_;
     uint64_t gate_view_ts_{0};
-    uint64_t last_jump_ts_{0};
-    uint64_t bid_cooldown_until_{0};
-    uint64_t ask_cooldown_until_{0};
-    uint64_t jump_cooldown_until_{0};
-    uint64_t jump_pauses_{0};
-    // The #4 retreat's reporting counters (P0.1): the per-side arming counts, read by [STRATEGY_METRICS] and the
-    // runtime state. They are reporting counters, like `jump_pauses_`, and the view-state reset leaves them alone.
-    uint64_t depth_depletion_triggers_bid_{0};
-    uint64_t depth_depletion_triggers_ask_{0};
     // The ML toxicity gate's state: the 500 ms OFI ring (per update), the 500 ms trade ring, the 1 s mid ring, the
     // previous view's level snapshots, the 100 ms evaluation clock and the per-side retreat latches and counters.
     struct MlOfiSample
@@ -842,13 +741,6 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     uint64_t ml_ask_retreat_until_{0};
     uint64_t ml_toxicity_triggers_bid_{0};
     uint64_t ml_toxicity_triggers_ask_{0};
-    // The range the last window held, in ticks: the state the toxicity switch reads, kept even when no cooldown is set.
-    double jump_range_ticks_{0.0};
-    // The same range in bps of the current mid, the ruler `jump_bps` and the tick-scaled ruler read.
-    double jump_range_bps_{0.0};
-    // The mid the last valid window ended at: the tick-scaled ruler recomputes its threshold against this mid so
-    // `jump_range_active` and the pause trigger compare on the same view's ruler.
-    double jump_mid_{0.0};
     uint64_t market_trades_{0};
     uint64_t valid_views_{0};
 };

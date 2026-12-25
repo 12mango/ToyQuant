@@ -253,6 +253,10 @@ OWNER_DELEGATED = _DERIVED["owner_delegated"]
 # What `--set` may change: the instrument's own keys and the ones the owner delegated. Anything else is refused by name.
 SETTABLE = _DERIVED["settable"]
 
+# Engine-decouple Phase A: keys the registry marks deprecated (currently inventory_shift_ticks). `--set` refuses them by
+# name with the deprecation reason, and the conflict lint refuses a profile that carries one.
+DEPRECATED = frozenset(key for key, row in SCHEMA_ROWS.items() if row.get("okx_status") == "deprecated")
+
 # The keys that are positional in `ws` mode, in the order the engine reads them (`position` in the schema): the relay's
 # market-data endpoint, the symbol, then the strategy, and -- only when the file names them -- the clip scale and the
 # queue model. `REQUIRED` is the subset a live file must carry at all.
@@ -703,6 +707,147 @@ def validate(values, source="<text>"):
 
 
 SCHEDULE_MODES = ("active", "reduce_only", "wind_down", "standby")
+
+
+def profile_conflicts(values, source="<text>"):
+    """Engine-decouple Phase A conflict lint: errors, warnings and annotations for a parsed live profile.
+
+    The rules are calibrated so the four legal profiles (`up_v2_c1` 42, `up_v2_c2` 49, `nes_v1` 39, `nes_v2` 38) pass
+    with **zero errors and zero warnings**; inert/legal-by-convention pairs are returned as annotations, not warnings:
+      * A rulers: `quote_distance_bps` + `base_spread_ticks` is the parser's own refusal (hard error); `delta0_spread`
+        + `quote_distance_bps` is a silent override (error); `delta0_spread` + `base_spread_ticks` is legal on NES
+        (`base_spread_ticks` is the cold-start/tiling convention, delta0 takes precedence) -> annotation.
+      * USD cap: under `usd_cap_k>0` the reader omits `--inventory-limit` and `L0_ct(P)` overrides the schedule-row
+        caps; the repo placeholder `inventory_limit: 500000000` (50 ct = unlimited) is inert -> annotation; any other
+        inventory_limit is a silently ignored cap -> error. `max_exposure_usd` is a declared ceiling, not a position
+        cap -> annotation.
+      * `reduce_only_exit: true` without `wind_down_end`+`wind_down_skew_minutes` is cold/inert (engine warning only;
+        legal nes_v1 carries it) -> annotation, never error/warning. `wind_down_skew_ticks` with reduce_only_exit is
+        inert -> annotation.
+      * `inventory_shift_ticks` is deprecated (legacy inventory_aware_l2 only; active_l2 refuses it) -> error.
+      * Parser-refused rulers/pairs (pause ticks+bps, jump rulers, extra_layers+max_depth_ratio, q_med without
+        own_share, own_share without target_notional, depth_ladder_max without max_depth_ratio) -> errors.
+      * Overlapping guards (`l5_guard` + depth-depletion trio) and a min>=max spread dead band -> warnings.
+    """
+    errors, warnings, notes = [], [], []
+
+    def pair(name):
+        section, _, key = name.partition(".")
+        return (section, key)
+
+    def present(name):
+        return pair(name) in values
+
+    def num(name, default=0.0):
+        raw = values.get(pair(name))
+        if raw is None:
+            return default
+        try:
+            return float(str(raw).strip())
+        except ValueError:
+            return default
+
+    def txt(name, default=""):
+        raw = values.get(pair(name))
+        return default if raw is None else str(raw).strip()
+
+    def on(name):
+        return txt(name, "").lower() in ("true", "yes", "on", "1")
+
+    def note(message):
+        notes.append(f"{source}: {message}")
+
+    def err(message):
+        errors.append(f"{source}: {message}")
+
+    def warn(message):
+        warnings.append(f"{source}: {message}")
+
+    # --- A rulers -------------------------------------------------------------------------------------------
+    quote = present("engine.quote_distance_bps")
+    base = present("engine.base_spread_ticks")
+    delta0 = on("engine.delta0_spread")
+    if quote and base:
+        err("engine.quote_distance_bps and engine.base_spread_ticks set one A distance in two units; the engine refuses "
+            "the pair -- name one")
+    if delta0 and quote:
+        err("engine.delta0_spread and engine.quote_distance_bps are two A rulers; delta0 silently takes precedence -- "
+            "name one")
+    if delta0 and base:
+        note("engine.base_spread_ticks is the cold-start/tiling convention on NES; engine.delta0_spread takes precedence "
+             "(legal, inert for the quote width)")
+    if quote and not base:
+        note("A ruler: engine.quote_distance_bps (max(2, round(bps/tick_bps)) ticks; schedule-row spread stays tiling)")
+    # --- halt / jump rulers ---------------------------------------------------------------------------------
+    if num("engine.pause_ticks_per_second", 0.0) > 0.0 and num("engine.pause_bps_per_second", 0.0) > 0.0:
+        err("engine.pause_ticks_per_second and engine.pause_bps_per_second are one halt in two units; name one")
+    jump_rulers = sum(1 for name in ("engine.jump_ticks", "engine.jump_bps", "engine.jump_bps_per_tick")
+                      if num(name, 0.0) > 0.0)
+    if jump_rulers > 1:
+        err("engine.jump_ticks / engine.jump_bps / engine.jump_bps_per_tick are one trigger on three rulers; name one")
+    # --- ladder / share / guard pairs -----------------------------------------------------------------------
+    if num("engine.extra_layers", 0.0) > 0.0 and num("engine.max_depth_ratio", 0.0) > 0.0:
+        err("engine.extra_layers and engine.max_depth_ratio both build a ladder; the engine refuses the pair")
+    if present("engine.depth_ladder_max") and num("engine.depth_ladder_max", 0.0) > 0.0 and \
+            num("engine.max_depth_ratio", 0.0) <= 0.0:
+        err("engine.depth_ladder_max sets the rungs of engine.max_depth_ratio and needs max_depth_ratio > 0")
+    if num("engine.own_share_cap", 0.0) > 0.0 and num("engine.target_notional_usd", 0.0) <= 0.0:
+        err("engine.own_share_cap needs engine.target_notional_usd > 0")
+    if present("engine.q_med_window_sec") and abs(num("engine.q_med_window_sec", 60.0) - 60.0) > 1e-12 and \
+            num("engine.own_share_cap", 0.0) <= 0.0:
+        err("engine.q_med_window_sec configures engine.own_share_cap and needs own_share_cap > 0")
+    # --- deprecated key -------------------------------------------------------------------------------------
+    for name in sorted(DEPRECATED):
+        if present(name):
+            err(f"{name} is deprecated: active_l2 refuses it (legacy inventory_aware_l2 only); remove it from the profile "
+                f"({SCHEMA_ROWS[name].get('reopen_conditions', 'see registry')})")
+    # --- USD cap placeholders and the declared ceiling ------------------------------------------------------
+    k = num("engine.usd_cap_k", 0.0)
+    if k > 0.0:
+        if present("engine.inventory_limit"):
+            limit = num("engine.inventory_limit", 0.0)
+            if abs(limit - 500000000.0) < 1e-6:
+                note("engine.inventory_limit=500000000 is the inert placeholder under usd_cap_k (reader omits "
+                     "--inventory-limit; L0_ct(P) is the position cap)")
+            else:
+                err(f"engine.inventory_limit={limit:g} is ignored under usd_cap_k={k:g} (the reader omits it and "
+                    f"L0_ct(P) is the cap); remove it or use the 500000000 placeholder")
+        if any(section == "schedule" for section, _ in values):
+            note("schedule-row clip/cap fields are inert under usd_cap_k (L0_ct(P) and the USD clip override them)")
+        if present("engine.usd_cap_stop_mult") or present("engine.usd_cap_exposure_mult"):
+            s = num("engine.usd_cap_stop_mult", 32.0 / 17.20)
+            e = num("engine.usd_cap_exposure_mult", 132.8 / 17.20)
+            note(f"native per-profile ruler s={s:g}, e={e:g}: stop={s * k * num('engine.target_notional_usd', 0.0):.2f}, "
+                 f"exposure={e * k * num('engine.target_notional_usd', 0.0):.2f} (linked to K*N0; manifest/share/policy "
+                 f"must be re-derived for this exposure)")
+    elif present("engine.inventory_limit") and num("engine.inventory_limit", 0.0) > 0.0:
+        note("engine.inventory_limit is the active contract cap (usd_cap_k off)")
+    if present("engine.max_exposure_usd"):
+        note("engine.max_exposure_usd is the declared exposure ceiling (survival bound + session limit), not a position "
+             "cap; the position cap is L0_ct(P) under usd_cap_k")
+    # --- cold / inert wind-down and reduce-only --------------------------------------------------------------
+    winddown = (present("engine.wind_down_end") and txt("engine.wind_down_end") not in ("", "00:00")
+                and num("engine.wind_down_skew_minutes", 0.0) > 0.0)
+    if on("engine.reduce_only_exit"):
+        if winddown:
+            note("engine.reduce_only_exit is active: the wind-down closes reduce-only at the touch (taker path)")
+        else:
+            note("engine.reduce_only_exit is cold/inert without a wind-down clock (wind_down_end + "
+                 "wind_down_skew_minutes); legal in nes_v1, engine only warns")
+    if present("engine.wind_down_skew_ticks") and on("engine.reduce_only_exit") and winddown:
+        note("engine.wind_down_skew_ticks is inert while reduce_only_exit is on (the taker path replaces the walk)")
+    # --- overlapping guards / dead-band warnings -------------------------------------------------------------
+    if on("engine.l5_guard") and num("engine.depth_depletion_pct", 0.0) > 0.0 and \
+            num("engine.depth_depletion_ticks", 0.0) > 0.0 and num("engine.depth_depletion_ttl_ms", 0.0) > 0.0:
+        warn("engine.l5_guard and the depth_depletion trio both retreat/silence the add side; arm one D guard, not two")
+    if num("engine.min_spread_ticks", 0.0) > 0.0 and num("engine.max_spread_ticks", 0.0) > 0.0 and \
+            num("engine.min_spread_ticks", 0.0) >= num("engine.max_spread_ticks", 0.0):
+        warn("engine.min_spread_ticks >= engine.max_spread_ticks is an empty quoting band")
+    if num("engine.dyn_budget_hi", 2.0) != 2.0 or num("engine.dyn_budget_lo", 0.25) != 0.25 or \
+            num("engine.dyn_budget_vol_ref_bps", 25.94) != 25.94:
+        if not on("engine.dyn_budget"):
+            warn("engine.dyn_budget_hi/lo/vol_ref_bps are parameters of engine.dyn_budget and are inert while it is off")
+    return {"errors": errors, "warnings": warnings, "annotations": notes}
 
 
 def _clock_minutes(text: str) -> int:
@@ -1316,6 +1461,67 @@ schedule:
     refuses({**live_keys, ("engine", "aging_add_stop_s"): "0", ("engine", "aging_budget_u_s"): "0",
              ("engine", "aging_budget_taper_p"): "2", ("engine", "aging_budget_taper_min"): "0",
              ("engine", "aging_budget_clock"): "wall"}, "aging_add_stop_s")
+    # engine-decouple Phase A conflict lint: the three legal tracked profiles have zero errors/warnings, inert/legal
+    # pairs are annotations only, and each hard conflict names itself.
+    for legal in ("profiles/up_v2_c1.yaml", "profiles/up_v2_c2.yaml", "profiles/nes_v1.yaml"):
+        path = Path(__file__).resolve().parents[2] / legal
+        if path.is_file():
+            result = profile_conflicts(parse(path.read_text(), str(path)), legal)
+            assert not result["errors"] and not result["warnings"], (legal, result)
+            assert result["annotations"], (legal, "the legal profiles carry inert/role annotations")
+    def conflict(**overrides):
+        base = {("engine", "symbol"): "UP-USDT-SWAP", ("engine", "strategy"): "active_l2",
+                ("engine", "target_notional_usd"): "4.30", ("engine", "usd_cap_k"): "12",
+                ("engine", "inventory_limit"): "500000000", ("engine", "max_exposure_usd"): "77.4"}
+        for key, value in overrides.items():
+            section, _, name = key.partition("__")
+            base[(section, name)] = value
+        return profile_conflicts(base, "<lint>")
+    ok = conflict()
+    assert not ok["errors"] and not ok["warnings"], ok
+    assert any("inert placeholder" in a for a in ok["annotations"]), ok["annotations"]
+    assert any("declared exposure ceiling" in a for a in ok["annotations"]), ok["annotations"]
+    for overrides, needle in (
+        ({"engine__quote_distance_bps": "15", "engine__base_spread_ticks": "3"}, "two units"),
+        ({"engine__delta0_spread": "true", "engine__quote_distance_bps": "15"}, "two A rulers"),
+        ({"engine__inventory_limit": "190000000"}, "ignored under usd_cap_k"),
+        ({"engine__inventory_shift_ticks": "5"}, "deprecated"),
+        ({"engine__pause_ticks_per_second": "6", "engine__pause_bps_per_second": "100"}, "one halt"),
+        ({"engine__jump_bps": "12", "engine__jump_ticks": "4"}, "one trigger"),
+        ({"engine__extra_layers": "1", "engine__max_depth_ratio": "0.001"}, "both build a ladder"),
+        ({"engine__own_share_cap": "1000000", "engine__target_notional_usd": "0"}, "own_share_cap needs"),
+        ({"engine__q_med_window_sec": "120"}, "q_med_window_sec"),
+        ({"engine__depth_ladder_max": "5"}, "depth_ladder_max"),
+    ):
+        result = conflict(**overrides)
+        assert result["errors"] and any(needle in e for e in result["errors"]), (overrides, result)
+    legal_pairs = conflict(engine__delta0_spread="true", engine__base_spread_ticks="3",
+                           engine__quote_distance_bps=None)
+    # delta0 + base is legal on NES (annotation), reduce_only_exit without a clock is cold/inert (annotation only)
+    nos = conflict(engine__delta0_spread="true", engine__base_spread_ticks="3", engine__reduce_only_exit="true")
+    assert not nos["errors"] and not nos["warnings"], nos
+    assert any("cold-start/tiling" in a for a in nos["annotations"]), nos["annotations"]
+    assert any("cold/inert without a wind-down clock" in a for a in nos["annotations"]), nos["annotations"]
+    winddown = conflict(engine__reduce_only_exit="true", engine__wind_down_end="23:30",
+                        engine__wind_down_skew_minutes="20")
+    assert not winddown["errors"] and not winddown["warnings"], winddown
+    assert any("active: the wind-down closes reduce-only" in a for a in winddown["annotations"]), winddown["annotations"]
+    for overrides, needle in (
+        ({"engine__l5_guard": "true", "engine__depth_depletion_pct": "0.5",
+          "engine__depth_depletion_ticks": "2", "engine__depth_depletion_ttl_ms": "1000"}, "both retreat"),
+        ({"engine__min_spread_ticks": "4", "engine__max_spread_ticks": "4"}, "empty quoting band"),
+        ({"engine__dyn_budget_hi": "3"}, "inert while it is off"),
+    ):
+        result = conflict(**overrides)
+        assert not result["errors"] and result["warnings"], (overrides, result)
+        assert any(needle in w for w in result["warnings"]), (overrides, result)
+    assert "engine.inventory_shift_ticks" in DEPRECATED, DEPRECATED
+    try:
+        set_key(str(_cfg), "engine.inventory_shift_ticks=5")
+    except ValueError as error:
+        assert "deprecated" in str(error), str(error)
+    else:
+        raise AssertionError("set_key accepted the deprecated inventory_shift_ticks")
     print("self-test OK")
     return 0
 
@@ -1340,6 +1546,10 @@ def set_key(path, assignment, add=False):
         section, _, key = name.partition(".")
         if (section, key) not in FLAGS and (section, key) not in POSITIONAL and (section, key) not in POSITIONAL_OPTIONAL:
             raise ValueError(f"{name} is not a live setting this engine takes")
+        if name in DEPRECATED:
+            raise ValueError(f"{name} is deprecated: active_l2 refuses it (legacy inventory_aware_l2 only); --set does not "
+                             f"write a dead key -- remove it from the file by hand if present "
+                             f"({SCHEMA_ROWS[name].get('reopen_conditions', 'see registry')})")
         if name not in SETTABLE:
             raise ValueError(f"{name} is the operator's, not the instrument's: this tool sets only "
                              f"{', '.join(sorted(SETTABLE))}")
@@ -1351,7 +1561,6 @@ def set_key(path, assignment, add=False):
     for section, key, _, value in assignments:
         values[(section, key)] = value
     validate(values, path)
-
     lines = text.splitlines()
     for section, key, name, value in assignments:
         current = ""
@@ -1417,6 +1626,9 @@ def main():
     parser.add_argument("--file", metavar="FILE", help="the file --set edits (a copy is kept beside it)")
     parser.add_argument("--flags", metavar="FILE", help="print the engine's arguments for this file, one a line")
     parser.add_argument("--check", metavar="FILE", help="parse the file and say whether it is a live configuration")
+    parser.add_argument("--conflicts", metavar="FILE",
+                        help="engine-decouple conflict lint: errors, warnings and annotations for a profile "
+                             "(exits 1 on errors or warnings; annotations alone exit 0)")
     parser.add_argument("--resolve-window", action="store_true",
                         help="apply the window_overrides block for the UTC clock (the unit's start does; a derivation "
                              "tool leaves the file as written)")
@@ -1437,9 +1649,9 @@ def main():
             print(f"Error: {error}", file=sys.stderr)
             return 1
         return 0
-    if not arguments.flags and not arguments.check:
-        parser.error("name --flags FILE or --check FILE")
-    target = arguments.flags or arguments.check
+    if not arguments.flags and not arguments.check and not arguments.conflicts:
+        parser.error("name --flags FILE, --check FILE or --conflicts FILE")
+    target = arguments.flags or arguments.check or arguments.conflicts
     try:
         with open(target, encoding="utf-8") as handle:
             values = parse(handle.read(), target)
@@ -1467,14 +1679,33 @@ def main():
     # file as written -- the base keys -- never a window that happens to contain the tool's own run time.
     if arguments.resolve_window:
         values = resolve_window(values, now)
+    if arguments.conflicts:
+        result = profile_conflicts(values, target)
+        for message in result["errors"]:
+            print(f"CONFLICT error: {message}", file=sys.stderr)
+        for message in result["warnings"]:
+            print(f"CONFLICT warning: {message}", file=sys.stderr)
+        for message in result["annotations"]:
+            print(f"CONFLICT annotation: {message}")
+        print(f"{target}: conflicts errors={len(result['errors'])} warnings={len(result['warnings'])} "
+              f"annotations={len(result['annotations'])}")
+        return 1 if (result["errors"] or result["warnings"]) else 0
     if arguments.check:
         # `--check` is the one-command question "is this file a live configuration", so it runs the couplings too: a file
-        # that parses and would be refused by the engine on the host is not a live configuration.
+        # that parses and would be refused by the engine on the host is not a live configuration.  The conflict lint
+        # (engine-decouple Phase A) runs too: errors refuse the file; warnings are printed (the legal profiles have none).
         try:
             validate(values, target)
         except ValueError as error:
             print(f"Error: {error}", file=sys.stderr)
             return 1
+        result = profile_conflicts(values, target)
+        if result["errors"]:
+            for message in result["errors"]:
+                print(f"Error: {message}", file=sys.stderr)
+            return 1
+        for message in result["warnings"]:
+            print(f"warning: {message}", file=sys.stderr)
         print(f"{target}: {len(values)} setting(s), a live configuration")
         return 0
     try:
