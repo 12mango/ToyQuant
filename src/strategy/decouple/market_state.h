@@ -30,12 +30,13 @@ inline double tick_bps_at(double tick_size, double price)
 // not warm the threshold falls back to 300 s.
 inline constexpr double kAgingDiffusionWarmupFallbackS = 300.0;
 
-inline double aging_effective_distance_bps(double quote_distance_bps, double tick_bps)
+inline double aging_effective_distance_bps(double quote_distance_bps, double tick_bps, double min_half_width_ticks = 2.0)
 {
     if (!(quote_distance_bps > 0.0) || !(tick_bps > 0.0) || !std::isfinite(quote_distance_bps) ||
         !std::isfinite(tick_bps))
         return 0.0;
-    const double ticks = std::max(2.0, std::round(quote_distance_bps / tick_bps));
+    const double floor_ticks = std::max(1.0, min_half_width_ticks);
+    const double ticks = std::max(floor_ticks, std::round(quote_distance_bps / tick_bps));
     return ticks * tick_bps;
 }
 

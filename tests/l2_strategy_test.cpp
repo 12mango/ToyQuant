@@ -3,6 +3,8 @@
 #include <cmath>
 
 #include "orderbook/l2_orderbook.h"
+#include "app/strategy_factory.h"
+#include "common/instrument_spec.h"
 #include "strategy/maker/active_l2_market_maker.h"
 #include "strategy/maker/legacy/inventory_aware_l2_market_maker.h"
 #include "strategy/maker/l2_market_maker_base.h"
@@ -1840,6 +1842,100 @@ int main()
         assert(wide_orders.size() == 2);
         const double width_ticks = (wide_orders[1].price - wide_orders[0].price) / 0.5;
         assert(width_ticks >= 769.0 && width_ticks <= 771.0);
+    }
+
+    // The bps-anchored half width against the venue's own tick. 25 bps at a 0.04 reference is exactly one 0.0001 tick
+    // or ten 0.00001 ticks -- the same economic distance -- and the recorded rule's floor of two ticks is what
+    // separates the recorded runs from an explicit effective venue tick (--venue-tick-size). With that switch on the
+    // rule floors at one tick and the grid snaps absorb the binary quotient error (0.0399 / 0.0001 = 398.99999...),
+    // so the 0.0001 and 0.00001 arms land on the same 0.0399 / 0.0401 quote, 25 bps each side. With it off, the
+    // recorded default keeps the two-tick floor and the historical floor/ceil arithmetic bit-for-bit.
+    {
+        const auto quote_bps = [](double tick, double bps, bool explicit_tick, double mid) {
+            L2OrderBook up_book(tick);
+            up_book.apply_snapshot(MarketDepthSnapshot{.ts = 100,
+                                                       .symbol = "UP-USDT-SWAP",
+                                                       .sequence = 1,
+                                                       .bids = {{mid - tick, 100}},
+                                                       .asks = {{mid + tick, 100}},
+                                                       .exchange = "okx"});
+            const L2MarketView up_view = up_book.market_view();
+            L2MarketMakerBase strategy(L2MarketMakerBaseConfig{
+                .risk = {.inventory_limit = 100},
+                .quote = {
+                    .order_size = 1,
+                    .base_spread_bps = bps,
+                    .explicit_venue_tick = explicit_tick,
+                    .tick_size = tick,
+                },
+                .signal = {.signal_mode = L2SignalMode::Baseline},
+            });
+            return strategy.on_l2_market_view(up_view);
+        };
+        // 25 bps on the 0.0001 tick is one tick and on the 0.00001 tick ten ticks; the explicit venue tick lands both
+        // on the same 0.0399 / 0.0401 quote and the same 25 bps half width on both sides.
+        const auto coarse = quote_bps(0.0001, 25.0, true, 0.04);
+        const auto fine = quote_bps(0.00001, 25.0, true, 0.04);
+        assert(coarse.size() == 2 && fine.size() == 2);
+        assert(std::abs(coarse[0].price - 0.0399) < 1e-9);
+        assert(std::abs(coarse[1].price - 0.0401) < 1e-9);
+        assert(std::abs(fine[0].price - coarse[0].price) < 1e-9);
+        assert(std::abs(fine[1].price - coarse[1].price) < 1e-9);
+        assert(std::abs((0.04 - coarse[0].price) / 0.0001 - 1.0) < 1e-9);  // one tick at 0.0001
+        assert(std::abs((0.04 - fine[0].price) / 0.00001 - 10.0) < 1e-9);  // ten ticks at 0.00001
+        assert(std::abs((0.04 - coarse[0].price) / 0.04 * 1e4 - 25.0) < 1e-6);
+        assert(std::abs((coarse[1].price - 0.04) / 0.04 * 1e4 - 25.0) < 1e-6);
+        // Default off (no explicit venue tick): the recorded two-tick floor stands. 25 bps on a 0.0001 tick at a
+        // 0.045 mid is the two-tick 0.0448 / 0.0452 quote (the historical arithmetic landing symmetrically there).
+        const auto recorded = quote_bps(0.0001, 25.0, false, 0.045);
+        assert(recorded.size() == 2);
+        assert(std::abs(recorded[0].price - 0.0448) < 1e-9);
+        assert(std::abs(recorded[1].price - 0.0452) < 1e-9);
+        // A target worth less than one tick floors at one tick under the explicit venue tick, never at the touch or at
+        // zero distance: 0.5 bps on a 0.0001 tick is one tick (0.0449 / 0.0451); the recorded default is two ticks.
+        const auto sub_tick = quote_bps(0.0001, 0.5, true, 0.045);
+        assert(sub_tick.size() == 2);
+        assert(std::abs(sub_tick[0].price - 0.0449) < 1e-9);
+        assert(std::abs(sub_tick[1].price - 0.0451) < 1e-9);
+        const auto sub_tick_recorded = quote_bps(0.0001, 0.5, false, 0.045);
+        assert(std::abs(sub_tick_recorded[0].price - 0.0448) < 1e-9);
+        assert(std::abs(sub_tick_recorded[1].price - 0.0452) < 1e-9);
+        // The live c2 shape at the fine tick: 15 bps at a 0.042 mid is round(15 / (0.00001 / 0.042 * 1e4)) = 6 ticks
+        // (0.04194 / 0.04206), not the two-tick 0.0418 / 0.0422 the recorded 0.0001 tick gives.
+        const auto c2_fine = quote_bps(0.00001, 15.0, true, 0.042);
+        assert(c2_fine.size() == 2);
+        assert(std::abs(c2_fine[0].price - 0.04194) < 1e-9);
+        assert(std::abs(c2_fine[1].price - 0.04206) < 1e-9);
+        assert(std::abs((0.042 - c2_fine[0].price) / 0.00001 - 6.0) < 1e-9);
+        // The factory wiring: a fine-tick instrument with the explicit-venue-tick switch produces the same 10-tick
+        // quote through make_strategy("active_l2", ...), so the AppConfig path and the strategy's own config agree.
+        InstrumentSpec up_fine = okx_up_swap_spec();
+        up_fine.tick_size = 0.00001;
+        const auto wired = make_strategy("active_l2", StrategyFactoryConfig{.instrument = &up_fine,
+                                                                           .base_spread_bps = 25.0,
+                                                                           .explicit_venue_tick = true,
+                                                                           .signal_mode = "depth_noguard"});
+        L2OrderBook wired_book(0.00001);
+        wired_book.apply_snapshot(MarketDepthSnapshot{.ts = 100,
+                                                      .symbol = "UP-USDT-SWAP",
+                                                      .sequence = 1,
+                                                      .bids = {{0.03999, 100}},
+                                                      .asks = {{0.04001, 100}},
+                                                      .exchange = "okx"});
+        const L2MarketView wired_view = wired_book.market_view();
+        // active_l2 carries the factory's warmup (16 trades, 2 views): feed it so the next view is a quoting one.
+        for (int trade = 0; trade < 16; ++trade)
+            wired->on_market_trade(MarketTrade{.ts = 90,
+                                               .symbol = wired_view.symbol.str(),
+                                               .price = 0.04,
+                                               .quantity = 1,
+                                               .aggressor_side = Side::Buy,
+                                               .exchange = "okx"});
+        assert(wired->on_l2_market_view(wired_view).empty());
+        const auto wired_orders = wired->on_l2_market_view(wired_view);
+        assert(wired_orders.size() == 2);
+        assert(std::abs(wired_orders[0].price - 0.0399) < 1e-9);
+        assert(std::abs(wired_orders[1].price - 0.0401) < 1e-9);
     }
 
     // The one-sided retreat: from a fraction of the cap the adding side stops opening, so the position is worked down

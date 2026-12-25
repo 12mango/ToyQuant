@@ -2269,6 +2269,35 @@ int main()
             assert(!parse_config(static_cast<int>(argv2.size()), argv2.data(), cfg2, error2));
             assert(error2.find("replay-only") != std::string::npos);
         }
+        // Effective venue tick override (replay-only, --venue-tick-size / --venue-tick-ack): a tick differing from the
+        // compiled spec is refused without the acknowledgement and accepted with it; a tick matching the compiled spec
+        // needs no acknowledgement; the flags are refused on ws and on a two-book replay; bad values are refused by name.
+        accepted({"--venue-tick-size=0.00001", "--venue-tick-ack"},
+                 [](const AppConfig& c) {
+                     assert(c.has_venue_tick_size && c.venue_tick_size == 0.00001 && c.venue_tick_ack);
+                 });
+        accepted({"--venue-tick-size=0.0001"},
+                 [](const AppConfig& c) {
+                     assert(c.has_venue_tick_size && c.venue_tick_size == 0.0001 && !c.venue_tick_ack);
+                 });
+        refused({"--venue-tick-size=0.00001"}, "--venue-tick-ack");
+        refused({"--venue-tick-ack"}, "--venue-tick-size");
+        refused({"--venue-tick-size=0"}, "--venue-tick-size");
+        refused({"--venue-tick-size=-0.0001"}, "--venue-tick-size");
+        refused({"--venue-tick-size=abc"}, "--venue-tick-size");
+        refused({"--venue-tick-size=0.00001", "--venue-tick-ack", "--symbol-b=NES-USDT-SWAP",
+                 "--trades-b=/tmp/tq_iter_trades.csv", "--depth-b=/tmp/tq_iter_depth.jsonl"},
+                "two-book");
+        {
+            std::vector<std::string> ws{"toy_quant", "ws", "127.0.0.1:1", "UP-USDT-SWAP", "active_l2", "1", "prorata",
+                                        "--venue-tick-size=0.00001", "--venue-tick-ack"};
+            std::vector<char*> argv;
+            for (auto& a : ws) argv.push_back(a.data());
+            AppConfig cfg;
+            std::string error;
+            assert(!parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error));
+            assert(error.find("replay-only") != std::string::npos);
+        }
     }
 
     // -------------------------------------------------------------------------------------------------

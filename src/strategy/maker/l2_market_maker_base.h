@@ -220,11 +220,18 @@ struct L2MarketMakerBaseConfig
         // back to this rather than sent at a size the venue will refuse; 1 leaves the old behaviour.
         uint64_t min_order_quantity{1};
         double base_spread{1.0};
-        // The quote's half width as basis points of the reference price: `max(2, round(bps / tick_bps))` ticks, where one
-        // tick is worth `tick_size / price` of the price. A fixed tick count is a different economic distance on every
-        // instrument -- UP's tick is 5.2 bps and DNA's 7.3 -- which is the whole reason the rule exists. Zero, the default,
-        // leaves `base_spread` alone and every recorded number where it was.
+        // The quote's half width as basis points of the reference price: `max(min_half_width_ticks, round(bps /
+        // tick_bps))` ticks, where one tick is worth `tick_size / price` of the price. A fixed tick count is a
+        // different economic distance on every instrument -- UP's tick is 5.2 bps and DNA's 7.3 -- which is the
+        // whole reason the rule exists. Zero, the default, leaves `base_spread` alone and every recorded number
+        // where it was.
         double base_spread_bps{0.0};
+        // Whether an explicit effective venue tick is in force (replay-only --venue-tick-size). It moves two things
+        // together: the bps rule floors at one tick instead of the recorded two (`max(1, round(D / tick_bps))`), and
+        // the grid snaps absorb the binary quotient error that otherwise puts a price already on the grid one tick
+        // out at a fine tick (`0.0399 / 0.0001 = 398.99999999999994`, whose floor is 398). False is every recorded
+        // run, bit-for-bit: the two-tick floor and the historical floor/ceil arithmetic stand.
+        bool explicit_venue_tick{false};
         double tick_size{0.5};
         uint64_t refresh_price_ticks{1};
         uint64_t max_quote_age{20};
@@ -1030,7 +1037,8 @@ class L2MarketMakerBase : public Strategy
         {
             const double ref_price = 0.5 * (top.bid_price + top.ask_price);
             const double tick_bps = iteration::tick_bps_at(config_.quote.tick_size, ref_price);
-            const double d_actual = iteration::aging_effective_distance_bps(config_.quote.base_spread_bps, tick_bps);
+            const double d_actual = iteration::aging_effective_distance_bps(config_.quote.base_spread_bps, tick_bps,
+                                                      config_.quote.explicit_venue_tick ? 1.0 : 2.0);
             return iteration::aging_tick_scaled_tau_s(config_.risk.aging_add_stop_s, config_.quote.base_spread_bps,
                                                       d_actual, config_.risk.aging_add_stop_max_s,
                                                       config_.risk.aging_add_stop_tick_scale == "sqrt");
@@ -1038,7 +1046,8 @@ class L2MarketMakerBase : public Strategy
         if (!(config_.risk.aging_add_stop_diffusion_k > 0.0)) return config_.risk.aging_add_stop_s;
         const double ref_price = 0.5 * (top.bid_price + top.ask_price);
         const double tick_bps = iteration::tick_bps_at(config_.quote.tick_size, ref_price);
-        const double d_eff = iteration::aging_effective_distance_bps(config_.quote.base_spread_bps, tick_bps);
+        const double d_eff = iteration::aging_effective_distance_bps(config_.quote.base_spread_bps, tick_bps,
+                                                      config_.quote.explicit_venue_tick ? 1.0 : 2.0);
         const double sigma_short = shadow_ != nullptr ? shadow_->sigma_short_bps(symbol) : 0.0;
         const double sigma_min = (std::isfinite(sigma_short) && sigma_short > 0.0) ? sigma_short * std::sqrt(60.0) : 0.0;
         return iteration::aging_diffusion_tau_s(config_.risk.aging_add_stop_diffusion_k, d_eff, sigma_min,
@@ -1304,7 +1313,8 @@ class L2MarketMakerBase : public Strategy
                 {
                     const double ref_price = 0.5 * (view.top.bid_price + view.top.ask_price);
                     const double tick_bps = iteration::tick_bps_at(config_.quote.tick_size, ref_price);
-                    const double d_actual = iteration::aging_effective_distance_bps(config_.quote.base_spread_bps, tick_bps);
+                    const double d_actual = iteration::aging_effective_distance_bps(config_.quote.base_spread_bps, tick_bps,
+                                                      config_.quote.explicit_venue_tick ? 1.0 : 2.0);
                     rate = iteration::aging_budget_tick_rate(config_.quote.base_spread_bps, d_actual,
                                                              config_.risk.aging_budget_tick_scale == "sqrt");
                 }
@@ -1459,8 +1469,8 @@ class L2MarketMakerBase : public Strategy
     {
         const double tick = config_.quote.tick_size;
         const double slack = config_.risk.close_give_ticks * tick;
-        if (closing == Side::Sell) return std::ceil(top.ask_price / tick) * tick + slack;
-        return std::floor(top.bid_price / tick) * tick - slack;
+        if (closing == Side::Sell) return grid_ceil(top.ask_price) + slack;
+        return grid_floor(top.bid_price) - slack;
     }
 
     bool close_quote_outside_give(const TopOfBook& top, Side closing) const
@@ -1640,9 +1650,32 @@ class L2MarketMakerBase : public Strategy
     // longer have a second copy to drift from.
     //
     // The half width when the run asked for a basis-point distance: one tick is worth `tick_size / fair_price` of the
-    // price, so a target of `D` basis points is `max(2, round(D / tick_bps))` ticks -- the same economic distance on
-    // every instrument, which a fixed count is not. The floor of two ticks is the narrowest book the rule can rest in
-    // without quoting the touch.
+    // price, so a target of `D` basis points is `max(min_ticks, round(D / tick_bps))` ticks of the effective tick --
+    // the same economic distance on every instrument and tick regime, which a fixed count is not. The recorded floor
+    // is two ticks; a run with an explicit effective venue tick (`--venue-tick-size`) floors at one, so a bps target
+    // worth one tick is honoured. `tick_size` here is the resolved effective tick: the book, the matcher, the
+    // validators and the strategy all read the same `InstrumentSpec`.
+    //
+    // Grid snapping: the recorded arithmetic is `floor(price / tick) * tick` / `ceil(price / tick) * tick`, which in
+    // binary can put a price that is already on the grid one tick out (0.0399 / 0.0001 = 398.99999999999994). The
+    // explicit effective-venue-tick mode absorbs that 1e-9-tick quotient error; the recorded default keeps the old
+    // arithmetic bit-for-bit, so every recorded run reproduces.
+    double grid_floor(double price) const
+    {
+        const double tick = config_.quote.tick_size;
+        if (!(tick > 0.0)) return price;
+        const double q = price / tick;
+        const double eps = config_.quote.explicit_venue_tick ? 1e-9 * std::max(1.0, std::abs(q)) : 0.0;
+        return std::floor(q + eps) * tick;
+    }
+    double grid_ceil(double price) const
+    {
+        const double tick = config_.quote.tick_size;
+        if (!(tick > 0.0)) return price;
+        const double q = price / tick;
+        const double eps = config_.quote.explicit_venue_tick ? 1e-9 * std::max(1.0, std::abs(q)) : 0.0;
+        return std::ceil(q - eps) * tick;
+    }
     struct QuoteTargets
     {
         double bid{0.0};
@@ -1663,7 +1696,9 @@ class L2MarketMakerBase : public Strategy
         else if (config_.quote.base_spread_bps > 0.0 && config_.quote.tick_size > 0.0 && fair_price > 0.0)
         {
             const double tick_bps = config_.quote.tick_size / fair_price * 1e4;
-            half_width = std::max(2.0, std::round(config_.quote.base_spread_bps / tick_bps)) * config_.quote.tick_size;
+            const double min_ticks = config_.quote.explicit_venue_tick ? 1.0 : 2.0;
+            half_width = std::max(min_ticks, std::round(config_.quote.base_spread_bps / tick_bps)) *
+                         config_.quote.tick_size;
         }
         // Owner P1 skew curve (default linear = the recorded arithmetic): the inventory shift reads f(u), not u, so
         // convex/stepped give less at low/mid inventory and the same at |u| = 1; the tier/neutral-band gates below
@@ -1718,10 +1753,8 @@ class L2MarketMakerBase : public Strategy
         if (config_.signal.flow_guard && std::abs(flow) > config_.signal.weak_flow_threshold &&
             std::abs(inventory_ratio) > config_.quote.neutral_inventory_band)
             weak_flow_spread_shift = config_.signal.weak_flow_spread_shift_ticks * config_.quote.tick_size;
-        double raw_bid = std::floor((fair_price - half_width - total_shift - weak_flow_spread_shift) /
-                                    config_.quote.tick_size) * config_.quote.tick_size;
-        double raw_ask = std::ceil((fair_price + half_width - total_shift + weak_flow_spread_shift) /
-                                   config_.quote.tick_size) * config_.quote.tick_size;
+        double raw_bid = grid_floor(fair_price - half_width - total_shift - weak_flow_spread_shift);
+        double raw_ask = grid_ceil(fair_price + half_width - total_shift + weak_flow_spread_shift);
         // The deep-band entry widening: while the position is at or beyond the band, the adding side's target moves
         // that many ticks further from the fair -- the next knife is caught at a better price without touching the
         // reducing side. Off at zero, so every recorded run keeps its geometry.
@@ -1747,13 +1780,13 @@ class L2MarketMakerBase : public Strategy
             if (position_ > 0)
             {
                 const double target = fair_price + half_width - total_shift;
-                const double inside = std::floor(target / config_.quote.tick_size) * config_.quote.tick_size;
+                const double inside = grid_floor(target);
                 if (target - inside >= inward_frac * config_.quote.tick_size) raw_ask = inside;
             }
             else
             {
                 const double target = fair_price - half_width - total_shift;
-                const double inside = std::ceil(target / config_.quote.tick_size) * config_.quote.tick_size;
+                const double inside = grid_ceil(target);
                 if (inside - target >= inward_frac * config_.quote.tick_size) raw_bid = inside;
             }
         }
@@ -1778,8 +1811,8 @@ class L2MarketMakerBase : public Strategy
                 }
             }
         }
-        const double passive_bid = std::floor(top.bid_price / config_.quote.tick_size) * config_.quote.tick_size;
-        const double passive_ask = std::ceil(top.ask_price / config_.quote.tick_size) * config_.quote.tick_size;
+        const double passive_bid = grid_floor(top.bid_price);
+        const double passive_ask = grid_ceil(top.ask_price);
         QuoteTargets targets{std::min(raw_bid, passive_bid), std::max(raw_ask, passive_ask), false};
         if (config_.quote.quote_at_best_when_neutral && std::abs(inventory_ratio) < 0.25 &&
             std::abs(flow) < config_.signal.toxicity_flow_threshold)
@@ -1792,14 +1825,12 @@ class L2MarketMakerBase : public Strategy
             const double close_offset = config_.risk.close_side_ticks * config_.quote.tick_size;
             if (position_ > 0)
             {
-                const double closing_ask =
-                    std::ceil((fair_price + close_offset) / config_.quote.tick_size) * config_.quote.tick_size;
+                const double closing_ask = grid_ceil(fair_price + close_offset);
                 targets.ask = std::max(passive_ask, std::min(targets.ask, closing_ask));
             }
             else
             {
-                const double closing_bid =
-                    std::floor((fair_price - close_offset) / config_.quote.tick_size) * config_.quote.tick_size;
+                const double closing_bid = grid_floor(fair_price - close_offset);
                 targets.bid = std::min(passive_bid, std::max(targets.bid, closing_bid));
             }
         }
@@ -1867,14 +1898,12 @@ class L2MarketMakerBase : public Strategy
                 const double distance = config_.risk.close_floor_ticks * config_.quote.tick_size;
                 if (position_ > 0)
                 {
-                    const double floor_ask =
-                        std::ceil((fair_price + distance) / config_.quote.tick_size) * config_.quote.tick_size;
+                    const double floor_ask = grid_ceil(fair_price + distance);
                     targets.ask = std::max(targets.ask, floor_ask);
                 }
                 else
                 {
-                    const double floor_bid =
-                        std::floor((fair_price - distance) / config_.quote.tick_size) * config_.quote.tick_size;
+                    const double floor_bid = grid_floor(fair_price - distance);
                     targets.bid = std::min(targets.bid, floor_bid);
                 }
             }
@@ -2696,11 +2725,9 @@ class L2MarketMakerBase : public Strategy
         {
             const double step = config_.risk.state_taker_passive_ticks * config_.quote.tick_size;
             if (position_ > 0)
-                ask_price = std::max(std::ceil(top.ask_price / config_.quote.tick_size) * config_.quote.tick_size,
-                                     ask_price - step);
+                ask_price = std::max(grid_ceil(top.ask_price), ask_price - step);
             else
-                bid_price = std::min(std::floor(top.bid_price / config_.quote.tick_size) * config_.quote.tick_size,
-                                     bid_price + step);
+                bid_price = std::min(grid_floor(top.bid_price), bid_price + step);
         }
 
         // P1-1a closing-side give (--close-give-ct-on/off/ticks, replay-only): while the hysteresis latch is active the
@@ -2719,13 +2746,13 @@ class L2MarketMakerBase : public Strategy
             const double slack = config_.risk.close_give_ticks * tick;
             if (position_ > 0)
             {
-                const double touch_ask = std::ceil(top.ask_price / tick) * tick;
+                const double touch_ask = grid_ceil(top.ask_price);
                 ask_price = std::min(ask_price, touch_ask + slack);
                 ask_price = std::max(touch_ask, ask_price);
             }
             else
             {
-                const double touch_bid = std::floor(top.bid_price / tick) * tick;
+                const double touch_bid = grid_floor(top.bid_price);
                 bid_price = std::max(bid_price, touch_bid - slack);
                 bid_price = std::min(touch_bid, bid_price);
             }
@@ -2933,7 +2960,7 @@ class L2MarketMakerBase : public Strategy
             if (config_.quote.layer_step_bps > 0.0 && config_.quote.tick_size > 0.0 && fair_price > 0.0)
             {
                 const double asked = static_cast<double>(layer) * config_.quote.layer_step_bps / 1e4 * fair_price;
-                step = std::max(1.0, std::ceil(asked / config_.quote.tick_size)) * config_.quote.tick_size;
+                step = std::max(config_.quote.tick_size, grid_ceil(asked));
             }
             if (buy_quantity > 0 && !layer_gate_long && bid_price - step > 0.0)
             {
@@ -3075,7 +3102,8 @@ class L2MarketMakerBase : public Strategy
         // The would-be quote prices the diagnostic queue is read at: the configured half-width (or the bps form).
         double base_ticks = config_.quote.tick_size > 0.0 ? config_.quote.base_spread / config_.quote.tick_size : 3.0;
         if (config_.quote.base_spread_bps > 0.0 && config_.quote.tick_size > 0.0 && tb > 0.0)
-            base_ticks = std::max(2.0, std::round(config_.quote.base_spread_bps / tb));
+            base_ticks = std::max(config_.quote.explicit_venue_tick ? 1.0 : 2.0,
+                                  std::round(config_.quote.base_spread_bps / tb));
         if (!(base_ticks > 0.0)) base_ticks = 3.0;
         const double half = base_ticks * config_.quote.tick_size;
         // The diagnostic queue is read at the tick-grid quote prices the target arithmetic floors/ceils to (a mid can
