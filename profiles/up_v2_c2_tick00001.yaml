@@ -1,0 +1,120 @@
+# STAGED, NOT LIVE: the UP c2 profile with every tick-scaled field written in physical bps for a 0.00001 venue tick.
+#
+# Owner decision 2026-12-26: keep live UP on the 0.0001 effective tick; audit the c2 profile's tick-scaled fields in
+# physical bps and write them hard; never switch to 0.00001 while the extra-layer spacing collapses to ~2.4 bps.
+# This file is the staged bps-hardened profile for the switch review (research/up-c2-bps); it is NOT applied to
+# live/deploy and does NOT replace profiles/up_v2_c2.yaml. Source: profiles/up_v2_c2.yaml at main 8c67eb0.
+#
+# Anchor: 12-25 live mid 0.03925 (OKX 14:35Z best bid/ask 0.03921/0.0393; old tick_bps 25.48, new 2.548). The
+# physical-equivalence values below preserve the geometry the live 0.0001 profile actually realises at that mid:
+#   quote half-width : quote_distance_bps 15 -> 2 ticks = 50.96 bps old (the min-2-tick floor binds; the nominal 15
+#                      bps is not what was quoted). Staged 50 -> 2 ticks = 50.96 bps at 0.0001 and 20 ticks = 50.96 bps
+#                      at 0.00001. At 0.00001 the unchanged 15 bps would quote ~6 ticks = 15.3 bps (3.4x narrower).
+#   extra layer      : default 1 tick = 25.48 bps old; 1 fine tick = 2.55 bps. Staged layer_step_bps 25 -> 1 old tick
+#                      = 25.48 bps at 0.0001 and 10 fine ticks = 25.48 bps at 0.00001.
+#   refresh          : refresh_price_ticks 1 = 25.48 bps old; 1 fine tick = 2.55 bps. Staged refresh_price_bps 25 ->
+#                      25 bps at both ticks (old 1 tick was 25.48 bps at this mid).
+#   jump trigger     : max(20, 1.5*tick_bps) = 38.22 bps old; 20 bps floor new. Staged jump_bps 38 -> 38 bps at both.
+#   A-S vol scale ref: 5 ticks/s = 127.4 bps/s old; 12.7 bps/s new (the same physical flow reads ~10x ticks/s, so
+#                      c3's 12-22 scale distribution moves from 95.9% floor / 0% clamp to 68.9% floor / 22.3% clamp).
+#                      Staged as_skew_vol_scale_ref_bps 125 -> 125 bps/s = 5 old ticks/s at 0.04.
+#   depth signal     : signal_mode depth_noguard imports a fixed 2-tick depth shift = 50.96 bps old, 5.10 bps new.
+#                      Staged depth_shift_bps 50 -> 50 bps on both grids (new profile key; --depth-shift-bps was
+#                      replay-only before this staging).
+#
+# Everything else is the live up_v2_c2 profile unchanged: C1_as10, Chain 1 K12@1x, T*=age600, N0 4.30, L_max,USD =
+# K*N0 = 51.60, A-S 10 bps steady, linear skew off, depth_noguard, pause 100 bps/s, fat finger 200 bps, close-out
+# 20 bps, settle residual s0t5, intermediate ruler 77.4 / 25.8, venue_max_notional 50.
+#
+# Review notes before switching (the full audit: research/iteration_2026-12-26/PROFILE/UP_C2_BPS_AUDIT.md):
+#   * At 0.0001 this staged file is NOT bit-identical to up_v2_c2: quote_distance_bps 50 rounds to 2 ticks at the
+#     live mid and to 3 ticks at a mid >= 0.05 (60 bps vs the current 40), and layer_step_bps 25 rounds to 1 tick at
+#     <=0.04 and 2 ticks above 0.04 (44.4 bps at 0.045 vs 22.2). refresh/jump/depth/volref are anchored at 0.03925:
+#     within 0.6-1.9% of the old tick fields at the live mid, but 6-8% tighter on refresh/jump/depth/volref at a
+#     0.0369 mid (the 12-24 smoke read +17% fills: 78 -> 91) and 15-50% different away from the anchor (the layer
+#     step up to 2x wider above a 0.04 mid). The 12-25 tape ranged 0.03826-0.05229 (median
+#     0.0461); at the current ~0.0396-0.0403 mid the field values are within ~1% of the old-tick ones. The owner's
+#     decision is to keep 0.0001 live, so apply this file only with the 0.00001 switch, after the real-tick replay
+#     passes the no-switch checklist.
+#   * Fixed bps values are price-invariant, where the old tick fields drifted with price (one old tick = 29.4 bps at
+#     0.034, 25.5 at 0.03925, 21.7 at 0.0461, 19.1 at 0.0523). The anchor is the current live mid; if the seat's price
+#     band moves, choose the bps values from the audit's price grid at the new anchor.
+#   * The A-S vol-scale re-anchor is a proposal: the c3 follow-up waits for 12-25 true-tick flow data. Do not tune it
+#     from the 12-24 counterfactual. 125 bps/s is the physical-equivalence value, not a measured new-tick optimum.
+engine:
+  symbol: UP-USDT-SWAP
+  strategy: active_l2
+  signal_mode: depth_noguard
+  quote_distance_bps: 50      # staged (live 15): old 2-tick floor = 50.96 bps at 0.03925; 50 bps = 20 fine ticks
+  refresh_price_bps: 25       # staged (live refresh_price_ticks: 1): old 1 tick = 25.48 bps at 0.03925
+  order_size: 100000000
+  inventory_limit: 500000000
+  extra_layers: 1
+  layer_step_bps: 25          # staged (live absent = 1 tick): old 1 tick = 25.48 bps; 25 bps = 10 fine ticks
+  post_only: true
+  advance_debounce_ms: 5000   # C1_as10: 5 s advance debounce (was 40 s on up_all_day_10_50)
+  # Jump trigger: staged fixed-bps 38 (live: jump_bps_per_tick 1.5, whose old max(20, 1.5*tick_bps) was 38.22 bps at
+  # 0.03925 and would fall to the 20 bps floor at 0.00001). Window/cooldown unchanged.
+  jump_window_ms: 1000
+  jump_bps: 38
+  jump_cooldown_ms: 5000
+  # The v2 #4 depth-depletion pre-warning is OFF in C1_as10 (depth_depletion_* absent = 0).
+  # The depth signal's own shift: live depth_noguard imports a fixed 2-tick shift (50.96 bps old, 5.10 bps new);
+  # staged 50 bps keeps the physical signal at both ticks (new profile-carried key).
+  depth_shift_bps: 50
+  # Speed halt: the bps ruler only (100 bps/s); no positive pause_ticks_per_second, so the bps branch is the one read.
+  pause_bps_per_second: 100
+  fat_finger_bps: 200
+  order_burst: 4
+  max_orders_per_second: 20
+  max_exposure_usd: 77.4    # e*K*N0 = 1.5*51.60 = 77.40 (intermediate ruler; linked exposure; ceiling = 77.4)
+  kill_switch_loss_usd: 25.8  # s*K*N0 = 0.5*51.60 = 25.80 (linked session stop; equity floor 25.80/0.07 = 368.57 -> top up 368.58)
+  settle_residual: true
+  settle_slippage_ticks: 0.0
+  close_out: true
+  close_out_cross_bps: 20
+  # no ws_seconds: the schedule is the clock (the 24/7 session ends only on SIGTERM).
+  record_orders: /var/lib/toyquant/live
+  log_queue_book: true  # log-only book-side queue columns in the order record (G0 2026-12-19 §5); no strategy/matching change
+  log_shadow_state: true  # log-only V1 shadow columns in the order record (okx-v1-shadow-2026-12-19); no strategy/matching change
+  target_notional_usd: 4.30  # I1 N0: dimensionless per-order; clip=10 ct at the 0.0413 mark; L_max,USD = K*N0
+  # Chain 1 UP v2 (owner 2026-12-23 00:58): usd_cap_k 12 -> L0_ct(P)=max(1,floor(12*4.30/(P*10))) per view (room lock on,
+  # A-S comfort follows L0_ct), aging_add_stop_s 600 -> T*=age600. No A1 keys (A1 = NO).
+  usd_cap_k: 12
+  usd_cap_stop_mult: 0.5
+  usd_cap_exposure_mult: 1.5
+  aging_add_stop_s: 600
+  aging_budget_clock: activity
+  aging_budget_taper_min: 1
+  aging_budget_taper_p: 2
+  aging_budget_u_s: 600
+  # C1_as10 skew: proportional inventory skew OFF, A-S 10 bps steady ON (schedule row skew=10 below), comfort L0 (50 ct).
+  # The volatility reference is staged as physical bps/s (live: as_skew_vol_scale_ref 5 ticks/s; the old reference
+  # speed was 127.4 bps/s at 0.03925 and would be 12.7 bps/s at 0.00001). 125 bps/s = 5 old ticks/s at 0.04.
+  linear_skew_off: true
+  as_skew_steady: true
+  as_skew_vol_scale_ref_bps: 125
+  # l5_guard is OFF in C1_as10 (absent = false); at the live 0.034 mid its EV is +14.96 bps so this is the tested arm.
+# environment: constant on this host, not a strategy decision
+  live_orders: true
+  starting_cash: venue
+link:
+  market_endpoint: 127.0.0.1:8765
+  venue_endpoint: 127.0.0.1:8766
+  order_latency_us: 100000
+  cancel_latency_us: 100000
+  # The session order cap: 200000 (owner 2026-12-18 live remediation), covers 3-4 weeks at 7,000-9,000 orders/day.
+  venue_max_orders: 200000
+  venue_orders_per_second: 20
+  # The 50 USD per-order notional backstop (owner 2026-12-21): opening orders above 50 USD are refused before the wire;
+  # reduce-only closes are exempt.
+  venue_max_notional: 50
+
+# The all-day table: a tiling of the UTC day in the engine's units. The first-minute STANDBY is the day boundary the
+# HALTED lock clears on; the day row carries A-S skew = 10 bps (with `as_skew_steady: true`). The row's spread field
+# stays 3 ticks because it is the seat's tiling convention; the staged half-width comes from `quote_distance_bps: 50`
+# (the base_spread_bps branch takes precedence over the row spread when delta0_spread is off), just as the live file's
+# `quote_distance_bps: 15` overrides the same field.
+schedule:
+  boundary: "00:00-00:01 standby 0 0 3 0"
+  day: "00:01-24:00 active 100000000 500000000 3 10"

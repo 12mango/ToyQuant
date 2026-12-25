@@ -194,6 +194,15 @@
     "quadrant": "efficacy",
     "unit": "ticks_per_second"
   },
+  "engine.as_skew_vol_scale_ref_bps": {
+    "applies_when": "only with A-S skew active; one reference in two units with as_skew_vol_scale_ref",
+    "authority": "OWNER_ONLY",
+    "evidence_ref": "2026-12-26 UP c2 tick audit: c3 12-22 flow_volatility_ticks p50 0.06/p90 2.52 ticks/s at 0.0001; the same tape is 10x ticks/s at 0.00001, so R=5 ticks/s moves 95.9% floor -> 22.3% clamp; 125 bps/s = 5 old ticks/s at 0.04",
+    "kind": "independent",
+    "okx_status": "active",
+    "quadrant": "efficacy",
+    "unit": "bps_per_second"
+  },
   "engine.base_spread_ticks": {
     "applies_when": "cold-start/tiling convention; read only when delta0_spread is false and no schedule-row spread override; delta0_spread on NES v1/v2 takes precedence",
     "authority": "OWNER_ONLY",
@@ -285,6 +294,15 @@
     "quadrant": "efficacy",
     "reopen_conditions": "re-open only with a pre-registered E1-E4/R4 ablation (marginal bar + left-tail clearance) over the current finalist; mechanism stays compiled and switchable",
     "unit": "count"
+  },
+  "engine.depth_shift_bps": {
+    "applies_when": "active_l2 depth/flow signal shift in bps; replaces the fixed 2-tick shift; active with depth_noguard on UP c2",
+    "authority": "OWNER_ONLY",
+    "evidence_ref": "2026-12-06 depth signal (+52.5% vs flow); 2026-12-26 UP c2 tick audit: depth_noguard imports 2 ticks = 51.0 bps at 0.03925 vs 5.1 bps at 0.00001",
+    "kind": "independent",
+    "okx_status": "active",
+    "quadrant": "efficacy",
+    "unit": "bps"
   },
   "engine.dyn_budget": {
     "applies_when": "I3 vol-scaled cap/comfort; needs rv15 shadow state",
@@ -739,6 +757,15 @@
     "quadrant": "efficacy",
     "reopen_conditions": "re-open only for kill-mode literature/evidence with kill_switch_reduce_only",
     "unit": "seconds"
+  },
+  "engine.refresh_price_bps": {
+    "applies_when": "bps refresh threshold; parser-refused beside refresh_price_ticks; 0 leaves the tick-count ruler",
+    "authority": "OWNER_ONLY",
+    "evidence_ref": "2026-12-26 UP c2 tick audit: 1 old tick = 25.5 bps at 0.03925 vs 2.5 bps at 0.00001; staged profile value 25 bps",
+    "kind": "independent",
+    "okx_status": "active",
+    "quadrant": "efficacy",
+    "unit": "bps"
   },
   "engine.refresh_price_ticks": {
     "authority": "AGENT_TUNABLE",
