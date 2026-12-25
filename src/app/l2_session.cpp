@@ -648,10 +648,15 @@ void L2Session::apply_regime(int64_t ts_ms, double mid)
     // The old window mode starts each window in a fresh process, which is what the equality test defines. A regime
     // boundary into STANDBY (or out of it into ACTIVE) therefore resets the strategy's market-view state machine; the
     // position, the account and the order bookkeeping are not part of it. The initial application is a reset too: the
-    // day starts with a fresh strategy in both modes.
+    // day starts with a fresh strategy in both modes. `--continuous-replay` (research-only, default off) makes an
+    // internal boundary a pause instead: the first active window is still the cold session start, every later
+    // standby<->active boundary carries the state, and only the feed-end close-out flattens. `regime_boundary_action`
+    // is the one place that rule is written; the unit test pins it.
     const bool entering_standby = row.mode == RegimeMode::Standby && regime_.mode != RegimeMode::Standby;
     const bool entering_active = row.mode != RegimeMode::Standby && regime_.mode == RegimeMode::Standby;
-    if (!regime_applied_ || entering_standby || entering_active)
+    const RegimeBoundaryAction boundary = regime_boundary_action(
+        cfg_.continuous_replay, !regime_applied_, entering_standby, entering_active, active_seen_);
+    if (boundary.reset_view)
     {
         strategy_.reset_view_state();
     }
@@ -660,12 +665,14 @@ void L2Session::apply_regime(int64_t ts_ms, double mid)
     // close-out below still runs on its own boundary because reduce-only closes remain exempt from the session cap.
     const RegimeMode strategy_mode = adapter_cap_latched_ ? RegimeMode::Standby : row.mode;
     strategy_.set_regime(strategy_mode, row.order_size, row.inventory_limit, row.spread_ticks, row.skew_bps);
-    if (entering_standby && close_out_ != nullptr && cfg_.close_out)
+    if (boundary.close_out && close_out_ != nullptr && cfg_.close_out)
     {
-        // The old window mode ends with the live unit's graceful stop: the close-out cancels and flattens the residual
-        // at the last event's book. The continuous STANDBY boundary does the same, so the equality test compares one
-        // exit semantics rather than two. The flatten's fills come through the pipeline, not the strategy, hence the
-        // position hand-back; the carve's downgrade uses REDUCE_ONLY and no close-out.
+        // A window run's STANDBY boundary ends the session with the live unit's graceful stop: the close-out cancels
+        // and flattens the residual at the last event's book, and the continuous day run's STANDBY boundary does the
+        // same so the equality test compares one exit semantics rather than two. `--continuous-replay` keeps this
+        // block off the internal boundaries -- there the segment boundary is a pause that carries the position -- and
+        // leaves the flatten to the feed-end `--close-out`. The flatten's fills come through the pipeline, not the
+        // strategy, hence the position hand-back; the carve's downgrade uses REDUCE_ONLY and no close-out.
         close_out_->close_out();
         // The replay's in-process venue has no cross liquidity for the flatten (the old window run ends the same way:
         // `no_liquidity=1` in its [WIND-DOWN]), so the residual is handed over by the settle, exactly as the old run's
@@ -674,6 +681,12 @@ void L2Session::apply_regime(int64_t ts_ms, double mid)
         close_out_->settle_residual();
         const PortfolioPosition* carried = portfolio_->find_position(cfg_.symbol);
         strategy_.sync_position(carried != nullptr ? carried->quantity : 0);
+    }
+    if (row.mode != RegimeMode::Standby)
+    {
+        // A continuous run's later active windows resume the carried state; this flag is what tells the first active
+        // window apart from them (and is set on the initial application too, so an active 00:00 start is a start).
+        active_seen_ = true;
     }
     regime_ = row;
     segment_open_mid_ = mid;

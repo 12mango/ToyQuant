@@ -2271,5 +2271,71 @@ int main()
         }
     }
 
+    // -------------------------------------------------------------------------------------------------
+    // 12. The logged quote reference (--log-fair-ref, log-only, default off): `fair_ref`, `fair_shift_ticks` and
+    //     `fair_imb` are the reference the quote target arithmetic read and the depth term's own input. `price`
+    //     stays the mid, so the fields add observability without redefining a recorded one; the flag changes no
+    //     quote, and the field names are grepped from a real run by `verify_l2.sh code`.
+    // -------------------------------------------------------------------------------------------------
+    {
+        const auto side_price = [](const std::vector<StrategyOrder>& orders, Side side) -> double {
+            for (const auto& o : orders)
+                if (o.side == side) return o.price;
+            return 0.0;
+        };
+        L2MarketMakerBaseConfig c = okx_config();
+        c.signal.signal_mode = L2SignalMode::Depth;
+        c.signal.imbalance_shift = 2.0 * kTick;  // the depth head's fixed 2-tick shift
+        c.quote.base_spread_bps = 15.0;          // c2/U0 geometry: max(2, round(15 / tick_bps)) = 2 ticks at 0.04
+        c.policy.target_notional_usd = 4.30;     // an I1 policy flag, so update_iteration runs and the fields hold
+        c.signal.log_fair_ref = true;
+        L2MarketMakerBase maker(c);
+        L2MarketView view = make_view(0.0400, 0.0402, 8'000'000);  // mid 0.0401, one tick wide
+        view.depth_imbalance = 0.25;                                // shift = 0.25 * 2 ticks = +0.5 tick
+        const auto orders = maker.on_l2_market_view(view);
+        assert(orders.size() == 2u);
+        // mid 0.0401 + 0.25 * 2 ticks = 0.04015; half width 2 ticks -> bid floor(0.03995) = 0.0399, ask ceil(0.04035)
+        // = 0.0404: the reference, and the quotes built from it, are the shifted ones.
+        assert(near(maker.iteration_fair_ref(), 0.04015, 1e-12));
+        assert(near(maker.iteration_fair_shift_ticks(), 0.5, 1e-9));
+        assert(near(maker.iteration_fair_imbalance(), 0.25, 1e-12));
+        assert(near(side_price(orders, Side::Buy), 0.0399, 1e-12));
+        assert(near(side_price(orders, Side::Sell), 0.0404, 1e-12));
+        // Default off in the config; and the flag is log-only -- the same view and config with it off quotes the same.
+        assert(!L2MarketMakerBaseConfig{}.signal.log_fair_ref);
+        L2MarketMakerBaseConfig off = c;
+        off.signal.log_fair_ref = false;
+        L2MarketMakerBase off_maker(off);
+        const auto off_orders = off_maker.on_l2_market_view(view);
+        assert(off_orders.size() == orders.size());
+        for (std::size_t i = 0; i < orders.size(); ++i)
+        {
+            assert(off_orders[i].side == orders[i].side);
+            assert(near(off_orders[i].price, orders[i].price, 1e-12));
+            assert(off_orders[i].quantity == orders[i].quantity);
+        }
+        // The wall-persistence gate swaps the depth term's source: both the shift and fair_imb read the credible
+        // imbalance, so the one helper cannot disagree with itself.
+        L2MarketMakerBaseConfig gated_config = c;
+        gated_config.signal.wall_gate_ms = 500;
+        L2MarketMakerBase gated(gated_config);
+        L2MarketView gated_view = view;
+        gated_view.depth_imbalance_credible = 0.50;  // 1.0 tick of shift
+        (void)gated.on_l2_market_view(gated_view);
+        assert(near(gated.iteration_fair_ref(), 0.0402, 1e-12));
+        assert(near(gated.iteration_fair_shift_ticks(), 1.0, 1e-9));
+        assert(near(gated.iteration_fair_imbalance(), 0.50, 1e-12));
+        // The baseline reference is the mid itself: shift 0; fair_imb still reports the view's depth imbalance,
+        // which the mode does not read, so a parity reader can see the depth term was absent rather than small.
+        L2MarketMakerBaseConfig baseline = c;
+        baseline.signal.signal_mode = L2SignalMode::Baseline;
+        baseline.signal.imbalance_shift = 0.0;
+        L2MarketMakerBase base_maker(baseline);
+        (void)base_maker.on_l2_market_view(view);
+        assert(near(base_maker.iteration_fair_ref(), 0.0401, 1e-12));
+        assert(near(base_maker.iteration_fair_shift_ticks(), 0.0, 1e-12));
+        assert(near(base_maker.iteration_fair_imbalance(), 0.25, 1e-12));
+    }
+
     return 0;
 }
