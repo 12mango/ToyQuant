@@ -813,6 +813,16 @@ venue's quota -- and an HTTP 429 is retried twice before it becomes a `REJECT`. 
 leg already defaults to the demo private channel. A run that mixes them is a run whose prices and contracts are from
 two different venues.
 
+**The market leg's resolution is the venue's channel's, not the archive's.** `--books-channel=books` (the default) is the
+venue's 400-level incremental push every 100 ms; `books-l2-tbt` is its tick-by-tick 400-level channel (every 10 ms). The
+`trades` channel sends one record per taker order, filled price and source, merging fills into a row whose `count` is
+their number and whose `sz` is their sum; the relay's summary therefore reports `trades` (rows the engine sees) and
+`trade_prints` (the sum of `count`). The 400-level daily archive is the tick book and the per-fill tape, so a replay of
+the raw archive is a finer stream than a live `books` session -- on 2026-12-22 17:53-01:45Z the relay read 66,312 book
+messages / 233,877 level rows / 7,870 trade rows (23,570 prints) against the archive's 125,545 update lines / 334,957
+level changes / 23,570 fills. `--capture FILE` records the venue's raw messages so a live window can be replayed on
+exactly the stream the engine saw.
+
 Three differences remain, and they are properties of the environment rather than defects: the demo fee schedule is not
 the live one, so `fees_paid` from a demo run is not a live conclusion; `x-simulated-trading: 1` is hard-coded in the
 REST placer on purpose, and a live key needs that changed to a flag first; and the demo's book is thinner, so `51400`

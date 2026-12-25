@@ -14,6 +14,9 @@
 struct RelayStats
 {
     uint64_t trades{0};
+    // The fills the trade rows stand for: the venue's `count` summed over every row (1 when absent). The
+    // row is one engine event, so this is the live summary's bridge to the per-fill archive.
+    uint64_t trade_prints{0};
     uint64_t book_messages{0};
     uint64_t depth_rows{0};
     uint64_t gaps{0};

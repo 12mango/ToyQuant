@@ -12,9 +12,20 @@ nothing on the engine side.
 The first venue is OKX's public channel, because it needs no key and its historical endpoint carries no
 order book, so a live socket is its only keyless programmatic book route. Two channels are used:
 
-    trades   one row per print:  exchange,symbol,timestamp,id,side,price,amount
+    trades   one row per venue trade record: exchange,symbol,timestamp,id,side,price,amount
     books    the incremental book: one row per level change,
              exchange,symbol,timestamp,local_timestamp,is_snapshot,side,price,amount
+
+The two channels are the venue's own resolutions, not the archive's. `books` (400 levels, the default)
+is a snapshot followed by an incremental push every **100 ms**; `books-l2-tbt` is the tick-by-tick
+400-level channel (incremental every 10 ms). The trades channel pushes one record per taker order,
+filled price and source and may aggregate several fills into it: `count` is the number of fills merged
+and `sz` their sum, so `trade_prints` in the summary (the sum of `count`) is the number of prints the
+rows stand for. The 400lv daily archive is the tick-by-tick book and the per-fill tape, so a replay of
+the archive is a finer stream than a `books` + `trades` live session (measured 2026-12-26:
+`books` 65,999 messages vs 125,545 archive updates over the same 7.9-hour window; 7,870 live trade rows
+vs 23,570 archive fills). A 100 ms one-sided capture of those rows is what a live-cadence replay needs;
+the per-row trade id is the venue's `tradeId` (the last id in an aggregation).
 
 `books` opens with a full snapshot and then sends touched levels, where a size of zero removes one, and
 every message carries `seqId` and `prevSeqId`, which is what a gap in the stream is detected against.
@@ -257,6 +268,8 @@ class Decoder:
         self.max_levels = max_levels
         self.last_seq = None
         self.trades = 0
+        # The fills the trade rows stand for: the venue's `count` summed over every row (1 when absent).
+        self.trade_prints = 0
         self.depth_rows = 0
         self.book_messages = 0
         self.gaps = 0
@@ -275,7 +288,7 @@ class Decoder:
         symbol = arg.get("instId", self.instrument)
         if channel == "trades":
             return self._trades(message, symbol)
-        if channel in ("books", "books5", "bbo-tbt"):
+        if channel in ("books", "books5", "bbo-tbt", "books-l2-tbt"):
             return self._books(message, symbol)
         return []
 
@@ -290,6 +303,14 @@ class Decoder:
                 f"{trade.get('side','')},{trade.get('px','')},{self.amount(trade.get('sz','0'))}\n"
             )
             self.trades += 1
+            # The venue's trades channel may merge several fills into one record; `count` says how many,
+            # and the row itself carries only the last id and the summed size. Counting the prints keeps
+            # the live summary comparable with the per-fill archive (the row stays one event).
+            try:
+                count = int(float(trade.get("count", 1) or 1))
+            except (TypeError, ValueError):
+                count = 1
+            self.trade_prints += max(1, count)
         return rows
 
     def _books(self, message, symbol):
@@ -324,8 +345,8 @@ class Decoder:
 
     def summary(self):
         return (
-            f"trades={self.trades} book_messages={self.book_messages} depth_rows={self.depth_rows} "
-            f"gaps={self.gaps}"
+            f"trades={self.trades} trade_prints={self.trade_prints} "
+            f"book_messages={self.book_messages} depth_rows={self.depth_rows} gaps={self.gaps}"
         )
 
 
@@ -2200,6 +2221,17 @@ def self_test():
              '"side":"buy","ts":"1000","seqId":5}]}')
     rows = decoder.decode(trade)
     assert rows == ["okx,BTC-USDT-SWAP,1000,7,buy,100.5,25000\n"], rows
+    assert (decoder.trades, decoder.trade_prints) == (1, 1), (decoder.trades, decoder.trade_prints)
+
+    # An aggregated trade record: `count` fills and their summed size in one row. The row count stays one
+    # (that is what the engine sees); `trade_prints` says the row stands for three prints.
+    merged = ('{"arg":{"channel":"trades","instId":"BTC-USDT-SWAP"},"data":['
+              '{"instId":"BTC-USDT-SWAP","tradeId":"9","px":"100.5","sz":"5.0",'
+              '"side":"sell","ts":"1002","count":"3","seqId":6}]}')
+    rows = decoder.decode(merged)
+    assert rows == ["okx,BTC-USDT-SWAP,1002,9,sell,100.5,50000\n"], rows
+    assert (decoder.trades, decoder.trade_prints) == (2, 4), (decoder.trades, decoder.trade_prints)
+    assert "trades=2 trade_prints=4 " in decoder.summary(), decoder.summary()
 
     # max_levels is 1, so one level a side, both marked as the snapshot's.
     snapshot = ('{"arg":{"channel":"books","instId":"BTC-USDT-SWAP"},"action":"snapshot","data":['
@@ -2222,6 +2254,12 @@ def self_test():
     gap = ('{"arg":{"channel":"books","instId":"BTC-USDT-SWAP"},"action":"update","data":['
            '{"asks":[],"bids":[],"ts":"1002","seqId":99,"prevSeqId":42}]}')
     decoder.decode(gap)
+    assert decoder.gaps == 1, decoder.gaps
+
+    # The tick-by-tick channel is the same book shape, so the decoder accepts it by name as well.
+    tick = ('{"arg":{"channel":"books-l2-tbt","instId":"BTC-USDT-SWAP"},"action":"update","data":['
+            '{"asks":[],"bids":[["100.4","6","0","1"]],"ts":"1003","seqId":100,"prevSeqId":99}]}')
+    assert decoder.decode(tick) == ["okx,BTC-USDT-SWAP,1003,1003,0,bid,100.4,60000\n"]
     assert decoder.gaps == 1, decoder.gaps
 
     # An event and a non-JSON line are ignored rather than crashing.
@@ -2650,7 +2688,10 @@ def main():
     parser.add_argument("--venue", default=env_default("RELAY_VENUE", DEFAULT_VENUE),
                         help="the venue's public websocket url (default: RELAY_VENUE, then the live public host)")
     parser.add_argument("--instrument", default=env_default("RELAY_INSTRUMENT", DEFAULT_INSTRUMENT))
-    parser.add_argument("--books-channel", default="books", choices=["books", "books5", "bbo-tbt"])
+    parser.add_argument("--books-channel", default="books",
+                        choices=["books", "books5", "bbo-tbt", "books-l2-tbt"],
+                        help="the venue book channel: books (400 lv, incremental every 100 ms; default), "
+                             "books-l2-tbt (400 lv, tick-by-tick every 10 ms), books5 or bbo-tbt")
     parser.add_argument("--levels", type=int, default=25,
                         help="levels kept from a snapshot; 0 keeps every level")
     parser.add_argument("--contract-size", type=float,

@@ -614,6 +614,19 @@ int self_test_impl()
         rows, stats);
     bool ok = check(rows.size() == 1 && rows[0] == "okx,BTC-USDT-SWAP,1000,7,buy,100.5,25000\n",
                     "a trade row");
+    ok = check(stats.trades == 1 && stats.trade_prints == 1,
+               "a lone trade row stands for one print") && ok;
+
+    // An aggregated trade record: one row, `count` prints. The row count (what the engine sees) stays one;
+    // `trade_prints` is the bridge to the per-fill archive.
+    rows.clear();
+    decoder.decode(
+        R"({"arg":{"channel":"trades","instId":"BTC-USDT-SWAP"},"data":[{"instId":"BTC-USDT-SWAP","tradeId":"9","px":"100.5","sz":"5.0","side":"sell","ts":"1002","count":"3","seqId":6}]})",
+        rows, stats);
+    ok = check(rows.size() == 1 && rows[0] == "okx,BTC-USDT-SWAP,1002,9,sell,100.5,50000\n",
+               "an aggregated trade row") && ok;
+    ok = check(stats.trades == 2 && stats.trade_prints == 4,
+               "the aggregated row counts as three prints") && ok;
 
     rows.clear();
     decoder.decode(
@@ -636,6 +649,17 @@ int self_test_impl()
         R"({"arg":{"channel":"books","instId":"BTC-USDT-SWAP"},"action":"update","data":[{"asks":[],"bids":[],"ts":"1002","seqId":99,"prevSeqId":42}]})",
         rows, stats);
     ok = check(stats.gaps == 1, "a gap when the sequence breaks") && ok;
+
+    // The tick-by-tick 400-level channel is the same book shape and is accepted by name.
+    rows.clear();
+    decoder.decode(
+        R"({"arg":{"channel":"books-l2-tbt","instId":"BTC-USDT-SWAP"},"action":"update","data":[{"asks":[],"bids":[["100.4","6","0","1"]],"ts":"1003","seqId":100,"prevSeqId":99}]})",
+        rows, stats);
+    ok = check(rows.size() == 1 && rows[0] == "okx,BTC-USDT-SWAP,1003,1003,0,bid,100.4,60000\n",
+               "the tick-by-tick book channel") && ok;
+    ok = check(stats.gaps == 1, "the tick channel continues the same gap count") && ok;
+    ok = check(stats.to_log_string().find("trades=2 trade_prints=4 ") != std::string::npos,
+               "the summary carries trade_prints") && ok;
 
     rows.clear();
     decoder.decode(R"({"event":"subscribe","arg":{"channel":"books"},"connId":"x"})", rows, stats);
