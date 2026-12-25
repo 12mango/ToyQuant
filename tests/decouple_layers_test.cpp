@@ -137,6 +137,23 @@ void test_quoting_core()
          "delta0 bps");
     assert(decouple::quoting::delta0_ticks(tick_bps, 25.0, 0.0) == 3);
     near(decouple::quoting::delta0_bps(tick_bps, 0.0, 0.0), 2.0 + 2.4 * tick_bps, 1e-12, "delta0 negative sigma clamp");
+    // The A-S volatility scale's two references (2026-12-26 tick audit): at 0.04 (tick_bps 25) R=5 ticks/s is
+    // 125 bps/s, so the references agree; at 0.00001 the same physical tape reads 10x ticks/s, so the ticks/s form
+    // moves to the 2.5 clamp while the bps/s form stays at 1.0.
+    {
+        const double tb_coarse = 25.0;  // 0.0001 at 0.04
+        const double tb_fine = 2.5;     // 0.00001 at 0.04
+        near(decouple::quoting::as_skew_vol_scale(5.0, tb_coarse, 5.0, 0.0), 1.0, 0.0, "A-S scale ticks ref = R");
+        near(decouple::quoting::as_skew_vol_scale(5.0, tb_coarse, 0.0, 125.0), 1.0, 0.0, "A-S scale bps ref = 5 old ticks");
+        near(decouple::quoting::as_skew_vol_scale(50.0, tb_fine, 5.0, 0.0), 2.5, 0.0, "A-S ticks ref clamps at fine tick");
+        near(decouple::quoting::as_skew_vol_scale(50.0, tb_fine, 0.0, 125.0), 1.0, 0.0, "A-S bps ref holds at fine tick");
+        near(decouple::quoting::as_skew_vol_scale(2.5, tb_coarse, 5.0, 0.0), 0.5, 0.0, "A-S floor 0.5");
+        near(decouple::quoting::as_skew_vol_scale(20.0, tb_coarse, 5.0, 0.0), 2.5, 0.0, "A-S clamp 2.5");
+        near(decouple::quoting::as_skew_vol_scale(0.0, tb_coarse, 5.0, 0.0), 1.0, 0.0, "A-S cold vol = 1");
+        near(decouple::quoting::as_skew_vol_scale(5.0, tb_coarse, 0.0, 0.0), 1.0, 0.0, "A-S off = 1");
+        near(iteration::as_skew_vol_scale(5.0, tb_coarse, 0.0, 125.0),
+             decouple::quoting::as_skew_vol_scale(5.0, tb_coarse, 0.0, 125.0), 0.0, "A-S re-export");
+    }
     // Skew curve: linear f(u)=u; convex sign(u)|u|^p; stepped sign(u) max(0,|u|-k)/(1-k); u clamped to [-1,1].
     near(decouple::quoting::skew_curve_value(0.5, decouple::quoting::SkewCurve::Linear, 2.0, 0.5), 0.5, 0.0, "skew linear");
     near(decouple::quoting::skew_curve_value(0.5, decouple::quoting::SkewCurve::Convex, 2.0, 0.5), 0.25, 0.0,

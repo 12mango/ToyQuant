@@ -77,7 +77,6 @@ constexpr std::string_view kThrottleAdversePrefix = "--throttle-adverse-bps=";
 constexpr std::string_view kThrottleUnitsPrefix = "--throttle-units=";
 constexpr std::string_view kAmendInsteadOfCancelFlag = "--amend-instead-of-cancel";
 constexpr std::string_view kDepthLevelsPrefix = "--depth-levels=";
-constexpr std::string_view kDepthShiftBpsPrefix = "--depth-shift-bps=";
 constexpr std::string_view kInventoryTierFracPrefix = "--inventory-tier-frac=";
 constexpr std::string_view kInventoryTierBpsPrefix = "--inventory-tier-bps=";
 // The wall-persistence gate: how long a book level must stand before its quantity counts as credible depth, and
@@ -368,7 +367,8 @@ void print_usage(const char* executable)
         std::cerr << "   overrides: --inventory-shift-ticks=N shifts the inventory-aware quotes by N ticks "
                      "--calib=auto|off|require (default auto) | --calib-config=PATH | --calib-hash=SHA256 | "
                      "at a full position, --refresh-price-ticks=N is how far the strategy's own fair price "
-                     "has to move before its resting quotes are pulled and replaced, --edge-cover-ticks=N "
+                     "has to move before its resting quotes are pulled and replaced (or --refresh-price-bps=D for "
+                     "the same threshold in basis points of the last quoted fair; name one ruler), --edge-cover-ticks=N "
                      "requires a quote to cover N ticks on top of the maker fee before it is placed, and "
                      "--min-spread-ticks=N quotes only where the touch is at least N ticks wide, and "
                      "--max-spread-ticks=N quotes only where it is narrower than N; 0 leaves each of them at "
@@ -513,8 +513,9 @@ void print_usage(const char* executable)
                      "bps; takes the same clock, outward rounding and inward-round switch; exclusive with --as-skew-bps; "
                      "precedence over a schedule-row skew while named); "
                      "--as-skew-steady keeps a 24/7 seat on a constant tau, --as-skew-vol-scale-ref=R scales B by "
-                     "clamp((sigma_local/R)^2, 0.5, 2.5) and --as-skew-inward-round moves the closing side a whole tick "
-                     "in at 0.3 of a tick; --depth-depletion-pct=P with --depth-depletion-ticks=N and "
+                     "clamp((sigma_local/R)^2, 0.5, 2.5) from the flow speed in ticks/s (or --as-skew-vol-scale-ref-bps=D "
+                     "for the same reference as physical bps/s; name one ruler) and --as-skew-inward-round moves the "
+                     "closing side a whole tick in at 0.3 of a tick; --depth-depletion-pct=P with --depth-depletion-ticks=N and "
                      "--depth-depletion-ttl-ms=T retreats one side by N ticks for T ms when its top-five depth falls P "
                      "percent inside 500 ms (the sweep's pre-warning; the other side stays); "
                      "--volume-skew=<percent>:<scale>,... scales the adding side's new quotes by the band the carried "
@@ -1532,17 +1533,6 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     return false;
                 }
                 cfg.depth_levels = levels;
-            }
-            else if (flag.compare(0, kDepthShiftBpsPrefix.size(), kDepthShiftBpsPrefix) == 0)
-            {
-                double bps = 0.0;
-                std::istringstream stream(flag.substr(kDepthShiftBpsPrefix.size()));
-                if (!(stream >> bps) || bps < 0.0 || bps > 1000.0)
-                {
-                    error = "--depth-shift-bps is a non-negative basis-point distance (0 leaves the tick-count shift)";
-                    return false;
-                }
-                cfg.depth_shift_bps = bps;
             }
             else if (flag.compare(0, kInventoryTierFracPrefix.size(), kInventoryTierFracPrefix) == 0)
             {
@@ -2662,6 +2652,21 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         {
             error = "--jump-bps-per-tick is the tick-scaled ruler and cannot be named with --jump-ticks or --jump-bps: "
                     "name one ruler, because a run has to say which threshold it measured";
+            return false;
+        }
+        // The refresh threshold and the A-S volatility reference each have a tick-count and a bps ruler. They are the
+        // same rule written on two units, so naming both would leave the run silently reading one: the tick form
+        // becomes 10x narrower in bps when a venue tick goes 0.0001 -> 0.00001, which is why the bps form exists.
+        if (cfg.refresh_price_bps > 0.0 && cfg.refresh_price_ticks_override > 0)
+        {
+            error = "--refresh-price-bps and --refresh-price-ticks are one refresh threshold in two units: name one, "
+                    "because a run has to say which ruler it measured";
+            return false;
+        }
+        if (cfg.as_skew_vol_scale_ref_bps > 0.0 && cfg.as_skew_vol_scale_ref > 0.0)
+        {
+            error = "--as-skew-vol-scale-ref-bps and --as-skew-vol-scale-ref are one volatility reference in two units: "
+                    "name one, because a run has to say which speed the reference is measured in";
             return false;
         }
         // The second book. Three flags that only mean anything together: a symbol with no files to replay, or

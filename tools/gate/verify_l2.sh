@@ -214,7 +214,7 @@ tier1() {
   # block would have declared: the summary asks about every one of them whichever half was run.
   local fields_check=0 prose_check=0 verdict_check=0 risk_check=0 rec_ok=0 thr_ok=0 broker_ok=0 multi_ok=0 \
         session_ok=0 close_ok=0 halt_ok=0 halted_ok=0 runtime_ok=0 depth_guard_ok=0 doc_check=0 tool_check=0 leak_check=0 live_cfg_ok=0 \
-        stop_ok=0
+        stop_ok=0 fairref_ok=0 continuous_ok=0
   # Every metric field a summary prints has to be written somewhere. A field that is read but never
   # written looks exactly like a field whose value is zero, and this project shipped four of those in
   # one line before. Source-level, so it costs nothing and runs on every edit.

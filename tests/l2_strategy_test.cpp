@@ -118,6 +118,62 @@ int main()
     assert(refreshable.on_l2_market_view(moved_view).empty());
     assert(refreshable.cancel_requests().size() == 2);
 
+    // The refresh threshold in basis points (2026-12-26 tick audit): the same rule as --refresh-price-ticks, written on
+    // the price's own ruler so a venue tick change does not shrink it 10x. At 0.02 one tick is 50 bps, so a half-tick
+    // fair move (0.00005 = 25 bps) is above a 24 bps ruler and below a one-tick ruler; the two configurations must
+    // differ on that move and agree on the old path when the flag is absent. (The recorded tick ruler is not touched:
+    // a config with only refresh_price_ticks behaves exactly as before, asserted above.)
+    {
+        const auto maker = [&](double refresh_bps, uint64_t refresh_ticks)
+        {
+            return L2MarketMakerBase(L2MarketMakerBaseConfig{
+                .risk = {
+                    .inventory_limit = 100,
+                },
+                .quote = {
+                    .order_size = 1,
+                    .base_spread_bps = 100.0,
+                    .tick_size = 0.0001,
+                    .refresh_price_ticks = refresh_ticks,
+                    .refresh_price_bps = refresh_bps,
+                    .max_quote_age = 1000,
+                },
+                .signal = {
+                    .signal_mode = L2SignalMode::Baseline,
+                },
+            });
+        };
+        L2MarketView at;
+        at.symbol = view.symbol;
+        at.ts = 1'000'000;
+        at.top.bid_price = 0.0199;
+        at.top.ask_price = 0.0201;  // mid 0.02
+        L2MarketView half_tick = at;
+        half_tick.ts = 2'000'000;
+        half_tick.top.bid_price = 0.0200;
+        half_tick.top.ask_price = 0.0201;  // mid 0.02005: a 0.00005 = 25 bps move
+
+        auto place_and_move = [&](L2MarketMakerBase& s)
+        {
+            const auto placed = s.on_l2_market_view(at);
+            assert(placed.size() == 2);
+            s.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), placed[0].price, 1, 501});
+            s.on_order_submitted(StrategyOrder{Side::Sell, view.symbol.str(), placed[1].price, 1, 502});
+            const auto next = s.on_l2_market_view(half_tick);
+            assert(next.empty());
+            return s.cancel_requests().size();
+        };
+        // 24 bps of 0.02 = 0.000048 <= 0.00005: the half-tick move refreshes both sides.
+        L2MarketMakerBase bps_ruler = maker(24.0, 0);
+        assert(place_and_move(bps_ruler) == 2);
+        // One tick = 0.0001 > 0.00005: the recorded ruler holds the quotes.
+        L2MarketMakerBase tick_ruler = maker(0.0, 1);
+        assert(place_and_move(tick_ruler) == 0);
+        // A bps ruler above the move (60 bps of 0.02 = 0.00012) holds as well: the flag is a threshold, not a switch.
+        L2MarketMakerBase bps_high = maker(60.0, 0);
+        assert(place_and_move(bps_high) == 0);
+    }
+
     // One order, no venue answer, and forty views: the cancel is asked for once. The pipeline's ledger refuses a
     // second request for the same order (`begin_cancel` returns false until the order ends), so re-asking on every
     // view cannot reach the venue -- it only multiplies `cancel_count`. The live NES window of 2026-12-02 read
@@ -1797,6 +1853,68 @@ int main()
     assert(bps_layered_orders.size() == 4);
     assert(std::abs((bps_layered_orders[0].price - bps_layered_orders[2].price) - 6.5) < 1e-9);
     assert(std::abs((bps_layered_orders[3].price - bps_layered_orders[1].price) - 6.5) < 1e-9);
+
+    // The tick-regime hardening (2026-12-26 UP c2 audit) at 0.04: quote_distance_bps 50 and layer_step_bps 25 keep
+    // the tested physical geometry on the fine tick, where the unchanged 15 bps and default one-tick step collapse.
+    // The grid-arithmetic tolerance that makes the fine snaps exact lives on research/tick-decouple (95148fd); this
+    // branch keeps main's recorded arithmetic, so the fine-tick assertions below are physical distances within one
+    // fine tick (~2.5 bps) rather than exact prices, while the 0.0001 side is exact.
+    {
+        const auto quotes_at = [&](double tick, double quote_bps, double layer_bps, bool extra, double bid, double ask)
+        {
+            L2MarketMakerBase maker(L2MarketMakerBaseConfig{
+                .risk = {
+                    .inventory_limit = 100,
+                },
+                .quote = {
+                    .order_size = 1,
+                    .base_spread_bps = quote_bps,
+                    .tick_size = tick,
+                    .extra_layers = extra ? 1u : 0u,
+                    .layer_step_bps = layer_bps,
+                },
+                .signal = {
+                    .signal_mode = L2SignalMode::Baseline,
+                },
+            });
+            L2MarketView at;
+            at.symbol = view.symbol;
+            at.ts = 4'500'000;
+            at.local_ts = at.ts;
+            at.top.bid_price = bid;
+            at.top.ask_price = ask;
+            at.top.bid_size = 1'000'000;
+            at.top.ask_size = 1'000'000;
+            return maker.on_l2_market_view(at);
+        };
+        // Half-width 50 bps in a 50 bps touch (0.0398/0.0402): the target sits outside the touch on both grids, so
+        // the quote distance is the half-width itself: 2 old ticks = 0.0002 and 20 fine ticks = 0.0002.
+        const auto coarse50 = quotes_at(0.0001, 50.0, 0.0, false, 0.0398, 0.0402);
+        assert(coarse50.size() == 2);
+        assert(std::abs(coarse50[0].price - 0.0398) < 1e-9);
+        assert(std::abs(coarse50[1].price - 0.0402) < 1e-9);
+        const auto fine50 = quotes_at(0.00001, 50.0, 0.0, false, 0.0398, 0.0402);
+        assert(fine50.size() == 2);
+        assert(std::abs(std::abs(0.04 - fine50[0].price) - 0.0002) < 3e-5);  // 50 bps +- ~1 fine tick
+        assert(std::abs(std::abs(fine50[1].price - 0.04) - 0.0002) < 3e-5);
+        // The unchanged 15 bps on the fine tick is ~6 ticks = 15 bps, 3.4x narrower than the tested width. A 5 bps
+        // fine touch (0.03998/0.04002) lets that target rest outside the touch; inside a 50 bps book it would be
+        // clamped to the touch (the TICK_DECOUPLE counterfactual's 1,008 at-touch orders).
+        const auto fine15 = quotes_at(0.00001, 15.0, 0.0, false, 0.03998, 0.04002);
+        assert(fine15.size() == 2);
+        assert(std::abs(std::abs(0.04 - fine15[0].price) - 0.00006) < 2e-5);
+        assert(std::abs(std::abs(0.04 - fine15[1].price) - 0.00006) < 2e-5);
+        // Extra layer: one old tick = 0.0001; layer_step_bps 25 on the fine tick = 10 ticks = 0.0001; default = 1 fine
+        // tick = 0.00001. The gap is what the audit calls the collapse: 25.5 bps against 2.5 bps.
+        const auto coarse_layer = quotes_at(0.0001, 50.0, 0.0, true, 0.0398, 0.0402);
+        const auto fine_layer = quotes_at(0.00001, 50.0, 25.0, true, 0.0398, 0.0402);
+        assert(coarse_layer.size() == 4 && fine_layer.size() == 4);
+        assert(std::abs((coarse_layer[0].price - coarse_layer[2].price) - 0.0001) < 1e-9);
+        assert(std::abs((fine_layer[0].price - fine_layer[2].price) - 0.0001) < 3e-5);
+        const auto fine_layer_default = quotes_at(0.00001, 50.0, 0.0, true, 0.0398, 0.0402);
+        assert(fine_layer_default.size() == 4);
+        assert(std::abs((fine_layer_default[0].price - fine_layer_default[2].price) - 0.00001) < 1e-9);
+    }
 
     // The distance as basis points rather than ticks: one tick is worth `tick / price` of the price, so a target of
     // `D` bps is `max(2, round(D / tick_bps))` ticks -- the same economic distance on every instrument, which a fixed
@@ -3524,6 +3642,62 @@ int main()
         const QuotePair step_only = quotes(true, 0.0, true, 80);
         const QuotePair step_as10 = quotes(true, 10.0, true, 80);
         assert(step_as10.bid < step_only.bid);
+    }
+    // The A-S volatility reference in physical bps/s (2026-12-26 tick audit). Feed a 50 ms, one-old-tick (0.0001)
+    // mid move: at 0.0001 that is 20 ticks/s -> EWMA 5 ticks/s; at 0.00001 the same tape is 200 ticks/s -> EWMA 50
+    // ticks/s. With R=5 ticks/s the fine-tick run squares that into the 2.5 clamp; with the bps reference 125 the
+    // physical speed is 125 bps/s at both ticks (0.04), so the scale stays at 1.0 and the fine-tick bid lands within
+    // one old tick of the coarse run's. Long 50 ct of a 100 ct cap gives skew_ratio 0.5; A-S 200 bps, linear skew off.
+    {
+        const auto as_bid = [&](double tick, double ref_ticks, double ref_bps, double& vol)
+        {
+            ActiveL2MarketMakerConfig cfg;
+            cfg.base.risk.inventory_limit = 100;
+            cfg.base.risk.as_skew_bps = 200.0;
+            cfg.base.risk.as_skew_steady = true;
+            cfg.base.risk.linear_skew_off = true;
+            cfg.base.risk.as_skew_vol_scale_ref = ref_ticks;
+            cfg.base.risk.as_skew_vol_scale_ref_bps = ref_bps;
+            cfg.base.quote.order_size = 1;
+            cfg.base.quote.tick_size = tick;
+            cfg.base.quote.base_spread_bps = 50.0;
+            cfg.base.signal.signal_mode = L2SignalMode::Baseline;
+            cfg.volatility_alpha = 0.25;
+            cfg.pause_after_bps_per_second = 1000.0;  // far above the ~125 bps/s here, so the speed halt is inert
+            ActiveL2MarketMaker maker(cfg);
+            maker.sync_position(50);
+            L2MarketView first;
+            first.symbol = view.symbol;
+            first.ts = 1'000'000;
+            first.local_ts = first.ts;
+            first.top.bid_price = 0.0399;
+            first.top.ask_price = 0.0401;  // mid 0.04
+            first.top.bid_size = 1'000'000;
+            first.top.ask_size = 1'000'000;
+            maker.on_l2_market_view(first);
+            L2MarketView second = first;
+            second.ts = 1'050'000;  // 50 ms later: 0.0001 = one old tick
+            second.local_ts = second.ts;
+            second.top.bid_price = 0.0400;
+            second.top.ask_price = 0.0402;  // mid 0.0401
+            double bid = 0.0;
+            for (const auto& order : maker.on_l2_market_view(second))
+                if (order.side == Side::Buy) bid = order.price;
+            vol = maker.volatility_ticks();
+            return bid;
+        };
+        double vol_coarse = 0.0, vol_fine = 0.0, vol_fine_bps = 0.0;
+        const double coarse_ticks = as_bid(0.0001, 5.0, 0.0, vol_coarse);        // scale 1.0
+        const double fine_ticks = as_bid(0.00001, 5.0, 0.0, vol_fine);           // scale 2.5 (clamped)
+        const double fine_bps = as_bid(0.00001, 0.0, 125.0, vol_fine_bps);       // scale ~1.0
+        assert(std::abs(vol_coarse - 5.0) < 1e-6);
+        assert(std::abs(vol_fine - 50.0) < 1e-6);
+        assert(std::abs(vol_fine_bps - 50.0) < 1e-6);
+        assert(coarse_ticks > 0.0 && fine_ticks > 0.0 && fine_bps > 0.0);
+        // The bps reference keeps the fine-tick bid within one old tick of the coarse run; the ticks/s reference
+        // clamps to 2.5x and leans the bid ~60 bps (0.0006) further, six fine ticks of A-S shift.
+        assert(std::abs(coarse_ticks - fine_bps) <= 1.2e-4);
+        assert(fine_ticks < fine_bps - 4e-4);
     }
     // Phase 5a: the regime gate. Standby quotes nothing; the reduce-only keeps only the side that closes the carried
     // position; Active is the full quote the earlier blocks exercise. The gate sits in the public `quote`, so every

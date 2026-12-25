@@ -785,6 +785,14 @@ def profile_conflicts(values, source="<text>"):
                       if num(name, 0.0) > 0.0)
     if jump_rulers > 1:
         err("engine.jump_ticks / engine.jump_bps / engine.jump_bps_per_tick are one trigger on three rulers; name one")
+    # The tick-regime-hardening rulers (2026-12-26): each has a tick-count form and a physical bps form, and naming
+    # both leaves the run silently reading one. A profile that carries a tick-count form without its bps form is
+    # legal (the live 0.0001 profiles do) and only becomes a problem at a tick change, which is the audit's subject.
+    if num("engine.refresh_price_ticks", 0.0) > 0.0 and num("engine.refresh_price_bps", 0.0) > 0.0:
+        err("engine.refresh_price_ticks and engine.refresh_price_bps are one refresh threshold in two units; name one")
+    if num("engine.as_skew_vol_scale_ref", 0.0) > 0.0 and num("engine.as_skew_vol_scale_ref_bps", 0.0) > 0.0:
+        err("engine.as_skew_vol_scale_ref and engine.as_skew_vol_scale_ref_bps are one volatility reference in two "
+            "units; name one")
     # --- ladder / share / guard pairs -----------------------------------------------------------------------
     if num("engine.extra_layers", 0.0) > 0.0 and num("engine.max_depth_ratio", 0.0) > 0.0:
         err("engine.extra_layers and engine.max_depth_ratio both build a ladder; the engine refuses the pair")
@@ -1401,13 +1409,39 @@ schedule:
                            "engine.clip_taper_p=2", "engine.aging_add_stop_mode=soft",
                            "engine.usd_cap_stop_mult=0.5", "engine.usd_cap_exposure_mult=1.5",
                            "engine.aging_budget_u_s=600", "engine.aging_budget_taper_p=3",
-                           "engine.aging_budget_taper_min=1"):
+                           "engine.aging_budget_taper_min=1",
+                           "engine.refresh_price_bps=25", "engine.as_skew_vol_scale_ref_bps=125",
+                           "engine.depth_shift_bps=50"):
             try:
                 set_key(str(_cfg), assignment)
             except ValueError as error:
                 assert "is the operator's" in str(error), (assignment, str(error))
             else:
                 raise AssertionError(f"set_key accepted {assignment}")
+    # 2026-12-26 tick-regime hardening: the bps rulers are profile/install-only flags, emitted from the profile and
+    # refused beside their tick-count twins (one threshold in two units). The staged UP c2 profile carries them.
+    tick_hard = {**base_pos, ("engine", "target_notional_usd"): "4.30", ("engine", "usd_cap_k"): "12",
+                 ("engine", "usd_cap_stop_mult"): "0.5", ("engine", "usd_cap_exposure_mult"): "1.5",
+                 ("engine", "kill_switch_loss_usd"): "25.8", ("engine", "max_exposure_usd"): "77.4",
+                 ("engine", "inventory_limit"): "500000000", ("engine", "quote_distance_bps"): "50",
+                 ("engine", "layer_step_bps"): "25", ("engine", "refresh_price_bps"): "25",
+                 ("engine", "jump_bps"): "38", ("engine", "as_skew_vol_scale_ref_bps"): "125",
+                 ("engine", "depth_shift_bps"): "50", ("engine", "as_skew_steady"): "true"}
+    validate(tick_hard)
+    th_flags = flags(tick_hard)
+    for expected in ("--quote-distance-bps=50", "--layer-step-bps=25", "--refresh-price-bps=25",
+                     "--jump-bps=38", "--as-skew-vol-scale-ref-bps=125", "--depth-shift-bps=50"):
+        assert expected in th_flags, (expected, th_flags)
+    for bad_needle, extra in (
+        ("one refresh threshold", {"engine": {"refresh_price_ticks": "1"}}),
+        ("one volatility reference", {"engine": {"as_skew_vol_scale_ref": "5"}}),
+    ):
+        candidate = {**tick_hard}
+        for section, entries in extra.items():
+            for key, value in entries.items():
+                candidate[(section, key)] = value
+        result = profile_conflicts(candidate, "<tick-hard>")
+        assert any(bad_needle in e for e in result["errors"]), (bad_needle, result)
     # research/up-live-keys: per-profile s/e + promoted clocks/activity/budget/tick-skew emit flags, validate their
     # parents, and keep the defaults-writing argv equal to the omitted one.
     live_keys = {**base_pos, ("engine", "target_notional_usd"): "4.30", ("engine", "usd_cap_k"): "12",
@@ -1463,7 +1497,8 @@ schedule:
              ("engine", "aging_budget_clock"): "wall"}, "aging_add_stop_s")
     # engine-decouple Phase A conflict lint: the three legal tracked profiles have zero errors/warnings, inert/legal
     # pairs are annotations only, and each hard conflict names itself.
-    for legal in ("profiles/up_v2_c1.yaml", "profiles/up_v2_c2.yaml", "profiles/nes_v1.yaml"):
+    for legal in ("profiles/up_v2_c1.yaml", "profiles/up_v2_c2.yaml", "profiles/up_v2_c2_tick00001.yaml",
+                  "profiles/nes_v1.yaml"):
         path = Path(__file__).resolve().parents[2] / legal
         if path.is_file():
             result = profile_conflicts(parse(path.read_text(), str(path)), legal)
@@ -1488,6 +1523,8 @@ schedule:
         ({"engine__inventory_shift_ticks": "5"}, "deprecated"),
         ({"engine__pause_ticks_per_second": "6", "engine__pause_bps_per_second": "100"}, "one halt"),
         ({"engine__jump_bps": "12", "engine__jump_ticks": "4"}, "one trigger"),
+        ({"engine__refresh_price_ticks": "1", "engine__refresh_price_bps": "25"}, "one refresh threshold"),
+        ({"engine__as_skew_vol_scale_ref": "5", "engine__as_skew_vol_scale_ref_bps": "125"}, "one volatility reference"),
         ({"engine__extra_layers": "1", "engine__max_depth_ratio": "0.001"}, "both build a ladder"),
         ({"engine__own_share_cap": "1000000", "engine__target_notional_usd": "0"}, "own_share_cap needs"),
         ({"engine__q_med_window_sec": "120"}, "q_med_window_sec"),

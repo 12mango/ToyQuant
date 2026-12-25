@@ -205,6 +205,11 @@ struct L2MarketMakerBaseConfig
         // The A-S skew's clock (a 24/7 seat's steady tau) and its dimensionless volatility scaling (0 = off).
         bool as_skew_steady{false};
         double as_skew_vol_scale_ref{0.0};
+        // The same volatility reference written in physical bps/s, from --as-skew-vol-scale-ref-bps: the flow speed
+        // `volatility_ticks * tick_bps` over a fixed bps/s reference, so a tick change does not move the ratio (at
+        // 0.00001 the same tape reads ~10x the tick speed and a fixed ticks/s reference squares that into the clip).
+        // 0 leaves the ticks/s reference in charge, so every recorded run is unchanged; the parser refuses naming both.
+        double as_skew_vol_scale_ref_bps{0.0};
         bool as_skew_inward_round{false};
         // Full-stack glue (live key engine.linear_skew_off): zero only the proportional inventory shift
         // (`skew_ratio * half_width`); the A-S term keeps `skew_ratio` and the comfort denominator (L0 unless
@@ -227,6 +232,12 @@ struct L2MarketMakerBaseConfig
         double base_spread_bps{0.0};
         double tick_size{0.5};
         uint64_t refresh_price_ticks{1};
+        // The same refresh threshold written as basis points of the last quoted fair price, from --refresh-price-bps.
+        // A venue tick change moves a tick-count threshold by the tick ratio (one old tick ~25 bps at 0.04 becomes
+        // ~2.5 bps at 0.00001, so the quote is pulled on ordinary noise); the bps form states the physical distance
+        // once. 0 leaves the tick-count ruler in charge, so every recorded run is unchanged; the parser refuses
+        // naming both.
+        double refresh_price_bps{0.0};
         uint64_t max_quote_age{20};
         // How many quote cycles a stale quote is held while its own queue is being consumed, and the
         // inventory ratio the maker treats as neutral when quote_at_best_when_neutral is on.
@@ -1413,10 +1424,15 @@ class L2MarketMakerBase : public Strategy
         const bool market_moved = last_market_mid_ <= 0.0 ||
                                   std::abs(market_mid - last_market_mid_) >= config_.quote.tick_size;
         if (market_moved) ++quote_age_;
+        // The refresh threshold: a bps distance of the last quoted fair price when the run named one, else the
+        // recorded tick count. `refresh_price_bps > 0` is the only branch that changes; with it absent the expression
+        // is the recorded one, so every recorded run keeps its refresh decisions.
         const bool price_changed =
             last_fair_price_ <= 0.0 ||
             std::abs(fair_price - last_fair_price_) >=
-                static_cast<double>(config_.quote.refresh_price_ticks) * config_.quote.tick_size;
+                (config_.quote.refresh_price_bps > 0.0 && last_fair_price_ > 0.0
+                     ? config_.quote.refresh_price_bps / 1e4 * last_fair_price_
+                     : static_cast<double>(config_.quote.refresh_price_ticks) * config_.quote.tick_size);
         // Holding a stale quote while the queue in front of it is being consumed is deliberate: that
         // consumption is the only mechanism that moves the order towards the front, so pulling the
         // quote to chase the price throws away the position it was accumulated for.
@@ -1691,16 +1707,19 @@ class L2MarketMakerBase : public Strategy
             // 24/7 seat (owner 2026-12-10: UP/NES are continuous sessions; DNA/PI keep the session clock).
             const double clock = config_.risk.as_skew_steady ? 1.0 : session_remaining_fraction();
             // The dimensionless scaling: the fixed bps means "ordinary volatility, full inventory"; the local square
-            // ratio, clamped to [0.5, 2.5], keeps one bps meaningful across instruments and volatility regimes.
+            // ratio, clamped to [0.5, 2.5], keeps one bps meaningful across instruments and volatility regimes. The
+            // reference is either the recorded tick speed or the physical bps/s speed (a tick change does not move
+            // the latter's ratio); `quoting::as_skew_vol_scale` owns the arithmetic and keeps the recorded expression
+            // bit-for-bit when no bps reference is named.
             double scale = 1.0;
-            if (config_.risk.as_skew_vol_scale_ref > 0.0)
+            if (config_.risk.as_skew_vol_scale_ref > 0.0 || config_.risk.as_skew_vol_scale_ref_bps > 0.0)
             {
-                const double vol = flow_volatility_ticks();
-                if (vol > 0.0)
-                {
-                    const double ratio = vol / config_.risk.as_skew_vol_scale_ref;
-                    scale = std::min(2.5, std::max(0.5, ratio * ratio));
-                }
+                const double tick_bps = config_.quote.tick_size > 0.0 && fair_price > 0.0
+                                            ? iteration::tick_bps_at(config_.quote.tick_size, fair_price)
+                                            : 0.0;
+                scale = iteration::as_skew_vol_scale(flow_volatility_ticks(), tick_bps,
+                                                     config_.risk.as_skew_vol_scale_ref,
+                                                     config_.risk.as_skew_vol_scale_ref_bps);
             }
             as_skew_shift = skew_ratio * (as_skew_bps_eff / 1e4) * fair_price * clock * scale;
         }

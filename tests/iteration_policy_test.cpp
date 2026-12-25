@@ -2208,6 +2208,32 @@ int main()
         refused({"--as-skew-bps=10", "--as-skew-ticks=10", "--as-skew-steady"}, "--as-skew-bps and --as-skew-ticks");
         refused({"--as-skew-ticks=10"}, "--as-skew-ticks activates");
         refused({"--as-skew-ticks=-1", "--as-skew-steady"}, "--as-skew-ticks");
+        // 2026-12-26 tick-regime hardening (research/up-c2-bps): the refresh threshold and the A-S volatility
+        // reference each have a tick-count and a physical bps ruler (one threshold, two units: refused together);
+        // depth_shift_bps is promoted from a replay-only flag to a profile-carried live key.
+        accepted({"--refresh-price-bps=25"},
+                 [](const AppConfig& c) { assert(c.refresh_price_bps == 25.0 && c.refresh_price_ticks_override == 0); });
+        accepted({"--as-skew-vol-scale-ref-bps=125", "--as-skew-steady"},
+                 [](const AppConfig& c) {
+                     assert(c.as_skew_vol_scale_ref_bps == 125.0 && c.as_skew_vol_scale_ref == 0.0 &&
+                            c.as_skew_steady);
+                 });
+        accepted({"--depth-shift-bps=50", "--signal-mode=depth_noguard"},
+                 [](const AppConfig& c) { assert(c.depth_shift_bps == 50.0); });
+        refused({"--refresh-price-ticks=1", "--refresh-price-bps=25"}, "one refresh threshold");
+        refused({"--as-skew-vol-scale-ref=5", "--as-skew-vol-scale-ref-bps=125"}, "one volatility reference");
+        refused({"--refresh-price-bps=-1"}, "refresh-price-bps must not be negative");
+        refused({"--as-skew-vol-scale-ref-bps=-1"}, "as-skew-vol-scale-ref-bps must not be negative");
+        refused({"--depth-shift-bps=1001"}, "depth-shift-bps");
+        {
+            AppConfig live;
+            std::string error;
+            assert(parse({"--refresh-price-bps=25", "--as-skew-vol-scale-ref-bps=125", "--as-skew-steady",
+                          "--depth-shift-bps=50", "--live-orders", "--venue-endpoint=127.0.0.1:8768",
+                          "--venue-max-orders=100"}, live, error));
+            assert(live.live_orders && live.refresh_price_bps == 25.0 && live.as_skew_vol_scale_ref_bps == 125.0 &&
+                   live.depth_shift_bps == 50.0);
+        }
         {
             AppConfig live;
             std::string error;
