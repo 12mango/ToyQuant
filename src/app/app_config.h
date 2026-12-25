@@ -164,9 +164,18 @@ struct AppConfig
     // default the recorded runs use. 0 means "use the default". It exists because the fill count is
     // dominated by where the quote sits, and that has to be measurable rather than argued about.
     double base_spread_ticks = 0.0;
-    // The same half width as basis points of the reference price, from --quote-distance-bps: `max(2, round(bps /
-    // tick_bps))` ticks, so one setting is the same economic distance on every instrument. 0 uses the tick form.
+    // The same half width as basis points of the reference price, from --quote-distance-bps:
+    // `max(min_half_width_ticks, round(bps / tick_bps))` ticks of the effective tick, so one setting is the same
+    // economic distance on every instrument and tick regime. 0 uses the tick form.
     double base_spread_bps = 0.0;
+    // The effective venue tick for a replay (replay-only, default off): --venue-tick-size=T sets the tick the replay
+    // prices its book, matcher, validators and quote grid on, so a venue that has moved its tickSz can be replayed
+    // without editing the compiled InstrumentSpec. Absent (`has_venue_tick_size` false) the compiled spec tick is the
+    // effective tick and every recorded run is unchanged. A T differing from the compiled tick is refused unless
+    // --venue-tick-ack acknowledges it; an acknowledged override logs a [TICK] warning and uses T.
+    bool has_venue_tick_size = false;
+    double venue_tick_size = 0.0;
+    bool venue_tick_ack = false;
     // From --onesided-inventory-frac: the adding side stops at this share of the inventory cap. 0 quotes both sides.
     double onesided_inventory_frac = 0.0;
     // From --layer-gate-pos-frac (replay-only): skip the adding side's extra layers once |position|/inventory_limit

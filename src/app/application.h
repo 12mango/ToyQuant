@@ -40,6 +40,13 @@ class Application
     // both the single-book path and the two-book one need the same answer for a symbol, and the flags are per
     // run rather than per symbol: a run that names a maker fee rate means it for every book it carries.
     InstrumentSpec instrument_for(const std::string& symbol) const;
+    // The explicit effective venue tick (replay-only --venue-tick-size): when named it replaces the compiled
+    // InstrumentSpec tick on the one resolved instrument the book, matcher, validators and strategy all share. The
+    // parser refuses an unacknowledged mismatch; this repeats that refusal for a programmatic AppConfig.
+    void apply_venue_tick(InstrumentSpec& instrument) const;
+    // The startup [TICK] line: a WARNING naming both ticks when the supplied venue tick differs from the compiled
+    // spec, an INFO line when an explicit override matches it, silent when no override is named (every recorded run).
+    void log_venue_tick(Logger& logger, const std::string& symbol) const;
     // The flags every strategy of this run is built from, gathered once: the two-book run builds two strategies
     // from one command line, and the per-symbol part of it is the instrument pointer.
     // `clock_ms`: the replay path's clock is milliseconds and the live path's is microseconds; the one

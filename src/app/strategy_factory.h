@@ -51,8 +51,12 @@ struct StrategyFactoryConfig
     bool reduce_only_exit = false;
     double base_spread_ticks_override = 0.0;
     // The same distance in basis points of the reference price, from --quote-distance-bps; the strategy turns it into
-    // `max(2, round(bps / tick_bps))` ticks. 0 leaves the tick-count form.
+    // `max(min_ticks, round(bps / tick_bps))` ticks of the effective tick. 0 leaves the tick-count form.
     double base_spread_bps = 0.0;
+    // Whether an explicit effective venue tick (--venue-tick-size, replay-only) is in force: it lowers the bps rule's
+    // floor from the recorded two ticks to one and gives the grid snaps the 1e-9-tick tolerance a fine tick needs.
+    // False is every recorded run.
+    bool explicit_venue_tick = false;
     // The Phase-0 I1/I2/I3 policy (default off; okx-iteration-plan-2026-12-19.md): the target-notional size, the
     // delta0 half-spread, the L5 per-fill EV guard and its margin/capture, and the vol-scaled cap/comfort budget.
     double target_notional_usd = 0.0;
