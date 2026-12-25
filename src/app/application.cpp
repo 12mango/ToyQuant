@@ -295,6 +295,7 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .toxicity_imbalance = cfg_.toxicity_imbalance,
         .signal_mode = cfg_.signal_mode,
         .depth_shift_bps = cfg_.depth_shift_bps,
+        .log_fair_ref = cfg_.log_fair_ref,
         .inventory_tier_frac = cfg_.inventory_tier_frac,
         .inventory_tier_bps = cfg_.inventory_tier_bps,
         .flow_guard = cfg_.flow_guard,

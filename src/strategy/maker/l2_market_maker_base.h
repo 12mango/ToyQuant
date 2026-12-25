@@ -386,6 +386,11 @@ struct L2MarketMakerBaseConfig
         bool wall_gate_binary{false};
         // Normalise the gated imbalance by the raw depth sum so the gate can only damp it (the churn arm).
         bool wall_gate_norm_raw{false};
+        // From --log-fair-ref (log-only, default off): append the quote reference to `[I1]` as `fair_ref`
+        // (price), `fair_shift_ticks` (ticks off the mid) and `fair_imb` (the signed depth imbalance of the
+        // configured depth levels that the shift reads). Every recorded line is unchanged while off; the
+        // fields are the reference the quote target arithmetic uses, which `price` (the mid) does not show.
+        bool log_fair_ref{false};
     };
 
     // The run's own counters: what each gate skipped, how many exits ran, what the wind-down saw. They are the summary's evidence, mutated by the session rather than set by a run.
@@ -434,6 +439,8 @@ class L2MarketMakerBase : public Strategy
     {
         const double mid = (top.bid_price + top.ask_price) / 2.0;
         last_view_mid_ = mid;
+        // The top-of-book path carries no depth term, so the reference is the mid and there is no imbalance to print.
+        quote_depth_imbalance_ = 0.0;
         return quote(symbol, top, mid);
     }
 
@@ -572,8 +579,15 @@ class L2MarketMakerBase : public Strategy
         last_view_ts_ = view.ts;
         last_view_mid_ = (view.top.bid_price + view.top.ask_price) / 2.0;
         if (view.top.bid_price <= 0.0 || view.top.ask_price <= 0.0)
+        {
+            quote_depth_imbalance_ = 0.0;
             return quote(view.symbol.str(), view.top, 0.0);
-        return quote(view.symbol.str(), view.top, fair_price(view));
+        }
+        // Record the reference this view's quote target reads, and the imbalance behind it, for the `[I1]`
+        // fair-reference fields (`--log-fair-ref`). They are the values `fair_price` just used, not a recomputation.
+        const double fair = fair_price(view);
+        quote_depth_imbalance_ = signal_depth_imbalance(view);
+        return quote(view.symbol.str(), view.top, fair);
     }
 
     void on_market_trade(const MarketTrade& trade) override
@@ -1311,6 +1325,17 @@ class L2MarketMakerBase : public Strategy
 
    private:
 
+    // The signed depth imbalance the depth term reads: the raw configured-depth imbalance, or the wall gate's
+    // age-weighted credible one when the gate is on. The wall gate swaps the source and nothing else. One place, so
+    // the reference `fair_price` builds and the `fair_imb` field `--log-fair-ref` prints cannot disagree.
+    double signal_depth_imbalance(const L2MarketView& view) const
+    {
+        return config_.signal.wall_gate_ms > 0
+                   ? (config_.signal.wall_gate_norm_raw ? view.depth_imbalance_credible_raw
+                                                        : view.depth_imbalance_credible)
+                   : view.depth_imbalance;
+    }
+
     // The mid, displaced by whichever signal this configuration selected. Each signal is a small
     // displacement of the same reference point, so the quoting logic below does not have to know
     // which one is active, and adding one no longer means editing the double-quote path.
@@ -1322,11 +1347,7 @@ class L2MarketMakerBase : public Strategy
         {
             // The wall gate swaps the depth term's source, nothing else: the same shift, built on the age-weighted
             // imbalance. With the gate off the expression is the recorded one, character for character.
-            const double imbalance =
-                config_.signal.wall_gate_ms > 0
-                    ? (config_.signal.wall_gate_norm_raw ? view.depth_imbalance_credible_raw
-                                                         : view.depth_imbalance_credible)
-                    : view.depth_imbalance;
+            const double imbalance = signal_depth_imbalance(view);
             // The displayed-imbalance hysteresis' no-step form (--obi-adverse-ticks=0): on a one-sided touch the
             // depth shift is suppressed rather than stepping the reference toward a thin book a sweep can walk
             // through. The widening form lives in `target_prices`, where the thin side is known per quote.
@@ -2005,6 +2026,13 @@ class L2MarketMakerBase : public Strategy
     }
 
     double fair_price() const override { return last_fair_price_; }
+
+    // The `[I1]` fair-reference fields of the last view (`--log-fair-ref`, log-only): the quote reference in price
+    // units, its displacement off the mid in venue ticks, and the signed depth imbalance the depth term read.
+    // Exposed so a unit test can pin the arithmetic the log prints without capturing stdout.
+    [[nodiscard]] double iteration_fair_ref() const { return it_fair_ref_; }
+    [[nodiscard]] double iteration_fair_shift_ticks() const { return it_fair_shift_ticks_; }
+    [[nodiscard]] double iteration_fair_imbalance() const { return it_fair_imb_; }
 
     void sync_position(int64_t position) override
     {
@@ -3283,6 +3311,11 @@ class L2MarketMakerBase : public Strategy
         it_skew_power_ = pol.skew_power;
         it_skew_knee_frac_ = pol.skew_knee_frac;
         it_price_ = ref_price;
+        // The quote reference this decision read, its displacement off the mid in venue ticks, and the signed depth
+        // imbalance behind it. `price` above stays the mid so every recorded `[I1]` field keeps its meaning.
+        it_fair_ref_ = fair_price;
+        it_fair_shift_ticks_ = config_.quote.tick_size > 0.0 ? (fair_price - ref_price) / config_.quote.tick_size : 0.0;
+        it_fair_imb_ = quote_depth_imbalance_;
         it_tick_bps_ = tb;
         it_q_bid_ = q_bid;
         it_q_ask_ = q_ask;
@@ -3338,6 +3371,14 @@ class L2MarketMakerBase : public Strategy
             char cap_suffix[96] = "";
             if (pol.usd_cap_k > 0.0)
                 std::snprintf(cap_suffix, sizeof(cap_suffix), " l_max_usd=%.4f L0_ct=%.2f", it_l_max_usd_, it_l0_ct_);
+            // --log-fair-ref (log-only, default off): the reference the quote target arithmetic read. `price` is the
+            // mid; `fair_ref` is the mid displaced by the selected signal (for depth_noguard, mid + imbalance x 2
+            // ticks); `fair_shift_ticks` is (fair_ref - mid)/tick_size in venue ticks; `fair_imb` is the signed depth
+            // imbalance (bid-ask)/(bid+ask) over the configured depth levels, or the wall gate's credible one.
+            char fair_suffix[128] = "";
+            if (config_.signal.log_fair_ref)
+                std::snprintf(fair_suffix, sizeof(fair_suffix), " fair_ref=%.6f fair_shift_ticks=%.4f fair_imb=%.6f",
+                              it_fair_ref_, it_fair_shift_ticks_, it_fair_imb_);
             std::fprintf(stdout,
                          "[I1] ts=%llu price=%.6f tick_bps=%.4f sigma_short_bps=%.4f sigma_min_bps=%.4f sigma_warm=%d "
                          "q_ct=%.2f q_bid_ct=%.2f q_ask_ct=%.2f as5_q_bps=%.3f e_as_bps=%.3f delta0_bps=%.3f "
@@ -3347,7 +3388,7 @@ class L2MarketMakerBase : public Strategy
                          "q_med_samples_bid=%d q_med_samples_ask=%d q_med_fallback=%d room_bid_ct=%.2f "
                          "room_ask_ct=%.2f working_bid_ct=%.2f working_ask_ct=%.2f orders_per_side=%llu "
                          "share_bound=%d room_bound=%d inv_ratio=%.4f skew_ratio=%.4f skew_curve=%d skew_power=%.2f "
-                         "skew_knee_frac=%.2f%s%s\n",
+                         "skew_knee_frac=%.2f%s%s%s\n",
                          static_cast<unsigned long long>(ts), it_price_, it_tick_bps_, it_sigma_short_,
                          it_sigma_short_ * std::sqrt(60.0), it_sigma_warm_ ? 1 : 0, it_q_ct_, it_q_bid_, it_q_ask_,
                          it_as5_, it_eas_, it_delta0_bps_, it_delta0_ticks_, it_base_ticks_, it_size_ct_,
@@ -3358,7 +3399,7 @@ class L2MarketMakerBase : public Strategy
                          it_room_ask_ct_, it_working_bid_ct_, it_working_ask_ct_,
                          static_cast<unsigned long long>(it_orders_per_side_), it_share_bound_, it_room_bound_,
                          it_inv_ratio_, it_skew_ratio_, it_skew_curve_, it_skew_power_, it_skew_knee_frac_,
-                         config_.risk.linear_skew_off ? " linear_skew_off=1" : "", cap_suffix);
+                         config_.risk.linear_skew_off ? " linear_skew_off=1" : "", cap_suffix, fair_suffix);
         }
         if (pol.l5_guard)
         {
@@ -3405,6 +3446,11 @@ class L2MarketMakerBase : public Strategy
     bool l5_silent_{false};
     // The last policy decision, kept for the `[I1]/[I2]/[I3]` log lines.
     double it_price_{0.0};
+    // The quote reference of the last view (`--log-fair-ref`): the `fair_price` the target arithmetic read, its
+    // displacement off the mid in venue ticks, and the signed depth imbalance that produced the depth term.
+    double it_fair_ref_{0.0};
+    double it_fair_shift_ticks_{0.0};
+    double it_fair_imb_{0.0};
     double it_tick_bps_{0.0};
     double it_q_bid_{0.0};
     double it_q_ask_{0.0};
@@ -3580,6 +3626,8 @@ class L2MarketMakerBase : public Strategy
     bool cancel_side_pending_bid_{false};
     bool cancel_side_pending_ask_{false};
     uint64_t quote_age_{0};
+    // The current view's signed depth imbalance (the depth term's own input), set by quote_view for the I1 log.
+    double quote_depth_imbalance_{0.0};
     double last_fair_price_{0.0};
     double last_market_mid_{0.0};
     uint64_t queue_activity_{0};

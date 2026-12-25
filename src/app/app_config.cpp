@@ -210,6 +210,10 @@ constexpr std::string_view kNotionalPrefix = "--notional-usd=";
 constexpr std::string_view kLongPrefix = "--long=";
 constexpr std::string_view kMakerFeePrefix = "--maker-fee-rate=";
 constexpr std::string_view kFeeSchedulePrefix = "--fee-schedule=";
+// The logged quote reference (`--log-fair-ref`, log-only) and the segmented-session carry (`--continuous-replay`,
+// research-only); both are switches that accept a bare name or `=1` / `=0` for arms files.
+constexpr std::string_view kLogFairRefFlag = "--log-fair-ref";
+constexpr std::string_view kContinuousReplayFlag = "--continuous-replay";
 constexpr std::string_view kMetricsFlag = "--metrics";
 constexpr std::string_view kMarkoutHorizonPrefix = "--markout-horizon=";
 constexpr std::string_view kParentPrefix = "--parent=";
@@ -269,6 +273,33 @@ bool parse_double(const std::string& value, double& result)
     return true;
 }
 
+// A bare switch that also accepts =1 / =0 for arms files; any other suffix is refused by name rather than read as
+// truthy (the same shape `--linear-skew-off` hand-parses).
+bool parse_switch(const std::string& flag, std::string_view name, bool& out, std::string& error)
+{
+    if (flag == name)
+    {
+        out = true;
+        return true;
+    }
+    if (flag.size() > name.size() && flag[name.size()] == '=')
+    {
+        const std::string value = flag.substr(name.size() + 1);
+        if (value == "1")
+        {
+            out = true;
+            return true;
+        }
+        if (value == "0")
+        {
+            out = false;
+            return true;
+        }
+    }
+    error = std::string(name) + " is a switch: name it bare, or " + std::string(name) + "=1 / =0";
+    return false;
+}
+
 bool parse_time_in_force(const std::string& value, TimeInForce& result)
 {
     if (value == "gtc") result = TimeInForce::Gtc;
@@ -318,6 +349,10 @@ void print_usage(const char* executable)
                      "account is restored, every order the snapshot listed is asked about at the venue (a live "
                      "one is cancelled, a forgotten one is counted), and the run replays its file from the first "
                      "line while holding its own orders until the snapshot's clock\n";
+        std::cerr << "   continuous: --continuous-replay (l2_replay, research-only, default off) treats a schedule's "
+                     "internal standby gap as a pause: the first active window starts cold, every later boundary "
+                     "carries the position, average entry, aging clock, budget and view state, and only the feed-end "
+                     "close-out flattens; off, every boundary resets and closes out as before\n";
         app_config_gen::print_live_help("end of session", std::cerr);
         app_config_gen::print_live_help("order leg", std::cerr);
         std::cerr << "   order replay: --replay-orders=PREFIX makes <prefix>_orders.csv the run's venue and releases "
@@ -519,7 +554,8 @@ void print_usage(const char* executable)
                      "price; depth_noguard is the depth head with the flow guards off, the forward candidate's mode "
                      "the quotes are centred on -- the plain mid (baseline), the depth-imbalance-shifted mid "
                      "(depth), the size-weighted microprice (micro), or the production flow reference (flow, the "
-                     "default: the microprice plus the depth and trade shifts)\n";
+                     "default: the microprice plus the depth and trade shifts); --log-fair-ref (log-only, default "
+                     "off) appends that reference to each [I1] line as fair_ref, fair_shift_ticks and fair_imb\n";
         std::cerr << "   depth: --depth-levels=N (1-50, default 5) is how many book levels the depth imbalance sums; "
                      "--depth-shift-bps=D replaces the fixed 2-tick depth shift with D basis points of the reference "
                      "price, so one signal travels across tick regimes\n";
@@ -972,6 +1008,15 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 cfg.order_replay_path = flag.substr(kReplayOrdersPrefix.size());
             else if (flag == kMetricsFlag)
                 cfg.metrics = true;
+            else if (flag == kLogFairRefFlag || flag.compare(0, kLogFairRefFlag.size(), kLogFairRefFlag) == 0)
+            {
+                if (!parse_switch(flag, kLogFairRefFlag, cfg.log_fair_ref, error)) return false;
+            }
+            else if (flag == kContinuousReplayFlag ||
+                     flag.compare(0, kContinuousReplayFlag.size(), kContinuousReplayFlag) == 0)
+            {
+                if (!parse_switch(flag, kContinuousReplayFlag, cfg.continuous_replay, error)) return false;
+            }
             else if (flag.compare(0, kMarkoutHorizonPrefix.size(), kMarkoutHorizonPrefix) == 0)
             {
                 uint64_t cycles = 0;
@@ -2723,6 +2768,25 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 !std::filesystem::is_regular_file(to_abs_path(cfg.snapshot_in_path)))
             {
                 error = "session snapshot does not exist: " + to_abs_path(cfg.snapshot_in_path);
+                return false;
+            }
+        }
+        // The segmented-session carry is a replay research mode: it changes what a schedule's internal standby gap
+        // does, so it needs a schedule to act on, and it is refused by name on a live venue or a recorded order leg
+        // (the live process is restarted between sessions and the snapshot is the live handover, not this flag).
+        if (cfg.continuous_replay)
+        {
+            if (cfg.mode != AppMode::L2Replay || cfg.live_orders)
+            {
+                error = "--continuous-replay is replay-only: carrying a segmented session's position, entry, aging "
+                        "clock, budget and view state across an internal standby gap is an l2_replay research mode, "
+                        "not a live key";
+                return false;
+            }
+            if (cfg.schedule.empty())
+            {
+                error = "--continuous-replay carries state across a schedule's internal standby boundary; it needs "
+                        "--schedule";
                 return false;
             }
         }

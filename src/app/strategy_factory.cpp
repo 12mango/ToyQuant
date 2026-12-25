@@ -273,6 +273,8 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         else if (config.signal_mode == "micro") base_config.signal.signal_mode = L2SignalMode::Micro;
         else if (config.signal_mode == "depth_noguard") base_config.signal.signal_mode = L2SignalMode::Depth;
         base_config.signal.imbalance_shift_bps = config.depth_shift_bps;
+        // Log-only: the quote reference appended to [I1] when the run asked for it (`--log-fair-ref`).
+        base_config.signal.log_fair_ref = config.log_fair_ref;
         base_config.signal.inventory_tier_frac = config.inventory_tier_frac;
         base_config.signal.inventory_tier_bps = config.inventory_tier_bps;
         base_config.signal.wall_gate_ms = config.wall_gate_ms;

@@ -157,6 +157,8 @@ struct StrategyFactoryConfig
     // From --depth-shift-bps: the depth signal's shift as basis points of the reference price; 0 leaves the
     // strategy's fixed 2-tick shift, so every recorded run is unchanged.
     double depth_shift_bps = 0.0;
+    // From --log-fair-ref (log-only, default off): append fair_ref / fair_shift_ticks / fair_imb to each [I1] line.
+    bool log_fair_ref = false;
     // From --inventory-tier-frac / --inventory-tier-bps: the state-conditional inventory tier (the D2 UP arm); both 0
     // leave every recorded run unchanged.
     double inventory_tier_frac = 0.0;

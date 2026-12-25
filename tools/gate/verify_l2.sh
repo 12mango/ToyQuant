@@ -464,6 +464,111 @@ tier1() {
   close_residual=$(printf '%s' "$close_line" | grep -oE ' residual=-?[0-9]+' | grep -oE '\-?[0-9]+')
   [ -n "$close_position" ] && [ -n "$close_closed" ] && [ -n "$close_residual" ] &&
     [ "${close_position#-}" = "$((close_closed + ${close_residual#-}))" ] || close_ok=1
+  # The logged quote reference and the segmented-session carry (the 2026-12-25c parity ruler; both research-only,
+  # default off). The fixture is built here on a MILLISECOND clock, because a schedule boundary is minutes of the UTC
+  # day and the Deribit 200k slice's microsecond clock cannot address one: UP 00:00-00:08Z, a 0.0399/0.0401 book that
+  # shifts to 0.0398/0.0400 at 2 s, a sell sweep at 2.05 s that fills the maker's 11 ct bid at 0.0398, a
+  # standby gap 00:06-00:07Z with a buy print that fills the window-mode close-out, and 20 prints inside the touch in
+  # the second active window so a run reset at the boundary can re-warm. `--log-fair-ref` is log-only: stripping its
+  # three fields must reproduce the default-off run; `--continuous-replay` keeps the view state across the gap:
+  # window mode closes out and re-enters flat with fresh q_med samples, continuous mode carries the 11 ct and its
+  # 1,200-odd q_med samples and closes out only at the feed end.
+  local fairref_ok=0 continuous_ok=0 synth_dir synth_sched off_out nofair_out on_out fair_line off_reentry on_reentry
+  local off_i1 on_i1 off_samples on_samples
+  synth_dir=$(mktemp -d)
+  python3 - "$synth_dir" <<'PY'
+import json, pathlib, sys
+t0 = 1797984000000  # 2026-12-23T00:00:00Z, milliseconds
+out = pathlib.Path(sys.argv[1])
+sym = "UP-USDT-SWAP"
+def book_line(ts, action, bids, asks):
+    return json.dumps({"instId": sym, "action": action, "ts": str(ts),
+                       "bids": [[f"{p:.4f}", str(s), "1"] for p, s in bids],
+                       "asks": [[f"{p:.4f}", str(s), "1"] for p, s in asks]}, separators=(",", ":"))
+rows = []
+for ms in range(0, 480000, 100):
+    if ms < 2000:
+        bids = [(0.0399, 100), (0.0398, 100 + (ms // 100) % 2), (0.0397, 100)]
+        asks = [(0.0401, 50), (0.0402, 50), (0.0403, 50)]
+    else:
+        bids = [(0.0398, 100 + (ms // 100) % 2), (0.0397, 100), (0.0396, 100)]
+        asks = [(0.0400, 60), (0.0401, 60), (0.0402, 60)]
+    # A snapshot every second keeps `last_view_` current: a replay's incremental batches do not advance it, and a
+    # boundary walk always starts from the last snapshot, so the 00:06 and the 00:07 boundary each sit in their own
+    # snapshot gap and are applied once (the gate asserts the transition count is 3 for both runs).
+    if ms % 1000 == 0:
+        rows.append(book_line(t0 + ms, "snapshot", bids, asks))
+    else:
+        rows.append(book_line(t0 + ms, "update", [(0.0398, bids[0][1])], []))
+(out / "synth_depth.jsonl").write_text("\n".join(rows) + "\n")
+tr = ["instrument_name,trade_id,side,price,size,created_time"]
+tid = 1000
+def add(ts, side, px, sz):
+    global tid
+    tr.append(f"{sym},{tid},{side},{px},{sz},{ts}")
+    tid += 1
+for k in range(20):
+    add(t0 + 100 + k * 75, "buy" if k % 2 == 0 else "sell", "0.0401" if k % 2 == 0 else "0.0399", "1")
+add(t0 + 2050, "sell", "0.0398", "200")       # fills the resting 0.0398 bid (100 ct ahead consumed)
+add(t0 + 360500, "buy", "0.0398", "200")      # fills the window-mode close-out sell at the 00:06 boundary
+for k in range(20):
+    add(t0 + 420100 + k * 75, "buy" if k % 2 == 0 else "sell", "0.0399", "1")  # second-window warm-up, no fills
+add(t0 + 479000, "sell", "0.0399", "1")
+(out / "synth_trades.csv").write_text("\n".join(tr) + "\n")
+PY
+  synth_sched='00:00-00:06,active,100000000,500000000,3,10;00:06-00:07,standby,0,0,3,0;00:07-24:00,active,100000000,500000000,3,10'
+  off_out=$("$BIN" l2_replay "$synth_dir/synth_trades.csv" "$synth_dir/synth_depth.jsonl" UP-USDT-SWAP 0 active_l2 1 \
+    prorata --fast-validation --schedule="$synth_sched" --signal-mode=depth_noguard --quote-distance-bps=15 \
+    --target-notional-usd=4.30 --usd-cap-k=4 --advance-debounce-ms=5000 --as-skew-steady --order-latency-us=250000 \
+    --cancel-latency-us=250000 --close-out --settle-residual --settle-taker-bps=5 --own-share-cap=0.5 \
+    --q-med-window-sec=180 --log-fair-ref --record-orders="$synth_dir/off" 2>&1) || fairref_ok=1
+  nofair_out=$("$BIN" l2_replay "$synth_dir/synth_trades.csv" "$synth_dir/synth_depth.jsonl" UP-USDT-SWAP 0 active_l2 1 \
+    prorata --fast-validation --schedule="$synth_sched" --signal-mode=depth_noguard --quote-distance-bps=15 \
+    --target-notional-usd=4.30 --usd-cap-k=4 --advance-debounce-ms=5000 --as-skew-steady --order-latency-us=250000 \
+    --cancel-latency-us=250000 --close-out --settle-residual --settle-taker-bps=5 --own-share-cap=0.5 \
+    --q-med-window-sec=180 --record-orders="$synth_dir/nofair" 2>&1) || fairref_ok=1
+  on_out=$("$BIN" l2_replay "$synth_dir/synth_trades.csv" "$synth_dir/synth_depth.jsonl" UP-USDT-SWAP 0 active_l2 1 \
+    prorata --fast-validation --schedule="$synth_sched" --signal-mode=depth_noguard --quote-distance-bps=15 \
+    --target-notional-usd=4.30 --usd-cap-k=4 --advance-debounce-ms=5000 --as-skew-steady --order-latency-us=250000 \
+    --cancel-latency-us=250000 --close-out --settle-residual --settle-taker-bps=5 --own-share-cap=0.5 \
+    --q-med-window-sec=180 --log-fair-ref --continuous-replay --record-orders="$synth_dir/on" 2>&1) || continuous_ok=1
+  # --log-fair-ref: the three fields are present on [I1] and only there; stripping them reproduces the default-off line.
+  fair_line=$(printf '%s\n' "$off_out" | grep -m1 '^\[I1\]')
+  printf '%s\n' "$fair_line" | grep -q ' fair_ref=' || fairref_ok=1
+  printf '%s\n' "$fair_line" | grep -q ' fair_shift_ticks=' || fairref_ok=1
+  printf '%s\n' "$fair_line" | grep -q ' fair_imb=' || fairref_ok=1
+  # `[ORDER-LOG] path=` names the two runs' separate record files; it is the only line outside the [I1] fields that
+  # may differ between the two runs.
+  [ "$(printf '%s\n' "$off_out" | grep -v '^\[ORDER-LOG\]' | sed -E 's/ fair_ref=[^ ]+ fair_shift_ticks=[^ ]+ fair_imb=[^ ]+$//')" = "$(printf '%s\n' "$nofair_out" | grep -v '^\[ORDER-LOG\]')" ] ||
+    fairref_ok=1
+  printf '%s\n' "$nofair_out" | grep -q 'fair_ref=' && fairref_ok=1
+  # fair_ref = price + fair_shift_ticks x tick; depth_noguard's fixed shift is 2 ticks, so shift = 2 x imbalance.
+  python3 -c 'import re,sys
+kv = dict(re.findall(r"(\w+)=([^\s]+)", sys.argv[1]))
+p, r, s, i = float(kv["price"]), float(kv["fair_ref"]), float(kv["fair_shift_ticks"]), float(kv["fair_imb"])
+assert abs((r - p) / 0.0001 - s) <= 0.05, (p, r, s)
+assert abs(s - 2.0 * i) <= 0.01, (s, i)
+assert -1.0 <= i <= 1.0 and abs(i) > 0.1, i' "$fair_line" || fairref_ok=1
+  # --continuous-replay: the window-mode run closes out at the 00:06 boundary and re-enters flat; the continuous
+  # run keeps the 11 ct position and the q_med window it built in the first active window, and closes out at the end.
+  [ "$(printf '%s\n' "$off_out" | grep -c '^\[REGIME_TRANSITION\]')" = 3 ] || continuous_ok=1
+  [ "$(printf '%s\n' "$on_out" | grep -c '^\[REGIME_TRANSITION\]')" = 3 ] || continuous_ok=1
+  off_reentry=$(printf '%s\n' "$off_out" | grep -m1 '^\[REGIME_TRANSITION\] ts=1797984420000 from=standby to=active')
+  on_reentry=$(printf '%s\n' "$on_out" | grep -m1 '^\[REGIME_TRANSITION\] ts=1797984420000 from=standby to=active')
+  printf '%s\n' "$off_reentry" | grep -q ' position_units=0 ' || continuous_ok=1
+  printf '%s\n' "$on_reentry" | grep -q ' position_units=110000000 ' || continuous_ok=1
+  printf '%s\n' "$off_out" | grep -q '^\[WIND-DOWN\].* position=110000000 ' || continuous_ok=1
+  printf '%s\n' "$on_out" | grep -q '^\[WIND-DOWN\].* position=110000000 ' || continuous_ok=1
+  off_i1=$(printf '%s\n' "$off_out" | grep -m1 -E '^\[I1\] ts=17979844[2-9]')
+  on_i1=$(printf '%s\n' "$on_out" | grep -m1 -E '^\[I1\] ts=17979844[2-9]')
+  [ -n "$off_i1" ] && [ -n "$on_i1" ] || continuous_ok=1
+  off_samples=$(printf '%s\n' "$off_i1" | grep -oE ' q_med_samples_bid=[0-9]+' | grep -oE '[0-9]+')
+  on_samples=$(printf '%s\n' "$on_i1" | grep -oE ' q_med_samples_bid=[0-9]+' | grep -oE '[0-9]+')
+  [ -n "$off_samples" ] && [ "$off_samples" -le 5 ] || continuous_ok=1
+  [ -n "$on_samples" ] && [ "$on_samples" -ge 100 ] || continuous_ok=1
+  printf '%s\n' "$off_i1" | grep -q ' q_med_fallback=[1-9]' || continuous_ok=1
+  printf '%s\n' "$on_i1" | grep -q ' q_med_fallback=0' || continuous_ok=1
+  rm -rf "$synth_dir"
   # A latched kill switch flattens. The two halves had to be fixed to make this true: the switch refused every order
   # including the one that would close the position, and the account was never marked during a run so the loss it
   # reads sat in the position rather than in the PnL. Here the limit is below the run's own loss, so the switch fires,
@@ -853,6 +958,8 @@ tier1() {
      [ $multi_ok -eq 0 ] &&
      [ $session_ok -eq 0 ] &&
      [ $close_ok -eq 0 ] &&
+     [ $fairref_ok -eq 0 ] &&
+     [ $continuous_ok -eq 0 ] &&
      [ $halt_ok -eq 0 ] &&
      [ $halted_ok -eq 0 ] &&
      [ $runtime_ok -eq 0 ] &&
@@ -876,6 +983,10 @@ tier1() {
     echo "  session: the resumed run did not report the account the first run left, or an order went unresolved"
   [ $close_ok -eq 0 ] ||
     echo "  close: the end-of-session line is missing, or what it closed and left does not add up to what it carried"
+  [ $fairref_ok -eq 0 ] ||
+    echo "  fair-ref: --log-fair-ref did not add its three fields to [I1], changed a line it should not, or the fields disagree with the quote arithmetic"
+  [ $continuous_ok -eq 0 ] ||
+    echo "  continuous: --continuous-replay did not carry the position and view state across the standby gap, or the window-mode close-out moved"
   [ $halt_ok -eq 0 ] ||
     echo "  halt: the kill switch fired and left the account holding something, or a limit it never reaches changed the run"
   [ $halted_ok -eq 0 ] ||

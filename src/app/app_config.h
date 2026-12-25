@@ -533,6 +533,18 @@ struct AppConfig
     // events. Off by default; needs `--record-orders` and `--log-book-queue`; nothing in the strategy, matcher or
     // accounting reads it; the 19- and 24-column records are byte-identical when it is off.
     bool log_shadow_state = false;
+    // `--log-fair-ref` (log-only, default off): append the quote reference to every `[I1]` line as three fields --
+    // `fair_ref` (price, the reference the quote target arithmetic reads), `fair_shift_ticks` (venue ticks,
+    // (fair_ref - mid)/tick_size) and `fair_imb` (dimensionless signed depth imbalance of the configured levels, or
+    // the wall gate's credible one). Off, every recorded line is byte-identical; nothing in the strategy, matcher or
+    // accounting reads the fields.
+    bool log_fair_ref = false;
+    // `--continuous-replay` (research-only, l2_replay without --live-orders, default off): a schedule's internal
+    // standby gap is a pause, not a session end. The first active window starts cold as before; every later
+    // active<->standby boundary carries the position, average entry, aging clock, budget and view state instead of
+    // resetting them, and only the feed-end close-out (`--close-out`/`--settle-residual`) flattens. Off, every
+    // boundary resets and closes out exactly as before, so a recorded run is byte-identical.
+    bool continuous_replay = false;
     // Phase 5a (S5): where the live session writes its runtime state JSON (`--runtime-json=`), so the health check can
     // compare the engine's regime and parameters against the schedule at an instant. Empty is a run that writes none.
     std::string runtime_json_path;

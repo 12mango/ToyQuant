@@ -152,6 +152,9 @@ class L2Session
     RegimeState regime_;
     double segment_open_mid_{0.0};
     bool regime_applied_{false};
+    // Whether any non-standby row has been in force yet: the first active window of a `--continuous-replay` run is
+    // its cold session start, later ones carry the state (see `regime_boundary_action`).
+    bool active_seen_{false};
 
     const AppConfig& cfg_;
     const InstrumentSpec& instrument_;
