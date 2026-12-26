@@ -115,6 +115,11 @@ struct StrategyFactoryConfig
     double aging_budget_taper_min = 0.0;
     std::string aging_budget_clock = "wall";
     std::string aging_budget_tick_scale = "linear";
+    // V2 carry H1 (replay-only): continuous holding-age decay (see app_config.h / decouple/age_decay.h).
+    double age_decay_tau_s = 600.0;
+    double age_decay_skew_bps = 0.0;
+    double age_decay_add_min = 1.0;
+    double age_decay_offset_ticks = 0.0;
     double aging_activity_short_s = 60.0;
     double aging_activity_median_s = 900.0;
     double aging_activity_lo = 0.25;

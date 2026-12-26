@@ -201,6 +201,10 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.aging_budget_taper_min = config.aging_budget_taper_min;
         base_config.risk.aging_budget_clock = config.aging_budget_clock;
         base_config.risk.aging_budget_tick_scale = config.aging_budget_tick_scale;
+        base_config.risk.age_decay_tau_s = config.age_decay_tau_s;
+        base_config.risk.age_decay_skew_bps = config.age_decay_skew_bps;
+        base_config.risk.age_decay_add_min = config.age_decay_add_min;
+        base_config.risk.age_decay_offset_ticks = config.age_decay_offset_ticks;
         base_config.risk.aging_activity_short_s = config.aging_activity_short_s;
         base_config.risk.aging_activity_median_s = config.aging_activity_median_s;
         base_config.risk.aging_activity_lo = config.aging_activity_lo;
@@ -350,6 +354,10 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.aging_budget_taper_min = config.aging_budget_taper_min;
         base_config.risk.aging_budget_clock = config.aging_budget_clock;
         base_config.risk.aging_budget_tick_scale = config.aging_budget_tick_scale;
+        base_config.risk.age_decay_tau_s = config.age_decay_tau_s;
+        base_config.risk.age_decay_skew_bps = config.age_decay_skew_bps;
+        base_config.risk.age_decay_add_min = config.age_decay_add_min;
+        base_config.risk.age_decay_offset_ticks = config.age_decay_offset_ticks;
         base_config.risk.aging_activity_short_s = config.aging_activity_short_s;
         base_config.risk.aging_activity_median_s = config.aging_activity_median_s;
         base_config.risk.aging_activity_lo = config.aging_activity_lo;

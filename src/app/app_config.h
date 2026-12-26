@@ -211,6 +211,13 @@ struct AppConfig
     double aging_budget_taper_min = 0.0;
     std::string aging_budget_clock = "wall";
     std::string aging_budget_tick_scale = "linear";
+    // V2 carry H1 (replay-only, default off; decouple/age_decay.h): continuous holding-age decay. Age = seconds since
+    // the position opened; w = a/(a+tau). Skew shifts both targets toward the reducing side; the adding side's size
+    // scales by 1-(1-add_min)*w and its target widens by offset_ticks*w. Zero taker; defaults bit-identical.
+    double age_decay_tau_s = 600.0;
+    double age_decay_skew_bps = 0.0;
+    double age_decay_add_min = 1.0;
+    double age_decay_offset_ticks = 0.0;
     double aging_activity_short_s = 60.0;
     double aging_activity_median_s = 900.0;
     double aging_activity_lo = 0.25;

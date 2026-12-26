@@ -10,6 +10,7 @@
 
 #include "app/app_config.h"
 #include "exchange/iteration_policy.h"
+#include "strategy/decouple/age_decay.h"
 #include "exchange/shadow_state.h"
 #include "orderbook/l2_market_view.h"
 #include "strategy/maker/l2_market_maker_base.h"
@@ -2396,6 +2397,32 @@ int main()
         assert(near(base_maker.iteration_fair_ref(), 0.0401, 1e-12));
         assert(near(base_maker.iteration_fair_shift_ticks(), 0.0, 1e-12));
         assert(near(base_maker.iteration_fair_imbalance(), 0.25, 1e-12));
+    }
+
+    // V2 carry H1: continuous holding-age decay arithmetic (pure helpers; strategy gating is smoke-tested by replay).
+    {
+        using namespace iteration;
+        assert(near(age_decay_weight(0.0, 600.0), 0.0, 1e-15));
+        assert(near(age_decay_weight(600.0, 600.0), 0.5, 1e-15));
+        assert(near(age_decay_weight(1800.0, 600.0), 0.75, 1e-15));
+        assert(near(age_decay_weight(-1.0, 600.0), 0.0, 1e-15));
+        assert(near(age_decay_weight(600.0, 0.0), 0.0, 1e-15));
+        // size: 1 at w=0, 0.625 at w=0.5 with m_min 0.25, floor 0.25, clamps m_min to [0,1]
+        assert(near(age_decay_add_mult(0.0, 0.25), 1.0, 1e-15));
+        assert(near(age_decay_add_mult(0.5, 0.25), 0.625, 1e-15));
+        assert(near(age_decay_add_mult(1.0, 0.25), 0.25, 1e-15));
+        assert(near(age_decay_add_mult(0.5, -1.0), 0.5, 1e-15));
+        assert(near(age_decay_add_mult(0.5, 2.0), 1.0, 1e-15));
+        // skew: long positive total_shift (targets lower), short negative (targets higher), flat zero;
+        // 20 bps at w=0.5 on 0.04 = 0.00004 USD
+        assert(near(age_decay_skew_usd(0.5, 20.0, 0.04, 10), 0.00004, 1e-9));
+        assert(near(age_decay_skew_usd(0.5, 20.0, 0.04, -10), -0.00004, 1e-9));
+        assert(near(age_decay_skew_usd(0.5, 20.0, 0.04, 0), 0.0, 1e-9));
+        assert(near(age_decay_skew_usd(0.5, 0.0, 0.04, 10), 0.0, 1e-9));
+        // offset: 2 ticks at w=0.5 on a 0.00001 grid = 0.00001 USD
+        assert(near(age_decay_offset_usd(0.5, 2.0, 0.00001), 0.00001, 1e-9));
+        assert(near(age_decay_offset_usd(0.0, 2.0, 0.00001), 0.0, 1e-9));
+        assert(near(age_decay_offset_usd(0.5, 0.0, 0.00001), 0.0, 1e-9));
     }
 
     return 0;

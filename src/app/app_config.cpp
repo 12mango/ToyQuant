@@ -169,6 +169,11 @@ constexpr std::string_view kLayerGatePosFracPrefix = "--layer-gate-pos-frac=";
 constexpr std::string_view kAgingWalkPrefix = "--aging-walk-s=";
 constexpr std::string_view kAgingTakerPrefix = "--aging-taker-s=";
 constexpr std::string_view kAgingTakerSlicePrefix = "--aging-taker-slice-ct=";
+// V2 carry H1 (replay-only, default off): continuous holding-age decay of stale inventory (decouple/age_decay.h).
+constexpr std::string_view kAgeDecayTauPrefix = "--age-decay-tau-s=";
+constexpr std::string_view kAgeDecaySkewPrefix = "--age-decay-skew-bps=";
+constexpr std::string_view kAgeDecayAddMinPrefix = "--age-decay-add-min=";
+constexpr std::string_view kAgeDecayOffsetPrefix = "--age-decay-offset-ticks=";
 // NES native Phase 0: aging clocks and the ∫u dt position-time budget. Promoted to live keys (research/up-live-keys);
 // the diffusion threshold, min-adverse conjunction and min-s floor stay replay-only.
 constexpr std::string_view kAgingAddStopMinAdversePrefix = "--aging-add-stop-min-adverse-bps=";
@@ -555,7 +560,12 @@ void print_usage(const char* executable)
                      "seat's regime table, a tiling of the UTC day whose state machine is the Phase 5a engine "
                      "increment (parsed and validated here, applied by no run yet); --max-hold-seconds=S with "
                       "--hold-skew-ticks=T walks the closing side in by T ticks once a position has been carried for S "
-                      "seconds -- the hold-timer that sheds a stale tail before its carry keeps compounding; --max-depth-ratio=F caps each quote rung at "
+                      "seconds -- the hold-timer that sheds a stale tail before its carry keeps compounding; the replay-only "
+                      "continuous holding-age decay of stale inventory (V2 carry H1, default off; zero taker): "
+                      "--age-decay-tau-s=T (600 s) sets w=a/(a+tau) on the position's holding age, --age-decay-skew-bps=B (0) "
+                      "shifts both quote targets toward the reducing side by B*w bps, --age-decay-add-min=F (1 = off; e.g. "
+                      "0.25) scales the adding side's size by 1-(1-F)*w and --age-decay-offset-ticks=N (0) widens the adding "
+                      "side by N*w ticks; --max-depth-ratio=F caps each quote rung at "
                      "F of the same side's displayed touch size and --depth-ladder-max=N splits a larger quote into N rungs "
                      "one tick behind each other; --pause-ticks-per-second=D sets "
                      "the active halt's threshold, which is 9.0 ticks a second and always on, so a large value is what "
@@ -1915,6 +1925,50 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.aging_taker_slice_ct = contracts;
             }
+            else if (flag.compare(0, kAgeDecayTauPrefix.size(), kAgeDecayTauPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kAgeDecayTauPrefix.size()));
+                double tau = 0.0;
+                if (!(stream >> tau) || !(tau > 0.0) || !std::isfinite(tau))
+                {
+                    error = "--age-decay-tau-s must be a positive number of seconds";
+                    return false;
+                }
+                cfg.age_decay_tau_s = tau;
+            }
+            else if (flag.compare(0, kAgeDecaySkewPrefix.size(), kAgeDecaySkewPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kAgeDecaySkewPrefix.size()));
+                double bps = 0.0;
+                if (!(stream >> bps) || bps < 0.0 || !std::isfinite(bps))
+                {
+                    error = "--age-decay-skew-bps must be a non-negative number of bps";
+                    return false;
+                }
+                cfg.age_decay_skew_bps = bps;
+            }
+            else if (flag.compare(0, kAgeDecayAddMinPrefix.size(), kAgeDecayAddMinPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kAgeDecayAddMinPrefix.size()));
+                double frac = 1.0;
+                if (!(stream >> frac) || frac < 0.0 || frac > 1.0 || !std::isfinite(frac))
+                {
+                    error = "--age-decay-add-min is the adding-side size floor fraction in [0, 1] (1 = off)";
+                    return false;
+                }
+                cfg.age_decay_add_min = frac;
+            }
+            else if (flag.compare(0, kAgeDecayOffsetPrefix.size(), kAgeDecayOffsetPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kAgeDecayOffsetPrefix.size()));
+                double ticks = 0.0;
+                if (!(stream >> ticks) || ticks < 0.0 || !std::isfinite(ticks))
+                {
+                    error = "--age-decay-offset-ticks must be a non-negative number of ticks";
+                    return false;
+                }
+                cfg.age_decay_offset_ticks = ticks;
+            }
             else if (flag.compare(0, kTakerFeeBpsPrefix.size(), kTakerFeeBpsPrefix) == 0)
             {
                 std::istringstream stream(flag.substr(kTakerFeeBpsPrefix.size()));
@@ -3166,6 +3220,27 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         {
             error = "--aging-taker-s must not be earlier than --aging-walk-s";
             return false;
+        }
+
+        // V2 carry H1 (replay-only, default off): continuous holding-age decay. Refused outside l2_replay and outside
+        // the active_l2 maker; leaving every channel off (skew 0, add-min 1, offset 0) is bit-identical to the base.
+        if (cfg.age_decay_skew_bps != 0.0 || cfg.age_decay_add_min != 1.0 || cfg.age_decay_offset_ticks != 0.0)
+        {
+            if (cfg.mode != AppMode::L2Replay || cfg.live_orders)
+            {
+                error = "--age-decay-* is replay-only (L2 replay); no live/default run accepts an age-decay arm";
+                return false;
+            }
+            if (cfg.strategy_name != "active_l2")
+            {
+                error = "--age-decay-* is the active_l2 maker's inventory arm; it needs --strategy active_l2";
+                return false;
+            }
+            if (!(cfg.age_decay_tau_s > 0.0) || !std::isfinite(cfg.age_decay_tau_s))
+            {
+                error = "--age-decay-tau-s must be a positive number of seconds";
+                return false;
+            }
         }
 
         // NES native Phase 0 guards: the clocks, activity parameters and budget are live keys since

@@ -136,7 +136,9 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     {
         update_volatility(top);
         if (should_pause(0)) return pause();
-        return L2MarketMakerBase::on_top_of_book(symbol, top);
+        std::vector<StrategyOrder> orders = L2MarketMakerBase::on_top_of_book(symbol, top);
+        apply_age_decay_clip(orders);
+        return orders;
     }
 
     std::vector<StrategyOrder> on_l2_market_view(const L2MarketView& view) override
@@ -165,6 +167,7 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         std::vector<StrategyOrder> orders = L2MarketMakerBase::on_l2_market_view(view);
         apply_retreats(orders, view);
         apply_inventory_clip(orders);
+        apply_age_decay_clip(orders);
         if (!config_.jump_directional) return orders;
         // The directional shield: pull the frozen side only (a cancel queued by the ledger if the order is still in
         // flight) and drop its new quotes; the other side stays in the book to catch the post-sweep refill.

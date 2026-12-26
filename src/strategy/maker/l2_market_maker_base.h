@@ -15,6 +15,7 @@
 #include "exchange/execution_report.h"
 #include "exchange/iteration_policy.h"
 #include "exchange/shadow_state.h"
+#include "strategy/decouple/age_decay.h"
 #include "strategy/decouple/plugins.h"
 #include "strategy/strategy.h"
 
@@ -90,6 +91,13 @@ struct L2MarketMakerBaseConfig
         double aging_activity_short_s{60.0};
         double aging_activity_median_s{900.0};
         double aging_activity_lo{0.25};
+    // V2 carry H1 (replay-only, default off): continuous holding-age decay of stale inventory (decouple/age_decay.h).
+    // Age = seconds since the current position opened; w = a/(a+tau). Skew shifts both targets toward the reducing
+    // side; add-side size scales by 1-(1-m_min)*w; add-side offset widens by A_off ticks*w. Zero taker; passive only.
+    double age_decay_tau_s{600.0};
+    double age_decay_skew_bps{0.0};
+    double age_decay_add_min{1.0};
+    double age_decay_offset_ticks{0.0};
         double aging_activity_hi{4.0};
         // M3 state-conditional active exit (--state-taker-*, replay-only; protocol §5): enter when |position|/L0 >= u_safe
         // AND the market state is active (rv15 >= rv_mult*27.5 bps/sqrt(min), the #4 retreat active, or |mid_t-mid_{t-5s}|
@@ -1039,6 +1047,28 @@ class L2MarketMakerBase : public Strategy
         return static_cast<double>(last_view_ts_ - since) / static_cast<double>(units);
     }
 
+    // V2 carry H1: the continuous holding-age clock and weights (see decouple/age_decay.h). Armed only when a channel
+    // is named; the age is the current position's holding age (position_opened_ts_), 0 while flat.
+    bool age_decay_armed() const
+    {
+        return config_.risk.age_decay_tau_s > 0.0 &&
+               (config_.risk.age_decay_skew_bps > 0.0 || config_.risk.age_decay_add_min < 1.0 ||
+                config_.risk.age_decay_offset_ticks > 0.0);
+    }
+    double age_decay_age_seconds() const
+    {
+        if (!age_decay_armed() || position_ == 0 || position_opened_ts_ == 0 || last_view_ts_ == 0 ||
+            last_view_ts_ <= position_opened_ts_)
+            return 0.0;
+        const uint64_t units = clock_units_per_second(last_view_ts_);
+        if (units == 0) return 0.0;
+        return static_cast<double>(last_view_ts_ - position_opened_ts_) / static_cast<double>(units);
+    }
+    double age_decay_w() const
+    {
+        return iteration::age_decay_weight(age_decay_age_seconds(), config_.risk.age_decay_tau_s);
+    }
+
     // The aging add-stop threshold in force for this view (seconds; 0 = no add-stop).  The distance-scaled window
     // (--aging-add-stop-tick-scale) and the diffusion clock (--aging-add-stop-diffusion-k) replace the static
     // --aging-add-stop-s threshold; with neither named this is the static value (default-off bit-identical).
@@ -1772,8 +1802,24 @@ class L2MarketMakerBase : public Strategy
         if (config_.signal.flow_guard && std::abs(flow) > config_.signal.weak_flow_threshold &&
             std::abs(inventory_ratio) > config_.quote.neutral_inventory_band)
             weak_flow_spread_shift = config_.signal.weak_flow_spread_shift_ticks * config_.quote.tick_size;
-        double raw_bid = grid_floor(fair_price - half_width - total_shift - weak_flow_spread_shift);
-        double raw_ask = grid_ceil(fair_price + half_width - total_shift + weak_flow_spread_shift);
+        // V2 carry H1: continuous holding-age decay. The skew term shifts both targets toward the reducing side (the
+        // same sign as the inventory shift); the add-side offset widens only the adding side. Passive only: the
+        // touch clamps below keep both targets outside the touch, and no taker path is touched.
+        double age_off_bid = 0.0;
+        double age_off_ask = 0.0;
+        if (age_decay_armed() && position_ != 0)
+        {
+            const double w = age_decay_w();
+            total_shift += iteration::age_decay_skew_usd(w, config_.risk.age_decay_skew_bps, fair_price, position_);
+            const double off = iteration::age_decay_offset_usd(w, config_.risk.age_decay_offset_ticks,
+                                                               config_.quote.tick_size);
+            if (position_ > 0)
+                age_off_bid = off;
+            else
+                age_off_ask = off;
+        }
+        double raw_bid = grid_floor(fair_price - half_width - total_shift - weak_flow_spread_shift - age_off_bid);
+        double raw_ask = grid_ceil(fair_price + half_width - total_shift + weak_flow_spread_shift + age_off_ask);
         // The deep-band entry widening: while the position is at or beyond the band, the adding side's target moves
         // that many ticks further from the fair -- the next knife is caught at a better price without touching the
         // reducing side. Off at zero, so every recorded run keeps its geometry.
@@ -2081,6 +2127,40 @@ class L2MarketMakerBase : public Strategy
     [[nodiscard]] double iteration_fair_ref() const { return it_fair_ref_; }
     [[nodiscard]] double iteration_fair_shift_ticks() const { return it_fair_shift_ticks_; }
     [[nodiscard]] double iteration_fair_imbalance() const { return it_fair_imb_; }
+
+    // V2 carry H1: scale the adding side's new passive quotes by 1-(1-m_min)*w(age); the reducing side is untouched; a
+    // scaled quote floors at the venue minimum. Zero taker: only quantities of passive orders change. Logs a
+    // rate-limited [AGE] line while armed so the age/state audit can be re-derived from the run log.
+    void apply_age_decay_clip(std::vector<StrategyOrder>& orders)
+    {
+        if (!age_decay_armed() || position_ == 0 || orders.empty()) return;
+        const double w = age_decay_w();
+        const double mult = iteration::age_decay_add_mult(w, config_.risk.age_decay_add_min);
+        if (mult < 1.0)
+        {
+            const uint64_t floor = std::max<uint64_t>(1, config_.quote.min_order_quantity);
+            for (auto& order : orders)
+            {
+                const bool adding =
+                    (position_ > 0 && order.side == Side::Buy) || (position_ < 0 && order.side == Side::Sell);
+                if (!adding) continue;
+                const auto scaled =
+                    static_cast<uint64_t>(std::floor(static_cast<double>(order.quantity) * mult));
+                order.quantity = std::max(floor, scaled);
+            }
+        }
+        if (last_view_ts_ >= age_last_log_ts_ + 60'000ULL)
+        {
+            age_last_log_ts_ = last_view_ts_;
+            std::fprintf(stdout,
+                         "[AGE] ts=%llu age_s=%.1f tau_s=%.1f w=%.4f pos_ct=%.2f skew_bps=%.2f add_mult=%.4f "
+                         "off_ticks=%.2f\n",
+                         static_cast<unsigned long long>(last_view_ts_), age_decay_age_seconds(),
+                         config_.risk.age_decay_tau_s, w, static_cast<double>(position_) / 10'000'000.0,
+                         config_.risk.age_decay_skew_bps * w, mult,
+                         config_.risk.age_decay_offset_ticks * w);
+        }
+    }
 
     void sync_position(int64_t position) override
     {
@@ -3607,6 +3687,8 @@ class L2MarketMakerBase : public Strategy
     double episode_start_mid_{0.0};
     // The view timestamp at which the position last crossed zero: the hold-timer's age clock.
     uint64_t position_opened_ts_{0};
+    // V2 carry H1: last [AGE] log timestamp (rate-limited audit line).
+    uint64_t age_last_log_ts_{0};
     // The flatten band's in-flight guard: one reduce-only order at a time (see the flatten branch).
     bool flatten_pending_{false};
     // The aging taker phase's latch (--aging-taker-s): once the position has reached T3 without a reduction the phase
