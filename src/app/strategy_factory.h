@@ -253,6 +253,15 @@ struct StrategyFactoryConfig
     double v2_das_turnover_exp = 0.5;
     double v2_das_turnover_floor = 0.5;
     double v2_das_turnover_cap = 1.0;
+    // H2 risk/exposure normalizer (replay-only, default off): dimensionless target/L_max, robust depth, rate-limited
+    // L_max, and the seat exposure ceiling passed to the module so the room is the actual --max-exposure-usd.
+    bool v2_das_h2 = false;
+    uint64_t v2_das_depth_window_s = 60;
+    uint64_t v2_das_depth_min_samples = 20;
+    double v2_das_lmax_rate_up_per_s = 0.05;
+    double v2_das_lmax_rate_down_per_s = 0.01;
+    double v2_das_exposure_headroom_frac = 0.20;
+    double max_exposure_usd = 0.0;
     // The forced-flow cooldown: a mid-price range of `jump_ticks` inside `jump_window_ms` pulls the quotes and holds
     // them off for `jump_cooldown_ms`. Any of the three at zero leaves it off.
     uint64_t jump_window_ms = 0;
