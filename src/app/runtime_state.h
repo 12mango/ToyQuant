@@ -58,6 +58,14 @@ struct RuntimeState
     uint64_t venue_orders_per_second{0};
     double risk_orders_per_second{0.0};
     uint64_t risk_order_burst{0};
+    // The active_l2 warmup's progress at this beat (2026-12-26, P3 DNA 0-order diagnosis): `strategy_warming` is true
+    // while the strategy is gathering its warmup trades/views and emits no orders, with the counters that say how far
+    // it got. A warming seat reads `state=warmup`, not `quoting, orders_sent=0`; appended after the older keys.
+    bool strategy_warming{false};
+    uint64_t warmup_trades_seen{0};
+    uint64_t warmup_trades_needed{0};
+    uint64_t warmup_views_seen{0};
+    uint64_t warmup_views_needed{0};
 };
 
 // The JSON, one line: stable keys, no whitespace beyond the separators, so a shell check can read it and a diff reads.

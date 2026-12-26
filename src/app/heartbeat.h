@@ -17,7 +17,9 @@
 // session is not live. The values are the strategy's and the pipeline's existing counters -- no new statistic
 // is kept -- and the state is derived from facts the engine already holds:
 //
-//   warmup        no market event has arrived yet (the session has nothing to quote from)
+//   warmup        no market event has arrived yet (the session has nothing to quote from), or the active_l2 maker is
+//                 still in its trade/view warmup (`strategy_warming`: it has not yet seen its warmup trades/views or
+//                 the configured view-clock bound), so it is emitting no orders (2026-12-26, P3 DNA 0-order diagnosis)
 //   blocked       the risk path has stopped new orders: the strategy's own risk pause, or the pipeline's latched
 //                 kill switch (`risk_paused` and `kill_switch` say which)
 //   refusing      ten or more adapter refusals between two beats while the seat is active and neither risk-paused
@@ -42,6 +44,14 @@ struct HeartbeatTick
     // The old single "new orders are stopped" word, kept for existing callers; the state derivation below also
     // consults `risk_paused` and `kill_switch` directly.
     bool blocked{false};
+    // The active_l2 warmup: true while the strategy is still gathering its warmup trades/views and therefore emits
+    // no orders; `heartbeat_state_of` reports `Warmup` for it even when market events have arrived. The counters say
+    // how far it got (e.g. trades=3/16, views=2/2) so a warming seat can never read as `quoting, orders_sent=0`.
+    bool strategy_warming{false};
+    std::uint64_t warmup_trades_seen{0};
+    std::uint64_t warmup_trades_needed{0};
+    std::uint64_t warmup_views_seen{0};
+    std::uint64_t warmup_views_needed{0};
     // The adapter's local session order cap is spent: the terminal latch that stops opening orders until a restart.
     bool adapter_cap{false};
     // Working orders whose cancel the strategy asked for and whose end it is still waiting on. A resting quote
@@ -133,6 +143,10 @@ inline HeartbeatState heartbeat_state_of(const HeartbeatTick& tick)
     if (tick.adapter_cap) return HeartbeatState::AdapterCap;
     if (tick.regime == "standby") return HeartbeatState::Standby;
     if (!tick.market_event_seen) return HeartbeatState::Warmup;
+    // A warming strategy is emitting nothing even though the market is arriving: `Warmup` outranks `quoting`, a
+    // pending cancel and the refusal storm (it has no orders to cancel and cannot refuse) -- 2026-12-26, the P3 DNA
+    // 0-order diagnosis, where a 17-23 minute warmup read as `state=quoting, orders_sent=0`.
+    if (tick.strategy_warming) return HeartbeatState::Warmup;
     if (tick.blocked || tick.risk_paused || tick.kill_switch) return HeartbeatState::Blocked;
     // A refusal storm is not a risk halt: the risk pause and the kill switch are `blocked`, an adapter refusing the
     // orders while the seat is active is `refusing` (2026-12-18: the two shared one word and a frozen risk_pause
@@ -157,7 +171,13 @@ inline std::string format_heartbeat(const HeartbeatTick& tick, std::uint64_t quo
            << " venue_rate_limited_delta=" << tick.venue_rate_limited_delta
            << " venue_orders_per_second=" << tick.venue_orders_per_second
            << " risk_orders_per_second=" << tick.risk_orders_per_second
-           << " risk_order_burst=" << tick.risk_order_burst;
+           << " risk_order_burst=" << tick.risk_order_burst
+           // Appended (2026-12-26): the active_l2 warmup's progress, so a warming seat reads
+           // `state=warmup ... strategy_warming=1 warmup_trades=3/16 warmup_views=2/2` rather than
+           // `quoting, orders_sent=0`; default-off/other strategies print `strategy_warming=0 warmup_trades=0/0`.
+           << " strategy_warming=" << (tick.strategy_warming ? 1 : 0)
+           << " warmup_trades=" << tick.warmup_trades_seen << "/" << tick.warmup_trades_needed
+           << " warmup_views=" << tick.warmup_views_seen << "/" << tick.warmup_views_needed;
     return stream.str();
 }
 
