@@ -214,7 +214,36 @@ InstrumentSpec Application::instrument_for(const std::string& symbol) const
         if (cfg_.fee_schedule.has_commission_per_share)
             instrument.fee_per_share = cfg_.fee_schedule.commission_per_share;
     }
+    apply_venue_tick(instrument);
     return instrument;
+}
+
+void Application::apply_venue_tick(InstrumentSpec& instrument) const
+{
+    if (!cfg_.has_venue_tick_size) return;
+    if (std::abs(cfg_.venue_tick_size - instrument.tick_size) > 1e-12 * std::max(1.0, instrument.tick_size) &&
+        !cfg_.venue_tick_ack)
+        throw std::invalid_argument("--venue-tick-size differs from the compiled spec tick for " + instrument.symbol +
+                                    "; pass --venue-tick-ack to acknowledge the override");
+    // One effective-tick source: every tick reader (the book, the matcher, the validators, the strategy's quote grid
+    // and its bps conversion) reads the resolved InstrumentSpec, so replacing its tick here moves all of them
+    // together. A run that names no override keeps the compiled spec tick and every recorded number.
+    instrument.tick_size = cfg_.venue_tick_size;
+}
+
+void Application::log_venue_tick(Logger& logger, const std::string& symbol) const
+{
+    if (!cfg_.has_venue_tick_size) return;
+    InstrumentSpec compiled;
+    const bool known = instrument_spec_of(symbol, compiled);
+    const double tolerance = known ? 1e-12 * std::max(1.0, compiled.tick_size) : 0.0;
+    if (known && std::abs(cfg_.venue_tick_size - compiled.tick_size) > tolerance)
+        logger.log("[TICK] WARNING compiled spec tick=", compiled.tick_size, " differs from supplied venue tick=",
+                   cfg_.venue_tick_size, " symbol=", symbol, " -> effective tick=", cfg_.venue_tick_size,
+                   " (book, matcher, validators, quote grid, bps conversion)");
+    else
+        logger.log("[TICK] explicit venue tick=", cfg_.venue_tick_size, " symbol=", symbol,
+                   " matches the compiled spec tick");
 }
 
 StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrument, bool clock_ms) const
@@ -227,6 +256,9 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .reduce_only_exit = cfg_.reduce_only_exit,
         .base_spread_ticks_override = cfg_.base_spread_ticks,
         .base_spread_bps = cfg_.base_spread_bps,
+        // The bps rule's floor is the recorded two ticks by default; an explicit effective venue tick uses the
+        // one-tick minimum (and the fine-tick grid snap tolerance) so a bps target worth one tick is not doubled.
+        .explicit_venue_tick = cfg_.has_venue_tick_size,
         .target_notional_usd = cfg_.target_notional_usd,
         .usd_cap_k = cfg_.usd_cap_k,
         .own_share_cap = cfg_.own_share_cap,
@@ -321,6 +353,7 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .pause_bps_per_second = cfg_.pause_bps_per_second,
         .inventory_shift_ticks_override = cfg_.inventory_shift_ticks,
         .refresh_price_ticks_override = cfg_.refresh_price_ticks_override,
+        .refresh_price_bps = cfg_.refresh_price_bps,
         .edge_cover_ticks_override = cfg_.edge_cover_ticks,
         .markout_cover = cfg_.markout_cover,
         .flatten_band_units = cfg_.flatten_band,
@@ -349,6 +382,7 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .reduce_only_taker_after_s = cfg_.reduce_only_taker_after_s,
         .as_skew_steady = cfg_.as_skew_steady,
         .as_skew_vol_scale_ref = cfg_.as_skew_vol_scale_ref,
+        .as_skew_vol_scale_ref_bps = cfg_.as_skew_vol_scale_ref_bps,
         .as_skew_inward_round = cfg_.as_skew_inward_round,
         .depth_depletion_pct = cfg_.depth_depletion_pct,
         .depth_depletion_ticks = cfg_.depth_depletion_ticks,
@@ -581,6 +615,8 @@ void Application::run_replay_mode() const
     InstrumentSpec instrument;
     if (!instrument_spec_of(cfg_.symbol, instrument))
         throw std::invalid_argument("no instrument specification for replay symbol: " + cfg_.symbol);
+    // The explicit effective venue tick (replay-only) replaces the compiled spec tick on this path too.
+    apply_venue_tick(instrument);
     // The positional scale overrides the venue's own lot step; without one, the step is what makes a unit mean
     // the same thing on every symbol.
     if (cfg_.has_quantity_scale) instrument.quantity_scale = cfg_.quantity_scale;
@@ -591,6 +627,7 @@ void Application::run_replay_mode() const
     const std::string trades_file = to_abs_path(cfg_.path_or_port);
     const std::string quotes_file = to_abs_path(cfg_.quotes_path);
     Logger logger = make_logger();
+    log_venue_tick(logger, cfg_.symbol);
     logger.log("[Mode: Replay] trades=", trades_file, " quotes=", quotes_file,
                " symbol=", cfg_.symbol, " quantity_scale=", instrument.quantity_scale,
                " strategy=", cfg_.strategy_name, " maker_fee_rate=", instrument.maker_fee_rate);
@@ -684,6 +721,7 @@ int Application::run_l2_session_mode() const
     // quietly price the wrong tick with the wrong fee.
     const InstrumentSpec instrument = instrument_for(cfg_.symbol);
     Logger logger = make_logger();
+    log_venue_tick(logger, cfg_.symbol);
     ReplayDriver replay(cfg_, instrument, logger, live);
     replay.resolve_inputs();
     LiveVenueDriver live_driver(cfg_, instrument, logger, live);
@@ -888,6 +926,7 @@ void Application::run_multi_book_mode() const
     // number that only exists at the two-book level is the exposure, which is why it is read here and not by
     // either pipeline.
     Logger logger = make_logger();
+    log_venue_tick(logger, cfg_.symbol);
     struct BookSource
     {
         std::string symbol;

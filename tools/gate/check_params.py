@@ -538,6 +538,10 @@ def invariants(values, equity, price, sigma, k, beta, ct_val):
     jump_ticks = number(values, ("engine", "jump_ticks"))
     jump_bps = number(values, ("engine", "jump_bps"))
     jump_bps_per_tick = number(values, ("engine", "jump_bps_per_tick"))
+    refresh_ticks = number(values, ("engine", "refresh_price_ticks"))
+    refresh_bps = number(values, ("engine", "refresh_price_bps"))
+    vol_ref_ticks = number(values, ("engine", "as_skew_vol_scale_ref"))
+    vol_ref_bps = number(values, ("engine", "as_skew_vol_scale_ref_bps"))
 
     # The overshoot is the cap plus *every* resting clip behind it -- the primary quote and each extra layer, because the
     # engine's cap check reads the filled position and a sweep can take them all: measured on `w50b`, 69 contracts against
@@ -573,6 +577,13 @@ def invariants(values, equity, price, sigma, k, beta, ct_val):
     if sum(value > 0.0 for value in (jump_ticks, jump_bps, jump_bps_per_tick)) > 1:
         problems.append("mutual exclusion: jump_ticks, jump_bps and jump_bps_per_tick are one trigger on three "
                         "rulers -- a profile names one")
+    # The 2026-12-26 tick-regime rulers: each threshold has a tick-count and a bps form, one threshold on two units.
+    if refresh_ticks > 0.0 and refresh_bps > 0.0:
+        problems.append("mutual exclusion: refresh_price_ticks and refresh_price_bps are one refresh threshold in two "
+                        "units -- a profile names one")
+    if vol_ref_ticks > 0.0 and vol_ref_bps > 0.0:
+        problems.append("mutual exclusion: as_skew_vol_scale_ref and as_skew_vol_scale_ref_bps are one volatility "
+                        "reference in two units -- a profile names one")
     if cap > 0.0 and stop > 0.0:
         if equity > 0.0 and beta > 0.0 and stop > beta * equity + 1e-9:
             problems.append(f"stop clamp: stop {stop:.2f} is above beta_eq*E = {beta * equity:.2f} "
@@ -949,6 +960,10 @@ def self_test():
         ("the burst", {("engine", "order_burst"): "2"}, "below 2*(1+extra_layers)"),
         ("two rulers", {("engine", "pause_bps_per_second"): "31.6"}, "both named"),
         ("three jump rulers", {("engine", "jump_bps"): "12", ("engine", "jump_bps_per_tick"): "1.5"}, "three rulers"),
+        ("two refresh rulers", {("engine", "refresh_price_ticks"): "1", ("engine", "refresh_price_bps"): "25"},
+         "one refresh threshold"),
+        ("two volscale references", {("engine", "as_skew_vol_scale_ref"): "5",
+                                     ("engine", "as_skew_vol_scale_ref_bps"): "125"}, "one volatility reference"),
         ("over beta", {("engine", "kill_switch_loss_usd"): "40"}, "above beta_eq*E"),
     )
     for name, mutation, needle in cases:
@@ -1161,7 +1176,8 @@ def self_test():
             "ceiling: 398.4\nprofile: profiles/up_v2_c1.yaml\n", encoding="utf-8")
     # engine-decouple Phase A conflict lint: the legal tracked profiles have zero errors/warnings; a silent override, an
     # ignored inventory cap and a deprecated key each name themselves. (nes_v2 is the R6 package and may be untracked.)
-    for legal in ("profiles/up_v2_c1.yaml", "profiles/up_v2_c2.yaml", "profiles/nes_v1.yaml"):
+    for legal in ("profiles/up_v2_c1.yaml", "profiles/up_v2_c2.yaml", "profiles/up_v2_c2_tick00001.yaml",
+                  "profiles/nes_v1.yaml"):
         if (ROOT / legal).is_file():
             values = load_profile_values([legal])
             result = lc.profile_conflicts(values, legal)

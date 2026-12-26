@@ -277,7 +277,7 @@ int main()
     {
         InstrumentSpec up_swap;
         assert(instrument_spec_of("UP-USDT-SWAP", up_swap));
-        assert(std::abs(up_swap.tick_size - 0.0001) < 1e-12);
+        assert(std::abs(up_swap.tick_size - 0.00001) < 1e-12);
         assert(std::abs(up_swap.contract_size - 10.0) < 1e-12);
         assert(up_swap.min_order_quantity == 10000000);
         assert(std::abs(up_swap.maker_fee_rate - 0.0002) < 1e-12);

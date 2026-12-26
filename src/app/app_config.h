@@ -164,9 +164,18 @@ struct AppConfig
     // default the recorded runs use. 0 means "use the default". It exists because the fill count is
     // dominated by where the quote sits, and that has to be measurable rather than argued about.
     double base_spread_ticks = 0.0;
-    // The same half width as basis points of the reference price, from --quote-distance-bps: `max(2, round(bps /
-    // tick_bps))` ticks, so one setting is the same economic distance on every instrument. 0 uses the tick form.
+    // The same half width as basis points of the reference price, from --quote-distance-bps:
+    // `max(min_half_width_ticks, round(bps / tick_bps))` ticks of the effective tick, so one setting is the same
+    // economic distance on every instrument and tick regime. 0 uses the tick form.
     double base_spread_bps = 0.0;
+    // The effective venue tick for a replay (replay-only, default off): --venue-tick-size=T sets the tick the replay
+    // prices its book, matcher, validators and quote grid on, so a venue that has moved its tickSz can be replayed
+    // without editing the compiled InstrumentSpec. Absent (`has_venue_tick_size` false) the compiled spec tick is the
+    // effective tick and every recorded run is unchanged. A T differing from the compiled tick is refused unless
+    // --venue-tick-ack acknowledges it; an acknowledged override logs a [TICK] warning and uses T.
+    bool has_venue_tick_size = false;
+    double venue_tick_size = 0.0;
+    bool venue_tick_ack = false;
     // From --onesided-inventory-frac: the adding side stops at this share of the inventory cap. 0 quotes both sides.
     double onesided_inventory_frac = 0.0;
     // From --layer-gate-pos-frac (replay-only): skip the adding side's extra layers once |position|/inventory_limit
@@ -583,6 +592,10 @@ struct AppConfig
     // 0 means "use the strategy default". This is the other half of the fill-rate question: a quote
     // that is replaced on every twitch never holds a queue position long enough to reach the front.
     uint64_t refresh_price_ticks_override = 0;
+    // The same refresh threshold as basis points of the last quoted fair price, from --refresh-price-bps: a physical
+    // distance that survives a venue tick change (one old tick ~25 bps at 0.04 becomes ~2.5 bps at 0.00001). 0
+    // leaves the tick-count ruler in charge; the parser refuses naming both so a run says which ruler it measured.
+    double refresh_price_bps = 0.0;
     // The decision layer's expected-value gate: a quote must cover the maker fee plus this many extra
     // ticks, and 0 leaves the gate off, which is what every run recorded in the documents asks for.
     double edge_cover_ticks = 0.0;
@@ -658,6 +671,11 @@ struct AppConfig
     // The skew's volatility scaling: the A-S bps times clamp((sigma_local / this reference)^2, 0.5, 2.5); 0 disables the
     // scaling and leaves the fixed bps every recorded run carries.
     double as_skew_vol_scale_ref = 0.0;
+    // The same reference in physical bps/s, from --as-skew-vol-scale-ref-bps: flow speed (volatility_ticks * tick_bps)
+    // over a fixed bps/s reference, so a tick change does not move the ratio (at 0.00001 the same tape reads ~10x the
+    // tick speed and a ticks/s reference squares that into the 2.5 clamp). 0 leaves the ticks/s reference in charge;
+    // the parser refuses naming both.
+    double as_skew_vol_scale_ref_bps = 0.0;
     // The large-tick inward rounding: with the skew on, the closing side moves a whole tick towards the trade when
     // its shifted target is at least 0.3 tick into the move. Off by default -- it is measured as its own arm, not a
     // side effect of naming a skew.

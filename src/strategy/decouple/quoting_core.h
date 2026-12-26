@@ -87,6 +87,29 @@ inline int delta0_ticks(double tick_bps, double sigma_short_bps_s, double q_cont
     return std::max(1, static_cast<int>(std::floor(delta0_bps(tick_bps, sigma_short_bps_s, q_contracts) / tick_bps + 0.5)));
 }
 
+// The A-S volatility scale, in one place: `scale = clamp((vol / R)^2, 0.5, 2.5)`.
+//
+// The reference is either a tick speed (`R` ticks/s, the recorded form) or a physical speed (`R_bps` bps/s). The
+// physical form exists because a venue tick change moves the same tape's tick speed by the tick ratio: at 0.00001 a
+// move that read 0.06 ticks/s at 0.0001 reads 0.6 ticks/s, and the square ratio against a fixed R=5 ticks/s moves the
+// A-S skew from the 0.5 floor to the 2.5 clamp without any change in the market. `vol_bps = vol_ticks * tick_bps`
+// makes the ratio the same physical flow speed over the same reference speed at either tick. `R_bps > 0` takes
+// precedence when both are supplied (the parser refuses naming both); with `R_bps == 0` the arithmetic is the
+// recorded `vol / R` expression, operation for operation, so every recorded run is unchanged. A non-positive volume or
+// reference leaves the scale at 1.0 (the fixed bps every run without a reference carries).
+inline double as_skew_vol_scale(double vol_ticks, double tick_bps, double ref_ticks, double ref_bps)
+{
+    if (ref_bps > 0.0)
+    {
+        if (!(vol_ticks > 0.0) || !(tick_bps > 0.0)) return 1.0;
+        const double ratio = vol_ticks * tick_bps / ref_bps;
+        return std::min(2.5, std::max(0.5, ratio * ratio));
+    }
+    if (!(ref_ticks > 0.0) || !(vol_ticks > 0.0)) return 1.0;
+    const double ratio = vol_ticks / ref_ticks;
+    return std::min(2.5, std::max(0.5, ratio * ratio));
+}
+
 
 // M4 layer allocation (--layer-frac=F, protocol §6): split Base's per-side total T (contracts) into L1 (primary quote)
 // and L2 (the extra layer one tick deeper): T=0 -> (0,0); T=1 -> (1,0); T>=2 -> L1 = clamp(round_half_away(F*T), 1, T-1),

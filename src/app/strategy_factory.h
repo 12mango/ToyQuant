@@ -51,8 +51,12 @@ struct StrategyFactoryConfig
     bool reduce_only_exit = false;
     double base_spread_ticks_override = 0.0;
     // The same distance in basis points of the reference price, from --quote-distance-bps; the strategy turns it into
-    // `max(2, round(bps / tick_bps))` ticks. 0 leaves the tick-count form.
+    // `max(min_ticks, round(bps / tick_bps))` ticks of the effective tick. 0 leaves the tick-count form.
     double base_spread_bps = 0.0;
+    // Whether an explicit effective venue tick (--venue-tick-size, replay-only) is in force: it lowers the bps rule's
+    // floor from the recorded two ticks to one and gives the grid snaps the 1e-9-tick tolerance a fine tick needs.
+    // False is every recorded run.
+    bool explicit_venue_tick = false;
     // The Phase-0 I1/I2/I3 policy (default off; okx-iteration-plan-2026-12-19.md): the target-notional size, the
     // delta0 half-spread, the L5 per-fill EV guard and its margin/capture, and the vol-scaled cap/comfort budget.
     double target_notional_usd = 0.0;
@@ -201,6 +205,9 @@ struct StrategyFactoryConfig
     // The inventory-aware strategy's quote shift at a full inventory, in ticks. 0 leaves its own default.
     double inventory_shift_ticks_override = 0.0;
     uint64_t refresh_price_ticks_override = 0;
+    // From --refresh-price-bps: the same refresh threshold in basis points of the last quoted fair price. 0 leaves
+    // the tick-count ruler in charge; the parser refuses naming both.
+    double refresh_price_bps = 0.0;
     // The decision layer's expected-value gate: extra ticks a quote has to cover on top of the maker fee.
     // 0 leaves the gate off, which is what every run recorded in the documents asks for.
     double edge_cover_ticks_override = 0.0;
@@ -247,6 +254,9 @@ struct StrategyFactoryConfig
     double reduce_only_taker_after_s = 0.0;
     bool as_skew_steady = false;
     double as_skew_vol_scale_ref = 0.0;
+    // From --as-skew-vol-scale-ref-bps: the same A-S volatility reference in physical bps/s. 0 leaves the ticks/s
+    // reference in charge; the parser refuses naming both.
+    double as_skew_vol_scale_ref_bps = 0.0;
     bool as_skew_inward_round = false;
     double depth_depletion_pct = 0.0;
     double depth_depletion_ticks = 0.0;

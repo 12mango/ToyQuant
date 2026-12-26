@@ -70,6 +70,7 @@ using decouple::quoting::as5_q_bps;
 using decouple::quoting::e_as_bps;
 using decouple::quoting::delta0_bps;
 using decouple::quoting::delta0_ticks;
+using decouple::quoting::as_skew_vol_scale;
 using decouple::quoting::layer_split_contracts;
 using decouple::quoting::clip_taper_factor;
 using decouple::quoting::clip_taper_quantity;

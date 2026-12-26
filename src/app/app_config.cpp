@@ -18,6 +18,7 @@
 #include <vector>
 #include <system_error>
 
+#include "common/instrument_spec.h"
 #include "exchange/iteration_policy.h"
 #include "utils/stage_profiler.h"
 
@@ -49,6 +50,12 @@ constexpr std::string_view kDefaultStrategyName = "optimized";
 
 // The live keys' flag strings and parsing are generated from config/params_schema.yaml (app_config_gen.h), so only
 // the non-live flags' constants live here.
+// The effective venue tick override (replay-only): a venue that has moved its tickSz (OKX UP/NES 0.0001 -> 0.00001
+// on 2026-12-25) must be replayable without editing the compiled InstrumentSpec. --venue-tick-size=T names the
+// effective tick; a value differing from the compiled spec is refused unless --venue-tick-ack acknowledges it, and
+// the acknowledged run logs a [TICK] warning. A run naming neither keeps the compiled tick and every recorded number.
+constexpr std::string_view kVenueTickSizePrefix = "--venue-tick-size=";
+constexpr std::string_view kVenueTickAckFlag = "--venue-tick-ack";
 constexpr std::string_view kProfileStagesPrefix = "--profile-stages=";
 constexpr std::string_view kLivePacingPrefix = "--live-pacing=";
 constexpr std::string_view kRecordPrefix = "--record=";
@@ -77,7 +84,6 @@ constexpr std::string_view kThrottleAdversePrefix = "--throttle-adverse-bps=";
 constexpr std::string_view kThrottleUnitsPrefix = "--throttle-units=";
 constexpr std::string_view kAmendInsteadOfCancelFlag = "--amend-instead-of-cancel";
 constexpr std::string_view kDepthLevelsPrefix = "--depth-levels=";
-constexpr std::string_view kDepthShiftBpsPrefix = "--depth-shift-bps=";
 constexpr std::string_view kInventoryTierFracPrefix = "--inventory-tier-frac=";
 constexpr std::string_view kInventoryTierBpsPrefix = "--inventory-tier-bps=";
 // The wall-persistence gate: how long a book level must stand before its quantity counts as credible depth, and
@@ -368,7 +374,8 @@ void print_usage(const char* executable)
         std::cerr << "   overrides: --inventory-shift-ticks=N shifts the inventory-aware quotes by N ticks "
                      "--calib=auto|off|require (default auto) | --calib-config=PATH | --calib-hash=SHA256 | "
                      "at a full position, --refresh-price-ticks=N is how far the strategy's own fair price "
-                     "has to move before its resting quotes are pulled and replaced, --edge-cover-ticks=N "
+                     "has to move before its resting quotes are pulled and replaced (or --refresh-price-bps=D for "
+                     "the same threshold in basis points of the last quoted fair; name one ruler), --edge-cover-ticks=N "
                      "requires a quote to cover N ticks on top of the maker fee before it is placed, and "
                      "--min-spread-ticks=N quotes only where the touch is at least N ticks wide, and "
                      "--max-spread-ticks=N quotes only where it is narrower than N; 0 leaves each of them at "
@@ -395,8 +402,13 @@ void print_usage(const char* executable)
                      "--state-routed-exit routes the quiet-state hold and the drift-state stop-adding/deep bleed "
                      "from the engine's jump gate (--state-routed-no-taker drops the bleed leg); "
                      "L further passive layers one tick behind the first; --quote-distance-bps=D sets the half width "
-                     "in basis points of the reference price -- max(2, round(D / tick_bps)) ticks, the same "
-                     "economic distance on every instrument; the Phase-0 iteration policy (default off, no profile "
+                     "in basis points of the reference price -- max(min_ticks, round(D / tick_bps)) ticks of the "
+                     "effective tick, the same economic distance on every instrument and tick regime, with min_ticks "
+                     "2 by default (the recorded rule) and 1 when --venue-tick-size is named; the replay-only "
+                     "effective venue tick --venue-tick-size=T sets the tick the book, matcher, validators and bps "
+                     "conversion use (a venue tickSz change without a compiled-spec edit), and a T differing from "
+                     "the compiled spec is refused unless --venue-tick-ack acknowledges it (the run then logs a "
+                     "[TICK] warning and uses T); the Phase-0 iteration policy (default off, no profile "
                      "carries it): --target-notional-usd=USD sizes a quote as round(USD/(P x ctVal)) contracts "
                      "clipped to lot/min; the Chain 1 USD-ized cap (live key, default off): --usd-cap-k=K>0 sets "
                      "L_max,USD = K*N0 with N0 = --target-notional-usd>0, recomputes the contract cap per view at the "
@@ -458,7 +470,8 @@ void print_usage(const char* executable)
                      "tau*_s=clamp(60*K*(d_eff/sigma_min)^2, --aging-add-stop-min-s=60, --aging-add-stop-max-s=1800) "
                      "(sigma_min=sigma_short*sqrt(60); warm-up fallback 300 s; needs --quote-distance-bps>0), "
                      "--aging-add-stop-tick-scale=linear|sqrt scales tau0 by f(max(1, d_actual/--quote-distance-bps)) "
-                     "with d_actual=max(2,round(quote_distance_bps/tick_bps))*tick_bps (needs --aging-add-stop-s>0 and "
+                     "with d_actual=max(min_ticks,round(quote_distance_bps/tick_bps))*tick_bps (min_ticks 2, or 1 "
+                     "under --venue-tick-size; needs --aging-add-stop-s>0 and "
                      "--quote-distance-bps>0; tau_max=--aging-add-stop-max-s; one threshold clock only), "
                      "--aging-add-stop-clock=wall|activity scales the aging clock by the turnover rate; the "
                      "position-time budget --aging-budget-u-s=B_u>0 integrates b=integral(u d(clock)) since the last "
@@ -513,8 +526,9 @@ void print_usage(const char* executable)
                      "bps; takes the same clock, outward rounding and inward-round switch; exclusive with --as-skew-bps; "
                      "precedence over a schedule-row skew while named); "
                      "--as-skew-steady keeps a 24/7 seat on a constant tau, --as-skew-vol-scale-ref=R scales B by "
-                     "clamp((sigma_local/R)^2, 0.5, 2.5) and --as-skew-inward-round moves the closing side a whole tick "
-                     "in at 0.3 of a tick; --depth-depletion-pct=P with --depth-depletion-ticks=N and "
+                     "clamp((sigma_local/R)^2, 0.5, 2.5) from the flow speed in ticks/s (or --as-skew-vol-scale-ref-bps=D "
+                     "for the same reference as physical bps/s; name one ruler) and --as-skew-inward-round moves the "
+                     "closing side a whole tick in at 0.3 of a tick; --depth-depletion-pct=P with --depth-depletion-ticks=N and "
                      "--depth-depletion-ttl-ms=T retreats one side by N ticks for T ms when its top-five depth falls P "
                      "percent inside 500 ms (the sweep's pre-warning; the other side stays); "
                      "--volume-skew=<percent>:<scale>,... scales the adding side's new quotes by the band the carried "
@@ -980,7 +994,22 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 if (result == app_config_gen::SetResult::Refused) return false;
                 continue;
             }
-            if (flag == "--no-output")
+            if (flag.compare(0, kVenueTickSizePrefix.size(), kVenueTickSizePrefix) == 0)
+            {
+                const std::string value = flag.substr(kVenueTickSizePrefix.size());
+                std::istringstream stream(value);
+                double tick = 0.0;
+                if (!(stream >> tick) || !(tick > 0.0) || !std::isfinite(tick))
+                {
+                    error = "--venue-tick-size must be a positive finite price increment (e.g. 0.00001)";
+                    return false;
+                }
+                cfg.has_venue_tick_size = true;
+                cfg.venue_tick_size = tick;
+            }
+            else if (flag == kVenueTickAckFlag)
+                cfg.venue_tick_ack = true;
+            else if (flag == "--no-output")
                 cfg.discard_output = true;
             else if (flag.compare(0, kCalibPrefix.size(), kCalibPrefix) == 0)
             {
@@ -1532,17 +1561,6 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     return false;
                 }
                 cfg.depth_levels = levels;
-            }
-            else if (flag.compare(0, kDepthShiftBpsPrefix.size(), kDepthShiftBpsPrefix) == 0)
-            {
-                double bps = 0.0;
-                std::istringstream stream(flag.substr(kDepthShiftBpsPrefix.size()));
-                if (!(stream >> bps) || bps < 0.0 || bps > 1000.0)
-                {
-                    error = "--depth-shift-bps is a non-negative basis-point distance (0 leaves the tick-count shift)";
-                    return false;
-                }
-                cfg.depth_shift_bps = bps;
             }
             else if (flag.compare(0, kInventoryTierFracPrefix.size(), kInventoryTierFracPrefix) == 0)
             {
@@ -2664,6 +2682,21 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     "name one ruler, because a run has to say which threshold it measured";
             return false;
         }
+        // The refresh threshold and the A-S volatility reference each have a tick-count and a bps ruler. They are the
+        // same rule written on two units, so naming both would leave the run silently reading one: the tick form
+        // becomes 10x narrower in bps when a venue tick goes 0.0001 -> 0.00001, which is why the bps form exists.
+        if (cfg.refresh_price_bps > 0.0 && cfg.refresh_price_ticks_override > 0)
+        {
+            error = "--refresh-price-bps and --refresh-price-ticks are one refresh threshold in two units: name one, "
+                    "because a run has to say which ruler it measured";
+            return false;
+        }
+        if (cfg.as_skew_vol_scale_ref_bps > 0.0 && cfg.as_skew_vol_scale_ref > 0.0)
+        {
+            error = "--as-skew-vol-scale-ref-bps and --as-skew-vol-scale-ref are one volatility reference in two units: "
+                    "name one, because a run has to say which speed the reference is measured in";
+            return false;
+        }
         // The second book. Three flags that only mean anything together: a symbol with no files to replay, or
         // files with no symbol, is half a book, and reporting it as a run that traded one instrument would hide
         // the mistake rather than make it.
@@ -2740,6 +2773,45 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         {
             error = "--close-out-cross-bps needs --close-out: there is no exit to price without it";
             return false;
+        }
+        // The effective venue tick override is a replay's tool: a live session reads the compiled spec tick (the
+        // profile carries no tick key), and a two-book replay has two venues whose ticks one override cannot name.
+        if (cfg.has_venue_tick_size || cfg.venue_tick_ack)
+        {
+            if (cfg.mode != AppMode::L2Replay && cfg.mode != AppMode::Replay)
+            {
+                error = "--venue-tick-size and --venue-tick-ack are replay-only: a live session uses the compiled "
+                        "spec tick, and a profile carries no tick key";
+                return false;
+            }
+            if (cfg.venue_tick_ack && !cfg.has_venue_tick_size)
+            {
+                error = "--venue-tick-ack acknowledges a --venue-tick-size override; name that flag too";
+                return false;
+            }
+            if (cfg.has_venue_tick_size && !cfg.symbol_b.empty())
+            {
+                error = "--venue-tick-size names one venue tick; a two-book replay has two, which is a shape the "
+                        "flag does not have yet";
+                return false;
+            }
+            if (cfg.has_venue_tick_size)
+            {
+                InstrumentSpec compiled;
+                if (instrument_spec_of(cfg.symbol, compiled))
+                {
+                    const double tolerance = 1e-12 * std::max(1.0, compiled.tick_size);
+                    if (std::abs(cfg.venue_tick_size - compiled.tick_size) > tolerance && !cfg.venue_tick_ack)
+                    {
+                        error = "--venue-tick-size=" + std::to_string(cfg.venue_tick_size) +
+                                " differs from the compiled spec tick " + std::to_string(compiled.tick_size) +
+                                " for " + cfg.symbol +
+                                "; pass --venue-tick-ack to acknowledge the override (the run then logs a [TICK] "
+                                "alert and uses the supplied tick), or update the InstrumentSpec";
+                        return false;
+                    }
+                }
+            }
         }
         if (cfg.fast_validation && !is_l2_family)
         {
@@ -3137,7 +3209,8 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             if (cfg.aging_add_stop_diffusion_k > 0.0 && !(cfg.base_spread_bps > 0.0))
             {
                 error = "--aging-add-stop-diffusion-k needs a fixed bps quote distance: pass --quote-distance-bps>0 "
-                        "so d_eff = max(2, round(quote_distance_bps/tick_bps))*tick_bps can be derived";
+                        "so d_eff = max(min_ticks, round(quote_distance_bps/tick_bps))*tick_bps (min_ticks 2, or 1 "
+                        "under --venue-tick-size) can be derived";
                 return false;
             }
             if (!cfg.aging_add_stop_tick_scale.empty())
