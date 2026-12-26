@@ -238,6 +238,11 @@ class Strategy
     // position, the account and the order bookkeeping are NOT part of the view state and must survive.
     virtual void reset_view_state() {}
 
+    // V2 Fair Price: the session's event clock, called before each strategy decision (the pipeline's begin_event).
+    // A strategy replaying an external lead tape advances it here, so a view at ts cannot see a row that would arrive
+    // later. The default is the no-op: every strategy that does not ask for a lead tape is unchanged.
+    virtual void on_clock(uint64_t ts) { (void)ts; }
+
     // Phase 5a: the STANDBY boundary's close-out flattens the residual through the pipeline (the live window's
     // graceful stop), whose fills the strategy did not submit; this hands the resulting account position back to the
     // strategy so the next ACTIVE window quotes against the real one. A flat position clears the carried entry.

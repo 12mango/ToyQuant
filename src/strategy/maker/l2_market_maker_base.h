@@ -603,7 +603,8 @@ class L2MarketMakerBase : public Strategy
         }
         // Record the reference this view's quote target reads, and the imbalance behind it, for the `[I1]`
         // fair-reference fields (`--log-fair-ref`). They are the values `fair_price` just used, not a recomputation.
-        const double fair = fair_price(view);
+        // V2 Fair Price: the hook returns the base fair unchanged unless a lead tape is configured.
+        const double fair = adjust_fair_price(view, fair_price(view));
         quote_depth_imbalance_ = signal_depth_imbalance(view);
         return quote(view.symbol.str(), view.top, fair);
     }
@@ -1355,6 +1356,14 @@ class L2MarketMakerBase : public Strategy
                    ? (config_.signal.wall_gate_norm_raw ? view.depth_imbalance_credible_raw
                                                         : view.depth_imbalance_credible)
                    : view.depth_imbalance;
+    }
+
+    // V2 Fair Price: a subclass may replace the OKX-derived fair with a cross-venue blended fair. The default
+    // returns the base fair unchanged and does no arithmetic, so a run without a lead tape is bit-identical.
+    virtual double adjust_fair_price(const L2MarketView& view, double base_fair) const
+    {
+        (void)view;
+        return base_fair;
     }
 
     // The mid, displaced by whichever signal this configuration selected. Each signal is a small

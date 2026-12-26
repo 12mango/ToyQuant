@@ -254,6 +254,17 @@ struct StrategyFactoryConfig
     double jump_bps_per_tick = 0.0;
     bool jump_directional = false;
     bool jump_safe_reprice = false;
+    // V2 Fair Price (replay-only): the lead tape, mode and latency model; all defaults off.
+    std::string lead_mode = "off";
+    std::string lead_tape;
+    std::string lead_symbol;
+    double lead_w_ext = 0.0;
+    double lead_move_bps = 10.0;
+    uint64_t lead_window_ms = 500;
+    uint64_t lead_cooldown_ms = 1000;
+    uint64_t lead_rtt_ms = 30;
+    int64_t lead_offset_ms = 0;
+    uint64_t lead_max_age_ms = 3000;
     double reduce_only_offset_ticks = 0.0;
     double reduce_only_taker_after_s = 0.0;
     bool as_skew_steady = false;

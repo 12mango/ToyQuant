@@ -6,6 +6,8 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -14,6 +16,7 @@
 #include "strategy/maker/l2_market_maker_base.h"
 #include "strategy/maker/ml_toxicity_flat_model.h"
 #include "strategy/maker/ml_toxicity_model.h"
+#include "strategy/lead_signal.h"
 #include "strategy/maker/ml_toxicity_model_s2.h"
 
 struct ActiveL2MarketMakerConfig
@@ -75,6 +78,10 @@ struct ActiveL2MarketMakerConfig
     bool jump_directional{false};
     // The safe-side re-price on a directional freeze (default off).
     bool jump_safe_reprice{false};
+    // V2 Fair Price (replay-only, default off): the cross-venue lead state and the blended fair; see
+    // `strategy/lead_signal.h`. Every field defaults off; `w_ext = 0` takes the exact base path, and a freeze with
+    // no tape row arriving is a no-op.
+    toyquant::lead::Config lead;
     // The depth-depletion pre-warning (the v2 #4): the top-five depth drop percent over the 500 ms window, the retreat
     // distance in ticks (the affected side only) and the retreat's time-to-live. All zero disable it.
     double depth_depletion_pct{0.0};
@@ -134,7 +141,38 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     explicit ActiveL2MarketMaker(ActiveL2MarketMakerConfig config)
         : L2MarketMakerBase(config.base), config_(config)
     {
+        // V2 Fair Price: the tape is read once, at construction, so a missing or trade-only tape fails loudly
+        // instead of silently running the base arm. Both default-off paths leave `lead_` disabled.
+        lead_.configure(config_.lead);
+        if (config_.lead.any())
+        {
+            if (config_.lead.tape_path.empty())
+                throw std::invalid_argument("--lead-mode requires --lead-tape=FILE");
+            std::string error;
+            if (!toyquant::lead::LeadTape::load(config_.lead.tape_path, config_.lead.symbol, lead_tape_, &error))
+                throw std::invalid_argument("lead tape: " + error);
+            if (lead_tape_.empty())
+                throw std::invalid_argument("lead tape has no bookTicker rows: " + config_.lead.tape_path);
+            lead_.attach(&lead_tape_);
+        }
     }
+
+    // V2 Fair Price: advance the lead tape causally to the event clock before the strategy acts.
+    void on_clock(uint64_t ts) override
+    {
+        if (lead_.enabled()) lead_.advance_to(ts);
+    }
+
+    // V2 Fair Price: P_fair = (1 - w_ext) * P_OKX + w_ext * P_ext_lead. Off (or w_ext = 0, or no fresh external row)
+    // returns the base fair unchanged, with no floating-point operation on it.
+    double adjust_fair_price(const L2MarketView& view, double base_fair) const override
+    {
+        if (!lead_.enabled()) return base_fair;
+        return lead_.blend(base_fair, view.ts);
+    }
+
+    // Test/report accessor: the lead state after the last view (counters, freeze clocks, external mid).
+    const toyquant::lead::LeadState& lead_state() const { return lead_; }
 
     std::vector<StrategyOrder> on_top_of_book(const std::string& symbol,
                                               const TopOfBook& top) override
@@ -149,6 +187,9 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         // The #4 clocks the base's exit-size rule reads through `protective_retreat_active()` are updated below, before
         // the base builds its quotes; the hook needs this view's clock.
         gate_view_ts_ = view.ts;
+        // V2 Fair Price: the pipeline's on_clock normally advanced this already; the explicit call makes a direct
+        // unit test of the strategy (no pipeline) causal as well, and is idempotent.
+        if (lead_.enabled()) lead_.advance_to(view.ts);
         // The STANDBY gate runs before the warmup and the halt: a disarmed seat still cancels what it holds, and a
         // warmup-reset boundary would otherwise skip the base's cancel path and leave the previous window's quotes in
         // the book (measured 2026-11-02: two 09:00:38 fills from orders that never saw a cancel).
@@ -178,11 +219,17 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         std::vector<StrategyOrder> orders = L2MarketMakerBase::on_l2_market_view(view);
         apply_retreats(orders, view);
         apply_inventory_clip(orders);
-        if (!config_.jump_directional) return orders;
+        const bool jump_dir = config_.jump_directional;
+        const bool lead_freeze = lead_.freeze_enabled();
+        if (!jump_dir && !lead_freeze) return orders;
         // The directional shield: pull the frozen side only (a cancel queued by the ledger if the order is still in
-        // flight) and drop its new quotes; the other side stays in the book to catch the post-sweep refill.
-        const bool bid_frozen = side_frozen(Side::Buy, view.ts);
-        const bool ask_frozen = side_frozen(Side::Sell, view.ts);
+        // flight) and drop its new quotes; the other side stays in the book to catch the post-sweep refill. V2 Fair
+        // Price reuses the same action for the external-lead freeze: an upward Binance move freezes the asks, a
+        // downward one the bids.
+        const bool bid_frozen = (jump_dir && side_frozen(Side::Buy, view.ts)) ||
+                                (lead_freeze && lead_.bid_frozen(view.ts));
+        const bool ask_frozen = (jump_dir && side_frozen(Side::Sell, view.ts)) ||
+                                (lead_freeze && lead_.ask_frozen(view.ts));
         if (!bid_frozen && !ask_frozen) return orders;
         if (bid_frozen) request_cancel_side(Side::Buy);
         if (ask_frozen) request_cancel_side(Side::Sell);
@@ -780,4 +827,7 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     // is what `quote_state()` evaluates the time bound at between views.
     uint64_t warmup_start_ts_{0};
     uint64_t last_valid_view_ts_{0};
+    // V2 Fair Price: the signal state and the tape it reads (replay-only; both inert when the mode is off).
+    toyquant::lead::LeadState lead_;
+    toyquant::lead::LeadTape lead_tape_;
 };

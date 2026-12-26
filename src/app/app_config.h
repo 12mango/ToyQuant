@@ -668,6 +668,21 @@ struct AppConfig
     // current fair at once instead of being held at its pre-jump price by the queue-hold rule (the measured fill loss
     // of the directional arm). Off by default, so every recorded run stands; it does nothing without --jump-directional.
     bool jump_safe_reprice = false;
+    // V2 Fair Price (replay-only, default off; `--lead-*`): `lead_mode` off|freeze|fair_center|both; `lead_tape` is the
+    // aligned 12-column lead tape; `lead_w_ext` the external weight in P_fair (0 = base path); `lead_move_bps` /
+    // `lead_window_ms` the external-jump trigger; `lead_cooldown_ms` the freeze hold; `lead_rtt_ms` + `lead_offset_ms`
+    // the Binance-event -> engine-decision delay (the run's cancel latency adds on top: 30 + 100 ms live = the
+    // 130 ms floor); `lead_max_age_ms` the external-mid staleness limit.
+    std::string lead_mode = "off";
+    std::string lead_tape;
+    std::string lead_symbol;
+    double lead_w_ext = 0.0;
+    double lead_move_bps = 10.0;
+    uint64_t lead_window_ms = 500;
+    uint64_t lead_cooldown_ms = 1000;
+    uint64_t lead_rtt_ms = 30;
+    int64_t lead_offset_ms = 0;
+    uint64_t lead_max_age_ms = 3000;
     // The reduce-only kill: instead of the halted stop, the opening side goes silent and a closing side keeps
     // quoting (clamped to the position, leaned in by reduce_only_offset_ticks, and crossing after
     // reduce_only_taker_after_s without a reduction). Off by default; the halting latch itself is unchanged.

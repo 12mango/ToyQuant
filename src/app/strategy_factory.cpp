@@ -444,6 +444,17 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         active_config.jump_cooldown_ms = config.jump_cooldown_ms;
         active_config.jump_directional = config.jump_directional;
         active_config.jump_safe_reprice = config.jump_safe_reprice;
+        // V2 Fair Price: the replay-only lead state; off by default, and w_ext = 0 is the parity arm.
+        active_config.lead.mode = toyquant::lead::mode_from_string(config.lead_mode);
+        active_config.lead.tape_path = config.lead_tape;
+        active_config.lead.symbol = config.lead_symbol;
+        active_config.lead.w_ext = config.lead_w_ext;
+        active_config.lead.move_bps = config.lead_move_bps;
+        active_config.lead.window_ms = config.lead_window_ms;
+        active_config.lead.cooldown_ms = config.lead_cooldown_ms;
+        active_config.lead.rtt_ms = config.lead_rtt_ms;
+        active_config.lead.offset_ms = config.lead_offset_ms;
+        active_config.lead.max_age_ms = config.lead_max_age_ms;
         return std::make_unique<ActiveL2MarketMaker>(active_config);
     }
     if (strategy_name == "execution_l2")
