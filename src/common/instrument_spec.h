@@ -283,17 +283,17 @@ inline InstrumentSpec okx_dna_swap_spec(uint64_t quantity_scale = 1000000)
 // a claim that its numbers are re-derivable -- and each of the three facts comes from the venue's own instrument table:
 // SSV quotes 0.001 against a price near 0.19 (5.4 bps a tick) and one contract carries 0.1 of it, PIEVERSE quotes
 // 0.0001 with ten tokens a contract, and CT and NES quote 0.00001 -- 0.76 bps for CT, which is why its distance was
-// measured in basis points rather than in ticks (NES moved 0.0001 -> 0.00001 on 2026-12-26; the 400lv archives
-// through 12-25 are still on the 0.0001 grid).
+// measured in basis points rather than in ticks (NES moved 0.0001 -> 0.00001 on 2026-12-25 ~02:40Z; 12-24 is the
+// last all-0.0001-grid day and the 12-25 archive is old-grid until 02:40Z, then fine-grid).
 inline InstrumentSpec okx_ssv_swap_spec(uint64_t quantity_scale = 1000000)
 {
     return okx_swap_spec("SSV-USDT-SWAP", 0.001, 0.1, quantity_scale);
 }
 inline InstrumentSpec okx_nes_swap_spec(uint64_t quantity_scale = 1000000)
 {
-    // Tick 0.00001 from 2026-12-26 (OKX cut NES tickSz 0.0001 -> 0.00001; okx_probe spec NES-USDT-SWAP tickSz
-    // 1e-05, lot 1, ctVal 10, instCode 329638; first fine-grid evidence: radar 2026-12-26T03:47:56Z tick_bps 1.514 at
-    // 0.066; the 400lv archives through 12-25 are still 0.0001-grid). Kept 0.0001 on the V1 branch for UP only.
+    // Tick 0.00001 from 2026-12-25 ~02:40Z (OKX cut NES tickSz 0.0001 -> 0.00001; okx_probe spec NES-USDT-SWAP tickSz
+    // 1e-05, lot 1, ctVal 10, instCode 329638; first off-0.0001 print 2026-12-25T02:40:34Z, first off-0.0001 level
+    // 02:40:08Z; 12-24 is the last all-0.0001-grid day, and the 12-26 archive was still 404 at this commit).
     return okx_swap_spec("NES-USDT-SWAP", 0.00001, 10.0, quantity_scale);
 }
 inline InstrumentSpec okx_ct_swap_spec(uint64_t quantity_scale = 1000000)

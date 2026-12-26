@@ -1,15 +1,16 @@
 # STAGED, NOT LIVE — NES "all-bps" V1 fine-grid profile (2026-12-26, one-off V1 attribution; research only).
 #
 # Created for the NES V1 fine-grid read: NES venue tick is 0.00001 (OKX cut; okx_probe spec NES-USDT-SWAP tickSz
-# 1e-05, lot 1, ctVal 10, instCode 329638; first fine-grid evidence 2026-12-26T03:47:56Z tick_bps 1.514 at 0.066; the
-# 400lv archives through 12-25 stayed on the 0.0001 grid). V1 (research/tick-bps-int, merged ac068ed) compiles NES
-# tick 0.0001, so this branch also sets the NES spec tick to 0.00001 and aligns the tests/seat manifest.
+# 1e-05, lot 1, ctVal 10, instCode 329638; first off-0.0001 print 2026-12-25T02:40:34Z, first off-0.0001 level
+# 2026-12-25T02:40:08Z; 12-24 is the last all-0.0001-grid day and the 12-25 archive is old-grid until 02:40Z then
+# fine-grid; 12-26 archive still 404 at this commit). V1 (research/tick-bps-int, merged ac068ed) compiles NES tick
+# 0.0001, so this branch also sets the NES spec tick to 0.00001 and aligns the tests/seat manifest.
 #
 # ONE-TEMPLATE, ZERO PER-COIN TUNING: it reuses the V1 template geometry (profiles/up_v2_c2_85d_bps.yaml, the
 # 85d/vol-ref-32 all-bps profile) on the NES seat: quote 15 bps, layer_step_bps 7, refresh_price_bps 7, jump_bps 20,
 # depth_shift_bps 13, A-S 10 bps steady with as_skew_vol_scale_ref_bps 32, linear skew off, depth_noguard,
 # advance_debounce 5 s, pause 100 bps/s, aging add-stop 600 s + activity budget (the template's carry control; no
-# walk/hold and no aggressive A-S). No per-coin parameter is fitted on the 12-26 capture.
+# walk/hold and no aggressive A-S). No per-coin parameter is fitted on the 12-25/12-26 windows.
 #
 # NES STANDARD SEAT SIZING / SCHEDULE / CEILING preserved (config/seats/nes.yaml, profiles/nes_v1.yaml):
 #   order_size 10,000,000 (1 ct clip); inventory_limit 190,000,000 (19 ct cap, the hard risk limit -- no UP usd-cap-K
@@ -22,9 +23,9 @@
 #   base_spread_ticks are refused together (one distance in two units) and the schedule rows keep spread=3 as the
 #   tiling convention.
 #
-# Realised values at the 0.00001 tick around the 12-26 capture (0.0568-0.0610; tick_bps 1.64-1.76):
-#   quote 15 bps ~ 9 ticks; layer 7 bps ~ 4 ticks; refresh 7 bps ~ 4 ticks; jump 20 bps ~ 12 ticks;
-#   depth 13 bps ~ 8 ticks. (Old 0.0001 grid at 0.061: one tick 16.4 bps; the old NES profile's delta0 3 ticks was
+# Realised values at the 0.00001 tick around the 12-25/12-26 windows (0.0617-0.0688; tick_bps 1.45-1.62):
+#   quote 15 bps ~ 9-10 ticks; layer step 5 ticks = 7.8-8.1 bps; refresh 7 bps ~ 4-5 ticks; jump 20 bps ~ 12-14 ticks;
+#   depth 13 bps ~ 8-9 ticks. (Old 0.0001 grid at 0.061: one tick 16.4 bps; the old NES profile's delta0 3 ticks was
 #   ~49 bps and its base 3 ticks on the fine grid is only 4.9 bps -- why the old profile is re-chosen, not carried.)
 #
 # This profile is NOT the live NES profile; profiles/nes_v1.yaml and the live seat are untouched.

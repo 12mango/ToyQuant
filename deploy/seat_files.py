@@ -529,13 +529,14 @@ def self_test():
         assert carried["tick"] == "0.0001" and carried["contract_size"] == "10", carried
         assert carried["window_start"] == "01:00", carried
     # Phase 1 Stage 2: render a seat from its manifest -- the config is the profile (record prefix overlaid), the env the
-    # manifest's facts. The real config/seats/nes.yaml and profiles/nes_v1.yaml are the fixture, so the proof is the
+    # manifest's facts. The real config/seats/nes.yaml and the profile it declares are the fixture, so the proof is the
     # byte-level agreement between the manifest, the profile and the rendered files.
     with tempfile.TemporaryDirectory() as etc3:
-        install_from_manifest(etc3, str(repo), "nes", str(repo / "config" / "seats" / "nes.yaml"),
-                              str(repo / "profiles" / "nes_v1.yaml"))
+        nes_manifest = yaml.safe_load((repo / "config" / "seats" / "nes.yaml").read_text())
+        nes_profile = str(repo / nes_manifest["profile"])
+        install_from_manifest(etc3, str(repo), "nes", str(repo / "config" / "seats" / "nes.yaml"), nes_profile)
         rendered = (Path(etc3) / "live-nes.yaml").read_text()
-        profile = (repo / "profiles" / "nes_v1.yaml").read_text()
+        profile = Path(nes_profile).read_text()
         assert "symbol: NES-USDT-SWAP" in rendered, rendered
         # The render must carry the PROFILE's ceiling, whatever it is: a hardcoded value couples this self-test to one
         # number and breaks on every sizing change (measured 2026-12-07, the NES all-day table's 43.00 -> 53.80).
@@ -544,7 +545,9 @@ def self_test():
         assert f"max_exposure_usd: {profile_ceiling}" in rendered, rendered
         assert "record_orders: /var/lib/toyquant/live-nes" in rendered, rendered
         # The one overlay is the record prefix; the profile's strategy keys survive byte-for-byte.
-        assert "reduce_only_exit: true" in rendered and "skew_limit: 500000000" in rendered, rendered
+        assert "as_skew_steady: true" in rendered and "skew_limit: 500000000" in rendered, rendered
+        assert re.search(r"(?m)^\s*quote_distance_bps:\s*15\b", rendered), rendered
+        assert not re.search(r"(?m)^\s*reduce_only_exit\s*:", rendered), rendered
         env = (Path(etc3) / "live-nes.env").read_text()
         assert "RELAY_INSTRUMENT=NES-USDT-SWAP" in env, env
         tick_env = [l.split("=", 1)[1] for l in env.splitlines() if l.startswith("RELAY_TICK_SIZE=")]

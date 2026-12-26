@@ -3,18 +3,23 @@
 # cal read +4.354 USD, its two positive windows 06:00-09:00 (+2.048) and 18:00-21:00 (+1.566) = 83% of the total; clip 1
 # / cap 19 is the conservative start (5/19 would put the four-seat peak sum over the 1.0x total), the base 3-tick
 # template, no shield, no plugin A. The price-band check and the reject guard are launch preconditions.
+# V1.1 freeze 2026-12-26 (owner conditional approval; lead handles merge/deploy): NES tick 0.00001 + the V1 all-bps
+# profile profiles/nes_v1_bps.yaml (V1 template geometry, zero per-coin tuning, NES 10M/190M seat sizing; replaces the
+# old 0.0001 tick-count nes_v1 profile, which is L5-dark on the 0.00001 grid). Evidence: research/iteration_2026-12-26/
+# NES/NES_V1_ATTR.md (12-25 02:41-24:00Z 21.3 h fine-grid + 12-26 12:05-15:30Z live capture + same-clock 12-25/12-24).
+# No UP/DNA manifest, profile or shared strategy behaviour is changed by this branch.
 instrument: NES-USDT-SWAP
-profile: profiles/nes_v1.yaml
+profile: profiles/nes_v1_bps.yaml
 ceiling: 53.80               # max_exposure_usd: the 26.25-contract ladder peak (23.75 + 2 x 1.25) at the 0.2008 mark = 52.71 + ~2%
 floor: 50000                 # L4 floor; must equal config/liquidity_floors.json, checked
 ports:
   market: 8767
   order: 8768
 contract_size: 10
-tick_size: 0.00001        # OKX cut NES tickSz 0.0001 -> 0.00001 on 2026-12-26 (okx_probe spec; 12-26 fine-grid capture)
+tick_size: 0.00001        # OKX cut NES tickSz 0.0001 -> 0.00001 on 2026-12-25 ~02:40Z (okx_probe spec; 12-25/26 fine grid)
 lot_size: 1
 window:                      # UTC, the all-day report clock: the schedule's ACTIVE coverage (00:01-24:00)
   start: "00:01"
   stop: "24:00"
 venue: inherit             # the shared live venue/credential; the old seat's own demo trio is retired with this file
-bar: "the 17-day cal replay (nes-experiment/cells.csv, base arm): b06_09 +2.048 USD / b09_12 +0.152 / b15_18 +0.588 / b18_21 +1.566, total +4.354; the cooldown arm cuts it to +2.033 (so both plugins are off) -- the 2026-12-03 retirement bar was the campaign CE; the owner's 2026-12-07 decision deploys live on this cal read, no forward admission"
+bar: "NES V1 all-bps attribution 2026-12-26 (NES_V1_ATTR.md, research/iteration_2026-12-26/NES): 12-25 02:41-24:00Z 21.3h fine-grid 0.00001 (400lv archive, real 24:00Z EOD) + 12-26 12:05-15:30Z live capture + 12-25 12:05-15:30Z same clock; 12-25 read: settled +$0.124 (+1.68 bps of $738 notional; gross +3.69 bps, fees 2.0 bps), capture +$1.359 / carry -$1.088, mk180 +3.23 bps, DD $0.733, maxExposure $12.86, fills 1,137, 610 orders/h, post-only 0.13%, 0 rejects/crossed, layer 7.77 bps, maxInv 19 ct at cap 0.67% of time (5 episodes, adding side blocked), EOD flat, capture+carry=gross and gross-fees-settle=settled; same clock 12-25 +$0.0929 vs 12-24 old-grid old nes_v1 +$0.0019 (1 fill); the old nes_v1 profile on the 0.00001 grid is L5-dark (0 orders); 12-26 quiet window (3.4h) and cap/inventory detail in the report. Owner 2026-12-26 conditional V1.1 approval: NES tick 0.00001 + nes_v1_bps only, no UP restart; prior bar was the 17-day cal +4.354 (nes-experiment/cells.csv)"
