@@ -7,7 +7,7 @@ it from a dead window. The read is public and keyless: the band from `/public/pr
 `/market/ticker`.
 
 Usage:
-  python3 tools/fetch/price_limit_check.py --symbol NES-USDT-SWAP --ticks 4 --tick-size 0.0001
+  python3 tools/fetch/price_limit_check.py --symbol NES-USDT-SWAP --ticks 4 --tick-size 0.00001
 """
 from __future__ import annotations
 

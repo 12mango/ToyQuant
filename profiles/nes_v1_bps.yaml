@@ -1,0 +1,83 @@
+# STAGED, NOT LIVE — NES "all-bps" V1 fine-grid profile (2026-12-26, one-off V1 attribution; research only).
+#
+# Created for the NES V1 fine-grid read: NES venue tick is 0.00001 (OKX cut; okx_probe spec NES-USDT-SWAP tickSz
+# 1e-05, lot 1, ctVal 10, instCode 329638; first fine-grid evidence 2026-12-26T03:47:56Z tick_bps 1.514 at 0.066; the
+# 400lv archives through 12-25 stayed on the 0.0001 grid). V1 (research/tick-bps-int, merged ac068ed) compiles NES
+# tick 0.0001, so this branch also sets the NES spec tick to 0.00001 and aligns the tests/seat manifest.
+#
+# ONE-TEMPLATE, ZERO PER-COIN TUNING: it reuses the V1 template geometry (profiles/up_v2_c2_85d_bps.yaml, the
+# 85d/vol-ref-32 all-bps profile) on the NES seat: quote 15 bps, layer_step_bps 7, refresh_price_bps 7, jump_bps 20,
+# depth_shift_bps 13, A-S 10 bps steady with as_skew_vol_scale_ref_bps 32, linear skew off, depth_noguard,
+# advance_debounce 5 s, pause 100 bps/s, aging add-stop 600 s + activity budget (the template's carry control; no
+# walk/hold and no aggressive A-S). No per-coin parameter is fitted on the 12-26 capture.
+#
+# NES STANDARD SEAT SIZING / SCHEDULE / CEILING preserved (config/seats/nes.yaml, profiles/nes_v1.yaml):
+#   order_size 10,000,000 (1 ct clip); inventory_limit 190,000,000 (19 ct cap, the hard risk limit -- no UP usd-cap-K
+#   chain); schedule 10M/190M all day with the 06:00-09:00 +25% step (12.5M/237.5M = 1.25/23.75 ct); max_exposure_usd
+#   53.80; kill_switch_loss_usd 24.9; skew_limit 500,000,000 (the NES A-S comfort, 50 ct); target_notional_usd 0.62
+#   (the NES I1 clip: 1 ct at the current price) kept, not tuned; delta0_spread DROPPED because delta0 takes
+#   precedence over quote_distance_bps (target_prices) and the V1 geometry is the bps quote distance; the NES-native
+#   pause_ticks_per_second=6 / reduce_only_exit / l5_guard are dropped in favour of the V1 template (pause in bps,
+#   no reduce-only wind-down leg, no L5 gate); base_spread_ticks is dropped because quote_distance_bps and
+#   base_spread_ticks are refused together (one distance in two units) and the schedule rows keep spread=3 as the
+#   tiling convention.
+#
+# Realised values at the 0.00001 tick around the 12-26 capture (0.0568-0.0610; tick_bps 1.64-1.76):
+#   quote 15 bps ~ 9 ticks; layer 7 bps ~ 4 ticks; refresh 7 bps ~ 4 ticks; jump 20 bps ~ 12 ticks;
+#   depth 13 bps ~ 8 ticks. (Old 0.0001 grid at 0.061: one tick 16.4 bps; the old NES profile's delta0 3 ticks was
+#   ~49 bps and its base 3 ticks on the fine grid is only 4.9 bps -- why the old profile is re-chosen, not carried.)
+#
+# This profile is NOT the live NES profile; profiles/nes_v1.yaml and the live seat are untouched.
+engine:
+  symbol: NES-USDT-SWAP
+  strategy: active_l2
+  signal_mode: depth_noguard
+  quote_distance_bps: 15
+  refresh_price_bps: 7
+  order_size: 10000000
+  inventory_limit: 190000000
+  extra_layers: 1
+  layer_step_bps: 7
+  post_only: true
+  advance_debounce_ms: 5000
+  jump_window_ms: 1000
+  jump_bps: 20
+  jump_cooldown_ms: 5000
+  depth_shift_bps: 13
+  pause_bps_per_second: 100
+  fat_finger_bps: 200
+  order_burst: 4
+  max_orders_per_second: 20
+  max_exposure_usd: 53.80
+  kill_switch_loss_usd: 24.9
+  skew_limit: 500000000
+  settle_residual: true
+  settle_slippage_ticks: 0.0
+  close_out: true
+  close_out_cross_bps: 20
+  record_orders: /var/lib/toyquant/live-nes
+  log_queue_book: true
+  log_shadow_state: true
+  target_notional_usd: 0.62
+  aging_add_stop_s: 600
+  aging_budget_clock: activity
+  aging_budget_taper_min: 1
+  aging_budget_taper_p: 2
+  aging_budget_u_s: 600
+  linear_skew_off: true
+  as_skew_steady: true
+  as_skew_vol_scale_ref_bps: 32
+  live_orders: true
+  starting_cash: venue
+link:
+  market_endpoint: 127.0.0.1:8767
+  venue_endpoint: 127.0.0.1:8768
+  order_latency_us: 100000
+  cancel_latency_us: 100000
+  venue_max_orders: 200000
+  venue_orders_per_second: 20
+schedule:
+  boundary: "00:00-00:01 standby 0 0 3 0"
+  night: "00:01-06:00 active 10000000 190000000 3 10"
+  morning: "06:00-09:00 active 12500000 237500000 3 10"
+  day: "09:00-24:00 active 10000000 190000000 3 10"

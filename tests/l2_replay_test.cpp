@@ -284,6 +284,18 @@ int main()
         assert(std::abs(up_swap.taker_fee_rate - 0.0005) < 1e-12);
     }
 
+    // NES moved to the 0.00001 tick on 2026-12-26 (the 400lv archives through 12-25 are on the 0.0001 grid): ten
+    // units a contract, the same 10M minimum and the same venue schedule as UP.
+    {
+        InstrumentSpec nes_swap;
+        assert(instrument_spec_of("NES-USDT-SWAP", nes_swap));
+        assert(std::abs(nes_swap.tick_size - 0.00001) < 1e-12);
+        assert(std::abs(nes_swap.contract_size - 10.0) < 1e-12);
+        assert(nes_swap.min_order_quantity == 10000000);
+        assert(std::abs(nes_swap.maker_fee_rate - 0.0002) < 1e-12);
+        assert(std::abs(nes_swap.taker_fee_rate - 0.0005) < 1e-12);
+    }
+
     // The broker's monthly volume tier is a commission a share, and it is the one schedule term whose zero
     // means "the venue's own rate" rather than "free". Naming it has to replace the instrument's figure, and
     // naming any other key has to leave it alone, because a run that asks for a floor and nothing else still

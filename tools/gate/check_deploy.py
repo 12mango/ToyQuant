@@ -1087,7 +1087,7 @@ CLEAN = {
     "relay_unit_at": "[Unit]\nBefore=toyquant-live@%i.service\nOnFailure=toyquant-notify@%n.service\n[Service]\n"
                      "EnvironmentFile=/etc/toyquant/live.env\nEnvironmentFile=/etc/toyquant/live-%i.env\n"
                      "ExecStart=/usr/bin/python3 /opt/toyquant/tools/live/venue_relay.py\n",
-    "seat_env_example": "RELAY_INSTRUMENT=NES-USDT-SWAP\nRELAY_CONTRACT_SIZE=10\nRELAY_TICK_SIZE=0.0001\n"
+    "seat_env_example": "RELAY_INSTRUMENT=NES-USDT-SWAP\nRELAY_CONTRACT_SIZE=10\nRELAY_TICK_SIZE=0.00001\n"
                         "RELAY_MARKET_LISTEN=127.0.0.1:8767\nRELAY_ORDER_LISTEN=127.0.0.1:8768\n",
     "notify_unit": "[Service]\nExecStart=/usr/bin/python3 /opt/toyquant/deploy/notify.py --unit %i\n",
     "guard_unit": "[Unit]\nOnFailure=toyquant-notify@%n.service\n[Service]\n"

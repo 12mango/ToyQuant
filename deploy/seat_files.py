@@ -547,7 +547,8 @@ def self_test():
         assert "reduce_only_exit: true" in rendered and "skew_limit: 500000000" in rendered, rendered
         env = (Path(etc3) / "live-nes.env").read_text()
         assert "RELAY_INSTRUMENT=NES-USDT-SWAP" in env, env
-        assert "RELAY_CONTRACT_SIZE=10" in env and "RELAY_TICK_SIZE=0.0001" in env, env
+        tick_env = [l.split("=", 1)[1] for l in env.splitlines() if l.startswith("RELAY_TICK_SIZE=")]
+        assert "RELAY_CONTRACT_SIZE=10" in env and len(tick_env) == 1 and abs(float(tick_env[0]) - 0.00001) < 1e-12, env
         assert "RELAY_MARKET_LISTEN=127.0.0.1:8767" in env and "RELAY_ORDER_LISTEN=127.0.0.1:8768" in env, env
         # The window likewise comes from the manifest, not from a literal: the 2026-12-09 reporting-clock alignment moved
         # the NES window to the all-day 00:01-24:00, and a hardcoded pair would have pinned the old sessions forever.

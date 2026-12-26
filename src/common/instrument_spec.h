@@ -281,16 +281,20 @@ inline InstrumentSpec okx_dna_swap_spec(uint64_t quantity_scale = 1000000)
 // The four instruments the screen's capture ranking of 2026-11-25 put in the two groups the measured instruments define
 // (`tools/study/okx_download_rank.py`). Registered by name for the same reason UP and DNA are -- a registered symbol is
 // a claim that its numbers are re-derivable -- and each of the three facts comes from the venue's own instrument table:
-// SSV quotes 0.001 against a price near 0.19 (5.4 bps a tick) and one contract carries 0.1 of it, NES and PIEVERSE quote
-// 0.0001 with ten tokens a contract, and CT quotes 0.00001 -- the narrowest tick here, 0.76 bps, which is why its
-// distance was measured in basis points rather than in ticks.
+// SSV quotes 0.001 against a price near 0.19 (5.4 bps a tick) and one contract carries 0.1 of it, PIEVERSE quotes
+// 0.0001 with ten tokens a contract, and CT and NES quote 0.00001 -- 0.76 bps for CT, which is why its distance was
+// measured in basis points rather than in ticks (NES moved 0.0001 -> 0.00001 on 2026-12-26; the 400lv archives
+// through 12-25 are still on the 0.0001 grid).
 inline InstrumentSpec okx_ssv_swap_spec(uint64_t quantity_scale = 1000000)
 {
     return okx_swap_spec("SSV-USDT-SWAP", 0.001, 0.1, quantity_scale);
 }
 inline InstrumentSpec okx_nes_swap_spec(uint64_t quantity_scale = 1000000)
 {
-    return okx_swap_spec("NES-USDT-SWAP", 0.0001, 10.0, quantity_scale);
+    // Tick 0.00001 from 2026-12-26 (OKX cut NES tickSz 0.0001 -> 0.00001; okx_probe spec NES-USDT-SWAP tickSz
+    // 1e-05, lot 1, ctVal 10, instCode 329638; first fine-grid evidence: radar 2026-12-26T03:47:56Z tick_bps 1.514 at
+    // 0.066; the 400lv archives through 12-25 are still 0.0001-grid). Kept 0.0001 on the V1 branch for UP only.
+    return okx_swap_spec("NES-USDT-SWAP", 0.00001, 10.0, quantity_scale);
 }
 inline InstrumentSpec okx_ct_swap_spec(uint64_t quantity_scale = 1000000)
 {

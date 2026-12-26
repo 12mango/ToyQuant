@@ -11,7 +11,7 @@ ports:
   market: 8767
   order: 8768
 contract_size: 10
-tick_size: 0.0001
+tick_size: 0.00001        # OKX cut NES tickSz 0.0001 -> 0.00001 on 2026-12-26 (okx_probe spec; 12-26 fine-grid capture)
 lot_size: 1
 window:                      # UTC, the all-day report clock: the schedule's ACTIVE coverage (00:01-24:00)
   start: "00:01"
