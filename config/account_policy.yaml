@@ -15,7 +15,7 @@
 # (now in `verify_l2.sh`); the 750 USD write-time budget and the 1.5x run-time refusal stay as the ceiling of last
 # resort, because they are what the host can see without the tree's share table.
 # **2026-12-23 00:58 HKT owner go-live decision:** the write-time absolute moves off the stale 750 to the policy's own
-# 1.5 x E: at the measured post-top-up equity $1,970.76 it is $2,956.14 (UP 398.4 + DNA 332.52 + NES 53.80 = 784.72
+# 1.5 x E: at the measured post-top-up equity $1,970.76 it is $2,956.14 (UP 398.4 + DNA 77.40 + NES 53.80 = 529.60
 # stays far inside it). The 1.5 ratio is the binding number; the absolute is its expression at the measured equity.
 max_total_ceiling_usd: 2956.14
 max_ceiling_to_equity: 1.5

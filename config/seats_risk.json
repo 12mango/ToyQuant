@@ -4,10 +4,10 @@
   "seats": {
     "dna": {
       "ct_val": 10.0,
-      "mark": 0.163,
-      "note": "the live 19/98 cell (owner 2026-12-07): clip 19 / cap 98 + ladder 38 = 136 contracts = 221.68 USD; the ceiling 221.68 = 0.22397 x the 989.80 equity (re-derived after the 2026-12-08 top-up; the cell itself is unchanged)",
-      "peak_contracts": 136,
-      "share": 0.16873
+      "mark": 0.137,
+      "note": "V1 freeze 2026-12-26: full-size dna_p2_allbps (target $4.30/K12 -> L_max $51.6, exposure $77.4, stop $25.8; clip 1 ct / inventory cap 50 ct, USD cap binds). 47d P2 +$29.50 (32/47); W8 12-22..25 -$1.93 holiday carry/adverse-selection stretch (OKX share 57.8% sustained, at-fill capture intact, 12-26 OOS +$0.845); tape mk3m negative residual risk accepted with pre-registered rollback triggers.",
+      "peak_contracts": 50.0,
+      "share": 0.03927
     },
     "nes": {
       "ct_val": 10.0,
@@ -28,5 +28,5 @@
       "note": "UP finalist (volscale_budget600_act; Path A, intermediate ruler): as_skew_vol_scale_ref 5 + hard age600 + aging_budget_u_s 600 + aging_budget_taper_p 2 + aging_budget_taper_min 1 + aging_budget_clock activity; K=12@1x, N0=4.30, L_max=K*N0=51.60; s_up 0.5 -> linked stop $25.80 = 0.5*51.60; e_up 1.5 -> linked exposure/ceiling $77.40 = 1.5*51.60; share 0.03927 = 77.40/1970.76; peak_contracts 144 = L0_ct(0.0413) 124 + 2x clip 10 = $59.47 (<= 77.40); E_min = 25.80/0.07 = $368.57 (a floor top-up is $368.58; measured equity 1970.76 covers it with $1,602.19 margin); 1.0x concurrent peak 333.86 = UP 59.47 + DNA 221.68 + NES 52.71 = 0.169x (06:00-12:00); sum ceilings 463.72; account_policy 2956.14 unchanged. DNA 332.52/0.16873 and NES 53.80/0.0273 unchanged."
     }
   },
-  "total_share": 0.2353
+  "total_share": 0.10584
 }

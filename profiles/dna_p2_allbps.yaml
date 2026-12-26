@@ -1,0 +1,69 @@
+# STAGED, NOT LIVE — DNA P2 all-bps (main base).
+#
+# Owner 11:34 12-26 long-running brief (DNA fast-track canary; no 85d wait, no deploy): lock P2 as main base;
+# ONESIDED $20 = low-tail canary alt; drop P4; no 14d event-day tuning. All-bps geometry anchored at ~$0.137
+# (tick_bps 7.30 at the 12-26 11:34 print; 12-24/25 traded 0.126-0.143 -> tick_bps 6.99-7.93; tick 0.0001, ctVal 10,
+# quantity_scale 1e6; `src/common/instrument_spec.h` okx_dna_swap_spec): quote 25 bps (= 3 ticks = 21.9 bps at 7.30; P2's own bps ruler), refresh 7 bps (~1 tick),
+# layer step 7 bps (~1 tick, P2's default 1-tick extra layer), jump 20 bps (= max(20, 1.5*tick_bps) for tick<=13.3),
+# depth shift 15 bps (~2 ticks, P2's fixed 2-tick depth_noguard shift), pause 100 bps/s, A-S 10 bps steady,
+# linear skew off. Tick rulers removed: refresh_price_ticks, jump_bps_per_tick, base_spread_ticks; the schedule row's
+# spread field stays 3 (tiling convention; the bps ruler takes precedence) and its skew field is 10 (A-S 10 active).
+# No walk/aging keys (P2 has none). close_out true + settle_residual true + settle_slippage_ticks 0.0 (the old
+# dna_v1's close_out false carry was fixed 2026-12-11; new EOD flatten = `--flatten-reduce-only` in replay, live is
+# already reduce-only). `venue_max_orders` is 200000 because a 5-7 day continuous canary sends ~30-62k orders over 5-7 days
+# (P2 mean 5,947/day, max 12,215; ONESIDED mean 8,801/day, max 20,121; DNA_CANARY.md); the 20/s rate bound is the
+# real backstop. `order_size` is the 1-ct fallback:
+# the P2/ONESIDED replay logs show fallback=0 on every I1 line (the target-notional clip is always used: 2-3 ct),
+# and a 10-ct fallback would fail check_params' ladder-overshoot invariant at DNA's $1.37/ct price (57 ct = $78.09 > $77.4);
+# `inventory_limit` is the 500000000 placeholder the usd_cap_k reader requires.
+
+engine:
+  symbol: DNA-USDT-SWAP
+  strategy: active_l2
+  signal_mode: depth_noguard
+  quote_distance_bps: 25
+  refresh_price_bps: 7
+  order_size: 10000000
+  inventory_limit: 500000000
+  extra_layers: 1
+  layer_step_bps: 7
+  post_only: true
+  advance_debounce_ms: 40000
+  jump_window_ms: 1000
+  jump_bps: 20
+  jump_cooldown_ms: 5000
+  depth_shift_bps: 15
+  pause_bps_per_second: 100
+  fat_finger_bps: 200
+  order_burst: 4
+  max_orders_per_second: 20
+  max_exposure_usd: 77.4
+  kill_switch_loss_usd: 25.8
+  settle_residual: true
+  settle_slippage_ticks: 0.0
+  close_out: true
+  close_out_cross_bps: 20
+  record_orders: /var/lib/toyquant/live
+  log_queue_book: true
+  log_shadow_state: true
+  target_notional_usd: 4.30
+  usd_cap_k: 12
+  usd_cap_stop_mult: 0.5
+  usd_cap_exposure_mult: 1.5
+  linear_skew_off: true
+  as_skew_steady: true
+  live_orders: true
+  starting_cash: venue
+
+link:
+  market_endpoint: 127.0.0.1:8775
+  venue_endpoint: 127.0.0.1:8776
+  order_latency_us: 100000
+  cancel_latency_us: 100000
+  venue_max_orders: 200000
+  venue_orders_per_second: 20
+  venue_max_notional: 50
+
+schedule:
+  boundary: "00:00-00:01 standby 0 0 3 0"
+  day: "00:01-24:00 active 10000000 500000000 3 10"

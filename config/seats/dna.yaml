@@ -7,8 +7,8 @@
 # (the D4 lifecycle arms were all worse; plugin A is still research). The owner deployed the 1.5x cell live on the cal
 # grid: the D6 forward is an engineering sample, not an admission (recorded in the DNA card).
 instrument: DNA-USDT-SWAP
-profile: profiles/dna_v1.yaml
-ceiling: 332.52              # max_exposure_usd: 1.5x the 0.4554 x 486.84 share on the owner's 2026-12-09 decision (the P3 capacity read); must equal the profile's, checked
+profile: profiles/dna_p2_allbps.yaml
+ceiling: 77.4              # max_exposure_usd: 1.5x the 0.4554 x 486.84 share on the owner's 2026-12-09 decision (the P3 capacity read); must equal the profile's, checked
 floor: 50000                 # L4 floor; must equal config/liquidity_floors.json, checked
 ports:
   market: 8775
@@ -16,8 +16,8 @@ ports:
 contract_size: 10
 tick_size: 0.0001
 lot_size: 1
-window:                      # UTC, the two sessions; comma lists because a re-render keeps both windows
-  start: "06:00,15:00"
-  stop: "12:00,18:00"
+window:                      # UTC, the all-day V1 clock (profile schedule ACTIVE 00:01-24:00)
+  start: "00:01"
+  stop: "24:00"
 venue: inherit
-bar: "the D3 grid (21 cal days, three windows): 19/98 +33.37 / DD -0.73 / DSR 0.990, the 30/98 +39.39 / DD -3.43, the live 0.20x cell 12/35 +11.02 / DD -2.31; the 36-trial in-sample DSR of 12/35 is 0.491 (the 19/98 reads 0.987) -- the owner's 2026-12-07 decision deploys the 19/98 cell live on the cal grid without the forward admission; the 2026-12-09 P3 capacity read scales the live cell x1.5 to 28.5/147 (the ladder peak 204 contracts = 332.52 USD)"
+bar: "V1 freeze 2026-12-26: full-size dna_p2_allbps at $51.6 (target $4.30/K12, quote 25/layer 7/refresh 7/jump 20/depth 15 bps, A-S 10 steady, no walk); 47d P2 +$29.50 (32/47), W8 12-22..25 -$1.93 (holiday carry/adverse-selection stretch; OKX share 57.8% sustained >=50, at-fill capture intact, 12-26 OOS +$0.845; tape mk3m negative residual risk accepted with pre-registered rollback triggers)."
