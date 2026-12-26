@@ -190,6 +190,9 @@ struct AppConfig
     double trend_gate_window_s = 300.0;
     double trend_gate_bps = 20.0;
     double trend_gate_widen_ticks = 2.0;
+    // Path-efficiency condition (addendum 11:28): --trend-gate-efficiency=E (0 = off) requires ER >= E in addition to
+    // |drift| >= B; ER = |m(t)-m(t-W)| / sum|delta m| over the window. 0 removes the condition (the 11:10 state).
+    double trend_gate_efficiency = 0.0;
     // From --aging-add-stop-s / --aging-walk-s / --aging-taker-s / --aging-taker-slice-ct (replay-only): the
     // inventory-aging phases keyed to the seconds since the last reduction (or since the position opened). 0 = off.
     double aging_add_stop_s = 0.0;

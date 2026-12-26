@@ -95,6 +95,7 @@ struct StrategyFactoryConfig
     double trend_gate_window_s = 300.0;
     double trend_gate_bps = 20.0;
     double trend_gate_widen_ticks = 2.0;
+    double trend_gate_efficiency = 0.0;
     double aging_add_stop_s = 0.0;
     double aging_walk_s = 0.0;
     double aging_taker_s = 0.0;

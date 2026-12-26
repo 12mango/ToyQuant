@@ -128,6 +128,7 @@ struct StrategyMetrics
     // print only when the arm names --trend-gate-mode, so a default-off run keeps the recorded [STRATEGY_METRICS].
     bool trend_gate_enabled{false};
     int trend_gate_mode{0};
+    double trend_gate_efficiency{0.0};
     uint64_t trend_normal_views{0};
     uint64_t trend_up_views{0};
     uint64_t trend_down_views{0};
@@ -175,6 +176,7 @@ struct StrategyMetrics
                    << " cancel_adds_orders=" << cancel_adds_orders;
         if (trend_gate_enabled)
             stream << " trend_gate_mode=" << trend_gate_mode
+                   << " trend_gate_efficiency=" << trend_gate_efficiency
                    << " trend_normal_views=" << trend_normal_views
                    << " trend_up_views=" << trend_up_views
                    << " trend_down_views=" << trend_down_views

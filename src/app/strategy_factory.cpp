@@ -188,6 +188,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.trend_gate_window_s = config.trend_gate_window_s;
         base_config.risk.trend_gate_bps = config.trend_gate_bps;
         base_config.risk.trend_gate_widen_ticks = config.trend_gate_widen_ticks;
+        base_config.risk.trend_gate_efficiency = config.trend_gate_efficiency;
         base_config.risk.aging_add_stop_s = config.aging_add_stop_s;
         base_config.risk.aging_add_stop_mode = config.aging_add_stop_mode;
         base_config.risk.aging_walk_s = config.aging_walk_s;
@@ -341,6 +342,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.trend_gate_window_s = config.trend_gate_window_s;
         base_config.risk.trend_gate_bps = config.trend_gate_bps;
         base_config.risk.trend_gate_widen_ticks = config.trend_gate_widen_ticks;
+        base_config.risk.trend_gate_efficiency = config.trend_gate_efficiency;
         base_config.risk.aging_add_stop_s = config.aging_add_stop_s;
         base_config.risk.aging_add_stop_mode = config.aging_add_stop_mode;
         base_config.risk.aging_walk_s = config.aging_walk_s;

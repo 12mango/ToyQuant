@@ -174,6 +174,7 @@ constexpr std::string_view kTrendGateModePrefix = "--trend-gate-mode=";
 constexpr std::string_view kTrendGateWindowPrefix = "--trend-gate-window-s=";
 constexpr std::string_view kTrendGateBpsPrefix = "--trend-gate-bps=";
 constexpr std::string_view kTrendGateWidenTicksPrefix = "--trend-gate-widen-ticks=";
+constexpr std::string_view kTrendGateEfficiencyPrefix = "--trend-gate-efficiency=";
 // NES native Phase 0: aging clocks and the ∫u dt position-time budget. Promoted to live keys (research/up-live-keys);
 // the diffusion threshold, min-adverse conjunction and min-s floor stay replay-only.
 constexpr std::string_view kAgingAddStopMinAdversePrefix = "--aging-add-stop-min-adverse-bps=";
@@ -566,6 +567,8 @@ void print_usage(const char* executable)
                      "drift=(m(t)/m(t-W)-1)*1e4 from the last view at or before t-W, up >= +B / down <= -B / else normal, "
                      "insufficient history is normal; up-state blocks or widens the sell adding side when position<=0, "
                      "down-state the buy adding side when position>=0, the closing side and normal state are untouched; "
+                     "--trend-gate-efficiency=E (0=off, E in (0,1]) adds the path-efficiency condition ER=|m(t)-m(t-W)|/"
+                     "sum|delta m| >= E to the drift state (a strict one-sided/sustained-drift state); "
                      "--max-depth-ratio=F caps each quote rung at "
                      "F of the same side's displayed touch size and --depth-ladder-max=N splits a larger quote into N rungs "
                      "one tick behind each other; --pause-ticks-per-second=D sets "
@@ -1891,6 +1894,17 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     return false;
                 }
                 cfg.trend_gate_widen_ticks = ticks;
+            }
+            else if (flag.compare(0, kTrendGateEfficiencyPrefix.size(), kTrendGateEfficiencyPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kTrendGateEfficiencyPrefix.size()));
+                double efficiency = 0.0;
+                if (!(stream >> efficiency) || !(efficiency >= 0.0) || efficiency > 1.0 || !std::isfinite(efficiency))
+                {
+                    error = "--trend-gate-efficiency is the path-efficiency floor E in [0, 1] (0 = off)";
+                    return false;
+                }
+                cfg.trend_gate_efficiency = efficiency;
             }
             else if (flag.compare(0, kLayerGatePosFracPrefix.size(), kLayerGatePosFracPrefix) == 0)
             {
@@ -3509,6 +3523,16 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 error = "--trend-gate-mode=widen needs --trend-gate-widen-ticks>0";
                 return false;
             }
+            if (cfg.trend_gate_efficiency < 0.0 || cfg.trend_gate_efficiency > 1.0)
+            {
+                error = "--trend-gate-efficiency is the path-efficiency floor E in [0, 1] (0 = off)";
+                return false;
+            }
+        }
+        else if (cfg.trend_gate_efficiency > 0.0)
+        {
+            error = "--trend-gate-efficiency requires --trend-gate-mode=block|widen (the efficiency floor only shapes the trend state)";
+            return false;
         }
         // Owner P1 skew curve (replay-only; default linear = the recorded arithmetic).  The curve acts on the l2
         // maker's target prices, so it is refused outside l2_replay (and with live orders / recorded-leg replay), its

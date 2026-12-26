@@ -173,6 +173,9 @@ struct L2MarketMakerBaseConfig
         double trend_gate_window_s{300.0};
         double trend_gate_bps{20.0};
         double trend_gate_widen_ticks{2.0};
+        // Path-efficiency floor E (0 = off): state requires |drift| >= B AND ER >= E, where
+        // ER = |m(t)-m(t-W)| / sum|delta m| over the window (addendum 11:28).
+        double trend_gate_efficiency{0.0};
         // Avellaneda-Stoikov's reservation price is `r = s - q*gamma*sigma^2*(T - t)`: the inventory skew is proportional to
         // the risk left, and the risk left is the time to the close. The two greeks are folded into **one measurable number** --
         // bps of price shift at full inventory and a full session remaining -- so the lever is one dimension rather than two
@@ -800,6 +803,7 @@ class L2MarketMakerBase : public Strategy
         result.trend_gate_enabled = config_.risk.trend_gate_mode != "off";
         result.trend_gate_mode = config_.risk.trend_gate_mode == "block" ? 1
                                  : (config_.risk.trend_gate_mode == "widen" ? 2 : 0);
+        result.trend_gate_efficiency = config_.risk.trend_gate_efficiency;
         return result;
     }
 
@@ -1061,31 +1065,47 @@ class L2MarketMakerBase : public Strategy
         const uint64_t window = static_cast<uint64_t>(config_.risk.trend_gate_window_s * units_per_s + 0.5);
         trend_gate_state_ = 0;
         trend_gate_drift_bps_ = 0.0;
+        trend_gate_er_ = 0.0;
+        // Cumulative absolute mid movement through this view: |delta m| from the previous view plus the ring's sum.
+        const double cum_cur = trend_history_.empty()
+                                   ? 0.0
+                                   : trend_cum_abs_ + std::abs(mid - std::get<1>(trend_history_.back()));
         if (window > 0 && ts > window)
         {
             const uint64_t cutoff = ts - window;
             // Keep the last view at or before the cutoff at the front; a second entry still <= cutoff is superseded.
-            while (trend_history_.size() >= 2 && trend_history_[1].first <= cutoff)
+            while (trend_history_.size() >= 2 && std::get<0>(trend_history_[1]) <= cutoff)
                 trend_history_.pop_front();
-            if (!trend_history_.empty() && trend_history_.front().first <= cutoff)
+            if (!trend_history_.empty() && std::get<0>(trend_history_.front()) <= cutoff)
             {
-                const double reference = trend_history_.front().second;
+                const double reference = std::get<1>(trend_history_.front());
+                const double ref_cum = std::get<2>(trend_history_.front());
                 if (reference > 0.0)
                 {
                     const double drift = (mid / reference - 1.0) * 1e4;
                     trend_gate_drift_bps_ = drift;
-                    if (drift >= config_.risk.trend_gate_bps) trend_gate_state_ = 1;
-                    else if (drift <= -config_.risk.trend_gate_bps) trend_gate_state_ = 2;
+                    // ER = |m(t)-m(t-W)| / sum|delta m| over the window; no movement means ER 0.
+                    const double denom = cum_cur - ref_cum;
+                    const double er = denom > 1e-12 ? std::abs(mid - reference) / denom : 0.0;
+                    trend_gate_er_ = er;
+                    const bool efficiency_ok =
+                        config_.risk.trend_gate_efficiency <= 0.0 || er >= config_.risk.trend_gate_efficiency;
+                    if (efficiency_ok && drift >= config_.risk.trend_gate_bps) trend_gate_state_ = 1;
+                    else if (efficiency_ok && drift <= -config_.risk.trend_gate_bps) trend_gate_state_ = 2;
                 }
             }
         }
         if (trend_gate_state_ == 1) ++metrics_.trend_up_views;
         else if (trend_gate_state_ == 2) ++metrics_.trend_down_views;
         else ++metrics_.trend_normal_views;
-        if (!trend_history_.empty() && ts <= trend_history_.back().first)
-            trend_history_.back().second = mid;
+        if (!trend_history_.empty() && ts <= std::get<0>(trend_history_.back()))
+        {
+            std::get<1>(trend_history_.back()) = mid;
+            std::get<2>(trend_history_.back()) = cum_cur;
+        }
         else
-            trend_history_.emplace_back(ts, mid);
+            trend_history_.emplace_back(ts, mid, cum_cur);
+        trend_cum_abs_ = cum_cur;
     }
 
     // The aging clock: seconds since the last reduction while a position is carried, or since it opened if no
@@ -3690,9 +3710,12 @@ class L2MarketMakerBase : public Strategy
     uint64_t mid_1s_ts_{0};
     // State-conditioned trend/drift gate (replay-only, default off): the ring of previous view mids, the state of the
     // current view (0 normal, 1 up, 2 down) and its drift reading in bps.
-    std::deque<std::pair<uint64_t, double>> trend_history_;
+    // Each entry: (view ts, view mid, cumulative sum of |delta mid| from the first view through that view).
+    std::deque<std::tuple<uint64_t, double, double>> trend_history_;
     int trend_gate_state_{0};
     double trend_gate_drift_bps_{0.0};
+    double trend_gate_er_{0.0};
+    double trend_cum_abs_{0.0};
     // The hold arm's state: the side being pulled, whether the hold is live, and when it expires.
     Side hawkes_pull_side_{Side::Buy};
     bool hawkes_pull_active_{false};
