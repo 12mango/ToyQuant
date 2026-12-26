@@ -124,6 +124,15 @@ struct StrategyMetrics
     uint64_t cancel_adds_orders{0};
     bool close_give_enabled{false};
     bool cancel_adds_enabled{false};
+    // The state-conditioned trend/drift gate (replay-only, default off): state view counts and action counts. They
+    // print only when the arm names --trend-gate-mode, so a default-off run keeps the recorded [STRATEGY_METRICS].
+    bool trend_gate_enabled{false};
+    int trend_gate_mode{0};
+    uint64_t trend_normal_views{0};
+    uint64_t trend_up_views{0};
+    uint64_t trend_down_views{0};
+    uint64_t trend_blocked_quotes{0};
+    uint64_t trend_widened_quotes{0};
     bool available{false};
 
     std::string to_log_string() const
@@ -164,6 +173,13 @@ struct StrategyMetrics
             stream << " cancel_adds_events=" << cancel_adds_events
                    << " cancel_adds_views=" << cancel_adds_views
                    << " cancel_adds_orders=" << cancel_adds_orders;
+        if (trend_gate_enabled)
+            stream << " trend_gate_mode=" << trend_gate_mode
+                   << " trend_normal_views=" << trend_normal_views
+                   << " trend_up_views=" << trend_up_views
+                   << " trend_down_views=" << trend_down_views
+                   << " trend_blocked_quotes=" << trend_blocked_quotes
+                   << " trend_widened_quotes=" << trend_widened_quotes;
         return stream.str();
     }
 };

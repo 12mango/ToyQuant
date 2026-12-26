@@ -89,6 +89,12 @@ struct StrategyFactoryConfig
     // The layer-2 inventory gate (--layer-gate-pos-frac) and the inventory-aging phases (--aging-*-s,
     // --aging-taker-slice-ct): replay-only inventory rules; all zero leaves every recorded run unchanged.
     double layer_gate_pos_frac = 0.0;
+    // State-conditioned trend/drift gate (replay-only, default off): mode off|block|widen, window seconds, drift bps
+    // threshold and widen ticks. See app_config.h.
+    std::string trend_gate_mode = "off";
+    double trend_gate_window_s = 300.0;
+    double trend_gate_bps = 20.0;
+    double trend_gate_widen_ticks = 2.0;
     double aging_add_stop_s = 0.0;
     double aging_walk_s = 0.0;
     double aging_taker_s = 0.0;

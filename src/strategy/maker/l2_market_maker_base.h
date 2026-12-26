@@ -165,6 +165,14 @@ struct L2MarketMakerBaseConfig
         // window's 10x term, and a stale position is the position whose carry is still open. Zero (the default) is off.
         double max_hold_seconds{0.0};
         double hold_skew_ticks{1.0};
+        // State-conditioned trend/drift gate (replay-only, default off): mode "off" (the recorded c2 quote), "block"
+        // (suppress the counter-trend adding side) or "widen" (move it away from the touch by widen_ticks), with a
+        // W-second lookback and a B-bps drift threshold. Only the counter-trend adding side is touched; the closing
+        // side and the normal state are unchanged. See app_config.h for the state definition.
+        std::string trend_gate_mode{"off"};
+        double trend_gate_window_s{300.0};
+        double trend_gate_bps{20.0};
+        double trend_gate_widen_ticks{2.0};
         // Avellaneda-Stoikov's reservation price is `r = s - q*gamma*sigma^2*(T - t)`: the inventory skew is proportional to
         // the risk left, and the risk left is the time to the close. The two greeks are folded into **one measurable number** --
         // bps of price shift at full inventory and a full session remaining -- so the lever is one dimension rather than two
@@ -596,6 +604,7 @@ class L2MarketMakerBase : public Strategy
         update_aging_clocks(view);
         last_view_ts_ = view.ts;
         last_view_mid_ = (view.top.bid_price + view.top.ask_price) / 2.0;
+        update_trend_gate_state(view.ts, last_view_mid_);
         if (view.top.bid_price <= 0.0 || view.top.ask_price <= 0.0)
         {
             quote_depth_imbalance_ = 0.0;
@@ -786,6 +795,11 @@ class L2MarketMakerBase : public Strategy
         result.cancel_adds_events = cancel_adds_events_;
         result.cancel_adds_views = cancel_adds_views_;
         result.cancel_adds_orders = cancel_adds_orders_;
+        // The trend/drift gate: counter fields live in metrics_, the enabled bit and mode are printed only for an arm
+        // that names --trend-gate-mode, so a default-off run keeps the recorded [STRATEGY_METRICS] line.
+        result.trend_gate_enabled = config_.risk.trend_gate_mode != "off";
+        result.trend_gate_mode = config_.risk.trend_gate_mode == "block" ? 1
+                                 : (config_.risk.trend_gate_mode == "widen" ? 2 : 0);
         return result;
     }
 
@@ -1018,6 +1032,60 @@ class L2MarketMakerBase : public Strategy
         const uint64_t units = clock_units_per_second(last_view_ts_);
         if (units == 0) return 0.0;
         return static_cast<double>(last_view_ts_ - position_opened_ts_) / static_cast<double>(units);
+    }
+
+    // State-conditioned trend/drift gate (replay-only, default off). At each valid view: m(t) = mid, m(t-W) = mid of
+    // the last view at or before t-W; drift_bps = (m(t)/m(t-W)-1)*1e4; up if >= +B, down if <= -B, else normal;
+    // insufficient history (< W) is normal. The state is stored for the quote and target build; the history ring holds
+    // previous views only. Only the counter-trend ADDING side is blocked/widened (see quote() and target_prices()).
+    void update_trend_gate_state(uint64_t ts, double mid)
+    {
+        if (config_.risk.trend_gate_mode == "off")
+        {
+            trend_gate_state_ = 0;
+            trend_history_.clear();
+            return;
+        }
+        if (ts == 0 || !(mid > 0.0))
+        {
+            trend_gate_state_ = 0;
+            return;
+        }
+        const double units_per_s = static_cast<double>(clock_units_per_second(ts));
+        if (!(units_per_s > 0.0))
+        {
+            trend_gate_state_ = 0;
+            ++metrics_.trend_normal_views;
+            return;
+        }
+        const uint64_t window = static_cast<uint64_t>(config_.risk.trend_gate_window_s * units_per_s + 0.5);
+        trend_gate_state_ = 0;
+        trend_gate_drift_bps_ = 0.0;
+        if (window > 0 && ts > window)
+        {
+            const uint64_t cutoff = ts - window;
+            // Keep the last view at or before the cutoff at the front; a second entry still <= cutoff is superseded.
+            while (trend_history_.size() >= 2 && trend_history_[1].first <= cutoff)
+                trend_history_.pop_front();
+            if (!trend_history_.empty() && trend_history_.front().first <= cutoff)
+            {
+                const double reference = trend_history_.front().second;
+                if (reference > 0.0)
+                {
+                    const double drift = (mid / reference - 1.0) * 1e4;
+                    trend_gate_drift_bps_ = drift;
+                    if (drift >= config_.risk.trend_gate_bps) trend_gate_state_ = 1;
+                    else if (drift <= -config_.risk.trend_gate_bps) trend_gate_state_ = 2;
+                }
+            }
+        }
+        if (trend_gate_state_ == 1) ++metrics_.trend_up_views;
+        else if (trend_gate_state_ == 2) ++metrics_.trend_down_views;
+        else ++metrics_.trend_normal_views;
+        if (!trend_history_.empty() && ts <= trend_history_.back().first)
+            trend_history_.back().second = mid;
+        else
+            trend_history_.emplace_back(ts, mid);
     }
 
     // The aging clock: seconds since the last reduction while a position is carried, or since it opened if no
@@ -1927,6 +1995,18 @@ class L2MarketMakerBase : public Strategy
                 }
             }
         }
+        // State-conditioned trend/drift gate, widen arm (replay-only, default off): move ONLY the counter-trend adding
+        // side further from the touch by widen ticks -- ask higher in an up-state while position <= 0 (sell is the
+        // adding side), bid lower in a down-state while position >= 0 (buy is the adding side). The closing side and
+        // the normal state are untouched; moving away from the touch cannot cross it, so post-only stays valid.
+        if (config_.risk.trend_gate_mode == "widen" && config_.quote.tick_size > 0.0 && trend_gate_state_ != 0)
+        {
+            const double step = config_.risk.trend_gate_widen_ticks * config_.quote.tick_size;
+            if (trend_gate_state_ == 1 && position_ <= 0)
+                targets.ask += step;
+            else if (trend_gate_state_ == 2 && position_ >= 0)
+                targets.bid -= step;
+        }
         targets.valid = std::isfinite(targets.bid) && std::isfinite(targets.ask) && targets.bid < targets.ask;
         return targets;
     }
@@ -2494,6 +2574,23 @@ class L2MarketMakerBase : public Strategy
             else if (static_cast<double>(position_) <= -opening_at)
                 sell_quantity = 0;
         }
+        // State-conditioned trend/drift gate, block arm (replay-only, default off): in an up-state the sell side is
+        // counter-trend ADDING only while position <= 0 (a short or flat book; position > 0 makes the sell the closing
+        // side and leaves it alone); in a down-state the buy side is counter-trend adding only while position >= 0.
+        // Normal state, the closing side and every other rule are untouched; the side is zeroed, never re-opened.
+        if (config_.risk.trend_gate_mode == "block" && trend_gate_state_ != 0)
+        {
+            if (trend_gate_state_ == 1 && position_ <= 0)
+            {
+                sell_quantity = 0;
+                ++metrics_.trend_blocked_quotes;
+            }
+            else if (trend_gate_state_ == 2 && position_ >= 0)
+            {
+                buy_quantity = 0;
+                ++metrics_.trend_blocked_quotes;
+            }
+        }
         // Inventory aging, T1 (--aging-add-stop-s): after T1 seconds without a reduction the adding side goes silent,
         // the closing side keeps working. Zero leaves the recorded quotes unchanged.  The A1 v3.1 soft-age substitute
         // (--aging-add-stop-mode=soft) replaces this silence with the age-gated taper below (adding side stays quoted,
@@ -2735,6 +2832,11 @@ class L2MarketMakerBase : public Strategy
         // them: the closing side, the clamp outside the touch and the neutral quote are inside `target_prices`.
         const auto targets = target_prices(top, fair_price, inventory_ratio, trade_imbalance());
         if (!targets.valid) return orders;
+        // The widen arm's trigger count: one per quote build that moved the counter-trend adding side. The target
+        // itself is widened inside target_prices(); the closing side and normal state never enter this branch.
+        if (config_.risk.trend_gate_mode == "widen" && trend_gate_state_ != 0 &&
+            ((trend_gate_state_ == 1 && position_ <= 0) || (trend_gate_state_ == 2 && position_ >= 0)))
+            ++metrics_.trend_widened_quotes;
         double bid_price = targets.bid;
         double ask_price = targets.ask;
         // M3 latch: the closing side tightens by walking in `state_taker_passive_ticks` ticks (whole ticks, outside the
@@ -3586,6 +3688,11 @@ class L2MarketMakerBase : public Strategy
     // The conditional arm's witnesses: the mid about a second ago and the clock it was sampled at.
     double mid_1s_ago_{0.0};
     uint64_t mid_1s_ts_{0};
+    // State-conditioned trend/drift gate (replay-only, default off): the ring of previous view mids, the state of the
+    // current view (0 normal, 1 up, 2 down) and its drift reading in bps.
+    std::deque<std::pair<uint64_t, double>> trend_history_;
+    int trend_gate_state_{0};
+    double trend_gate_drift_bps_{0.0};
     // The hold arm's state: the side being pulled, whether the hold is live, and when it expires.
     Side hawkes_pull_side_{Side::Buy};
     bool hawkes_pull_active_{false};

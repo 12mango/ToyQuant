@@ -181,6 +181,15 @@ struct AppConfig
     // From --layer-gate-pos-frac (replay-only): skip the adding side's extra layers once |position|/inventory_limit
     // reaches this fraction; the primary quote and the closing side stay. 0 leaves both layers (every recorded run).
     double layer_gate_pos_frac = 0.0;
+    // State-conditioned trend/drift gate (replay-only, default off): --trend-gate-mode=off|block|widen with
+    // --trend-gate-window-s=W (300), --trend-gate-bps=B (20) and --trend-gate-widen-ticks=T (2). At each view
+    // drift = (m(t)/m(t-W)-1)*1e4 from the last view at or before t-W; up >= +B, down <= -B, else normal; insufficient
+    // history -> normal. Only the counter-trend ADDING side is blocked or widened; the closing side is untouched and
+    // normal state is the recorded c2 quote.
+    std::string trend_gate_mode = "off";
+    double trend_gate_window_s = 300.0;
+    double trend_gate_bps = 20.0;
+    double trend_gate_widen_ticks = 2.0;
     // From --aging-add-stop-s / --aging-walk-s / --aging-taker-s / --aging-taker-slice-ct (replay-only): the
     // inventory-aging phases keyed to the seconds since the last reduction (or since the position opened). 0 = off.
     double aging_add_stop_s = 0.0;

@@ -169,6 +169,11 @@ constexpr std::string_view kLayerGatePosFracPrefix = "--layer-gate-pos-frac=";
 constexpr std::string_view kAgingWalkPrefix = "--aging-walk-s=";
 constexpr std::string_view kAgingTakerPrefix = "--aging-taker-s=";
 constexpr std::string_view kAgingTakerSlicePrefix = "--aging-taker-slice-ct=";
+// State-conditioned trend/drift gate (replay-only, default off): counter-trend adding side only; normal = c2.
+constexpr std::string_view kTrendGateModePrefix = "--trend-gate-mode=";
+constexpr std::string_view kTrendGateWindowPrefix = "--trend-gate-window-s=";
+constexpr std::string_view kTrendGateBpsPrefix = "--trend-gate-bps=";
+constexpr std::string_view kTrendGateWidenTicksPrefix = "--trend-gate-widen-ticks=";
 // NES native Phase 0: aging clocks and the ∫u dt position-time budget. Promoted to live keys (research/up-live-keys);
 // the diffusion threshold, min-adverse conjunction and min-s floor stay replay-only.
 constexpr std::string_view kAgingAddStopMinAdversePrefix = "--aging-add-stop-min-adverse-bps=";
@@ -555,7 +560,13 @@ void print_usage(const char* executable)
                      "seat's regime table, a tiling of the UTC day whose state machine is the Phase 5a engine "
                      "increment (parsed and validated here, applied by no run yet); --max-hold-seconds=S with "
                       "--hold-skew-ticks=T walks the closing side in by T ticks once a position has been carried for S "
-                      "seconds -- the hold-timer that sheds a stale tail before its carry keeps compounding; --max-depth-ratio=F caps each quote rung at "
+                      "seconds -- the hold-timer that sheds a stale tail before its carry keeps compounding; "
+                     "--trend-gate-mode=off|block|widen with --trend-gate-window-s=W (300), --trend-gate-bps=B (20) and "
+                     "--trend-gate-widen-ticks=T (2) is the replay-only state-conditioned trend gate: at each view "
+                     "drift=(m(t)/m(t-W)-1)*1e4 from the last view at or before t-W, up >= +B / down <= -B / else normal, "
+                     "insufficient history is normal; up-state blocks or widens the sell adding side when position<=0, "
+                     "down-state the buy adding side when position>=0, the closing side and normal state are untouched; "
+                     "--max-depth-ratio=F caps each quote rung at "
                      "F of the same side's displayed touch size and --depth-ladder-max=N splits a larger quote into N rungs "
                      "one tick behind each other; --pause-ticks-per-second=D sets "
                      "the active halt's threshold, which is 9.0 ticks a second and always on, so a large value is what "
@@ -1837,6 +1848,49 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             else if (flag == "--state-routed-no-taker")
             {
                 cfg.state_routed_no_taker = true;
+            }
+            else if (flag.compare(0, kTrendGateModePrefix.size(), kTrendGateModePrefix) == 0)
+            {
+                const std::string value = flag.substr(kTrendGateModePrefix.size());
+                if (value != "off" && value != "block" && value != "widen")
+                {
+                    error = "--trend-gate-mode is off, block or widen (the counter-trend adding side is blocked or widened)";
+                    return false;
+                }
+                cfg.trend_gate_mode = value;
+            }
+            else if (flag.compare(0, kTrendGateWindowPrefix.size(), kTrendGateWindowPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kTrendGateWindowPrefix.size()));
+                double seconds = 0.0;
+                if (!(stream >> seconds) || !(seconds > 0.0) || !std::isfinite(seconds))
+                {
+                    error = "--trend-gate-window-s must be a positive number of seconds (the drift lookback W)";
+                    return false;
+                }
+                cfg.trend_gate_window_s = seconds;
+            }
+            else if (flag.compare(0, kTrendGateBpsPrefix.size(), kTrendGateBpsPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kTrendGateBpsPrefix.size()));
+                double bps = 0.0;
+                if (!(stream >> bps) || !(bps >= 0.0) || !std::isfinite(bps))
+                {
+                    error = "--trend-gate-bps must be a non-negative drift threshold in bps";
+                    return false;
+                }
+                cfg.trend_gate_bps = bps;
+            }
+            else if (flag.compare(0, kTrendGateWidenTicksPrefix.size(), kTrendGateWidenTicksPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kTrendGateWidenTicksPrefix.size()));
+                double ticks = 0.0;
+                if (!(stream >> ticks) || !(ticks >= 0.0) || !std::isfinite(ticks))
+                {
+                    error = "--trend-gate-widen-ticks must be a non-negative number of ticks";
+                    return false;
+                }
+                cfg.trend_gate_widen_ticks = ticks;
             }
             else if (flag.compare(0, kLayerGatePosFracPrefix.size(), kLayerGatePosFracPrefix) == 0)
             {
@@ -3427,6 +3481,33 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                             "--dyn-budget-activate=inventory";
                     return false;
                 }
+            }
+        }
+        // State-conditioned trend/drift gate (replay-only, default off): at each view the drift over the window W
+        // picks normal/up/down; only the counter-trend ADDING side is blocked or widened. It acts on the l2 maker's
+        // quotes and reads the view mid ring, so it is refused outside l2_replay (and with live orders / recorded-leg
+        // replay); normal state is bit-identical to the recorded c2 quote.
+        if (cfg.trend_gate_mode != "off")
+        {
+            if (cfg.mode != AppMode::L2Replay || cfg.live_orders || !cfg.order_replay_path.empty())
+            {
+                error = "--trend-gate-* is replay-only: it needs l2_replay without --live-orders / --replay-orders";
+                return false;
+            }
+            if (!is_l2_family)
+            {
+                error = "--trend-gate-* acts on the l2 maker's quotes: use an l2 maker strategy (--strategy=active_l2)";
+                return false;
+            }
+            if (cfg.trend_gate_window_s <= 0.0 || cfg.trend_gate_bps < 0.0 || cfg.trend_gate_widen_ticks < 0.0)
+            {
+                error = "--trend-gate-window-s must be positive; --trend-gate-bps and --trend-gate-widen-ticks non-negative";
+                return false;
+            }
+            if (cfg.trend_gate_mode == "widen" && cfg.trend_gate_widen_ticks <= 0.0)
+            {
+                error = "--trend-gate-mode=widen needs --trend-gate-widen-ticks>0";
+                return false;
             }
         }
         // Owner P1 skew curve (replay-only; default linear = the recorded arithmetic).  The curve acts on the l2
