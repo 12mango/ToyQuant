@@ -10,15 +10,16 @@
 # labelled the all-day session's cumulative `[PNL]` as a 3-hour slice. The manifest now names the schedule's own ACTIVE
 # coverage (00:01-24:00), and `tools/gate/check_seats.py` refuses any manifest window that diverges from the profile's
 # schedule.
+# V1 freeze 2026-12-26: full-size 85d_allbps (vol_ref=32) at 0.00001; 12-26 live-capture 4h+12h smoke PASS all 6.
 instrument: UP-USDT-SWAP
-profile: profiles/up_v2_c2.yaml
+profile: profiles/up_v2_c2_85d_bps.yaml
 ceiling: 77.4                # max_exposure_usd: UP finalist intermediate ruler e*K*N0 = 1.5*51.60 = 77.40; must equal the profile's, checked
 floor: 50000                 # L4 turnover_24h_usd floor; must equal config/liquidity_floors.json, checked
 ports:
   market: 8765
   order: 8766
 contract_size: 10
-tick_size: 0.0001
+tick_size: 0.00001
 lot_size: 1
 window:                      # UTC, the all-day report clock: the profile's schedule ACTIVE row (00:01-24:00)
   start: "00:01"
