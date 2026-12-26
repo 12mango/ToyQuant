@@ -3,12 +3,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <deque>
 #include <functional>
 #include <memory>
 #include <utility>
 #include <vector>
 
+#include "strategy/decouple/btc_impulse.h"
 #include "strategy/decouple/plugins.h"
 #include "strategy/decouple/risk_guardrails.h"
 #include "strategy/maker/l2_market_maker_base.h"
@@ -59,6 +61,8 @@ struct ActiveL2MarketMakerConfig
     uint64_t jump_cooldown_ms{0};
     // The floor of the tick-scaled jump threshold in bps: the first of the two bounds `max(20, K * tick_bps)` carries.
     static constexpr double kJumpFloorBps = 20.0;
+    // V2 carry H2 (replay-only, default off): causal external BTC-impulse windows and the passive ask action.
+    btc_impulse::Config btc_impulse;
 
     // The effective threshold of the tick-scaled ruler for one view's mid. A non-positive tick size or mid has no
     // computable ruler and returns a negative sentinel, which neither `update_jump` nor `jump_range_active` treats as a
@@ -129,6 +133,10 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     explicit ActiveL2MarketMaker(ActiveL2MarketMakerConfig config)
         : L2MarketMakerBase(config.base), config_(config)
     {
+        bool ok = true;
+        std::string error;
+        btc_impulse_.configure(config_.btc_impulse, ok, error);
+        if (!ok) std::fprintf(stderr, "btc_impulse: %s\n", error.c_str());
     }
 
     std::vector<StrategyOrder> on_top_of_book(const std::string& symbol,
@@ -146,6 +154,19 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         // The #4 clocks the base's exit-size rule reads through `protective_retreat_active()` are updated below, before
         // the base builds its quotes; the hook needs this view's clock.
         gate_view_ts_ = view.ts;
+        // V2 carry H2: advance the external BTC-impulse state causally on every view (standby included) and log window
+        // transitions for the audit; the ask action below runs only on an active window and is passive (no taker).
+        const bool btc_impulse_active = btc_impulse_.advance(view.ts);
+        if (btc_impulse_.config().armed() && btc_impulse_active != btc_impulse_was_active_)
+        {
+            btc_impulse_was_active_ = btc_impulse_active;
+            ++btc_impulse_transitions_;
+            std::fprintf(stdout, "[IMPULSE] ts=%llu active=%d action=%s trigger=%s events=%llu\n",
+                         static_cast<unsigned long long>(view.ts), btc_impulse_active ? 1 : 0,
+                         config_.btc_impulse.action.c_str(), config_.btc_impulse.trigger.c_str(),
+                         static_cast<unsigned long long>(btc_impulse_.events()));
+        }
+        if (btc_impulse_active) ++btc_impulse_active_views_;
         // The STANDBY gate runs before the warmup and the halt: a disarmed seat still cancels what it holds, and a
         // warmup-reset boundary would otherwise skip the base's cancel path and leave the previous window's quotes in
         // the book (measured 2026-11-02: two 09:00:38 fills from orders that never saw a cancel).
@@ -168,6 +189,7 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         apply_retreats(orders, view);
         apply_inventory_clip(orders);
         apply_age_decay_clip(orders);
+        if (btc_impulse_active) apply_btc_impulse(orders);
         if (!config_.jump_directional) return orders;
         // The directional shield: pull the frozen side only (a cancel queued by the ledger if the order is still in
         // flight) and drop its new quotes; the other side stays in the book to catch the post-sweep refill.
@@ -418,6 +440,29 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
             ml_ask_retreat_until_ = view.ts + ttl;
             ++ml_toxicity_triggers_ask_;
         }
+    }
+
+    // V2 carry H2: the passive ask action on an active BTC up-impulse window. `lift` moves the ask target away from fair
+    // by lift_ticks (away from the touch; the base touch clamp stays in force) and `withdraw` drops the ask quotes; in
+    // both cases the resting ask side is cancelled so the lifted/withdrawn state is what reaches the book. Zero taker:
+    // only passive ask quotes change; bid side and all taker paths are untouched.
+    void apply_btc_impulse(std::vector<StrategyOrder>& orders)
+    {
+        const auto& c = config_.btc_impulse;
+        if (!c.armed()) return;
+        if (c.action == "withdraw")
+        {
+            request_cancel_side(Side::Sell);
+            orders.erase(std::remove_if(orders.begin(), orders.end(),
+                                        [](const StrategyOrder& order) { return order.side == Side::Sell; }),
+                         orders.end());
+            return;
+        }
+        const double lift = c.lift_ticks * config_.base.quote.tick_size;
+        if (!(lift > 0.0)) return;
+        request_cancel_side(Side::Sell);
+        for (auto& order : orders)
+            if (order.side == Side::Sell) order.price += lift;
     }
 
     // The retreat itself: one side's resting orders are pulled and its new quotes go N ticks further out; the other
@@ -723,6 +768,11 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     // live in decouple::plugins::DepthDepletionPlugin; the strategy asks cold_switches() before running it.
     decouple::plugins::DepthDepletionPlugin depth_plugin_;
     uint64_t gate_view_ts_{0};
+    // V2 carry H2 state: the causal BTC-impulse windows and the audit counters.
+    btc_impulse::State btc_impulse_;
+    bool btc_impulse_was_active_{false};
+    uint64_t btc_impulse_transitions_{0};
+    uint64_t btc_impulse_active_views_{0};
     // The ML toxicity gate's state: the 500 ms OFI ring (per update), the 500 ms trade ring, the 1 s mid ring, the
     // previous view's level snapshots, the 100 ms evaluation clock and the per-side retreat latches and counters.
     struct MlOfiSample

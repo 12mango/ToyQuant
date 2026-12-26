@@ -174,6 +174,18 @@ constexpr std::string_view kAgeDecayTauPrefix = "--age-decay-tau-s=";
 constexpr std::string_view kAgeDecaySkewPrefix = "--age-decay-skew-bps=";
 constexpr std::string_view kAgeDecayAddMinPrefix = "--age-decay-add-min=";
 constexpr std::string_view kAgeDecayOffsetPrefix = "--age-decay-offset-ticks=";
+// V2 carry H2 (replay-only, default off): causal external BTC-impulse windows and the passive ask micro-lift.
+constexpr std::string_view kBtcImpulseFilePrefix = "--btc-impulse-file=";
+constexpr std::string_view kBtcImpulseActionPrefix = "--btc-impulse-action=";
+constexpr std::string_view kBtcImpulseTriggerPrefix = "--btc-impulse-trigger=";
+constexpr std::string_view kBtcImpulseMovePrefix = "--btc-impulse-move-bps=";
+constexpr std::string_view kBtcImpulseConfirmPrefix = "--btc-impulse-confirm-bps=";
+constexpr std::string_view kBtcImpulseWindowPrefix = "--btc-impulse-window-ms=";
+constexpr std::string_view kBtcImpulseConfirmMsPrefix = "--btc-impulse-confirm-ms=";
+constexpr std::string_view kBtcImpulseTtlPrefix = "--btc-impulse-ttl-ms=";
+constexpr std::string_view kBtcImpulseCooldownPrefix = "--btc-impulse-cooldown-ms=";
+constexpr std::string_view kBtcImpulseLatencyPrefix = "--btc-impulse-latency-ms=";
+constexpr std::string_view kBtcImpulseLiftPrefix = "--btc-impulse-lift-ticks=";
 // NES native Phase 0: aging clocks and the ∫u dt position-time budget. Promoted to live keys (research/up-live-keys);
 // the diffusion threshold, min-adverse conjunction and min-s floor stay replay-only.
 constexpr std::string_view kAgingAddStopMinAdversePrefix = "--aging-add-stop-min-adverse-bps=";
@@ -565,7 +577,13 @@ void print_usage(const char* executable)
                       "--age-decay-tau-s=T (600 s) sets w=a/(a+tau) on the position's holding age, --age-decay-skew-bps=B (0) "
                       "shifts both quote targets toward the reducing side by B*w bps, --age-decay-add-min=F (1 = off; e.g. "
                       "0.25) scales the adding side's size by 1-(1-F)*w and --age-decay-offset-ticks=N (0) widens the adding "
-                      "side by N*w ticks; --max-depth-ratio=F caps each quote rung at "
+                      "side by N*w ticks; the replay-only external BTC-impulse passive ask action (V2 carry H2, default off; "
+                      "zero taker): --btc-impulse-action=off|lift|withdraw, --btc-impulse-file=CSV (ts_ms,price; BTC perp 1 s "
+                      "series, causal at now-latency), --btc-impulse-trigger=up|down|both, --btc-impulse-move-bps=X (10), "
+                      "--btc-impulse-confirm-bps=Y (3), --btc-impulse-window-ms=W (5000), --btc-impulse-confirm-ms=C (1000), "
+                      "--btc-impulse-ttl-ms=T (30000), --btc-impulse-cooldown-ms=L (60000), --btc-impulse-latency-ms=D (250), "
+                      "--btc-impulse-lift-ticks=N (2) and --btc-impulse-always (blanket-stop control, no file); "
+                      "--max-depth-ratio=F caps each quote rung at "
                      "F of the same side's displayed touch size and --depth-ladder-max=N splits a larger quote into N rungs "
                      "one tick behind each other; --pause-ticks-per-second=D sets "
                      "the active halt's threshold, which is 9.0 ticks a second and always on, so a large value is what "
@@ -1969,6 +1987,127 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.age_decay_offset_ticks = ticks;
             }
+            else if (flag.compare(0, kBtcImpulseFilePrefix.size(), kBtcImpulseFilePrefix) == 0)
+            {
+                cfg.btc_impulse_file = flag.substr(kBtcImpulseFilePrefix.size());
+                if (cfg.btc_impulse_file.empty())
+                {
+                    error = "--btc-impulse-file needs a CSV path (ts_ms,price)";
+                    return false;
+                }
+            }
+            else if (flag.compare(0, kBtcImpulseActionPrefix.size(), kBtcImpulseActionPrefix) == 0)
+            {
+                cfg.btc_impulse_action = flag.substr(kBtcImpulseActionPrefix.size());
+                if (cfg.btc_impulse_action != "off" && cfg.btc_impulse_action != "lift" &&
+                    cfg.btc_impulse_action != "withdraw")
+                {
+                    error = "--btc-impulse-action is off, lift or withdraw";
+                    return false;
+                }
+            }
+            else if (flag.compare(0, kBtcImpulseTriggerPrefix.size(), kBtcImpulseTriggerPrefix) == 0)
+            {
+                cfg.btc_impulse_trigger = flag.substr(kBtcImpulseTriggerPrefix.size());
+                if (cfg.btc_impulse_trigger != "up" && cfg.btc_impulse_trigger != "down" &&
+                    cfg.btc_impulse_trigger != "both")
+                {
+                    error = "--btc-impulse-trigger is up, down or both";
+                    return false;
+                }
+            }
+            else if (flag.compare(0, kBtcImpulseMovePrefix.size(), kBtcImpulseMovePrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kBtcImpulseMovePrefix.size()));
+                double v = 0.0;
+                if (!(stream >> v) || !(v > 0.0) || !std::isfinite(v))
+                {
+                    error = "--btc-impulse-move-bps must be a positive number of bps";
+                    return false;
+                }
+                cfg.btc_impulse_move_bps = v;
+            }
+            else if (flag.compare(0, kBtcImpulseConfirmPrefix.size(), kBtcImpulseConfirmPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kBtcImpulseConfirmPrefix.size()));
+                double v = 0.0;
+                if (!(stream >> v) || v < 0.0 || !std::isfinite(v))
+                {
+                    error = "--btc-impulse-confirm-bps must be a non-negative number of bps";
+                    return false;
+                }
+                cfg.btc_impulse_confirm_bps = v;
+            }
+            else if (flag.compare(0, kBtcImpulseWindowPrefix.size(), kBtcImpulseWindowPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kBtcImpulseWindowPrefix.size()));
+                int64_t v = 0;
+                if (!(stream >> v) || v <= 0)
+                {
+                    error = "--btc-impulse-window-ms must be a positive number of milliseconds";
+                    return false;
+                }
+                cfg.btc_impulse_window_ms = v;
+            }
+            else if (flag.compare(0, kBtcImpulseConfirmMsPrefix.size(), kBtcImpulseConfirmMsPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kBtcImpulseConfirmMsPrefix.size()));
+                int64_t v = 0;
+                if (!(stream >> v) || v <= 0)
+                {
+                    error = "--btc-impulse-confirm-ms must be a positive number of milliseconds";
+                    return false;
+                }
+                cfg.btc_impulse_confirm_ms = v;
+            }
+            else if (flag.compare(0, kBtcImpulseTtlPrefix.size(), kBtcImpulseTtlPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kBtcImpulseTtlPrefix.size()));
+                int64_t v = 0;
+                if (!(stream >> v) || v <= 0)
+                {
+                    error = "--btc-impulse-ttl-ms must be a positive number of milliseconds";
+                    return false;
+                }
+                cfg.btc_impulse_ttl_ms = v;
+            }
+            else if (flag.compare(0, kBtcImpulseCooldownPrefix.size(), kBtcImpulseCooldownPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kBtcImpulseCooldownPrefix.size()));
+                int64_t v = -1;
+                if (!(stream >> v) || v < 0)
+                {
+                    error = "--btc-impulse-cooldown-ms must be a non-negative number of milliseconds";
+                    return false;
+                }
+                cfg.btc_impulse_cooldown_ms = v;
+            }
+            else if (flag.compare(0, kBtcImpulseLatencyPrefix.size(), kBtcImpulseLatencyPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kBtcImpulseLatencyPrefix.size()));
+                int64_t v = -1;
+                if (!(stream >> v) || v < 0)
+                {
+                    error = "--btc-impulse-latency-ms must be a non-negative number of milliseconds";
+                    return false;
+                }
+                cfg.btc_impulse_latency_ms = v;
+            }
+            else if (flag.compare(0, kBtcImpulseLiftPrefix.size(), kBtcImpulseLiftPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kBtcImpulseLiftPrefix.size()));
+                double v = 0.0;
+                if (!(stream >> v) || v < 0.0 || !std::isfinite(v))
+                {
+                    error = "--btc-impulse-lift-ticks must be a non-negative number of ticks";
+                    return false;
+                }
+                cfg.btc_impulse_lift_ticks = v;
+            }
+            else if (flag == "--btc-impulse-always")
+            {
+                cfg.btc_impulse_always = true;
+            }
             else if (flag.compare(0, kTakerFeeBpsPrefix.size(), kTakerFeeBpsPrefix) == 0)
             {
                 std::istringstream stream(flag.substr(kTakerFeeBpsPrefix.size()));
@@ -3240,6 +3379,45 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             {
                 error = "--age-decay-tau-s must be a positive number of seconds";
                 return false;
+            }
+        }
+
+        // V2 carry H2 (replay-only, default off): causal external BTC-impulse windows + passive ask action. Refused
+        // outside l2_replay and outside active_l2; a named file must be readable; `--btc-impulse-always` is the
+        // blanket-stop control and needs no file. Leaving the action off keeps every recorded run bit-identical.
+        {
+            const bool impulse_used = cfg.btc_impulse_action != "off" || cfg.btc_impulse_always ||
+                                      !cfg.btc_impulse_file.empty();
+            if (impulse_used)
+            {
+                if (cfg.mode != AppMode::L2Replay || cfg.live_orders)
+                {
+                    error = "--btc-impulse-* is replay-only (L2 replay); no live/default run accepts an impulse arm";
+                    return false;
+                }
+                if (cfg.strategy_name != "active_l2")
+                {
+                    error = "--btc-impulse-* is the active_l2 maker's passive ask action; it needs --strategy active_l2";
+                    return false;
+                }
+                if (cfg.btc_impulse_action == "off")
+                {
+                    error = "--btc-impulse-file/--btc-impulse-always need --btc-impulse-action=lift|withdraw";
+                    return false;
+                }
+                if (!cfg.btc_impulse_always)
+                {
+                    if (cfg.btc_impulse_file.empty())
+                    {
+                        error = "--btc-impulse-action needs --btc-impulse-file=FILE (or --btc-impulse-always)";
+                        return false;
+                    }
+                    if (!std::filesystem::exists(cfg.btc_impulse_file))
+                    {
+                        error = "--btc-impulse-file does not exist: " + cfg.btc_impulse_file;
+                        return false;
+                    }
+                }
             }
         }
 

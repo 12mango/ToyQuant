@@ -11,6 +11,7 @@
 #include "app/app_config.h"
 #include "exchange/iteration_policy.h"
 #include "strategy/decouple/age_decay.h"
+#include "strategy/decouple/btc_impulse.h"
 #include "exchange/shadow_state.h"
 #include "orderbook/l2_market_view.h"
 #include "strategy/maker/l2_market_maker_base.h"
@@ -2423,6 +2424,52 @@ int main()
         assert(near(age_decay_offset_usd(0.5, 2.0, 0.00001), 0.00001, 1e-9));
         assert(near(age_decay_offset_usd(0.0, 2.0, 0.00001), 0.0, 1e-9));
         assert(near(age_decay_offset_usd(0.5, 0.0, 0.00001), 0.0, 1e-9));
+    }
+
+    // V2 carry H2: the causal BTC-impulse window state (pure state machine; the ask action is smoke-tested by replay).
+    {
+        using namespace btc_impulse;
+        bool ok = false;
+        std::string err;
+        Config off; off.action = "off";
+        State s_off; s_off.configure(off, ok, err);
+        assert(ok && err.empty());
+        assert(!s_off.advance(1000000));
+        Config always; always.action = "lift"; always.always = true;
+        State s_always; s_always.configure(always, ok, err);
+        assert(ok && err.empty());
+        assert(s_always.advance(0));
+        assert(s_always.advance(1000000));
+        // 1 s series: 100.0 until 49 s, 101.0 from 50 s to 100 s -> +100 bps 1 s and 5 s at t=50 s.
+        {
+            std::ofstream f("/tmp/tq_btc_impulse_test.csv");
+            f << "ts_ms,price\n";
+            for (int i = 0; i <= 100; ++i)
+                f << (1000000LL + i * 1000LL) << "," << (i >= 50 ? 101.0 : 100.0) << "\n";
+        }
+        Config u;
+        u.file = "/tmp/tq_btc_impulse_test.csv";
+        u.action = "lift"; u.trigger = "up"; u.move_bps = 10.0; u.confirm_bps = 3.0;
+        u.window_ms = 5000; u.confirm_ms = 1000; u.ttl_ms = 30000; u.cooldown_ms = 60000; u.latency_ms = 250;
+        State s_up; s_up.configure(u, ok, err);
+        assert(ok && err.empty());
+        assert(!s_up.advance(1000000 + 50000 - 1 + 200));  // the 50 s bar is not yet eligible (needs +250 ms)
+        assert(s_up.advance(1000000 + 50000 + 250));       // event at 50 s, window [50.25 s, 80.25 s)
+        assert(s_up.events() == 1);
+        assert(s_up.advance(1000000 + 50000 + 250 + 29999));  // still inside the 30 s ttl
+        assert(!s_up.advance(1000000 + 50000 + 250 + 30000)); // closed at exactly start + ttl
+        assert(s_up.advance(1000000 + 65000));             // 65 s: still inside the 30 s ttl window
+        assert(s_up.events() == 1);
+        assert(!s_up.advance(1000000 + 90000));            // after the window, inside the 60 s cooldown: no new event
+        assert(s_up.events() == 1);
+        // a down-trigger run sees no down-impulse on this up-only path
+        Config d = u; d.trigger = "down";
+        State s_dn; s_dn.configure(d, ok, err);
+        assert(ok);
+        assert(!s_dn.advance(1000000 + 50000 + 250));
+        assert(!s_dn.advance(1000000 + 65000));
+        assert(s_dn.events() == 0);
+        std::remove("/tmp/tq_btc_impulse_test.csv");
     }
 
     return 0;

@@ -448,6 +448,19 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         active_config.jump_cooldown_ms = config.jump_cooldown_ms;
         active_config.jump_directional = config.jump_directional;
         active_config.jump_safe_reprice = config.jump_safe_reprice;
+        // V2 carry H2 (replay-only, default off): the causal BTC-impulse windows and the passive ask action.
+        active_config.btc_impulse.file = config.btc_impulse_file;
+        active_config.btc_impulse.action = config.btc_impulse_action;
+        active_config.btc_impulse.trigger = config.btc_impulse_trigger;
+        active_config.btc_impulse.move_bps = config.btc_impulse_move_bps;
+        active_config.btc_impulse.confirm_bps = config.btc_impulse_confirm_bps;
+        active_config.btc_impulse.window_ms = config.btc_impulse_window_ms;
+        active_config.btc_impulse.confirm_ms = config.btc_impulse_confirm_ms;
+        active_config.btc_impulse.ttl_ms = config.btc_impulse_ttl_ms;
+        active_config.btc_impulse.cooldown_ms = config.btc_impulse_cooldown_ms;
+        active_config.btc_impulse.latency_ms = config.btc_impulse_latency_ms;
+        active_config.btc_impulse.lift_ticks = config.btc_impulse_lift_ticks;
+        active_config.btc_impulse.always = config.btc_impulse_always;
         return std::make_unique<ActiveL2MarketMaker>(active_config);
     }
     if (strategy_name == "execution_l2")

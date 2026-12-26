@@ -218,6 +218,20 @@ struct AppConfig
     double age_decay_skew_bps = 0.0;
     double age_decay_add_min = 1.0;
     double age_decay_offset_ticks = 0.0;
+    // V2 carry H2 (replay-only, default off; decouple/btc_impulse.h): causal external BTC-impulse windows and the
+    // passive ask micro-lift. File = CSV ts_ms,price of the BTC perp 1 s series; `always` is the blanket-stop control.
+    std::string btc_impulse_file;
+    std::string btc_impulse_action = "off";
+    std::string btc_impulse_trigger = "up";
+    double btc_impulse_move_bps = 10.0;
+    double btc_impulse_confirm_bps = 3.0;
+    int64_t btc_impulse_window_ms = 5000;
+    int64_t btc_impulse_confirm_ms = 1000;
+    int64_t btc_impulse_ttl_ms = 30000;
+    int64_t btc_impulse_cooldown_ms = 60000;
+    int64_t btc_impulse_latency_ms = 250;
+    double btc_impulse_lift_ticks = 2.0;
+    bool btc_impulse_always = false;
     double aging_activity_short_s = 60.0;
     double aging_activity_median_s = 900.0;
     double aging_activity_lo = 0.25;
