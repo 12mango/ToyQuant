@@ -964,6 +964,8 @@ void Pipeline::begin_event(uint64_t ts)
 {
     accounting_.apply_due_funding(ts, portfolio_, last_mid_);
     current_ts_ = ts;
+    // V2 Fair Price: business as usual for a strategy without a lead tape (the default hook is a no-op).
+    strategy_.on_clock(ts);
 }
 
 void Pipeline::advance_mid(const std::string& symbol, uint64_t ts, double mid)

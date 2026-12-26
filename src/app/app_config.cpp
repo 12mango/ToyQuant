@@ -222,6 +222,18 @@ constexpr std::string_view kLogFairRefFlag = "--log-fair-ref";
 constexpr std::string_view kContinuousReplayFlag = "--continuous-replay";
 constexpr std::string_view kMetricsFlag = "--metrics";
 constexpr std::string_view kMarkoutHorizonPrefix = "--markout-horizon=";
+// V2 Fair Price (replay-only, default off): the cross-venue lead tape, the two modes and the latency model. These are
+// hand-written research flags beside --log-fair-ref, not live keys, so the live-key schema is unchanged.
+constexpr std::string_view kLeadModePrefix = "--lead-mode=";
+constexpr std::string_view kLeadTapePrefix = "--lead-tape=";
+constexpr std::string_view kLeadSymbolPrefix = "--lead-symbol=";
+constexpr std::string_view kLeadWExtPrefix = "--lead-w-ext=";
+constexpr std::string_view kLeadMoveBpsPrefix = "--lead-move-bps=";
+constexpr std::string_view kLeadWindowPrefix = "--lead-window-ms=";
+constexpr std::string_view kLeadCooldownPrefix = "--lead-cooldown-ms=";
+constexpr std::string_view kLeadRttPrefix = "--lead-rtt-ms=";
+constexpr std::string_view kLeadOffsetPrefix = "--lead-offset-ms=";
+constexpr std::string_view kLeadMaxAgePrefix = "--lead-max-age-ms=";
 constexpr std::string_view kParentPrefix = "--parent=";
 constexpr std::string_view kAlgoPrefix = "--algo=";
 constexpr std::string_view kAlgoEntryPrefix = "--algo-entry=";
@@ -386,7 +398,10 @@ void print_usage(const char* executable)
                      "--jump-directional pulls only "
                      "the side the sweep hit (a downward jump freezes the bid, an upward one the ask) so the other side "
                      "keeps quoting, while --jump-safe-reprice re-prices that safe side to the current fair on the view "
-                     "that arms the freeze, and --kill-switch-reduce-only turns the loss latch into a reduce-only halt "
+                     "that arms the freeze, and --lead-mode=off|freeze|fair_center|both with --lead-tape=FILE is the V2 replay-only "
+                     "cross-venue lead arm (--lead-w-ext, --lead-move-bps, --lead-window-ms, --lead-cooldown-ms, "
+                     "--lead-rtt-ms, --lead-offset-ms, --lead-symbol; w_ext=0 is the bit-identical parity arm), and "
+                     "--kill-switch-reduce-only turns the loss latch into a reduce-only halt "
                      "(the opening side silent, a clamped closing side kept; --reduce-only-offset-ticks=N leans it in and "
                      "--reduce-only-taker-after-s=X crosses the spread after X seconds without a reduction); "
                      "and --advance-debounce-ms=D holds back only the side that would "
@@ -1040,6 +1055,84 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             else if (flag == kLogFairRefFlag || flag.compare(0, kLogFairRefFlag.size(), kLogFairRefFlag) == 0)
             {
                 if (!parse_switch(flag, kLogFairRefFlag, cfg.log_fair_ref, error)) return false;
+            }
+            // V2 Fair Price (replay-only, default off). The flags are parsed by hand beside --log-fair-ref: they are
+            // research switches, not live keys, and the default-off run never reaches this branch.
+            else if (flag.compare(0, kLeadModePrefix.size(), kLeadModePrefix) == 0)
+            {
+                const std::string value = flag.substr(kLeadModePrefix.size());
+                if (value != "off" && value != "freeze" && value != "fair_center" && value != "both")
+                {
+                    error = "--lead-mode must be off, freeze, fair_center or both";
+                    return false;
+                }
+                cfg.lead_mode = value;
+            }
+            else if (flag.compare(0, kLeadTapePrefix.size(), kLeadTapePrefix) == 0)
+                cfg.lead_tape = flag.substr(kLeadTapePrefix.size());
+            else if (flag.compare(0, kLeadSymbolPrefix.size(), kLeadSymbolPrefix) == 0)
+                cfg.lead_symbol = flag.substr(kLeadSymbolPrefix.size());
+            else if (flag.compare(0, kLeadWExtPrefix.size(), kLeadWExtPrefix) == 0)
+            {
+                double value = 0.0;
+                if (!parse_double(flag.substr(kLeadWExtPrefix.size()), value) || !(value >= 0.0) || !(value <= 1.0))
+                {
+                    error = "--lead-w-ext must be in [0, 1]";
+                    return false;
+                }
+                cfg.lead_w_ext = value;
+            }
+            else if (flag.compare(0, kLeadMoveBpsPrefix.size(), kLeadMoveBpsPrefix) == 0)
+            {
+                double value = 0.0;
+                if (!parse_double(flag.substr(kLeadMoveBpsPrefix.size()), value) || !(value > 0.0) || !std::isfinite(value))
+                {
+                    error = "--lead-move-bps must be a positive finite number";
+                    return false;
+                }
+                cfg.lead_move_bps = value;
+            }
+            else if (flag.compare(0, kLeadWindowPrefix.size(), kLeadWindowPrefix) == 0)
+            {
+                if (!parse_unsigned(flag.substr(kLeadWindowPrefix.size()), cfg.lead_window_ms) || cfg.lead_window_ms == 0)
+                {
+                    error = "--lead-window-ms must be a positive integer";
+                    return false;
+                }
+            }
+            else if (flag.compare(0, kLeadCooldownPrefix.size(), kLeadCooldownPrefix) == 0)
+            {
+                if (!parse_unsigned(flag.substr(kLeadCooldownPrefix.size()), cfg.lead_cooldown_ms) || cfg.lead_cooldown_ms == 0)
+                {
+                    error = "--lead-cooldown-ms must be a positive integer";
+                    return false;
+                }
+            }
+            else if (flag.compare(0, kLeadRttPrefix.size(), kLeadRttPrefix) == 0)
+            {
+                if (!parse_unsigned(flag.substr(kLeadRttPrefix.size()), cfg.lead_rtt_ms) || cfg.lead_rtt_ms > 5000)
+                {
+                    error = "--lead-rtt-ms must be an integer in [0, 5000]";
+                    return false;
+                }
+            }
+            else if (flag.compare(0, kLeadOffsetPrefix.size(), kLeadOffsetPrefix) == 0)
+            {
+                int value = 0;
+                if (!parse_integer(flag.substr(kLeadOffsetPrefix.size()), value) || value < -5000 || value > 5000)
+                {
+                    error = "--lead-offset-ms must be an integer in [-5000, 5000]";
+                    return false;
+                }
+                cfg.lead_offset_ms = value;
+            }
+            else if (flag.compare(0, kLeadMaxAgePrefix.size(), kLeadMaxAgePrefix) == 0)
+            {
+                if (!parse_unsigned(flag.substr(kLeadMaxAgePrefix.size()), cfg.lead_max_age_ms) || cfg.lead_max_age_ms == 0)
+                {
+                    error = "--lead-max-age-ms must be a positive integer";
+                    return false;
+                }
             }
             else if (flag == kContinuousReplayFlag ||
                      flag.compare(0, kContinuousReplayFlag.size(), kContinuousReplayFlag) == 0)
@@ -2670,6 +2763,36 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         }
         // The same rule for the forced-flow trigger: ticks, bps and the tick-scaled ruler are one threshold on three
         // rulers, and naming two would leave the run silently reading one. The tick/bps pair keeps its own sentence.
+        // V2 Fair Price (replay-only, default off): the lead flags are a replay arm, not a live key. The tape must be
+        // named and readable; w_ext > 0 needs a blending mode; w_ext = 0 is the bit-identical parity arm.
+        if (cfg.lead_mode != "off")
+        {
+            if (cfg.mode != AppMode::L2Replay)
+            {
+                error = "--lead-* is replay-only (L2 replay); no live/default run accepts a lead tape";
+                return false;
+            }
+            if (cfg.lead_tape.empty())
+            {
+                error = "--lead-mode=" + cfg.lead_mode + " needs --lead-tape=FILE";
+                return false;
+            }
+            if (!std::filesystem::exists(cfg.lead_tape))
+            {
+                error = "--lead-tape file not found: " + cfg.lead_tape;
+                return false;
+            }
+            if (cfg.lead_mode == "freeze" && cfg.lead_w_ext > 0.0)
+            {
+                error = "--lead-w-ext > 0 needs --lead-mode=fair_center or both (freeze keeps the base fair)";
+                return false;
+            }
+        }
+        else if (!cfg.lead_tape.empty() || cfg.lead_w_ext > 0.0)
+        {
+            error = "--lead-tape / --lead-w-ext need --lead-mode=freeze|fair_center|both";
+            return false;
+        }
         if (cfg.jump_ticks > 0.0 && cfg.jump_bps > 0.0)
         {
             error = "--jump-ticks and --jump-bps are one trigger in two units: name one, because a run has to say which "
