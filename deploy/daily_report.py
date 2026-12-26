@@ -394,6 +394,9 @@ def ledger_row(start_utc, end_utc, lines, groups, environment=None, source="jour
         "funding_source": account.get("funding_source", ""),
         "read_at": account.get("read_at", ""),
         "source": source,
+        # The active_l2 warmup at the last heartbeat (2026-12-26): empty on a normal/completed-warmup window; a
+        # warming window's row says so in one cell (`state=warmup warmup_trades=3/16 warmup_views=2/2`).
+        "warmup": warmup_note_of(lines),
     }
 
 
@@ -603,6 +606,40 @@ def last_heartbeat_position(lines):
         except (TypeError, ValueError):
             continue
     return None
+
+
+def warmup_of(lines):
+    """The active_l2 warmup at the window's last heartbeat, or None when it was not warming then.
+
+    The heartbeat prints `state=warmup` and the appended `strategy_warming=1 warmup_trades=x/N warmup_views=y/2` while
+    the strategy has not finished its warmup (2026-12-26, P3/DNA_ZERO_ORDER_DIAG.md: a 17-23 minute warmup read as
+    `state=quoting, orders_sent=0`). Only a warming last beat produces a note, so a completed warmup leaves every
+    normal report unchanged; an older journal has no such fields and also reads None.
+
+    Returns `{"warming": bool, "state": str, "trades": str, "views": str, "line": str}` or None.
+    """
+    for line in reversed(lines):
+        if "[HEARTBEAT]" not in line:
+            continue
+        state = field_of(line, "state") or ""
+        warming = field_of(line, "strategy_warming")
+        trades = field_of(line, "warmup_trades")
+        views = field_of(line, "warmup_views")
+        if state == "warmup" or warming == "1":
+            return {"warming": True, "state": state or "warmup", "trades": trades or "n/a",
+                    "views": views or "n/a", "line": line.strip()}
+        # A newer binary's beat after the warmup carries strategy_warming=0 and the counts; not warming -> no note.
+        return None
+    return None
+
+
+def warmup_note_of(lines):
+    """The one-line warmup note for the report/ledger, or '' when the window's last heartbeat was not warming."""
+    warm = warmup_of(lines)
+    if warm is None:
+        return ""
+    return (f"state=warmup warmup_trades={warm['trades']} warmup_views={warm['views']} "
+            "(the strategy had not completed its warmup at the last heartbeat: 0 orders expected)")
 
 
 def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, continuous=False, cap_units=0.0,
@@ -1612,6 +1649,9 @@ def standby_snapshot(seat, start_utc, end_utc, lines, tick=None):
         "capture": facts["capture_ticks"] if facts is not None else None,
         "capture_mids": facts["capture_mids"] if facts is not None else None,
         "heartbeat": hb,
+        # The active_l2 warmup at the last beat (2026-12-26): a warming close is reported as such, not as a silent
+        # quoting seat; None on a completed warmup or an older journal.
+        "warmup": warmup_of(lines),
         # The standby-close adapter rate facts: the window count (sum of per-beat deltas when present, else the
         # cumulative counter), the cumulative at the boundary, the configured allowance windows, and where the count
         # came from. All None on an older binary; `verdict_of` then reports `n/a` as before.
@@ -1870,7 +1910,8 @@ def seat_label():
     return UNIT.split("@")[-1].upper() if "@" in UNIT else UNIT.upper()
 
 
-def compose(groups, host=None, row=None, position_units=None, units_per_contract=None, latch_note=None):
+def compose(groups, host=None, row=None, position_units=None, units_per_contract=None, latch_note=None,
+            warmup_note=None):
     """The mail the owner reads on a lock screen: five subject slots, then result, attribution, audit.
 
     A normal close omits the residual and the status -- the owner's own rule, and PASS with residual 0 on every good
@@ -1961,6 +2002,8 @@ def compose(groups, host=None, row=None, position_units=None, units_per_contract
         lines.append(f"  [x] 尾盘对账:  [RECON] at=end status={recon or 'n/a'}")
     if latch_note:
         lines.append(f"  [x] 适配器上限:  {latch_note}")
+    if warmup_note:
+        lines.append(f"  [x] 策略预热:  {warmup_note}")
     # A synthesized row is not a full-journal row and the mail says so: the close was a scheduled boundary (no process
     # end), so the facts come from the order record, the boundary heartbeat and the [WIND-DOWN]/flat evidence, and the
     # clauses with no stamped number are the verdict's explicit N/A clauses (never a silent pass).
@@ -2111,6 +2154,11 @@ def main():
                          cap_units=seat_cap_units(), shared_account=account_is_shared(),
                          funding_usd=account.get("funding_usd"), synthesis=synthesis, window_hours=window_hours,
                          window_start=start_utc, window_end=end_utc, session_starts=session_starts)
+    # A warming seat's zero fills are the warmup, not a silent quoting failure: the verdict keeps its FAIL clause (the
+    # fills floor is a real bar) and names the warmup that explains it (2026-12-26, P3 DNA 0-order diagnosis).
+    warmup_note = warmup_note_of(lines)
+    if warmup_note:
+        verdict = f"{verdict} -- warmup: {warmup_note}" 
     # The row is built before the first compose: its numbers are the subject and the body's first section, so a mail
     # that says what the row says cannot be composed from anything else.
     row = ledger_row(start_utc, end_utc, (text or "").splitlines(), groups, environment, source=source)
@@ -2127,7 +2175,8 @@ def main():
     position_units = last_heartbeat_position(lines)
     if position_units is None and rec_units is not None:
         position_units = int(rec_units)
-    mail_args = dict(position_units=position_units, units_per_contract=units_per_contract, latch_note=latch_note)
+    mail_args = dict(position_units=position_units, units_per_contract=units_per_contract, latch_note=latch_note,
+                     warmup_note=warmup_note)
     subject, body = compose(groups, row=row, **mail_args)
     settings = notify.load_settings()
     if args.dry_run:
@@ -3244,6 +3293,28 @@ def self_test():
         series_rows = list(csv.DictReader(series.open(encoding="utf-8")))
         assert len(series_rows) == 2, series_rows
         assert series_rows[0]["read_at"] == "2026-12-11T16:00Z" and series_rows[0]["equity_usd"] == "980.2", series_rows
+    # The active_l2 warmup (2026-12-26): a warming last heartbeat is surfaced as state=warmup with the counters, in
+    # the verdict, the mail's audit section and the ledger row; a post-warmup beat (strategy_warming=0) changes
+    # nothing, and an older journal with no such fields also reads None/''.
+    warm_lines = ["[HEARTBEAT] state=warmup quote_age_ms=60000 risk_pause=0 position=0 fills=0 regime=active "
+                  "refused_by_adapter=0 refused_delta=0 risk_paused=0 kill_switch=0 orders_sent=0 max_orders=20000 "
+                  "venue_rate_limited=0 venue_rate_limited_delta=0 venue_orders_per_second=20 "
+                  "risk_orders_per_second=20 risk_order_burst=4 strategy_warming=1 warmup_trades=3/16 "
+                  "warmup_views=2/2"]
+    warm = warmup_of(warm_lines)
+    assert warm is not None and warm["warming"] and warm["trades"] == "3/16" and warm["views"] == "2/2", warm
+    assert warmup_note_of(warm_lines) == ("state=warmup warmup_trades=3/16 warmup_views=2/2 "
+                                          "(the strategy had not completed its warmup at the last heartbeat: "
+                                          "0 orders expected)")
+    warm_row = ledger_row(datetime(2026, 12, 26, 12, 30, tzinfo=timezone.utc),
+                          datetime(2026, 12, 26, 13, 0, tzinfo=timezone.utc), warm_lines, {"account": {}})
+    assert warm_row["warmup"].startswith("state=warmup warmup_trades=3/16 warmup_views=2/2"), warm_row
+    after_lines = [warm_lines[0].replace("state=warmup", "state=quoting").replace("strategy_warming=1", "strategy_warming=0")
+                   .replace("warmup_trades=3/16", "warmup_trades=16/16")]
+    assert warmup_of(after_lines) is None and warmup_note_of(after_lines) == ""
+    assert warmup_of(["[HEARTBEAT] state=quoting quote_age_ms=10 orders_sent=2"]) is None
+    _, warm_body = compose({"session": {}, "host": {}}, row=warm_row, warmup_note=warmup_note_of(warm_lines))
+    assert "策略预热" in warm_body and "state=warmup warmup_trades=3/16 warmup_views=2/2" in warm_body, warm_body
     print("daily_report self-test OK")
     return 0
 

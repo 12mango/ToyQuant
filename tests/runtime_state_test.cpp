@@ -46,6 +46,13 @@ int main()
     state.venue_orders_per_second = 20;
     state.risk_orders_per_second = 20.0;
     state.risk_order_burst = 4;
+    // The active_l2 warmup's progress (2026-12-26): a warming seat's runtime state says so with the counters, so it
+    // cannot read as `quoting, orders_sent=0` (P3/DNA_ZERO_ORDER_DIAG.md).
+    state.strategy_warming = true;
+    state.warmup_trades_seen = 3;
+    state.warmup_trades_needed = 16;
+    state.warmup_views_seen = 2;
+    state.warmup_views_needed = 2;
     const std::string json = runtime_state_json(state);
     assert(json.find("\"regime\":\"standby\"") != std::string::npos);
     assert(json.find("\"order_size\":10000000") != std::string::npos);
@@ -71,9 +78,16 @@ int main()
     assert(json.find("\"venue_orders_per_second\":20") != std::string::npos);
     assert(json.find("\"risk_orders_per_second\":20") != std::string::npos);
     assert(json.find("\"risk_order_burst\":4") != std::string::npos);
+    assert(json.find("\"strategy_warming\":true") != std::string::npos);
+    assert(json.find("\"warmup_trades_seen\":3") != std::string::npos);
+    assert(json.find("\"warmup_trades_needed\":16") != std::string::npos);
+    assert(json.find("\"warmup_views_seen\":2") != std::string::npos);
+    assert(json.find("\"warmup_views_needed\":2") != std::string::npos);
     assert(json.find("\"kill_switch\":false,\"jump_pauses\":4,\"advance_skips\":9,"
                     "\"venue_rate_limited\":6,\"venue_rate_limited_delta\":2,\"venue_orders_per_second\":20,"
-                    "\"risk_orders_per_second\":20,\"risk_order_burst\":4}") != std::string::npos);
+                    "\"risk_orders_per_second\":20,\"risk_order_burst\":4,\"strategy_warming\":true,"
+                    "\"warmup_trades_seen\":3,\"warmup_trades_needed\":16,\"warmup_views_seen\":2,"
+                    "\"warmup_views_needed\":2}") != std::string::npos);
     // The old keys keep their order and values: a reader of the pre-2026-12-18 file still finds them where it did.
     assert(json.find("\"halted\":true,\"depth_depletion_triggers_bid\":3") != std::string::npos);
     // The escape: a mode string can never break the one-line JSON.

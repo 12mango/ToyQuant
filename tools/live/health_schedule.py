@@ -127,6 +127,13 @@ def main() -> int:
     orders_sent = int(state.get("orders_sent", 0) or 0)
     max_orders = int(state.get("max_orders", 0) or 0)
     refused_by_adapter = state.get("refused_by_adapter")
+    # The active_l2 warmup's progress (2026-12-26): a warming seat is not a schedule mismatch, but it must not read as
+    # a quoting seat either. An older runtime file has no such keys: absent reads as not warming and 0/0.
+    strategy_warming = bool(state.get("strategy_warming", False))
+    warmup_trades_seen = state.get("warmup_trades_seen", 0)
+    warmup_trades_needed = state.get("warmup_trades_needed", 0)
+    warmup_views_seen = state.get("warmup_views_seen", 0)
+    warmup_views_needed = state.get("warmup_views_needed", 0)
     problems = list(sidecar_problems)
     if adapter_cap and not (max_orders > 0 and orders_sent >= max_orders):
         problems.append(f"adapter_cap is set while orders_sent={orders_sent} max_orders={max_orders} does not show "
@@ -153,7 +160,10 @@ def main() -> int:
                "expected": expected, "regime": state.get("regime"),
                "position_units": state.get("position_units"), "halted": bool(state.get("halted")),
                "adapter_cap": adapter_cap, "orders_sent": orders_sent, "max_orders": max_orders,
-               "refused_by_adapter": refused_by_adapter}
+               "refused_by_adapter": refused_by_adapter,
+               "strategy_warming": strategy_warming,
+               "warmup_trades_seen": warmup_trades_seen, "warmup_trades_needed": warmup_trades_needed,
+               "warmup_views_seen": warmup_views_seen, "warmup_views_needed": warmup_views_needed}
     if args.json:
         print(json.dumps(verdict))
     elif problems:
@@ -161,7 +171,9 @@ def main() -> int:
     else:
         print(f"health_schedule: OK at {clock} regime={state.get('regime')} position={state.get('position_units')} "
               f"halted={bool(state.get('halted'))} adapter_cap={adapter_cap} orders_sent={orders_sent} "
-              f"max_orders={max_orders}")
+              f"max_orders={max_orders} strategy_warming={1 if strategy_warming else 0} "
+              f"warmup_trades={warmup_trades_seen}/{warmup_trades_needed} "
+              f"warmup_views={warmup_views_seen}/{warmup_views_needed}")
     return 0 if not problems else 1
 
 
@@ -264,7 +276,33 @@ schedule:
         carry_state.write_text(json.dumps(carry))
         result = at_cap()
         assert result.returncode == 1 and "adapter_cap is set" in result.stdout, result.stdout
-    print("health_schedule self-test OK (the tiling, the expected row, the hash, the mismatch, the adapter-cap latch)")
+        # The active_l2 warmup (2026-12-26): a warming seat is consistent with its schedule row (OK), and the read
+        # names it rather than letting it look like a quoting seat with orders_sent=0. An older runtime file without
+        # the keys prints 0 and 0/0, not an error.
+        warm = dict(carry)
+        warm.update({"orders_sent": 0, "max_orders": 20000, "adapter_cap": False, "refused_by_adapter": 0,
+                     "strategy_warming": True, "warmup_trades_seen": 3, "warmup_trades_needed": 16,
+                     "warmup_views_seen": 2, "warmup_views_needed": 2})
+        warm_state = Path(tmp) / "runtime-nes3.json"
+        warm_state.write_text(json.dumps(warm))
+        at_warm = lambda: subprocess.run([sys.executable, str(Path(__file__).resolve()), "--state", str(warm_state),
+                                          "--config", str(cfg), "--now", "07:05", "--lock-dir", tmp],
+                                         capture_output=True, text=True)
+        result = at_warm()
+        assert result.returncode == 0, result.stdout
+        assert "strategy_warming=1 warmup_trades=3/16 warmup_views=2/2" in result.stdout, result.stdout
+        legacy = {key: value for key, value in carry.items() if not key.startswith(("strategy_warming", "warmup_"))}
+        legacy.update({"orders_sent": 0, "max_orders": 20000, "adapter_cap": False, "refused_by_adapter": 0})
+        legacy_state = Path(tmp) / "runtime-nes4.json"
+        legacy_state.write_text(json.dumps(legacy))
+        at_legacy = lambda: subprocess.run([sys.executable, str(Path(__file__).resolve()), "--state", str(legacy_state),
+                                            "--config", str(cfg), "--now", "07:05", "--lock-dir", tmp],
+                                           capture_output=True, text=True)
+        result = at_legacy()
+        assert result.returncode == 0 and "strategy_warming=0 warmup_trades=0/0 warmup_views=0/0" in result.stdout, \
+            result.stdout
+    print("health_schedule self-test OK (the tiling, the expected row, the hash, the mismatch, the adapter-cap latch, "
+          "the warmup read)")
     return 0
 
 

@@ -345,6 +345,13 @@ struct AppConfig
     // walks in by this many ticks -- the hold-timer that sheds a stale tail before its carry keeps compounding.
     double max_hold_seconds = 0.0;
     double hold_skew_ticks = 1.0;
+    // From --warmup-trades / --warmup-max-wait-s (live keys, 2026-12-26): the active_l2 warmup's trade-count gate and
+    // its optional view-clock bound. The defaults (16 trades, 0 = no time bound) are the recorded rule: an active_l2
+    // maker quotes only after 16 trade events and 2 valid two-sided views. With --warmup-max-wait-s=T>0 the trade
+    // side completes after T seconds of view clock since the reset/first valid view, still requiring 2 valid views.
+    // P3/DNA_ZERO_ORDER_DIAG.md: a holiday-thin tape took 17-23 minutes to reach 16 trades, silently.
+    uint64_t warmup_trades = 16;
+    double warmup_max_wait_s = 0.0;
     // From --as-skew-bps / --session-start: Avellaneda-Stoikov's reservation-price skew, folded into one measurable
     // dimension -- bps of price shift at full inventory and a full session remaining -- and the session's start as the
     // clock it counts down from. Zero, the default, adds nothing and leaves every recorded row where it was.
