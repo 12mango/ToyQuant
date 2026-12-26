@@ -243,6 +243,20 @@ struct StrategyFactoryConfig
     // The B5 top-1 imbalance guard: the magnitude at or above which the at-risk side is cancelled and withheld
     // (0 = off). Replay-only, active_l2's quote path.
     double obi_cancel_threshold = 0.0;
+    // V2 Module 2 generic DAS (replay-only, default off; out/v2daswork): coin-agnostic depth + natural-turnover
+    // sizing; one global parameter set; see strategy/maker/v2_das.h.
+    uint64_t v2_das_levels = 5;
+    double v2_das_target_frac = 0.0;
+    double v2_das_target_floor_usd = 0.75;
+    double v2_das_target_cap_usd = 4.30;
+    double v2_das_lmax_frac = 0.0;
+    double v2_das_lmax_floor_usd = 6.0;
+    double v2_das_lmax_cap_usd = 60.0;
+    uint64_t v2_das_turnover_window_s = 300;
+    double v2_das_turnover_ref = 1.0;
+    double v2_das_turnover_exp = 0.5;
+    double v2_das_turnover_floor = 0.5;
+    double v2_das_turnover_cap = 1.0;
     // The forced-flow cooldown: a mid-price range of `jump_ticks` inside `jump_window_ms` pulls the quotes and holds
     // them off for `jump_cooldown_ms`. Any of the three at zero leaves it off.
     uint64_t jump_window_ms = 0;

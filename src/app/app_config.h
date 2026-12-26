@@ -651,6 +651,21 @@ struct AppConfig
     // cancelled and withheld (imb >= X the ask, imb <= -X the bid), with no hysteresis or cooldown. 0 leaves it off,
     // so every recorded run stands; absent from the live-key schema.
     double obi_cancel_threshold = 0.0;
+    // V2 Module 2 generic depth-adaptive sizing (replay-only, default off; out/v2daswork): coin-agnostic depth +
+    // natural-turnover sizing, see strategy/maker/v2_das.h. One global parameter set; USD floors/caps are global risk
+    // limits; absent from the live schema. Armed when target_frac and lmax_frac are both > 0.
+    uint64_t v2_das_levels = 5;
+    double v2_das_target_frac = 0.0;
+    double v2_das_target_floor_usd = 0.75;
+    double v2_das_target_cap_usd = 4.30;
+    double v2_das_lmax_frac = 0.0;
+    double v2_das_lmax_floor_usd = 6.0;
+    double v2_das_lmax_cap_usd = 60.0;
+    uint64_t v2_das_turnover_window_s = 300;
+    double v2_das_turnover_ref = 1.0;
+    double v2_das_turnover_exp = 0.5;
+    double v2_das_turnover_floor = 0.5;
+    double v2_das_turnover_cap = 1.0;
     double jump_ticks = 0.0;
     uint64_t jump_cooldown_ms = 0;
     // The same cooldown written in basis points of the current mid: when `jump_bps > 0` the trigger compares the

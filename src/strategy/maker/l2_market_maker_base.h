@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include "strategy/maker/regime_mode.h"
+#include "strategy/maker/v2_das.h"
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -443,6 +444,11 @@ struct L2MarketMakerBaseConfig
     CountersConfig counters{};
     // The default-off I1/I2/I3 policy (--target-notional-usd, --delta0-spread, --l5-*, --dyn-budget).
     iteration::PolicyConfig policy{};
+    // V2 Module 2 generic depth-adaptive sizing (replay-only, default off): coin-agnostic depth + natural-turnover
+    // sizing; see strategy/maker/v2_das.h. Defaults off, so a run that names no --v2-das-* flag keeps the recorded
+    // arithmetic bit-for-bit. Live-promotion path: self-contained arithmetic + replay-only flags; promoting means
+    // adding schema/profile keys, not new strategy code.
+    v2_das::Config v2_das{};
 };
 
 // The L2 market maker. Strategies that add behaviour to it derive from it rather than holding one:
@@ -459,6 +465,8 @@ class L2MarketMakerBase : public Strategy
         last_view_mid_ = mid;
         // The top-of-book path carries no depth term, so the reference is the mid and there is no imbalance to print.
         quote_depth_imbalance_ = 0.0;
+        v2_depth_valid_ = false;
+        v2_out_ = v2_das::Outputs{};
         return quote(symbol, top, mid);
     }
 
@@ -599,6 +607,8 @@ class L2MarketMakerBase : public Strategy
         if (view.top.bid_price <= 0.0 || view.top.ask_price <= 0.0)
         {
             quote_depth_imbalance_ = 0.0;
+            v2_depth_valid_ = false;
+            v2_out_ = v2_das::Outputs{};
             return quote(view.symbol.str(), view.top, 0.0);
         }
         // Record the reference this view's quote target reads, and the imbalance behind it, for the `[I1]`
@@ -606,6 +616,7 @@ class L2MarketMakerBase : public Strategy
         // V2 Fair Price: the hook returns the base fair unchanged unless a lead tape is configured.
         const double fair = adjust_fair_price(view, fair_price(view));
         quote_depth_imbalance_ = signal_depth_imbalance(view);
+        note_v2_state(view);
         return quote(view.symbol.str(), view.top, fair);
     }
 
@@ -652,6 +663,7 @@ class L2MarketMakerBase : public Strategy
                                    ? sell_volume_ - stale_trade.quantity
                                    : 0;
         }
+        note_v2_trade(trade);
     }
 
     void on_queue_activity(Side side, uint64_t consumed_quantity) override
@@ -1364,6 +1376,80 @@ class L2MarketMakerBase : public Strategy
     {
         (void)view;
         return base_fair;
+    }
+
+    // V2 Module 2: rolling natural tape notional for the DAS turnover term.  USD = units * price * ctVal / upc;
+    // all public tape prints count (replay tape excludes our simulated fills; live must exclude own fills before
+    // promotion).  Only armed DAS runs allocate anything.  Out-of-order prints are sorted so the window stays valid.
+    void note_v2_trade(const MarketTrade& trade)
+    {
+        if (!config_.v2_das.armed() || !config_.v2_das.turnover_on()) return;
+        const double upc = config_.quote.units_per_contract > 0.0 ? config_.quote.units_per_contract : 1.0;
+        const double ct_val = (config_.quote.contract_size > 0.0 ? config_.quote.contract_size : 1.0) *
+                              (config_.quote.multiplier > 0.0 ? config_.quote.multiplier : 1.0);
+        const double usd = trade.price * static_cast<double>(trade.quantity) * ct_val / upc;
+        if (!(usd >= 0.0) || !std::isfinite(usd)) return;
+        const bool unordered = !v2_trades_.empty() && trade.ts < v2_trades_.back().first;
+        v2_trades_.emplace_back(trade.ts, usd);
+        v2_trade_sum_usd_ += usd;
+        if (unordered) std::sort(v2_trades_.begin(), v2_trades_.end());
+    }
+
+    // V2 Module 2: per-view depth (top k L1..Lk USD per side) + rolling natural turnover -> DAS outputs.  Depth is
+    // read from the same L2 view the quote uses; the turnover window ends at the view's own clock (causal).
+    void note_v2_state(const L2MarketView& view)
+    {
+        v2_depth_valid_ = false;
+        if (!config_.v2_das.armed())
+        {
+            v2_out_ = v2_das::Outputs{};
+            return;
+        }
+        const double upc = config_.quote.units_per_contract > 0.0 ? config_.quote.units_per_contract : 1.0;
+        const double ct_val = (config_.quote.contract_size > 0.0 ? config_.quote.contract_size : 1.0) *
+                              (config_.quote.multiplier > 0.0 ? config_.quote.multiplier : 1.0);
+        const std::size_t n = static_cast<std::size_t>(
+            std::min<uint64_t>(std::max<uint64_t>(1, config_.v2_das.levels), L2MarketView::kSnapshotLevels));
+        const auto side_usd = [&](const auto& levels, double top_px, uint64_t top_sz) -> double
+        {
+            double usd = 0.0;
+            for (std::size_t i = 0; i < n; ++i)
+            {
+                const double p = levels[i].price;
+                const double sz = levels[i].size;
+                if (p > 0.0 && sz > 0.0) usd += p * sz * ct_val / upc;
+            }
+            if (usd <= 0.0 && top_px > 0.0 && top_sz > 0)
+                usd = top_px * static_cast<double>(top_sz) * ct_val / upc;
+            return usd;
+        };
+        double turn = 0.0;
+        uint64_t prints = 0;
+        if (config_.v2_das.turnover_on())
+        {
+            const uint64_t win_ms = config_.v2_das.turnover_window_s * 1000ULL;
+            const uint64_t cutoff = view.ts > win_ms ? view.ts - win_ms : 0ULL;
+            while (!v2_trades_.empty() && v2_trades_.front().first < cutoff)
+            {
+                v2_trade_sum_usd_ -= v2_trades_.front().second;
+                v2_trades_.pop_front();
+            }
+            if (v2_trades_.empty()) v2_trade_sum_usd_ = 0.0;
+            turn = std::max(0.0, v2_trade_sum_usd_);
+            prints = static_cast<uint64_t>(v2_trades_.size());
+        }
+        v2_inputs_ = v2_das::Inputs{side_usd(view.bid_levels, view.top.bid_price, view.top.bid_size),
+                                    side_usd(view.ask_levels, view.top.ask_price, view.top.ask_size), turn, prints};
+        v2_out_ = v2_das::evaluate(config_.v2_das, v2_inputs_);
+        v2_depth_valid_ = v2_out_.valid;
+        v2_bound_mask_ = static_cast<uint32_t>(v2_out_.target_bid_cap ? 1 : 0) |
+                         static_cast<uint32_t>(v2_out_.target_bid_floor ? 2 : 0) |
+                         static_cast<uint32_t>(v2_out_.target_ask_cap ? 4 : 0) |
+                         static_cast<uint32_t>(v2_out_.target_ask_floor ? 8 : 0) |
+                         static_cast<uint32_t>(v2_out_.lmax_cap ? 16 : 0) |
+                         static_cast<uint32_t>(v2_out_.lmax_floor ? 32 : 0) |
+                         static_cast<uint32_t>(v2_out_.turnover_floor ? 64 : 0) |
+                         static_cast<uint32_t>(v2_out_.turnover_cap ? 128 : 0);
     }
 
     // The mid, displaced by whichever signal this configuration selected. Each signal is a small
@@ -3081,6 +3167,7 @@ class L2MarketMakerBase : public Strategy
         it_working_bid_ct_ = 0.0;
         it_working_ask_ct_ = 0.0;
         it_orders_per_side_ = 1;
+        v2_das_this_view_ = false;
         it_inv_ratio_ = 0.0;
         it_skew_ratio_ = 0.0;
         it_skew_curve_ = 0;
@@ -3122,6 +3209,36 @@ class L2MarketMakerBase : public Strategy
                 usd_cap_l0_ct = static_cast<double>(l0_ct);
                 it_l_max_usd_ = iteration::usd_cap_l_max_usd(pol.usd_cap_k, pol.target_notional_usd);
             }
+        }
+        // V2 Module 2 generic DAS: arm only when the module is on, the view's depth/turnover produced valid outputs,
+        // and the I1/P1 USD-cap path is present.  The outputs replace the per-order target and the symmetric L_max
+        // (USD): contract conversion uses the instrument's own ctVal/upc; the existing room lock, exposure ceiling
+        // and kill switch stay outer.  No per-coin arithmetic here.
+        if (config_.v2_das.armed() && v2_depth_valid_ && v2_out_.valid && pol.target_notional_usd > 0.0 &&
+            pol.usd_cap_k > 0.0 && ref_price > 0.0 && ct_val > 0.0 && config_.quote.tick_size > 0.0)
+        {
+            const int64_t min_ct = std::max<int64_t>(
+                1, static_cast<int64_t>(std::ceil(static_cast<double>(config_.quote.min_order_quantity) / upc)));
+            const int64_t lot = static_cast<int64_t>(std::max<uint64_t>(1, config_.quote.lot_size));
+            const int64_t tgt_bid_ct = iteration::target_notional_contracts(v2_out_.target_bid_usd, ref_price, ct_val,
+                                                                             min_ct, 0, lot);
+            const int64_t tgt_ask_ct = iteration::target_notional_contracts(v2_out_.target_ask_usd, ref_price, ct_val,
+                                                                             min_ct, 0, lot);
+            const int64_t lmax_ct = std::max<int64_t>(
+                1, static_cast<int64_t>(std::floor(v2_out_.lmax_usd / (ref_price * ct_val) + 1e-9)));
+            const int64_t clip_bid_ct = std::min(tgt_bid_ct, lmax_ct);
+            const int64_t clip_ask_ct = std::min(tgt_ask_ct, lmax_ct);
+            const uint64_t unit = static_cast<uint64_t>(std::llround(upc));
+            l0_base_units = lmax_ct * static_cast<int64_t>(unit);
+            c0_base_units = l0_base_units;
+            eff_limit_ = l0_base_units;
+            eff_comfort_ = l0_base_units;
+            usd_cap_l0_ct = static_cast<double>(lmax_ct);
+            it_l_max_usd_ = v2_out_.lmax_usd;
+            v2_lmax_ct_ = lmax_ct;
+            v2_clip_buy_units_ = static_cast<uint64_t>(std::max<int64_t>(0, clip_bid_ct)) * unit;
+            v2_clip_sell_units_ = static_cast<uint64_t>(std::max<int64_t>(0, clip_ask_ct)) * unit;
+            v2_das_this_view_ = true;
         }
         const double sigma_short = shadow_ != nullptr ? shadow_->sigma_short_bps(symbol) : 0.0;
         const bool sigma_warm = sigma_short > 0.0;
@@ -3168,6 +3285,14 @@ class L2MarketMakerBase : public Strategy
                 target_ct_d = static_cast<double>(target_ct);
                 size_mode_active_ = true;
             }
+        }
+        if (v2_das_this_view_)
+        {
+            c0_units_buy = static_cast<double>(v2_clip_buy_units_);
+            c0_units_sell = static_cast<double>(v2_clip_sell_units_);
+            c0_units = std::max(c0_units_buy, c0_units_sell);
+            target_ct_d = upc > 0.0 ? c0_units / upc : 0.0;
+            size_mode_active_ = true;
         }
         eff_clip_buy_ = static_cast<uint64_t>(std::llround(std::max(0.0, c0_units_buy)));
         eff_clip_sell_ = static_cast<uint64_t>(std::llround(std::max(0.0, c0_units_sell)));
@@ -3399,10 +3524,14 @@ class L2MarketMakerBase : public Strategy
         if (!pol.any()) return;
         const int silent_flag = l5_silent_ ? 1 : 0;
         const bool cap_changed = pol.usd_cap_k > 0.0 && it_l0_ct_ != it_last_l0_ct_;
+        const bool v2_changed = config_.v2_das.armed() &&
+                                (v2_bound_mask_ != v2_last_logged_mask_ ||
+                                 std::abs(v2_out_.multiplier - v2_last_logged_m_) > 0.02 ||
+                                 std::abs(v2_out_.lmax_usd - v2_last_logged_lmax_) > 0.5);
         const bool changed = it_delta0_ticks_ != it_last_i1_ticks_ || silent_flag != it_last_silent_ ||
                              it_leff_ct_ != it_last_leff_ || it_ceff_ct_ != it_last_ceff_ ||
                              eff_clip_ != it_last_clip_ || eff_clip_buy_ != it_last_clip_buy_ ||
-                             eff_clip_sell_ != it_last_clip_sell_ || cap_changed;
+                             eff_clip_sell_ != it_last_clip_sell_ || cap_changed || v2_changed;
         const uint64_t ts = last_view_ts_;
         const bool heartbeat = it_last_log_ts_ == 0 || (ts > 0 && ts >= it_last_log_ts_ + 60000);
         if (!placed && !changed && !heartbeat) return;
@@ -3457,6 +3586,43 @@ class L2MarketMakerBase : public Strategy
                          it_inv_ratio_, it_skew_ratio_, it_skew_curve_, it_skew_power_, it_skew_knee_frac_,
                          config_.risk.linear_skew_off ? " linear_skew_off=1" : "", cap_suffix, fair_suffix);
         }
+        if (config_.v2_das.armed())
+        {
+            // V2 Module 2: one [DAS] line per logged decision with the state the size/cap read (depth, turnover), the
+            // continuous outputs (target, L_max), the rounded clips and which bound (floor/cap/room) applied.
+            if (v2_out_.valid)
+            {
+                std::fprintf(stdout,
+                             "[DAS] ts=%llu price=%.6f levels=%llu bid_usd=%.4f ask_usd=%.4f min_usd=%.4f tot_usd=%.4f "
+                             "turn_usd=%.4f prints=%llu ratio=%.5f m=%.5f tgt_bid_usd=%.4f tgt_ask_usd=%.4f "
+                             "lmax_usd=%.4f lmax_ct=%.2f clip_bid_ct=%.2f clip_ask_ct=%.2f pos_ct=%.2f "
+                             "room_bid_ct=%.2f room_ask_ct=%.2f share_bound=%d room_bound=%d "
+                             "tgt_bid_cap=%d tgt_bid_floor=%d tgt_ask_cap=%d tgt_ask_floor=%d "
+                             "lmax_cap=%d lmax_floor=%d turn_floor=%d turn_cap=%d\n",
+                             static_cast<unsigned long long>(ts), it_price_,
+                             static_cast<unsigned long long>(config_.v2_das.levels), v2_inputs_.bid_depth_usd,
+                             v2_inputs_.ask_depth_usd, v2_out_.min_depth_usd, v2_out_.total_depth_usd,
+                             v2_inputs_.turnover_usd, static_cast<unsigned long long>(v2_inputs_.prints),
+                             v2_out_.turnover_ratio, v2_out_.multiplier, v2_out_.target_bid_usd,
+                             v2_out_.target_ask_usd, v2_out_.lmax_usd, static_cast<double>(v2_lmax_ct_),
+                             static_cast<double>(v2_clip_buy_units_) / (upc > 0.0 ? upc : 1.0),
+                             static_cast<double>(v2_clip_sell_units_) / (upc > 0.0 ? upc : 1.0), pos_ct,
+                             it_room_bid_ct_, it_room_ask_ct_, it_share_bound_, it_room_bound_,
+                             v2_out_.target_bid_cap ? 1 : 0, v2_out_.target_bid_floor ? 1 : 0,
+                             v2_out_.target_ask_cap ? 1 : 0, v2_out_.target_ask_floor ? 1 : 0,
+                             v2_out_.lmax_cap ? 1 : 0, v2_out_.lmax_floor ? 1 : 0,
+                             v2_out_.turnover_floor ? 1 : 0, v2_out_.turnover_cap ? 1 : 0);
+            }
+            else
+            {
+                std::fprintf(stdout, "[DAS] ts=%llu price=%.6f levels=%llu valid=0\n",
+                             static_cast<unsigned long long>(ts), it_price_,
+                             static_cast<unsigned long long>(config_.v2_das.levels));
+            }
+            v2_last_logged_mask_ = v2_bound_mask_;
+            v2_last_logged_m_ = v2_out_.multiplier;
+            v2_last_logged_lmax_ = v2_out_.lmax_usd;
+        }
         if (pol.l5_guard)
         {
             int mask = 0;
@@ -3488,6 +3654,20 @@ class L2MarketMakerBase : public Strategy
     }
 
     L2MarketMakerBaseConfig config_;
+    // V2 Module 2 generic DAS state (all inert when no --v2-das-* arm is named).
+    std::deque<std::pair<uint64_t, double>> v2_trades_; // (ts, natural USD notional) in the rolling window
+    double v2_trade_sum_usd_{0.0};
+    bool v2_depth_valid_{false};
+    bool v2_das_this_view_{false};
+    v2_das::Inputs v2_inputs_{};
+    v2_das::Outputs v2_out_{};
+    uint32_t v2_bound_mask_{0};
+    uint32_t v2_last_logged_mask_{0};
+    double v2_last_logged_m_{1.0};
+    double v2_last_logged_lmax_{0.0};
+    int64_t v2_lmax_ct_{0};
+    uint64_t v2_clip_buy_units_{0};
+    uint64_t v2_clip_sell_units_{0};
     // The shadow state the default-off I1/I2/I3 policy reads (null when no policy flag is on).
     const ShadowState* shadow_{nullptr};
     // The effective limits of the last view: equal to the configured values while the policy is off.
