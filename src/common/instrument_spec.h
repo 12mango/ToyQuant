@@ -643,6 +643,20 @@ inline InstrumentSpec okx_dood_swap_spec(uint64_t quantity_scale = 1000000)
     return okx_swap_spec("DOOD-USDT-SWAP", 0.000001, 1000.0, quantity_scale);
 }
 
+// V2 Fair Price Module 1 (Line 3.2, 2026-12-26): the two high-capacity symbols besides AIXBT. Tick and contract
+// value from the venue's own instrument table (OKX public instruments, checked 2026-12-26: MEME tick 1e-7, ctVal
+// 100; LAB tick 1e-5, ctVal 10); same convention as every spec above (quantity scale 1e6, maker/taker 2/5 bps,
+// no live key). Data-only registration: adding them moves no existing symbol, and the live V1 schema is untouched.
+inline InstrumentSpec okx_meme_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("MEME-USDT-SWAP", 0.0000001, 100.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_lab_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("LAB-USDT-SWAP", 0.00001, 10.0, quantity_scale);
+}
+
 // Binary outcome shares on Polymarket and Kalshi (the 2026-12-15 Phase A cut): one quantity unit is one share
 // of a YES contract on a binary market, which pays $1 at resolution and $0 otherwise. So `unit_notional_usd`
 // is zero and one share is worth its traded price in dollars -- the traded probability -- exactly as the spot
@@ -923,6 +937,9 @@ inline bool instrument_spec_of(const std::string& symbol, InstrumentSpec& out)
     if (symbol == "JTO-USDT-SWAP") { out = okx_jto_swap_spec(); return true; }
     if (symbol == "RENDER-USDT-SWAP") { out = okx_render_swap_spec(); return true; }
     if (symbol == "AIXBT-USDT-SWAP") { out = okx_aixbt_swap_spec(); return true; }
+    // V2 Fair Price Module 1: the other two target symbols of the cross-venue lead study.
+    if (symbol == "MEME-USDT-SWAP") { out = okx_meme_swap_spec(); return true; }
+    if (symbol == "LAB-USDT-SWAP") { out = okx_lab_swap_spec(); return true; }
     if (symbol == "HMSTR-USDT-SWAP") { out = okx_hmstr_swap_spec(); return true; }
     if (symbol == "XTZ-USDT-SWAP") { out = okx_xtz_swap_spec(); return true; }
     if (symbol == "PI-USDT-SWAP") { out = okx_pi_swap_spec(); return true; }
