@@ -297,6 +297,21 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         // The B5 imbalance guard's threshold; zero leaves the guard off and every recorded run unchanged.
         if (config.obi_cancel_threshold > 0.0)
             base_config.signal.obi_cancel_threshold = config.obi_cancel_threshold;
+        // V2 Module 2 generic DAS (replay-only, default off; out/v2daswork): one coin-agnostic parameter set.
+        base_config.v2_das = v2_das::Config{
+            .levels = config.v2_das_levels,
+            .target_frac = config.v2_das_target_frac,
+            .target_floor_usd = config.v2_das_target_floor_usd,
+            .target_cap_usd = config.v2_das_target_cap_usd,
+            .lmax_frac = config.v2_das_lmax_frac,
+            .lmax_floor_usd = config.v2_das_lmax_floor_usd,
+            .lmax_cap_usd = config.v2_das_lmax_cap_usd,
+            .turnover_window_s = config.v2_das_turnover_window_s,
+            .turnover_ref = config.v2_das_turnover_ref,
+            .turnover_exp = config.v2_das_turnover_exp,
+            .turnover_floor = config.v2_das_turnover_floor,
+            .turnover_cap = config.v2_das_turnover_cap,
+        };
         base_config.signal.flow_guard = config.flow_guard;
         // The live candidate's mode: the depth head with the flow guards off. The mode is a whole arm, so it sets the
         // guard after the flag (the mode wins when both name the guard); the replay's separate arms are the
