@@ -285,6 +285,8 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .trend_gate_bps = cfg_.trend_gate_bps,
         .trend_gate_widen_ticks = cfg_.trend_gate_widen_ticks,
         .trend_gate_efficiency = cfg_.trend_gate_efficiency,
+        .trend_gate_er_step_s = cfg_.trend_gate_er_step_s,
+        .trend_gate_direction = cfg_.trend_gate_direction,
         .aging_add_stop_s = cfg_.aging_add_stop_s,
         .aging_walk_s = cfg_.aging_walk_s,
         .aging_taker_s = cfg_.aging_taker_s,

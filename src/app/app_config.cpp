@@ -175,6 +175,8 @@ constexpr std::string_view kTrendGateWindowPrefix = "--trend-gate-window-s=";
 constexpr std::string_view kTrendGateBpsPrefix = "--trend-gate-bps=";
 constexpr std::string_view kTrendGateWidenTicksPrefix = "--trend-gate-widen-ticks=";
 constexpr std::string_view kTrendGateEfficiencyPrefix = "--trend-gate-efficiency=";
+constexpr std::string_view kTrendGateErStepPrefix = "--trend-gate-er-step-s=";
+constexpr std::string_view kTrendGateDirectionPrefix = "--trend-gate-direction=";
 // NES native Phase 0: aging clocks and the ∫u dt position-time budget. Promoted to live keys (research/up-live-keys);
 // the diffusion threshold, min-adverse conjunction and min-s floor stay replay-only.
 constexpr std::string_view kAgingAddStopMinAdversePrefix = "--aging-add-stop-min-adverse-bps=";
@@ -568,7 +570,9 @@ void print_usage(const char* executable)
                      "insufficient history is normal; up-state blocks or widens the sell adding side when position<=0, "
                      "down-state the buy adding side when position>=0, the closing side and normal state are untouched; "
                      "--trend-gate-efficiency=E (0=off, E in (0,1]) adds the path-efficiency condition ER=|m(t)-m(t-W)|/"
-                     "sum|delta m| >= E to the drift state (a strict one-sided/sustained-drift state); "
+                     "sum|delta m| >= E to the drift state (a strict one-sided/sustained-drift state), with "
+                     "--trend-gate-er-step-s=S (0=raw per-view; 5/10 = fixed-step sampling of the denominator, must divide "
+                     "the window) and --trend-gate-direction=both|up|down (default both; up = up-state action only); "
                      "--max-depth-ratio=F caps each quote rung at "
                      "F of the same side's displayed touch size and --depth-ladder-max=N splits a larger quote into N rungs "
                      "one tick behind each other; --pause-ticks-per-second=D sets "
@@ -1905,6 +1909,27 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     return false;
                 }
                 cfg.trend_gate_efficiency = efficiency;
+            }
+            else if (flag.compare(0, kTrendGateErStepPrefix.size(), kTrendGateErStepPrefix) == 0)
+            {
+                std::istringstream stream(flag.substr(kTrendGateErStepPrefix.size()));
+                double step = 0.0;
+                if (!(stream >> step) || !(step >= 0.0) || !std::isfinite(step))
+                {
+                    error = "--trend-gate-er-step-s is the ER denominator sampling step in seconds (0 = raw per-view, e.g. 5 or 10)";
+                    return false;
+                }
+                cfg.trend_gate_er_step_s = step;
+            }
+            else if (flag.compare(0, kTrendGateDirectionPrefix.size(), kTrendGateDirectionPrefix) == 0)
+            {
+                const std::string value = flag.substr(kTrendGateDirectionPrefix.size());
+                if (value != "both" && value != "up" && value != "down")
+                {
+                    error = "--trend-gate-direction is both, up or down (which trend state the action applies to)";
+                    return false;
+                }
+                cfg.trend_gate_direction = value;
             }
             else if (flag.compare(0, kLayerGatePosFracPrefix.size(), kLayerGatePosFracPrefix) == 0)
             {
@@ -3528,10 +3553,34 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 error = "--trend-gate-efficiency is the path-efficiency floor E in [0, 1] (0 = off)";
                 return false;
             }
+            if (cfg.trend_gate_er_step_s < 0.0 || !std::isfinite(cfg.trend_gate_er_step_s))
+            {
+                error = "--trend-gate-er-step-s must be a non-negative number of seconds (0 = raw per-view denominator)";
+                return false;
+            }
+            if (cfg.trend_gate_er_step_s > 0.0)
+            {
+                if (cfg.trend_gate_efficiency <= 0.0)
+                {
+                    error = "--trend-gate-er-step-s samples the ER denominator, so it needs --trend-gate-efficiency>0";
+                    return false;
+                }
+                if (cfg.trend_gate_er_step_s > cfg.trend_gate_window_s + 1e-9)
+                {
+                    error = "--trend-gate-er-step-s must not exceed --trend-gate-window-s";
+                    return false;
+                }
+                const double steps = cfg.trend_gate_window_s / cfg.trend_gate_er_step_s;
+                if (std::abs(steps - std::round(steps)) > 1e-6)
+                {
+                    error = "--trend-gate-er-step-s must divide --trend-gate-window-s (e.g. 600 s / 5 s = 120 samples)";
+                    return false;
+                }
+            }
         }
-        else if (cfg.trend_gate_efficiency > 0.0)
+        else if (cfg.trend_gate_efficiency > 0.0 || cfg.trend_gate_er_step_s > 0.0 || cfg.trend_gate_direction != "both")
         {
-            error = "--trend-gate-efficiency requires --trend-gate-mode=block|widen (the efficiency floor only shapes the trend state)";
+            error = "--trend-gate-efficiency/er-step-s/direction require --trend-gate-mode=block|widen (they only shape the trend state)";
             return false;
         }
         // Owner P1 skew curve (replay-only; default linear = the recorded arithmetic).  The curve acts on the l2

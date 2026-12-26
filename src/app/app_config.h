@@ -193,6 +193,11 @@ struct AppConfig
     // Path-efficiency condition (addendum 11:28): --trend-gate-efficiency=E (0 = off) requires ER >= E in addition to
     // |drift| >= B; ER = |m(t)-m(t-W)| / sum|delta m| over the window. 0 removes the condition (the 11:10 state).
     double trend_gate_efficiency = 0.0;
+    // ER denominator sampling (addendum 2 11:38): --trend-gate-er-step-s=S (0 = raw per-view accumulation; >0 =
+    // sample mid at the last view at/before t-k*S, k=0..W/S); must divide --trend-gate-window-s.
+    double trend_gate_er_step_s = 0.0;
+    // Action direction: --trend-gate-direction=both|up|down (default both; "up" = up-state only, down-state is normal).
+    std::string trend_gate_direction = "both";
     // From --aging-add-stop-s / --aging-walk-s / --aging-taker-s / --aging-taker-slice-ct (replay-only): the
     // inventory-aging phases keyed to the seconds since the last reduction (or since the position opened). 0 = off.
     double aging_add_stop_s = 0.0;

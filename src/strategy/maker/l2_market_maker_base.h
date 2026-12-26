@@ -174,8 +174,12 @@ struct L2MarketMakerBaseConfig
         double trend_gate_bps{20.0};
         double trend_gate_widen_ticks{2.0};
         // Path-efficiency floor E (0 = off): state requires |drift| >= B AND ER >= E, where
-        // ER = |m(t)-m(t-W)| / sum|delta m| over the window (addendum 11:28).
+        // ER = |m(t)-m(t-W)| / sum|delta m| over the window (addendum 11:28). The denominator's sampling step is
+        // `trend_gate_er_step_s` (0 = raw per-view accumulation; >0 = fixed-step samples at t-k*step, addendum 2).
+        // `trend_gate_direction` ("both"/"up"/"down") selects which state the action applies to (up = up-state only).
         double trend_gate_efficiency{0.0};
+        double trend_gate_er_step_s{0.0};
+        std::string trend_gate_direction{"both"};
         // Avellaneda-Stoikov's reservation price is `r = s - q*gamma*sigma^2*(T - t)`: the inventory skew is proportional to
         // the risk left, and the risk left is the time to the close. The two greeks are folded into **one measurable number** --
         // bps of price shift at full inventory and a full session remaining -- so the lever is one dimension rather than two
@@ -804,6 +808,9 @@ class L2MarketMakerBase : public Strategy
         result.trend_gate_mode = config_.risk.trend_gate_mode == "block" ? 1
                                  : (config_.risk.trend_gate_mode == "widen" ? 2 : 0);
         result.trend_gate_efficiency = config_.risk.trend_gate_efficiency;
+        result.trend_gate_er_step_s = config_.risk.trend_gate_er_step_s;
+        result.trend_gate_direction = config_.risk.trend_gate_direction == "up" ? 1
+                                      : (config_.risk.trend_gate_direction == "down" ? 2 : 0);
         return result;
     }
 
@@ -1047,65 +1054,147 @@ class L2MarketMakerBase : public Strategy
         if (config_.risk.trend_gate_mode == "off")
         {
             trend_gate_state_ = 0;
-            trend_history_.clear();
+            trend_gate_action_state_ = 0;
+            trend_ts_.clear();
+            trend_mid_.clear();
+            trend_cum_.clear();
+            trend_step_ptr_.clear();
             return;
         }
         if (ts == 0 || !(mid > 0.0))
         {
             trend_gate_state_ = 0;
+            trend_gate_action_state_ = 0;
             return;
         }
         const double units_per_s = static_cast<double>(clock_units_per_second(ts));
         if (!(units_per_s > 0.0))
         {
             trend_gate_state_ = 0;
+            trend_gate_action_state_ = 0;
             ++metrics_.trend_normal_views;
             return;
         }
         const uint64_t window = static_cast<uint64_t>(config_.risk.trend_gate_window_s * units_per_s + 0.5);
+        const uint64_t step_units = config_.risk.trend_gate_er_step_s > 0.0
+                                        ? static_cast<uint64_t>(config_.risk.trend_gate_er_step_s * units_per_s + 0.5)
+                                        : 0;
         trend_gate_state_ = 0;
+        trend_gate_action_state_ = 0;
         trend_gate_drift_bps_ = 0.0;
         trend_gate_er_ = 0.0;
-        // Cumulative absolute mid movement through this view: |delta m| from the previous view plus the ring's sum.
-        const double cum_cur = trend_history_.empty()
+        const std::size_t hist_size = trend_ts_.size();
+        const double cum_cur = hist_size == 0
                                    ? 0.0
-                                   : trend_cum_abs_ + std::abs(mid - std::get<1>(trend_history_.back()));
+                                   : trend_cum_[hist_size - 1] + std::abs(mid - trend_mid_[hist_size - 1]);
         if (window > 0 && ts > window)
         {
             const uint64_t cutoff = ts - window;
-            // Keep the last view at or before the cutoff at the front; a second entry still <= cutoff is superseded.
-            while (trend_history_.size() >= 2 && std::get<0>(trend_history_[1]) <= cutoff)
-                trend_history_.pop_front();
-            if (!trend_history_.empty() && std::get<0>(trend_history_.front()) <= cutoff)
+            bool have_reference = false;
+            double reference = 0.0;
+            double denom = 0.0;
+            if (step_units > 0 && step_units <= window)
             {
-                const double reference = std::get<1>(trend_history_.front());
-                const double ref_cum = std::get<2>(trend_history_.front());
-                if (reference > 0.0)
+                // Fixed-step denominator (addendum 2): m_k = mid at the last view at or before t - k*step,
+                // k = 0..N, N = W/step; ER = |m_0 - m_N| / sum_{k=1..N}|m_k - m_{k-1}|.
+                // Drift first (cheap binary search on the window reference); only windows whose |drift| already
+                // clears B run the N-sample pointer scan. Each sample pointer only advances with the view clock.
+                const uint64_t n_steps = window / step_units;
+                const auto ref_it =
+                    std::upper_bound(trend_ts_.begin(), trend_ts_.end(), cutoff);
+                if (ref_it != trend_ts_.begin() && n_steps >= 1)
                 {
-                    const double drift = (mid / reference - 1.0) * 1e4;
-                    trend_gate_drift_bps_ = drift;
-                    // ER = |m(t)-m(t-W)| / sum|delta m| over the window; no movement means ER 0.
-                    const double denom = cum_cur - ref_cum;
-                    const double er = denom > 1e-12 ? std::abs(mid - reference) / denom : 0.0;
-                    trend_gate_er_ = er;
-                    const bool efficiency_ok =
-                        config_.risk.trend_gate_efficiency <= 0.0 || er >= config_.risk.trend_gate_efficiency;
-                    if (efficiency_ok && drift >= config_.risk.trend_gate_bps) trend_gate_state_ = 1;
-                    else if (efficiency_ok && drift <= -config_.risk.trend_gate_bps) trend_gate_state_ = 2;
+                    const std::size_t ref_p = static_cast<std::size_t>(std::prev(ref_it) - trend_ts_.begin());
+                    reference = trend_mid_[ref_p];
+                    have_reference = reference > 0.0;
+                    if (have_reference)
+                    {
+                        const double drift = (mid / reference - 1.0) * 1e4;
+                        trend_gate_drift_bps_ = drift;
+                        if (std::abs(drift) >= config_.risk.trend_gate_bps)
+                        {
+                            if (trend_step_ptr_.size() != n_steps + 1) trend_step_ptr_.assign(n_steps + 1, 0);
+                            trend_step_ptr_[n_steps] = static_cast<uint64_t>(ref_p) + 1;
+                            double prev_mid = mid;
+                            double sum_abs = 0.0;
+                            bool ok = true;
+                            for (uint64_t k = 1; ok && k <= n_steps; ++k)
+                            {
+                                if (k == n_steps)
+                                {
+                                    sum_abs += std::abs(reference - prev_mid);
+                                    break;
+                                }
+                                const uint64_t target = ts - k * step_units;
+                                uint64_t& p = trend_step_ptr_[k];
+                                while (p < hist_size && trend_ts_[p] <= target) ++p;
+                                if (p == 0)
+                                {
+                                    ok = false;
+                                    break;
+                                }
+                                const double mk = trend_mid_[p - 1];
+                                if (!(mk > 0.0))
+                                {
+                                    ok = false;
+                                    break;
+                                }
+                                sum_abs += std::abs(mk - prev_mid);
+                                prev_mid = mk;
+                            }
+                            if (ok) denom = sum_abs;
+                            else have_reference = false;
+                        }
+                        else
+                        {
+                            have_reference = false;  // drift fails; ER is moot
+                        }
+                    }
                 }
+            }
+            else
+            {
+                // Raw per-view denominator (11:28 addendum): every view's |delta m| over the window.
+                const auto it = std::upper_bound(trend_ts_.begin(), trend_ts_.end(), cutoff);
+                if (it != trend_ts_.begin())
+                {
+                    const std::size_t p = static_cast<std::size_t>(std::prev(it) - trend_ts_.begin());
+                    reference = trend_mid_[p];
+                    have_reference = reference > 0.0;
+                    denom = cum_cur - trend_cum_[p];
+                }
+            }
+            if (have_reference && reference > 0.0)
+            {
+                // For the fixed-step path the drift was already written; recompute harmlessly for the raw path.
+                const double drift = (mid / reference - 1.0) * 1e4;
+                trend_gate_drift_bps_ = drift;
+                const double er = denom > 1e-12 ? std::abs(mid - reference) / denom : 0.0;
+                trend_gate_er_ = er;
+                const bool efficiency_ok =
+                    config_.risk.trend_gate_efficiency <= 0.0 || er >= config_.risk.trend_gate_efficiency;
+                if (efficiency_ok && drift >= config_.risk.trend_gate_bps) trend_gate_state_ = 1;
+                else if (efficiency_ok && drift <= -config_.risk.trend_gate_bps) trend_gate_state_ = 2;
             }
         }
         if (trend_gate_state_ == 1) ++metrics_.trend_up_views;
         else if (trend_gate_state_ == 2) ++metrics_.trend_down_views;
         else ++metrics_.trend_normal_views;
-        if (!trend_history_.empty() && ts <= std::get<0>(trend_history_.back()))
+        // The action state: direction "up" never acts on a down-state (down-state = normal c2), "down" never on up.
+        trend_gate_action_state_ = trend_gate_state_;
+        if (config_.risk.trend_gate_direction == "up" && trend_gate_state_ == 2) trend_gate_action_state_ = 0;
+        else if (config_.risk.trend_gate_direction == "down" && trend_gate_state_ == 1) trend_gate_action_state_ = 0;
+        if (!trend_ts_.empty() && ts <= trend_ts_.back())
         {
-            std::get<1>(trend_history_.back()) = mid;
-            std::get<2>(trend_history_.back()) = cum_cur;
+            trend_mid_.back() = mid;
+            trend_cum_.back() = cum_cur;
         }
         else
-            trend_history_.emplace_back(ts, mid, cum_cur);
-        trend_cum_abs_ = cum_cur;
+        {
+            trend_ts_.push_back(ts);
+            trend_mid_.push_back(mid);
+            trend_cum_.push_back(cum_cur);
+        }
     }
 
     // The aging clock: seconds since the last reduction while a position is carried, or since it opened if no
@@ -2019,12 +2108,12 @@ class L2MarketMakerBase : public Strategy
         // side further from the touch by widen ticks -- ask higher in an up-state while position <= 0 (sell is the
         // adding side), bid lower in a down-state while position >= 0 (buy is the adding side). The closing side and
         // the normal state are untouched; moving away from the touch cannot cross it, so post-only stays valid.
-        if (config_.risk.trend_gate_mode == "widen" && config_.quote.tick_size > 0.0 && trend_gate_state_ != 0)
+        if (config_.risk.trend_gate_mode == "widen" && config_.quote.tick_size > 0.0 && trend_gate_action_state_ != 0)
         {
             const double step = config_.risk.trend_gate_widen_ticks * config_.quote.tick_size;
-            if (trend_gate_state_ == 1 && position_ <= 0)
+            if (trend_gate_action_state_ == 1 && position_ <= 0)
                 targets.ask += step;
-            else if (trend_gate_state_ == 2 && position_ >= 0)
+            else if (trend_gate_action_state_ == 2 && position_ >= 0)
                 targets.bid -= step;
         }
         targets.valid = std::isfinite(targets.bid) && std::isfinite(targets.ask) && targets.bid < targets.ask;
@@ -2598,14 +2687,14 @@ class L2MarketMakerBase : public Strategy
         // counter-trend ADDING only while position <= 0 (a short or flat book; position > 0 makes the sell the closing
         // side and leaves it alone); in a down-state the buy side is counter-trend adding only while position >= 0.
         // Normal state, the closing side and every other rule are untouched; the side is zeroed, never re-opened.
-        if (config_.risk.trend_gate_mode == "block" && trend_gate_state_ != 0)
+        if (config_.risk.trend_gate_mode == "block" && trend_gate_action_state_ != 0)
         {
-            if (trend_gate_state_ == 1 && position_ <= 0)
+            if (trend_gate_action_state_ == 1 && position_ <= 0)
             {
                 sell_quantity = 0;
                 ++metrics_.trend_blocked_quotes;
             }
-            else if (trend_gate_state_ == 2 && position_ >= 0)
+            else if (trend_gate_action_state_ == 2 && position_ >= 0)
             {
                 buy_quantity = 0;
                 ++metrics_.trend_blocked_quotes;
@@ -2854,8 +2943,8 @@ class L2MarketMakerBase : public Strategy
         if (!targets.valid) return orders;
         // The widen arm's trigger count: one per quote build that moved the counter-trend adding side. The target
         // itself is widened inside target_prices(); the closing side and normal state never enter this branch.
-        if (config_.risk.trend_gate_mode == "widen" && trend_gate_state_ != 0 &&
-            ((trend_gate_state_ == 1 && position_ <= 0) || (trend_gate_state_ == 2 && position_ >= 0)))
+        if (config_.risk.trend_gate_mode == "widen" && trend_gate_action_state_ != 0 &&
+            ((trend_gate_action_state_ == 1 && position_ <= 0) || (trend_gate_action_state_ == 2 && position_ >= 0)))
             ++metrics_.trend_widened_quotes;
         double bid_price = targets.bid;
         double ask_price = targets.ask;
@@ -3710,9 +3799,16 @@ class L2MarketMakerBase : public Strategy
     uint64_t mid_1s_ts_{0};
     // State-conditioned trend/drift gate (replay-only, default off): the ring of previous view mids, the state of the
     // current view (0 normal, 1 up, 2 down) and its drift reading in bps.
-    // Each entry: (view ts, view mid, cumulative sum of |delta mid| from the first view through that view).
-    std::deque<std::tuple<uint64_t, double, double>> trend_history_;
+    // The whole run's views in structure-of-arrays form (one replay day is a few hundred thousand rows): ts, mid and
+    // the cumulative sum of |delta mid| from the first view. SoA keeps the fixed-step pointer scan cache-friendly.
+    std::vector<uint64_t> trend_ts_;
+    std::vector<double> trend_mid_;
+    std::vector<double> trend_cum_;
+    // Fixed-step ER sampling: trend_step_ptr_[k] is the count of views at or before the last sample time t-k*step
+    // (monotone in the view clock, so each pointer only advances).
+    std::vector<uint64_t> trend_step_ptr_;
     int trend_gate_state_{0};
+    int trend_gate_action_state_{0};
     double trend_gate_drift_bps_{0.0};
     double trend_gate_er_{0.0};
     double trend_cum_abs_{0.0};

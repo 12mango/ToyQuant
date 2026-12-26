@@ -129,6 +129,8 @@ struct StrategyMetrics
     bool trend_gate_enabled{false};
     int trend_gate_mode{0};
     double trend_gate_efficiency{0.0};
+    double trend_gate_er_step_s{0.0};
+    int trend_gate_direction{0};
     uint64_t trend_normal_views{0};
     uint64_t trend_up_views{0};
     uint64_t trend_down_views{0};
@@ -177,6 +179,8 @@ struct StrategyMetrics
         if (trend_gate_enabled)
             stream << " trend_gate_mode=" << trend_gate_mode
                    << " trend_gate_efficiency=" << trend_gate_efficiency
+                   << " trend_gate_er_step_s=" << trend_gate_er_step_s
+                   << " trend_gate_direction=" << trend_gate_direction
                    << " trend_normal_views=" << trend_normal_views
                    << " trend_up_views=" << trend_up_views
                    << " trend_down_views=" << trend_down_views
