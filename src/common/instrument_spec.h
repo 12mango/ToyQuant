@@ -714,6 +714,62 @@ inline bool binary_outcome_exchange(const std::string& exchange)
 // The specification this repository carries for a symbol, looked up by the name the feeds, the instruments
 // and the funding files all use. False means nothing is registered for it, and a caller says what it was
 // looking for rather than getting a default that would price the wrong instrument.
+
+// P3 2026-12-28 point-in-time candidate list: 10 unregistered OKX USDT perpetuals (tickSz, ctVal from the
+// 2026-12-28 fresh snapshot; same values on the 12-24/12-25 snapshots). Pure metadata on the okx_swap_spec
+// convention (quantity scale 1e6, maker/taker 2/5 bps, one-contract minimum); no live key, no parser default,
+// no change to any registered symbol. Research branch research/p3-specs-v2 only (not main).
+
+inline InstrumentSpec okx_bico_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("BICO-USDT-SWAP", 0.000001, 1.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_core_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("CORE-USDT-SWAP", 0.000001, 1.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_ethw_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("ETHW-USDT-SWAP", 0.0001, 0.1, quantity_scale);
+}
+
+inline InstrumentSpec okx_mask_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("MASK-USDT-SWAP", 0.0001, 1.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_merl_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("MERL-USDT-SWAP", 0.00001, 1.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_okb_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("OKB-USDT-SWAP", 0.01, 0.01, quantity_scale);
+}
+
+inline InstrumentSpec okx_opn_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("OPN-USDT-SWAP", 0.00001, 10.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_people_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("PEOPLE-USDT-SWAP", 0.000001, 100.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_rave_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("RAVE-USDT-SWAP", 0.00001, 10.0, quantity_scale);
+}
+
+inline InstrumentSpec okx_xdp_swap_spec(uint64_t quantity_scale = 1000000)
+{
+    return okx_swap_spec("XDP-USDT-SWAP", 0.000001, 100.0, quantity_scale);
+}
+
 inline bool instrument_spec_of(const std::string& symbol, InstrumentSpec& out)
 {
     if (symbol == "BTCUSDT")
@@ -1024,6 +1080,57 @@ inline bool instrument_spec_of(const std::string& symbol, InstrumentSpec& out)
     if (symbol == "KALSHI-BIN-001")
     {
         out = kalshi_bin_001_spec();
+        return true;
+    }
+
+    if (symbol == "BICO-USDT-SWAP")
+    {
+        out = okx_bico_swap_spec();
+        return true;
+    }
+    if (symbol == "CORE-USDT-SWAP")
+    {
+        out = okx_core_swap_spec();
+        return true;
+    }
+    if (symbol == "ETHW-USDT-SWAP")
+    {
+        out = okx_ethw_swap_spec();
+        return true;
+    }
+    if (symbol == "MASK-USDT-SWAP")
+    {
+        out = okx_mask_swap_spec();
+        return true;
+    }
+    if (symbol == "MERL-USDT-SWAP")
+    {
+        out = okx_merl_swap_spec();
+        return true;
+    }
+    if (symbol == "OKB-USDT-SWAP")
+    {
+        out = okx_okb_swap_spec();
+        return true;
+    }
+    if (symbol == "OPN-USDT-SWAP")
+    {
+        out = okx_opn_swap_spec();
+        return true;
+    }
+    if (symbol == "PEOPLE-USDT-SWAP")
+    {
+        out = okx_people_swap_spec();
+        return true;
+    }
+    if (symbol == "RAVE-USDT-SWAP")
+    {
+        out = okx_rave_swap_spec();
+        return true;
+    }
+    if (symbol == "XDP-USDT-SWAP")
+    {
+        out = okx_xdp_swap_spec();
         return true;
     }
 
