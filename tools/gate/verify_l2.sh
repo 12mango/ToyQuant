@@ -55,6 +55,8 @@
 #   tools/gate/verify_l2.sh full  [binary]   # tier 2 only, against the stored reference
 #   tools/gate/verify_l2.sh asan            # tier 3 only, the sanitizer build
 #   tools/gate/verify_l2.sh all   [binary]   # all tiers, for accepting a change
+#   tools/gate/verify_l2.sh sweep-pick      # the sweep archive selector's self-test (AEON-like no-trades archive skipped,
+#                                           # first archive with trades chosen, SWEEP_GATE_SYMBOL pin honoured, bad pin refused)
 #
 # Binary defaults to out/build/linux-debug/toy_quant. Output is one line per tier on success, and
 # the expected/actual values on failure. Exit status is 0 when every requested tier matched.
@@ -182,6 +184,61 @@ ensure_slices() {
 
 # Sort the tokens so the comparison does not depend on the order the summary lines happen to print in.
 tokens() { tr ' ' '\n' | grep -v '^$' | sort | tr '\n' ' '; }
+
+# The sweep's 400-level archive is chosen from the day's archives whose symbol ALSO has an OKX trades CSV in
+# trades_utc. Until 2026-12-27 the code half took `ls .../*.tar.gz | head -1`, the alphabetically first archive:
+# AEON-USDT-SWAP has an 11-22 400lv archive but no okx trades CSV, so the maker sweep produced no rows and
+# check_sweep_columns.py raised FileNotFoundError -- the code gate went red for every change, unrelated to the diff
+# (measured 12-27; the archive/trades intersection for 2026-11-22 is CRV, GALA, ICP, JTO, TRB, WIF). `SWEEP_GATE_SYMBOL`
+# pins a symbol; a pin with no matching archive + trades CSV fails closed (the caller reports it and sets tool_check=1)
+# rather than silently skipping the sweep. An empty day/list returns 1; the caller then prints its skip note.
+sweep_archive_for() {
+  local day=$1 archives=$2 trades=$3 pin=${4:-} a sym
+  for a in "$archives"/*/*L2orderbook-400lv-"$day".tar.gz; do
+    [ -e "$a" ] || continue
+    sym=$(basename "$a" | sed 's/-L2orderbook.*//')
+    [ -n "$pin" ] && [ "$sym" != "$pin" ] && continue
+    [ -f "$trades/okx_trades_${day}_${sym}.csv" ] || continue
+    printf '%s\n' "$a"
+    return 0
+  done
+  return 1
+}
+
+sweep_pick_self_test() {
+  local tmp rc=0 picked
+  tmp=$(mktemp -d)
+  mkdir -p "$tmp/crypto/AEON-USDT-SWAP" "$tmp/crypto/CRV-USDT-SWAP" "$tmp/crypto/TRB-USDT-SWAP" "$tmp/crypto/trades_utc"
+  for sym in AEON-USDT-SWAP CRV-USDT-SWAP TRB-USDT-SWAP; do
+    : > "$tmp/crypto/$sym/$sym-L2orderbook-400lv-2026-11-22.tar.gz"
+  done
+  # AEON is alphabetically first and has NO trades CSV; CRV and TRB do.
+  : > "$tmp/crypto/trades_utc/okx_trades_2026-11-22_CRV-USDT-SWAP.csv"
+  : > "$tmp/crypto/trades_utc/okx_trades_2026-11-22_TRB-USDT-SWAP.csv"
+  picked=$(sweep_archive_for 2026-11-22 "$tmp/crypto" "$tmp/crypto/trades_utc" "") || picked=""
+  if [ "$(basename "${picked:-none}")" != "CRV-USDT-SWAP-L2orderbook-400lv-2026-11-22.tar.gz" ]; then
+    echo "sweep-pick self-test: an archive without a trades CSV was not skipped (picked '${picked:-none}')" >&2; rc=1
+  fi
+  picked=$(sweep_archive_for 2026-11-22 "$tmp/crypto" "$tmp/crypto/trades_utc" "TRB-USDT-SWAP") || picked=""
+  if [ "$(basename "${picked:-none}")" != "TRB-USDT-SWAP-L2orderbook-400lv-2026-11-22.tar.gz" ]; then
+    echo "sweep-pick self-test: SWEEP_GATE_SYMBOL pin was not honoured (picked '${picked:-none}')" >&2; rc=1
+  fi
+  if sweep_archive_for 2026-11-22 "$tmp/crypto" "$tmp/crypto/trades_utc" "AEON-USDT-SWAP" >/dev/null 2>&1; then
+    echo "sweep-pick self-test: a pin with no trades CSV was accepted" >&2; rc=1
+  fi
+  if sweep_archive_for 2026-11-23 "$tmp/crypto" "$tmp/crypto/trades_utc" "" >/dev/null 2>&1; then
+    echo "sweep-pick self-test: a day with no archives was accepted" >&2; rc=1
+  fi
+  rm -f "$tmp/crypto/trades_utc"/*.csv
+  if sweep_archive_for 2026-11-22 "$tmp/crypto" "$tmp/crypto/trades_utc" "" >/dev/null 2>&1; then
+    echo "sweep-pick self-test: a root with no trades CSVs was accepted" >&2; rc=1
+  fi
+  rm -rf "$tmp"
+  if [ "$rc" -eq 0 ]; then
+    echo "sweep-pick self-test OK (AEON-like archive skipped, first archive with trades chosen, pin honoured, bad pin/empty day/no-trades refused)"
+  fi
+  return $rc
+}
 
 L2_WANT=$(printf '%s' "incremental_batches=117288 submitted_orders=406 trade_reports=1 queue_ahead_consumed=55460 realized_pnl=-0.002 equity=1000" | tokens)
 L1_WANT=$(printf '%s' "submitted_orders=13734 trade_reports=2277 fill_rate=0.175872 realized_pnl=-33.7861 equity=966.196" | tokens)
@@ -682,11 +739,21 @@ assert -1.0 <= i <= 1.0 and abs(i) > 0.1, i' "$fair_line" || fairref_ok=1
   local tool_check=0
   if [ "$mode" != docs ]; then
   python3 tools/sweep/okx_maker_baseline.py --self-test > "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # After the baseline self-test's `>` above: a >> line before it would be truncated out of the log (the self-test still
+  # ran and fails the tier through tool_check, but a passing line must be visible in the tool log).
+  sweep_pick_self_test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The sweep's CSV is the contract between a C++ run and the table every research cell is read from, and until now
   # nothing ran the tool at all. Two one-minute sweeps -- the maker and an execution parent -- and then the column
   # check: about a second each once the day's cut is cached, and it catches the two failures that were invisible in the
   # table (a taker-only row's `n/a` fee, and an `[EXECUTION_ALGO]` block that stopped being parsed).
-  sweep_archive=$(ls "$TQ_DATA_DIR"/v2/crypto/*/*L2orderbook-400lv-2026-11-22.tar.gz 2>/dev/null | head -1)
+  # Archive selection (2026-12-27): the first 11-22 400lv archive whose symbol also has an OKX trades CSV -- not the
+  # alphabetically first archive, which picked AEON (no trades CSV) and made the gate red for every change.
+  # `SWEEP_GATE_SYMBOL=TRB-USDT-SWAP` pins a symbol; a pin that is unavailable fails the tool check, never skips.
+  sweep_day=2026-11-22
+  sweep_pin=${SWEEP_GATE_SYMBOL:-}
+  sweep_archive=""
+  sweep_archive=$(sweep_archive_for "$sweep_day" "$TQ_DATA_DIR/v2/crypto" "$TQ_DATA_DIR/v2/crypto/trades_utc" \
+                  "$sweep_pin") || sweep_archive=""
   if [ -n "$sweep_archive" ]; then
     sweep_symbol=$(basename "$sweep_archive" | sed 's/-L2orderbook.*//')
     sweep_work=$(mktemp -d)
@@ -704,8 +771,11 @@ assert -1.0 <= i <= 1.0 and abs(i) > 0.1, i' "$fair_line" || fairref_ok=1
     python3 tools/gate/check_sweep_columns.py "$sweep_work/maker.csv" "$sweep_work/execution.csv" \
       >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
     rm -rf "$sweep_work"
+  elif [ -n "$sweep_pin" ]; then
+    echo "sweep columns: FAIL SWEEP_GATE_SYMBOL=$sweep_pin has no 400-level archive with a trades CSV for $sweep_day under $TQ_DATA_DIR/v2/crypto" >> "$TOOL_CHECK_LOG"
+    tool_check=1
   else
-    echo "sweep columns: skipped, no 400-level archive on disk" >> "$TOOL_CHECK_LOG"
+    echo "sweep columns: skipped, no 400-level archive with a trades CSV on disk for $sweep_day under $TQ_DATA_DIR/v2/crypto" >> "$TOOL_CHECK_LOG"
   fi
   python3 tools/fetch/fetch_iex_hist.py --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The trade fetch's multi-symbol slice: one venue-wide download kept per symbol, each instrument alone -- the fix for
@@ -1099,5 +1169,6 @@ case "${1:-fast}" in
   full) require_fresh_binary || exit 1; ensure_slices; tier2 ;;
   asan) ensure_slices; tier3 ;;
   all)  require_fresh_binary || exit 1; ensure_slices; rc=0; tier0 || rc=1; tier1 || rc=1; tier2 || rc=1; tier3 || rc=1; exit $rc ;;
-  *)    echo "usage: tools/gate/verify_l2.sh smoke|code|docs [paths]|fast|ref|full|asan|all [binary]" >&2; exit 2 ;;
+  sweep-pick) sweep_pick_self_test ;;
+  *)    echo "usage: tools/gate/verify_l2.sh smoke|code|docs [paths]|fast|ref|full|asan|all|sweep-pick [binary]" >&2; exit 2 ;;
 esac
