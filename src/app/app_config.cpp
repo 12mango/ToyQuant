@@ -134,6 +134,8 @@ constexpr std::string_view kV2DasTurnoverCapPrefix = "--v2-das-turnover-cap=";
 // H2 risk/exposure normalizer flags.
 constexpr std::string_view kV2DasH2Prefix = "--v2-das-h2=";
 constexpr std::string_view kV2DasH2bPrefix = "--v2-das-h2b=";
+constexpr std::string_view kV2DasH2bFloorPrefix = "--v2-das-h2b-floor-frac=";
+constexpr std::string_view kV2DasH2bDropCapPrefix = "--v2-das-h2b-drop-cap-frac=";
 constexpr std::string_view kV2DasDepthWindowPrefix = "--v2-das-depth-window-s=";
 constexpr std::string_view kV2DasDepthMinSamplesPrefix = "--v2-das-depth-min-samples=";
 constexpr std::string_view kV2DasLmaxRateUpPrefix = "--v2-das-lmax-rate-up-per-s=";
@@ -2404,6 +2406,28 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.v2_das_h2b = (v == 1);
             }
+            else if (flag.compare(0, kV2DasH2bFloorPrefix.size(), kV2DasH2bFloorPrefix) == 0)
+            {
+                double v = 0.0;
+                std::istringstream stream(std::string(flag.substr(kV2DasH2bFloorPrefix.size())));
+                if (!(stream >> v) || !std::isfinite(v) || v < 0.0 || v >= 0.9)
+                {
+                    error = "--v2-das-h2b-floor-frac is a fraction in [0, 0.9) of E_eff (H2c-1F uses 0.80)";
+                    return false;
+                }
+                cfg.v2_das_h2b_floor_frac = v;
+            }
+            else if (flag.compare(0, kV2DasH2bDropCapPrefix.size(), kV2DasH2bDropCapPrefix) == 0)
+            {
+                double v = 0.0;
+                std::istringstream stream(std::string(flag.substr(kV2DasH2bDropCapPrefix.size())));
+                if (!(stream >> v) || !std::isfinite(v) || v < 0.0 || v >= 0.9)
+                {
+                    error = "--v2-das-h2b-drop-cap-frac is a fraction in [0, 0.9) (H2c-2C uses 0.25)";
+                    return false;
+                }
+                cfg.v2_das_h2b_drop_cap_frac = v;
+            }
             else if (flag.compare(0, kV2DasDepthWindowPrefix.size(), kV2DasDepthWindowPrefix) == 0)
             {
                 uint64_t v = 0;
@@ -3966,7 +3990,8 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             cfg.v2_das_lmax_floor_usd != 6.0 || cfg.v2_das_lmax_cap_usd != 60.0 ||
             cfg.v2_das_turnover_window_s != 300 || cfg.v2_das_turnover_ref != 1.0 ||
             cfg.v2_das_turnover_exp != 0.5 || cfg.v2_das_turnover_floor != 0.5 || cfg.v2_das_turnover_cap != 1.0 ||
-            cfg.v2_das_h2 || cfg.v2_das_h2b || cfg.v2_das_depth_window_s != 60 || cfg.v2_das_depth_min_samples != 20 ||
+            cfg.v2_das_h2 || cfg.v2_das_h2b || cfg.v2_das_h2b_floor_frac != 0.0 || cfg.v2_das_h2b_drop_cap_frac != 0.0 ||
+            cfg.v2_das_depth_window_s != 60 || cfg.v2_das_depth_min_samples != 20 ||
             cfg.v2_das_lmax_rate_up_per_s != 0.05 || cfg.v2_das_lmax_rate_down_per_s != 0.01 ||
             cfg.v2_das_exposure_headroom_frac != 0.20)
         {
@@ -3989,9 +4014,14 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 if (!(cfg.v2_das_lmax_frac > 0.0))
                 {
-                    error = "--v2-das-h2b needs --v2-das-lmax-frac > 0 (the depth fraction; H2b arms use 0.03)";
+                    error = "--v2-das-h2b needs --v2-das-lmax-frac > 0 (the depth fraction; H2b arms use 0.07)";
                     return false;
                 }
+            }
+            if ((cfg.v2_das_h2b_floor_frac > 0.0 || cfg.v2_das_h2b_drop_cap_frac > 0.0) && !cfg.v2_das_h2b)
+            {
+                error = "--v2-das-h2b-floor-frac / --v2-das-h2b-drop-cap-frac are H2c flags: they need --v2-das-h2b=1";
+                return false;
             }
             if (cfg.v2_das_h2)
             {

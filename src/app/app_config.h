@@ -666,6 +666,8 @@ struct AppConfig
     // H2b (2026-12-27): base-like envelope (L_max = 0.03*depth, target = L_max_eff/--usd-cap-k), resting-add cancel,
     // m_eff=1 when the exposure room binds. Requires --v2-das-h2=1; defaults off.
     bool v2_das_h2b = false;
+    double v2_das_h2b_floor_frac = 0.0;    // H2c-1F: L_max floor as a fraction of E_eff (0=off; 0.80)
+    double v2_das_h2b_drop_cap_frac = 0.0; // H2c-2C: max 1-min L_max fall (0=off; 0.25)
     uint64_t v2_das_depth_window_s = 60;
     uint64_t v2_das_depth_min_samples = 20;
     double v2_das_lmax_rate_up_per_s = 0.05;

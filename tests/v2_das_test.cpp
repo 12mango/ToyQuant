@@ -357,6 +357,55 @@ void test_h2b_turnover_room_and_target()
     assert(ue.l0_ct <= 21);
 }
 
+void test_h2c_floor_and_drop_cap()
+{
+    // H2c-1F: UP-like E=77.4, headroom .30 -> E_eff 54.18; floor 0.80 -> 43.344; Dmin=400, m=1 -> Lmax_raw=max(28,43.344).
+    auto c = h2b_config();
+    c.exposure_ceiling_usd = 77.4; c.target_k = 12.0;
+    c.h2b_floor_frac = 0.80; c.h2b_drop_cap_frac = 0.0;
+    assert(c.h2_ready());
+    v2_das::H2StateInputs in{};
+    in.bid_depth_raw_usd = 400; in.ask_depth_raw_usd = 400;
+    in.bid_depth_robust_usd = 400; in.ask_depth_robust_usd = 400;
+    in.turnover_usd = 10000; in.depth_warm = true; // R=10000/800=12.5 -> m=1
+    in.exposure_ceiling_usd = 77.4; in.exposure_headroom_frac = 0.30; in.ref_price = 0.25; in.ct_val = 10.0;
+    in.upc = 1e7; in.target_k = 12.0;
+    auto o = v2_das::evaluate_h2(c, in);
+    assert(o.valid && o.h2b && near(o.multiplier, 1.0));
+    assert(near(o.floor_usd, 0.80 * 54.18, 1e-6) && near(o.lmax_raw_usd, 0.80 * 54.18, 1e-6));
+    assert(near(o.lmax_usd, 0.80 * 54.18, 1e-6) && !o.drop_cap_applied);
+    // H2c-2C: 60 s drop cap. prev L_max after a 1%/s fall for 60 s = 54.18*0.99^60 = 29.6; raw now 21 (Dmin=300);
+    // rolling 60 s max = 54.18 -> floor_cap = 0.75*54.18 = 40.635; rate-limited 29.3 is raised to 40.635.
+    auto d = h2b_config();
+    d.exposure_ceiling_usd = 77.4; d.target_k = 12.0; d.h2b_floor_frac = 0.0; d.h2b_drop_cap_frac = 0.25;
+    v2_das::H2StateInputs di{};
+    di.bid_depth_raw_usd = 300; di.ask_depth_raw_usd = 300;
+    di.bid_depth_robust_usd = 300; di.ask_depth_robust_usd = 300;
+    di.turnover_usd = 10000; di.depth_warm = true;
+    di.exposure_ceiling_usd = 77.4; di.exposure_headroom_frac = 0.30; di.ref_price = 0.25; di.ct_val = 10.0;
+    di.upc = 1e7; di.target_k = 12.0;
+    di.prev_lmax_usd = 54.18 * std::pow(0.99, 60.0);
+    di.dt_s = 1.0;
+    di.rolling_lmax_max60_usd = 54.18;
+    auto od = v2_das::evaluate_h2(d, di);
+    assert(od.valid && od.h2b && od.drop_cap_applied);
+    assert(near(od.lmax_usd, 0.75 * 54.18, 1e-6));
+    // The floor does not affect AIXBT: floor .80*8.4=6.72 < room 8.4, Lmax_depth huge -> room still binds.
+    auto a = h2b_config();
+    a.exposure_ceiling_usd = 12.0; a.target_k = 8.0; a.h2b_floor_frac = 0.80;
+    v2_das::H2StateInputs ai{};
+    ai.bid_depth_raw_usd = 5000; ai.ask_depth_raw_usd = 5000;
+    ai.bid_depth_robust_usd = 5000; ai.ask_depth_robust_usd = 5000;
+    ai.turnover_usd = 10000; ai.depth_warm = true;
+    ai.exposure_ceiling_usd = 12.0; ai.exposure_headroom_frac = 0.30; ai.ref_price = 0.01; ai.ct_val = 10.0;
+    ai.upc = 1e7; ai.target_k = 8.0;
+    auto ao = v2_das::evaluate_h2(a, ai);
+    assert(ao.valid && near(ao.floor_usd, 0.80 * 8.4, 1e-6) && ao.lmax_usd > 100.0);
+    // H2c flags require H2b; a zero-flag config is H2b-identical (validated in app_config; h2_ready covers ranges).
+    auto z = h2b_config(); z.h2b_floor_frac = 0.0; z.h2b_drop_cap_frac = 0.0;
+    assert(z.h2_ready());
+}
+
 } // namespace
 
 int main()
@@ -369,6 +418,7 @@ int main()
     test_h2_dimensionless_and_rate();
     test_h2_exposure_room();
     test_h2b_turnover_room_and_target();
+    test_h2c_floor_and_drop_cap();
     std::printf("v2_das_test: ok\n");
     return 0;
 }

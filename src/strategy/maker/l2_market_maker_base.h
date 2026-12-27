@@ -1398,6 +1398,7 @@ class L2MarketMakerBase : public Strategy
         v2_h2_exp_ = v2_das::H2ExposureOutputs{};
         v2_h2_last_ts_ = 0;
         v2_h2_prev_lmax_usd_ = 0.0;
+        v2_h2_lmax_hist_.clear();
         v2_h2_this_view_ = false;
     }
 
@@ -1504,6 +1505,10 @@ class L2MarketMakerBase : public Strategy
             hin.ct_val = ct_val;
             hin.upc = upc;
             hin.target_k = config_.v2_das.target_k;
+            double roll60 = 0.0;
+            for (const auto& kv : v2_h2_lmax_hist_)
+                if (kv.first + 60000 >= view.ts && kv.second > roll60) roll60 = kv.second;
+            hin.rolling_lmax_max60_usd = roll60;
             v2_h2_state_ = v2_das::evaluate_h2(config_.v2_das, hin);
             v2_h2_exp_ = v2_das::H2ExposureOutputs{};
             v2_h2_this_view_ = false;
@@ -1512,6 +1517,10 @@ class L2MarketMakerBase : public Strategy
             {
                 v2_h2_prev_lmax_usd_ = v2_h2_state_.lmax_usd;
                 v2_h2_last_ts_ = view.ts;
+                // H2c-2C history: the rate-limited L_max the next view sees, over the trailing 60 s.
+                v2_h2_lmax_hist_.emplace_back(view.ts, v2_h2_state_.lmax_usd);
+                while (!v2_h2_lmax_hist_.empty() && v2_h2_lmax_hist_.front().first + 60000 < view.ts)
+                    v2_h2_lmax_hist_.pop_front();
             }
             // Mirror the H2 state into the legacy Outputs for shared bookkeeping/logging paths.
             v2_out_ = v2_das::Outputs{};
@@ -3788,7 +3797,7 @@ class L2MarketMakerBase : public Strategy
                              "l0_usd=%.4f exposure_l0_ct=%.2f exposure_bound=%d rate_bound=%d room_bid_ct=%.2f "
                              "room_ask_ct=%.2f room_bound_bid=%d room_bound_ask=%d clip_bid_ct=%.2f clip_ask_ct=%.2f "
                              "pos_ct=%.2f share_bound=%d room_bound=%d turn_floor=%d turn_cap=%d "
-                             "cancel_add_bid=%d cancel_add_ask=%d\n",
+                             "cancel_add_bid=%d cancel_add_ask=%d floor_usd=%.4f roll60_usd=%.4f drop_cap=%d\n",
                              static_cast<unsigned long long>(ts), it_price_,
                              static_cast<unsigned long long>(config_.v2_das.levels), h2b ? 1 : 0,
                              v2_h2_state_.bid_depth_usd,
@@ -3809,7 +3818,8 @@ class L2MarketMakerBase : public Strategy
                              static_cast<double>(v2_h2_exp_.clip_bid_ct), static_cast<double>(v2_h2_exp_.clip_ask_ct),
                              pos_ct, it_share_bound_, it_room_bound_, v2_h2_state_.turnover_floor ? 1 : 0,
                              v2_h2_state_.turnover_cap ? 1 : 0, v2_h2_cancel_add_bid_ ? 1 : 0,
-                             v2_h2_cancel_add_ask_ ? 1 : 0);
+                             v2_h2_cancel_add_ask_ ? 1 : 0, v2_h2_state_.floor_usd, v2_h2_state_.roll60_usd,
+                             v2_h2_state_.drop_cap_applied ? 1 : 0);
             }
             else
             {
@@ -3914,6 +3924,7 @@ class L2MarketMakerBase : public Strategy
     v2_das::H2ExposureOutputs v2_h2_exp_{};
     uint64_t v2_h2_last_ts_{0};
     double v2_h2_prev_lmax_usd_{0.0};
+    std::deque<std::pair<uint64_t, double>> v2_h2_lmax_hist_;
     bool v2_h2_this_view_{false};
     bool v2_h2_cancel_add_bid_{false};
     bool v2_h2_cancel_add_ask_{false};

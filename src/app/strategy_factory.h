@@ -258,6 +258,8 @@ struct StrategyFactoryConfig
     bool v2_das_h2 = false;
     bool v2_das_h2b = false;
     double v2_das_target_k = 0.0; // K = --usd-cap-k for H2b target = L_max_eff / K
+    double v2_das_h2b_floor_frac = 0.0;
+    double v2_das_h2b_drop_cap_frac = 0.0;
     uint64_t v2_das_depth_window_s = 60;
     uint64_t v2_das_depth_min_samples = 20;
     double v2_das_lmax_rate_up_per_s = 0.05;

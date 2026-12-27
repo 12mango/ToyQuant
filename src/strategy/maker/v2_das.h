@@ -66,6 +66,9 @@ struct Config
     // with K = --usd-cap-k; lmax_frac 0.03; headroom 0.30; m_eff=1 when the exposure room binds.
     bool h2b{false};
     double target_k{0.0}; // K = --usd-cap-k (seat target/L_max anchor); 0 => H2b not ready
+    // H2c (2026-12-27): H2b-1 base-envelope floor (L_max >= floor_frac * E_eff) and H2b-2 60 s L_max drop cap.
+    double h2b_floor_frac{0.0};    // 0 = off; H2c-1F uses 0.80 (of E_eff)
+    double h2b_drop_cap_frac{0.0}; // 0 = off; H2c-2C uses 0.25 (max 1-min L_max fall)
     uint64_t depth_window_s{60};      // trailing median window for robust depth
     uint64_t depth_min_samples{20};   // samples needed before the median is used (else raw)
     double lmax_rate_up_per_s{0.05};  // L_max may rise at most 5%/s
@@ -80,7 +83,9 @@ struct Config
         return h2 && armed() && exposure_ceiling_usd > 0.0 && std::isfinite(exposure_ceiling_usd) &&
                depth_min_samples > 0 && lmax_rate_up_per_s >= 0.0 && lmax_rate_down_per_s >= 0.0 &&
                exposure_headroom_frac >= 0.0 && exposure_headroom_frac < 0.9 &&
-               (!h2b || (target_k > 0.0 && std::isfinite(target_k) && lmax_frac > 0.0));
+               (!h2b || (target_k > 0.0 && std::isfinite(target_k) && lmax_frac > 0.0 &&
+                          h2b_floor_frac >= 0.0 && h2b_floor_frac < 0.9 &&
+                          h2b_drop_cap_frac >= 0.0 && h2b_drop_cap_frac < 0.9));
     }
 };
 
@@ -183,6 +188,7 @@ struct H2StateInputs
     double ct_val{0.0};
     double upc{1.0};
     double target_k{0.0};
+    double rolling_lmax_max60_usd{0.0}; // H2c-2C: max L_max over the trailing 60 s (0 on first view)
 };
 
 struct H2StateOutputs
@@ -204,6 +210,9 @@ struct H2StateOutputs
     bool depth_warm{false};
     bool h2b{false};
     bool room_bound_turnover{false}; // m_eff forced to 1 because the exposure room binds
+    double floor_usd{0.0};           // H2c-1F: floor_frac * E_eff (0 when off)
+    double roll60_usd{0.0};          // H2c-2C: rolling 60 s max L_max seen by this view
+    bool drop_cap_applied{false};    // H2c-2C: the 60 s drop cap raised the rate-limited L_max
 };
 
 inline H2StateOutputs evaluate_h2(const Config& c, const H2StateInputs& in)
@@ -259,6 +268,14 @@ inline H2StateOutputs evaluate_h2(const Config& c, const H2StateInputs& in)
         o.target_bid_usd = 0.0;
         o.target_ask_usd = 0.0;
         o.lmax_raw_usd = c.lmax_frac * o.min_depth_usd * m_eff;
+        // H2c-1F base-envelope floor: L_max cannot drop below floor_frac * E_eff (a fraction of the same seat
+        // exposure envelope as the cap; 0.80 => 43.34 USD on UP/DNA, 6.72 on AIXBT which is below its 8.4 room).
+        if (c.h2b_floor_frac > 0.0 && in.exposure_ceiling_usd > 0.0)
+        {
+            o.floor_usd = c.h2b_floor_frac * in.exposure_ceiling_usd * (1.0 - in.exposure_headroom_frac);
+            if (o.floor_usd > o.lmax_raw_usd) o.lmax_raw_usd = o.floor_usd;
+        }
+        o.roll60_usd = in.rolling_lmax_max60_usd;
     }
     else
     {
@@ -278,6 +295,19 @@ inline H2StateOutputs evaluate_h2(const Config& c, const H2StateInputs& in)
         const double hi = in.prev_lmax_usd * (1.0 + c.lmax_rate_up_per_s * dt);
         o.lmax_usd = std::clamp(o.lmax_raw_usd, lo, hi);
         o.rate_bound = o.lmax_usd != o.lmax_raw_usd;
+    }
+    // H2c-2C 60 s drop cap: L_max cannot fall by more than drop_cap_frac from its max in the trailing 60 s.
+    // Applied after the 1%/s rate limit (the rate limit alone allows up to ~45%/60 s); can raise L_max back toward
+    // the recent maximum; the exposure room (l0 = min(lmax, exposure_l0)) and P1/risk/kill remain outer.
+    if (c.h2b && c.h2b_drop_cap_frac > 0.0 && in.rolling_lmax_max60_usd > 0.0)
+    {
+        const double floor_cap = (1.0 - c.h2b_drop_cap_frac) * in.rolling_lmax_max60_usd;
+        if (o.lmax_usd < floor_cap)
+        {
+            o.lmax_usd = floor_cap;
+            o.drop_cap_applied = true;
+            o.rate_bound = true;
+        }
     }
     return o;
 }
