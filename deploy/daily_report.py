@@ -300,7 +300,7 @@ def _all_in_net(row_net, funding_usd):
     return f"{row_net + funding_usd:.6f}".rstrip("0").rstrip(".")
 
 
-def ledger_row(start_utc, end_utc, lines, groups, environment=None, source="journalctl"):
+def ledger_row(start_utc, end_utc, lines, groups, environment=None, source="journalctl", synthesis=None):
     """One row per window, for the long series the mail cannot show.
 
     The columns are the numbers the window's own journal carries, so the ledger cannot say anything the journal did not:
@@ -358,6 +358,21 @@ def ledger_row(start_utc, end_utc, lines, groups, environment=None, source="jour
             continue
     account_equity = (account.get("equity", "").replace(" USDT", "").replace(",", "")
                       if account.get("equity", "").endswith(" USDT") else "")
+    # A mixed session = an old printed session summary kept beside a record-sliced tail (not a whole-window replace).
+    # The old session's counters/equity are flagged and the tail's capture ticks are left unreconciled (2026-12-27, the
+    # 12-26 V1 row: 4 / 27,410 / 15,659 / 332 and equity 1972.83 were the old session's, capture 5.57868 matched
+    # neither session, and the tail's 54 post-only cancels / 6,177 orders were omitted from the old counters).
+    # Old session kept = a printed `[PNL]` still in the lines beside the synthesized tail; a `replace_printed` window
+    # (record rows for the whole window) has no old printed summary and is not flagged, even though its source is
+    # `mixed` (printed end-state lines beside the record block).
+    has_printed_pnl = any("[PNL]" in line and "source=synthesized-standby" not in line for line in lines)
+    mixed_old = bool(source == "mixed" and has_printed_pnl and not (synthesis or {}).get("replace_printed"))
+    raw_capture = field_of(last_execution, "captured_edge_per_unit_ticks")
+    mixed_note = ""
+    if mixed_old:
+        mixed_note = ("old_session=post_only_cancels,quote_count,price_refresh_count,risk_pause_count,equity_usd; "
+                      f"unreconciled=capture_ticks(record_tail={raw_capture or 'n/a'}); "
+                      "submitted_orders/cancel_requests=old+record_tail")
     return {
         "window_start_utc": f"{start_utc:%Y-%m-%dT%H:%MZ}",
         "window_end_utc": f"{end_utc:%H:%MZ}",
@@ -379,7 +394,7 @@ def ledger_row(start_utc, end_utc, lines, groups, environment=None, source="jour
         "quote_count": sum_field(strategies, "quote_count", integer=True),
         "price_refresh_count": sum_field(strategies, "price_refresh_count", integer=True),
         "risk_pause_count": sum_field(strategies, "risk_pause_count", integer=True),
-        "capture_ticks": field_of(last_execution, "captured_edge_per_unit_ticks"),
+        "capture_ticks": ("" if mixed_old else raw_capture),
         # The instrument's own context, before the window: three public columns, empty when the venue did not answer.
         "turnover_24h_usd": (environment or {}).get("turnover_24h_usd", ""),
         "oi_change_24h_pct": (environment or {}).get("oi_change_24h_pct", ""),
@@ -394,6 +409,9 @@ def ledger_row(start_utc, end_utc, lines, groups, environment=None, source="jour
         "funding_source": account.get("funding_source", ""),
         "read_at": account.get("read_at", ""),
         "source": source,
+        # Mixed-session flags (2026-12-27): old-session counters/equity marked and capture_ticks unreconciled; empty on
+        # a normal journal row or a pure single-session row.
+        "mixed_session": mixed_note,
     }
 
 
@@ -1009,11 +1027,13 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
     # A synthesized-standby window says so in its verdict, and names the clauses it could not stamp: a PASS here is not
     # a full-journal PASS, and a reader of the mail or the ledger row has to be able to see which is which.
     suffix = ""
+    mixed_old = bool(tail_synth and synth.get("source") == "mixed" and not synth.get("replace_printed"))
     if tail_synth:
         na = [name for name, flag in (("rate_limited", rate_na), ("capture", capture_na),
                                       ("adapter_rate_limited", adapter_rate_na)) if flag]
+        mixed_note = "; old-session counters/equity flagged; capture_ticks unreconciled" if mixed_old else ""
         suffix = f" [source={synth.get('source', 'synthesized-standby')}" + (
-            f"; n/a: {', '.join(na)}" if na else "") + "]"
+            f"; n/a: {', '.join(na)}" if na else "") + mixed_note + "]"
     if failed == ["residual"] and residual_settled:
         head = "verdict SETTLED (the [SETTLE] cleared the wind-down's residual)" + suffix
     elif not failed:
@@ -1382,7 +1402,12 @@ def record_facts(seat, start_utc, end_utc, tick=None):
                 capture_usd += quantity * edge / 1e6
                 capture_mids += 1
     unrealized = position * (last_price - average) / 1e6 if position != 0.0 else 0.0
-    net = realized + unrealized
+    # `record_facts` mirrors the engine's `[PNL]`: `gross` is the price result (realized + unrealized) and `net` is that
+    # result after the fills' paid fees, matching `[PNL] gross_pnl_usd = net_pnl_usd + fees_paid` (engine
+    # `run_accounting.cpp`). Until 2026-12-27 it set `net = realized + unrealized` and the synthesized `[PNL]` added
+    # fees into `gross`, so every record-sliced tail overstated net by its own fees ($0.392074 on the 12-26 V1 tail).
+    gross = realized + unrealized
+    net = gross - fees
     return {
         "rows": orders + cancels + reports,
         "first_ts": first_ts,
@@ -1396,6 +1421,8 @@ def record_facts(seat, start_utc, end_utc, tick=None):
         "notional": notional,
         "maker_notional": maker_notional,
         "realized": realized,
+        "unrealized": unrealized,
+        "gross": gross,
         "net": net,
         "capture_ticks": (capture_ticks_num / capture_units) if capture_units > 0 else None,
         "capture_usd": capture_usd if capture_units > 0 else None,
@@ -1412,8 +1439,10 @@ def synthesized_trade_lines(facts):
     writing a zero, so the verdict can report the explicit N/A instead of reading 0 as a failed capture.
     """
     maker, taker = facts["maker_fills"], facts["taker_fills"]
+    gross = facts["gross"]
     net = facts["net"]
     fees = facts["fees"]
+    realized = facts["realized"]
     captured = facts["capture_ticks"]
     execution = (f"[EXECUTION] submitted_orders={facts['orders']} cancel_requests={facts['cancels']} "
                  f"trade_reports={maker + taker}"
@@ -1423,8 +1452,12 @@ def synthesized_trade_lines(facts):
     return [
         f"[PORTFOLIO] maker_trade_count={maker} taker_trade_count={taker} fees_paid={fees:.8f} "
         "source=synthesized-standby",
-        (f"[PNL] gross_pnl_usd={net + fees:.8f} net_pnl_usd={net:.8f} "
-         f"gross_closed_pnl_usd={facts['realized'] + fees:.8f} closed_pnl_usd={facts['realized']:.8f} "
+        # The engine's `[PNL]` convention: gross = net + fees, gross_closed = closed + fees (`run_accounting.cpp`).
+        # The record's `realized` is the closed price result before fees, so `closed_pnl_usd` is `realized - fees`; the
+        # old `net + fees` / `net` pairing overstated both gross and net by the tail's fees (12-26 V1 tail: gross
+        # 0.813474 -> 0.421400, net 0.421400 -> 0.029326, fees 0.392074 unchanged).
+        (f"[PNL] gross_pnl_usd={gross:.8f} net_pnl_usd={net:.8f} "
+         f"gross_closed_pnl_usd={realized:.8f} closed_pnl_usd={realized - fees:.8f} "
          f"maker_notional_usd={facts['maker_notional']:.6f} source=synthesized-standby"),
         execution,
     ]
@@ -1971,6 +2004,9 @@ def compose(groups, host=None, row=None, position_units=None, units_per_contract
     if incomplete:
         lines.append("  [x] 归属/覆盖:  INCOMPLETE -- 成交/净盈亏数字保留, 但未通过 session_started_before/coverage; "
                      "原因见 verdict 行 (会话跨窗口或合成尾部无订单记录切片)")
+    mixed_note = (row.get("mixed_session") or "").strip()
+    if mixed_note:
+        lines.append(f"  [x] 混合会话:  {mixed_note}")
     lines.append(f"  [x] 席位/构建: {seat_label()} | {host or socket.gethostname()} | commit {commit or 'n/a'}")
     lines.append("")
     return subject, "\n".join(lines)
@@ -2113,7 +2149,8 @@ def main():
                          window_start=start_utc, window_end=end_utc, session_starts=session_starts)
     # The row is built before the first compose: its numbers are the subject and the body's first section, so a mail
     # that says what the row says cannot be composed from anything else.
-    row = ledger_row(start_utc, end_utc, (text or "").splitlines(), groups, environment, source=source)
+    row = ledger_row(start_utc, end_utc, (text or "").splitlines(), groups, environment, source=source,
+                     synthesis=synthesis)
     row["verdict"] = ("SETTLED" if verdict.startswith("verdict SETTLED")
                       else "PASS" if verdict.startswith("verdict PASS")
                       else "INCOMPLETE" if verdict.startswith("verdict INCOMPLETE") else "FAIL")
@@ -2309,7 +2346,11 @@ def self_test():
                              {"account": {"equity": "968.98 USDT", "read_at": "2026-12-19T00:09Z"}}, source=snap["source"])
         assert nes_row["source"] == "synthesized-standby" and nes_row["maker_trades"] == "47", nes_row
         assert nes_row["taker_trades"] == "1" and nes_row["sessions"] == "1", nes_row
-        assert abs(float(nes_row["net_pnl_usd"]) - 0.229) < 1e-6, nes_row
+        # The single-session synthesized path gets the same fee arithmetic as the mixed tail (2026-12-27): the record
+        # gross is 0.229 (24 buys @0.0641 -> 23 sells @0.0651 and the 10M taker @0.0640), fees 0.0048, so net is
+        # 0.2242. Before the fix `net` was the gross and 0.229 was asserted; the fees were paid and never subtracted.
+        assert abs(float(nes_row["net_pnl_usd"]) - 0.2242) < 1e-6, nes_row
+        assert abs(float(nes_row["gross_pnl_usd"]) - 0.229) < 1e-6 and abs(float(nes_row["fees_paid"]) - 0.0048) < 1e-9, nes_row
         assert nes_row["residual_units"] == "0" and nes_row["submitted_orders"] == "2", nes_row
         assert abs(float(nes_row["capture_ticks"]) - 0.958333) < 1e-5, nes_row
         nes_subject, nes_body = compose({"session": {"trades": "[PORTFOLIO] maker_trade_count=47",
@@ -2318,7 +2359,7 @@ def self_test():
                                           "account": {}, "host": {"commit": "abc1234"}},
                                          host="toyquant-test", row=dict(nes_row, verdict="PASS",
                                                                         verdict_detail=said.split(" -- ")[0]))
-        assert nes_subject.startswith("[LIVE]") and "0.23 U" in nes_subject, nes_subject
+        assert nes_subject.startswith("[LIVE]") and "0.22 U" in nes_subject, nes_subject
         assert "数据来源" in nes_body and "synthesized-standby" in nes_body and "n/a" in nes_body, nes_body
         # The boundary heartbeat's adapter rate counter stamps a scheduled standby close (2026-12-21): the window count
         # is the sum of the per-beat deltas, the cumulative counter splits cap from rate, and the allowance formula is
@@ -2526,7 +2567,11 @@ def self_test():
         slice_row = ledger_row(slice_start, slice_end, slice_report, {"account": {"equity": "966.08 USDT"}},
                                source=snap_slice["source"])
         assert slice_row["source"] == "mixed" and slice_row["maker_trades"] == "6", slice_row
-        assert slice_row["submitted_orders"] == "0" and slice_row["net_pnl_usd"] == "0", slice_row
+        # The whole-window record slice is not an old-session mix: income is 6 buys at 0.06 (gross 0), fees 0.0006,
+        # so net is -0.0006 (the old `net = gross` bug read 0); no old-session flags (`mixed_session` empty).
+        assert slice_row["submitted_orders"] == "0" and slice_row["net_pnl_usd"] == "-0.0006", slice_row
+        assert slice_row["gross_pnl_usd"] == "0" and slice_row["fees_paid"] == "0.0006", slice_row
+        assert slice_row["mixed_session"] == "", slice_row
         RECORD_DIR = Path("/var/lib/toyquant")
 
     # --- attribution and coverage (2026-12-19): a session that began before the window, and a tail with no record ---
@@ -3244,6 +3289,109 @@ def self_test():
         series_rows = list(csv.DictReader(series.open(encoding="utf-8")))
         assert len(series_rows) == 2, series_rows
         assert series_rows[0]["read_at"] == "2026-12-11T16:00Z" and series_rows[0]["equity_usd"] == "980.2", series_rows
+    # --- the 12-26 UP mixed session: old printed session + V1 record-sliced tail (bug fixed 2026-12-27) ---
+    # Real evidence: `tests/fixtures/up_v1_1226_fills.csv` is the 12-26 V1 fill pull (474 maker + 1 taker, fees
+    # 0.39207444, gross 0.421400); the old session's 12:24:07 [PNL] is gross 1.3527 / fees 0.0548756 / net 1.29782.
+    # Rebuilt: tail order/cancel rows make the row's counters the observed 33,587 / 33,106; the tail mid is chosen so
+    # the record's capture reads the observed 5.57868 (the real record's mid column is not in the fills pull), which
+    # the row leaves unreconciled. Funding 0.000614 (venue bills type=8 n=5) gives all-in 1.32776.
+    with tempfile.TemporaryDirectory() as mix_tmp:
+        fills = list(csv.DictReader(open(Path(__file__).resolve().parent.parent / "tests/fixtures/up_v1_1226_fills.csv")))
+        mix_start, mix_end = datetime(2026, 12, 26, 0, 1, tzinfo=timezone.utc), datetime(2026, 12, 27, 0, 0, tzinfo=timezone.utc)
+        tick = 0.00001
+        rec = ["seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,liquidity_role,fee,mid"]
+        seq = 0
+        for row in fills:
+            seq += 1
+            ts = int(datetime.fromisoformat(row["iso"].replace("Z", "+00:00")).timestamp() * 1000)
+            mid = float(row["px"]) + (5.57868 * tick if row["side"] == "buy" else -5.57868 * tick)
+            rec.append(f"{seq},report,{seq},UP-USDT-SWAP,{row['side'][0].upper()},{row['px']},{float(row['ct']) * 1e7:.0f},"
+                       f"{ts},trade,none,{row['role']},{row['fee_usd']},{mid:.10f}")
+        tail_base = int(datetime(2026, 12, 26, 12, 24, 15, tzinfo=timezone.utc).timestamp() * 1000)
+        for i in range(6177):
+            seq += 1
+            rec.append(f"{seq},order,{100000 + i},UP-USDT-SWAP,B,0.035,100000000,{tail_base + i * 100},new,none,,,")
+        for i in range(5745):
+            seq += 1
+            rec.append(f"{seq},cancel,{100000 + i},UP-USDT-SWAP,B,0.035,100000000,{tail_base + 700000 + i * 100},cancelled,user,,,")
+        for i in range(54):
+            seq += 1
+            rec.append(f"{seq},report,{100000 + i},UP-USDT-SWAP,B,0.035,100000000,{tail_base + 690000 + i * 10},cancelled,"
+                       f"post_only,maker,,,")
+        Path(mix_tmp, "live-up_orders.csv").write_text("\n".join(rec) + "\n")
+        RECORD_DIR = Path(mix_tmp)
+        mix_lines = [
+            "Dec 26 12:24:07 toyquant-test bash[1865977]: [EXECUTION] submitted_orders=27410 cancel_requests=27361 trade_reports=66 fill_rate=0.00215413 cancel_rate=0.998212 post_only_cancels=4",
+            "Dec 26 12:24:07 toyquant-test bash[1865977]: [PORTFOLIO] cash=1972.83 realized_pnl=1.29782 unrealized_pnl=0 equity=1972.83 fees_paid=0.0548756 maker_fees=0.0494572 taker_fees=0.00541835 maker_trade_count=62 taker_trade_count=4",
+            "Dec 26 12:24:07 toyquant-test bash[1865977]: [PNL] gross_pnl_usd=1.3527 net_pnl_usd=1.29782 gross_closed_pnl_usd=1.3527 closed_pnl_usd=1.29782 maker_notional_usd=247.286 net_per_fill_usd=0.019664 gross_closed_per_fill_usd=0.0204955",
+            "Dec 26 12:24:07 toyquant-test bash[1865977]: [STRATEGY_METRICS] fill_count=66 cancel_count=27361 quote_count=27410 fees_paid=0.0548756 price_refresh_count=15659 age_refresh_count=5 risk_pause_count=332",
+            "Dec 26 12:24:07 toyquant-test bash[1865977]: [RISK] fat_finger_bps=200 max_orders_per_second=20 order_burst=4 fat_finger_rejections=0 rate_limited_orders=0",
+            "Dec 27 00:00:00 toyquant-test bash[1903007]: [REGIME_TRANSITION] ts=1798329600000 from=active to=standby clip=0 cap=0 spread_ticks=3 skew_bps=0 position_units=160000000 mid=0.035925 mtm_usd=-0.204 basis_usd=0.0024561",
+            "Dec 27 00:00:00 toyquant-test bash[1903007]: [WIND-DOWN] symbol=UP-USDT-SWAP position=160000000 closed=160000000 residual=0 notional_usd=5.748 spread_bps=1.39179 fees_usd=0.0028736 fees_bps=4.9993 total_bps=6.39109",
+            "Dec 27 00:00:41 toyquant-test bash[1903007]: [HEARTBEAT] state=standby quote_age_ms=40934 risk_pause=321 position=0 fills=475 regime=standby refused_by_adapter=0 refused_delta=0 risk_paused=0 kill_switch=0 orders_sent=6177 max_orders=200000 venue_rate_limited=0 venue_rate_limited_delta=0 venue_orders_per_second=20 risk_orders_per_second=20 risk_order_burst=4",
+            "Dec 27 00:01:00 toyquant-test bash[1903007]: [REGIME_TRANSITION] ts=1798329660000 from=standby to=active clip=100000000 cap=500000000 spread_ticks=3 skew_bps=10 position_units=0 mid=0.035905 mtm_usd=-0 basis_usd=0",
+        ]
+        snap_mix = standby_snapshot("up", mix_start, mix_end, mix_lines, tick=tick)
+        assert snap_mix is not None and snap_mix["source"] == "mixed" and not snap_mix["replace_printed"], snap_mix
+        mix_report = snap_mix["kept"] + snap_mix["lines"]
+        assert any("[PNL] gross_pnl_usd=1.3527 net_pnl_usd=1.29782" in line for line in snap_mix["kept"]), snap_mix["kept"]
+        tail_pnl = next(line for line in snap_mix["lines"] if "[PNL]" in line)
+        # V1 tail: gross 0.4214, fees 0.39207444, net 0.02932556 (before the fix: gross 0.813474, net 0.421400).
+        assert "gross_pnl_usd=0.42140000 net_pnl_usd=0.02932556" in tail_pnl, tail_pnl
+        assert "gross_closed_pnl_usd=0.42140000 closed_pnl_usd=0.02932556" in tail_pnl, tail_pnl
+        old_start = {"summary": datetime(2026, 12, 26, 12, 24, 7, tzinfo=timezone.utc),
+                     "start": datetime(2026, 12, 25, 12, 24, 0, tzinfo=timezone.utc), "maker": 62.0}
+        said_mix = verdict_of(mix_report, units_per_contract=1e7, continuous=True, shared_account=True,
+                              synthesis=snap_mix, window_hours=24.0, window_start=mix_start, window_end=mix_end,
+                              session_starts=[old_start], funding_usd=0.000614)
+        assert said_mix.startswith("verdict INCOMPLETE (failed: session_started_before)"), said_mix
+        assert "old-session counters/equity flagged; capture_ticks unreconciled" in said_mix, said_mix
+        mix_account = {"equity": "1972.83 USDT", "funding_usd": 0.000614, "funding_count": 5,
+                       "funding_source": "venue-bills type=8 n=5", "read_at": "2026-12-27T00:09Z"}
+        mix_row = ledger_row(mix_start, mix_end, mix_report, {"account": mix_account}, source=snap_mix["source"],
+                             synthesis=snap_mix)
+        assert mix_row["sessions"] == "2" and mix_row["maker_trades"] == "536" and mix_row["taker_trades"] == "5", mix_row
+        # The 12-26 corrected whole-day row: gross +1.77410, fees 0.44695, net +1.32715, funding 0.000614, all-in +1.32776.
+        assert abs(float(mix_row["gross_pnl_usd"]) - 1.77410) < 1e-9, mix_row
+        # Cells round to 5-6 decimals: fees 0.44695 (0.44695004), net 1.327146 (1.32714556 -> 1.32715),
+        # all-in 1.32776 (1.32775956).
+        assert abs(float(mix_row["fees_paid"]) - 0.44695) < 1e-9, mix_row
+        assert abs(float(mix_row["net_pnl_usd"]) - 1.327146) < 1e-6 and round(float(mix_row["net_pnl_usd"]), 5) == 1.32715, mix_row
+        assert abs(float(mix_row["net_pnl_all_in_usd"]) - 1.32776) < 1e-9, mix_row
+        # Old-session counters/equity flagged; capture_ticks unreconciled and left empty (was 5.57868).
+        assert mix_row["submitted_orders"] == "33587" and mix_row["cancel_requests"] == "33106", mix_row
+        assert mix_row["post_only_cancels"] == "4" and mix_row["quote_count"] == "27410", mix_row
+        assert mix_row["price_refresh_count"] == "15659" and mix_row["risk_pause_count"] == "332", mix_row
+        assert mix_row["equity_usd"] == "1972.83" and mix_row["capture_ticks"] == "", mix_row
+        assert mix_row["source"] == "mixed" and mix_row["markout_ticks"] == "", mix_row
+        assert mix_row["mixed_session"] == ("old_session=post_only_cancels,quote_count,price_refresh_count,risk_pause_count,"
+                                            "equity_usd; unreconciled=capture_ticks(record_tail=5.57868); "
+                                            "submitted_orders/cancel_requests=old+record_tail"), mix_row
+        mix_verdict_row = dict(mix_row, verdict="INCOMPLETE", verdict_detail=said_mix.split(" -- ")[0])
+        mix_subject, mix_body = compose({"session": {"trades": "[PORTFOLIO] maker_trade_count=536",
+                                                     "pnl": "[PNL] net_pnl_usd=1.32715"},
+                                          "window": {"clocks": "UTC 00:01-00:00"}, "account": {}, "host": {"commit": "abc1234"}},
+                                         host="toyquant-test", row=mix_verdict_row)
+        assert mix_subject.startswith("[ALERT][UP] 2026-12-26") and "INCOMPLETE (failed: session_started_before)" in mix_subject, mix_subject
+        assert "混合会话" in mix_body and "unreconciled=capture_ticks(record_tail=5.57868)" in mix_body, mix_body
+        RECORD_DIR = Path("/var/lib/toyquant")
+
+    # A pure single-session printed window is unchanged (no synthesis, no mixed flags): gross/net/fees/capture are the
+    # journal's own printed numbers and `mixed_session` is empty.
+    single_lines = [
+        "Dec 26 12:30:01 toyquant-test bash[1]: [EXECUTION] submitted_orders=10 cancel_requests=9 post_only_cancels=1 captured_edge_per_unit_ticks=2.5",
+        "Dec 26 12:30:01 toyquant-test bash[1]: [PORTFOLIO] maker_trade_count=25 taker_trade_count=0 fees_paid=0.1",
+        "Dec 26 12:30:01 toyquant-test bash[1]: [PNL] gross_pnl_usd=0.5 net_pnl_usd=0.4",
+        "Dec 26 12:30:01 toyquant-test bash[1]: [RECON] at=end position venue_units=0 ledger_units=0 position_break=0 status=ok",
+        "Dec 26 12:30:01 toyquant-test bash[1]: [RECON] at=end venue_equity_usd=1000 ledger_equity_usd=1000 status=ok",
+    ]
+    single_row = ledger_row(datetime(2026, 12, 26, 12, 30, tzinfo=timezone.utc),
+                            datetime(2026, 12, 26, 13, 0, tzinfo=timezone.utc), single_lines,
+                            {"account": {"equity": "1000 USDT"}})
+    assert single_row["source"] == "journalctl" and single_row["sessions"] == "1", single_row
+    assert single_row["gross_pnl_usd"] == "0.5" and single_row["net_pnl_usd"] == "0.4" and single_row["fees_paid"] == "0.1", single_row
+    assert single_row["capture_ticks"] == "2.5" and single_row["mixed_session"] == "", single_row
+    assert single_row["post_only_cancels"] == "1" and single_row["submitted_orders"] == "10", single_row
     print("daily_report self-test OK")
     return 0
 

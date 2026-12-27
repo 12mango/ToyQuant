@@ -55,9 +55,9 @@ run_pass() {
 }
 
 stall_one() {  # stall_one <seat> <unit>: 0 quiet, 1 alarm -- the seat is scheduled to trade but is not quoting
-  local seat=$1 unit=$2 yaml="$etc_dir/live-$1.yaml" envf="$etc_dir/live-$1.env" runtime out rc now_hhmm status=0
+  local seat=$1 unit=$2 yaml="$etc_dir/live-$1.yaml" envf="$etc_dir/live-$1.env" runtime out rc now_clock status=0
   runtime="$record_dir/runtime-${seat}.json"
-  now_hhmm=$(date -u +%H:%M)
+  now_clock=$(date -u +%H:%M:%S)
   # **A deliberate stop is a persisted hold, not an absence.** `--ops stop --seat <s>` writes `$etc_dir/stopped-<s>`
   # as `<epoch> <UTC> <action>`; a held seat whose unit is down is a stop a person chose, not a dark seat. Measured
   # 2026-12-15: a scheduled seat stopped on a risk-off mailed the GUARD alarm every 10-minute tick while its schedule
@@ -105,9 +105,11 @@ stall_one() {  # stall_one <seat> <unit>: 0 quiet, 1 alarm -- the seat is schedu
         status=1
       fi
       if [ -x "$health_schedule" ]; then
-        out=$("$health_schedule" --config "$yaml" --state "$runtime" --seat "$seat" --now "$now_hhmm" 2>&1); rc=$?
+        out=$("$health_schedule" --config "$yaml" --state "$runtime" --seat "$seat" --now "$now_clock" \
+                             --boundary-grace-s "${STALL_BOUNDARY_GRACE_S:-15}" 2>&1); rc=$?
       elif [ -f "$health_schedule" ]; then
-        out=$("$python3" "$health_schedule" --config "$yaml" --state "$runtime" --seat "$seat" --now "$now_hhmm" 2>&1); rc=$?
+        out=$("$python3" "$health_schedule" --config "$yaml" --state "$runtime" --seat "$seat" --now "$now_clock" \
+                             --boundary-grace-s "${STALL_BOUNDARY_GRACE_S:-15}" 2>&1); rc=$?
       else
         rc=0; out=""
       fi
@@ -115,13 +117,18 @@ stall_one() {  # stall_one <seat> <unit>: 0 quiet, 1 alarm -- the seat is schedu
         # A schedule row turns at a minute boundary and the engine applies it at its next market view. Measured
         # 2026-12-12 09:00:18Z: the guard read the NES runtime 19 s before the engine's 09:00:37 [REGIME_TRANSITION] and
         # mailed an alarm for a seat that was never stalled. The check gets one grace, on a re-read clock, before the
-        # row is called a stall.
+        # row is called a stall; the check itself also allows a runtime matching the adjacent schedule row within
+        # STALL_BOUNDARY_GRACE_S (default 15 s) of a row boundary -- the 2026-12-27 00:00:50Z UP read was 10 s before
+        # the 00:01 return-to-active boundary while the engine's active->standby landed at 00:00:59.708Z. Outside that
+        # grace (or on any mismatched parameter) health_schedule still fails closed.
         sleep "${STALL_GRACE_S:-45}"
-        now_hhmm=$(date -u +%H:%M)
+        now_clock=$(date -u +%H:%M:%S)
         if [ -x "$health_schedule" ]; then
-          out=$("$health_schedule" --config "$yaml" --state "$runtime" --seat "$seat" --now "$now_hhmm" 2>&1); rc=$?
+          out=$("$health_schedule" --config "$yaml" --state "$runtime" --seat "$seat" --now "$now_clock" \
+                               --boundary-grace-s "${STALL_BOUNDARY_GRACE_S:-15}" 2>&1); rc=$?
         else
-          out=$("$python3" "$health_schedule" --config "$yaml" --state "$runtime" --seat "$seat" --now "$now_hhmm" 2>&1); rc=$?
+          out=$("$python3" "$health_schedule" --config "$yaml" --state "$runtime" --seat "$seat" --now "$now_clock" \
+                               --boundary-grace-s "${STALL_BOUNDARY_GRACE_S:-15}" 2>&1); rc=$?
         fi
       fi
       case "$rc" in
@@ -262,6 +269,16 @@ self_test() {
   if [ "$rc" != 0 ]; then
     echo "reject_guard_seats self-test: a matching runtime alarmed (rc=$rc): $out" >&2; rm -rf "$tmp"; return 1
   fi
+  # The health check is called on a second-resolution clock and with the boundary grace (2026-12-27): the 00:00:50Z
+  # read must be distinguishable from 00:00:00 and the ±15 s boundary allowance is the checker's, not a retry.
+  printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/health_args"\nexit 0\n' "$tmp" > "$tmp/fake_health.sh"; chmod +x "$tmp/fake_health.sh"
+  out=$(stall_pass 2>&1); rc=$?
+  if [ "$rc" != 0 ] || ! grep -qx -- '--boundary-grace-s' "$tmp/health_args" || ! grep -qx -- '15' "$tmp/health_args" \
+      || ! grep -qE '^[0-9]{2}:[0-9]{2}:[0-9]{2}$' "$tmp/health_args"; then
+    echo "reject_guard_seats self-test: the health check was not called with --boundary-grace-s 15 and an HH:MM:SS clock (rc=$rc): $(tr '\n' ' ' < "$tmp/health_args" 2>/dev/null)" >&2
+    rm -rf "$tmp"; return 1
+  fi
+  printf '#!/bin/sh\nexit 0\n' > "$tmp/fake_health.sh"; chmod +x "$tmp/fake_health.sh"
   seat_live() { return 1; }
   out=$(stall_pass 2>&1); rc=$?
   if [ "$rc" != 1 ] || ! grep -q 'the seat is dark' <<< "$out"; then
