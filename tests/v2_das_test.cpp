@@ -153,6 +153,142 @@ void test_invalid_and_custom_config()
     assert(near(o.lmax_usd, 8.0)); // 0.8%*1000*0.5=4 -> floor 8
 }
 
+v2_das::Config h2_config()
+{
+    v2_das::Config c;
+    c.h2 = true;
+    c.target_frac = 0.001;
+    c.lmax_frac = 0.008;
+    c.exposure_ceiling_usd = 12.0;
+    return c;
+}
+
+void test_h2_dimensionless_and_rate()
+{
+    // H2 is off until h2=true and both fractions are set; a legacy config with h2=false is not H2.
+    v2_das::Config off;
+    off.h2 = true;
+    assert(!off.h2_ready());
+    assert(!v2_das::evaluate_h2(off, v2_das::H2StateInputs{1000, 1000, 2000, 2000, 4000, 1, 0, 1, true}).valid);
+    auto c = h2_config();
+    assert(c.h2_ready());
+    // Robust depth is used when warm: raw 1000/1000 but robust 2000/2000, R=1 -> m=1.
+    auto o = v2_das::evaluate_h2(c, v2_das::H2StateInputs{1000, 1000, 2000, 2000, 4000, 10, 0.0, 1.0, true});
+    assert(o.valid && o.depth_warm);
+    assert(near(o.bid_depth_usd, 2000.0) && near(o.min_depth_usd, 2000.0) && near(o.total_depth_usd, 4000.0));
+    assert(near(o.turnover_ratio, 1.0) && near(o.multiplier, 1.0));
+    assert(near(o.target_bid_usd, 2.0) && near(o.target_ask_usd, 2.0)); // 0.001 * 2000
+    assert(near(o.lmax_raw_usd, 16.0) && near(o.lmax_usd, 16.0));     // 0.008 * 2000, no $ caps
+    // No fixed-dollar target/L_max tiers: a huge book gives > $4.30 / > $60 (the old caps), a tiny book gives < $0.75 / < $6.
+    auto big = v2_das::evaluate_h2(c, v2_das::H2StateInputs{100000, 100000, 100000, 100000, 200000, 10, 0.0, 1.0, true});
+    assert(big.valid && near(big.target_bid_usd, 100.0) && near(big.lmax_usd, 800.0));
+    auto small = v2_das::evaluate_h2(c, v2_das::H2StateInputs{100, 100, 100, 100, 200, 10, 0.0, 1.0, true});
+    assert(small.valid && near(small.target_bid_usd, 0.1) && near(small.lmax_usd, 0.8));
+    // Not warm: raw depth is used and the robust fields ignored.
+    auto cold = v2_das::evaluate_h2(c, v2_das::H2StateInputs{1000, 1000, 9000, 9000, 2000, 10, 0.0, 1.0, false});
+    assert(cold.valid && !cold.depth_warm && near(cold.bid_depth_usd, 1000.0) && near(cold.lmax_usd, 8.0));
+    // Turnover floor: zero turnover -> m=0.5; target/lmax scale by 0.5, no floor is applied.
+    auto low = v2_das::evaluate_h2(c, v2_das::H2StateInputs{2000, 2000, 2000, 2000, 0.0, 0, 0.0, 1.0, true});
+    assert(low.valid && near(low.multiplier, 0.5) && low.turnover_floor);
+    assert(near(low.target_bid_usd, 1.0) && near(low.lmax_usd, 8.0));
+    // Turnover off (W=0): m=1 regardless.
+    c.turnover_window_s = 0;
+    auto no_turn = v2_das::evaluate_h2(c, v2_das::H2StateInputs{2000, 2000, 2000, 2000, 0.0, 0, 0.0, 1.0, true});
+    assert(near(no_turn.multiplier, 1.0) && near(no_turn.turnover_ratio, 0.0) && !no_turn.turnover_floor);
+    c.turnover_window_s = 300;
+    // Rate limit: prev 100, raw 800, dt 1 s -> up <= 5%/s -> 105; raw 0.8 -> down <= 1%/s -> 99.
+    auto up = v2_das::evaluate_h2(c, v2_das::H2StateInputs{100000, 100000, 100000, 100000, 200000, 10, 100.0, 1.0, true});
+    assert(up.valid && up.rate_bound && near(up.lmax_raw_usd, 800.0) && near(up.lmax_usd, 105.0));
+    auto dn = v2_das::evaluate_h2(c, v2_das::H2StateInputs{100, 100, 100, 100, 200, 10, 100.0, 1.0, true});
+    assert(dn.valid && dn.rate_bound && near(dn.lmax_raw_usd, 0.8) && near(dn.lmax_usd, 99.0));
+    // dt is capped at 5 s: prev 100, raw 800 -> at most 100*(1+0.05*5)=125.
+    auto slow = v2_das::evaluate_h2(c, v2_das::H2StateInputs{100000, 100000, 100000, 100000, 200000, 10, 100.0, 100.0, true});
+    assert(slow.valid && slow.rate_bound && near(slow.lmax_usd, 125.0));
+    // First valid view (prev 0) is not rate-limited.
+    auto first = v2_das::evaluate_h2(c, v2_das::H2StateInputs{100000, 100000, 100000, 100000, 200000, 10, 0.0, 1.0, true});
+    assert(first.valid && !first.rate_bound && near(first.lmax_usd, 800.0));
+    // H2 requires the exposure ceiling: E=0 -> not ready, invalid.
+    auto no_e = h2_config();
+    no_e.exposure_ceiling_usd = 0.0;
+    assert(!no_e.h2_ready());
+    assert(!v2_das::evaluate_h2(no_e, v2_das::H2StateInputs{1000, 1000, 1000, 1000, 2000, 1, 0, 1, true}).valid);
+}
+
+void test_h2_exposure_room()
+{
+    auto c = h2_config(); // E=12, headroom .20 -> E_eff 9.6; ref .01, ctVal 10 -> 96 ct at 9.6
+    v2_das::H2ExposureInputs in{};
+    in.target_bid_usd = 4.0;
+    in.target_ask_usd = 4.0;
+    in.lmax_usd = 20.0; // 200 ct depth L_max, exposure room binds to 96
+    in.ref_price = 0.01;
+    in.ct_val = 10.0;
+    in.upc = 1e7;
+    in.exposure_ceiling_usd = 12.0;
+    in.exposure_headroom_frac = 0.20;
+    in.min_ct = 1;
+    in.lot = 1;
+    auto o = v2_das::exposure_clips_h2(c, in);
+    assert(o.valid);
+    assert(o.exposure_l0_ct == 96 && o.lmax_ct == 200 && o.l0_ct == 96 && o.exposure_bound);
+    assert(near(o.l0_usd, 9.6));
+    assert(o.target_bid_ct == 40 && o.target_ask_ct == 40);
+    assert(o.room_bid_ct == 96 && o.room_ask_ct == 96);
+    assert(o.clip_bid_ct == 40 && o.clip_ask_ct == 40 && !o.room_bound_bid && !o.room_bound_ask);
+    // Long 80 ct (800,000,000 units): bid room 96-80=16 -> clip 16; ask room 96+80=176 -> clip 40 (a sell may
+    // reduce to flat and at most l0 on the short side, so a 40 ct sell is not room-bound).
+    in.position_units = 800000000.0;
+    o = v2_das::exposure_clips_h2(c, in);
+    assert(o.room_bid_ct == 16 && o.room_bound_bid && o.clip_bid_ct == 16);
+    assert(o.room_ask_ct == 176 && !o.room_bound_ask && o.clip_ask_ct == 40);
+    // Long 96 ct: bid room 0 -> clip 0; ask room 192 -> clip 40 (reducing/flip bounded by l0, not unbounded).
+    in.position_units = 960000000.0;
+    o = v2_das::exposure_clips_h2(c, in);
+    assert(o.room_bid_ct == 0 && o.clip_bid_ct == 0 && o.room_bound_bid);
+    assert(o.room_ask_ct == 192 && o.clip_ask_ct == 40);
+    // Short 50 ct: ask room 96-50=46 -> target 40 fits; bid room 96+50=146 -> 40.
+    in.position_units = -500000000.0;
+    o = v2_das::exposure_clips_h2(c, in);
+    assert(o.room_bid_ct == 146 && o.clip_bid_ct == 40);
+    assert(o.room_ask_ct == 46 && o.clip_ask_ct == 40 && !o.room_bound_ask);
+    // Depth L_max below the exposure room: l0 = lmax, no exposure bind; a long 40 ct leaves room 10 -> clip 10.
+    in.lmax_usd = 5.0; // 50 ct
+    in.position_units = 400000000.0;
+    o = v2_das::exposure_clips_h2(c, in);
+    assert(o.lmax_ct == 50 && o.exposure_l0_ct == 96 && o.l0_ct == 50 && !o.exposure_bound);
+    assert(o.room_bid_ct == 10 && o.clip_bid_ct == 10 && o.room_bound_bid);
+    assert(o.room_ask_ct == 90 && o.clip_ask_ct == 40);
+    // Two orders per side split the room: flat, l0 96 -> 48 per order; target 60 -> clip 48 (room-bound).  In the
+    // flip case long 80, orders 2: bid room 8, ask room 88 -> clips 8/40.
+    in.lmax_usd = 20.0;
+    in.position_units = 0.0;
+    in.target_bid_usd = 6.0;
+    in.target_ask_usd = 6.0;
+    in.orders_per_side = 2;
+    o = v2_das::exposure_clips_h2(c, in);
+    assert(o.room_bid_ct == 48 && o.clip_bid_ct == 48 && o.room_bound_bid && o.room_bound_ask);
+    in.position_units = 800000000.0;
+    o = v2_das::exposure_clips_h2(c, in);
+    assert(o.room_bid_ct == 8 && o.clip_bid_ct == 8);
+    assert(o.room_ask_ct == 88 && o.clip_ask_ct == 60 && !o.room_bound_ask);
+    in.orders_per_side = 1;
+    // No fixed-dollar floor: a $0.01 target is one physical contract; a sub-contract L_max gives no adds.
+    in.lmax_usd = 0.05; // 0 ct at .01*10 (sub-contract L_max -> no adds)
+    in.position_units = 0.0;
+    in.target_bid_usd = 0.01;
+    in.target_ask_usd = 0.01;
+    o = v2_das::exposure_clips_h2(c, in);
+    assert(o.lmax_ct == 0 && o.l0_ct == 0 && o.clip_bid_ct == 0 && o.clip_ask_ct == 0);
+    // A target below one contract is raised to the physical minimum only when L_max/room can fund it.
+    in.lmax_usd = 20.0;
+    o = v2_das::exposure_clips_h2(c, in);
+    assert(o.target_bid_ct == 1 && o.clip_bid_ct == 1 && o.clip_ask_ct == 1);
+    // H2 is off when exposure ceiling is missing; legacy config is not H2.
+    auto no_e = c;
+    no_e.exposure_ceiling_usd = 0.0;
+    assert(!v2_das::exposure_clips_h2(no_e, in).valid);
+}
+
 } // namespace
 
 int main()
@@ -162,6 +298,8 @@ int main()
     test_global_floors_caps_and_sides();
     test_continuity_and_monotonicity();
     test_invalid_and_custom_config();
+    test_h2_dimensionless_and_rate();
+    test_h2_exposure_room();
     std::printf("v2_das_test: ok\n");
     return 0;
 }

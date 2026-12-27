@@ -666,6 +666,15 @@ struct AppConfig
     double v2_das_turnover_exp = 0.5;
     double v2_das_turnover_floor = 0.5;
     double v2_das_turnover_cap = 1.0;
+    // H2 risk/exposure normalizer (replay-only, default off; V2_DAS_H2_PREREG.md): no fixed-dollar target/L_max
+    // tiers; robust 60 s median depth, rate-limited L_max, and clip/L_max bound to the --max-exposure-usd room
+    // before fills. The H2 arms pass h2=1 + target/lmax fracs and none of the legacy usd tiers.
+    bool v2_das_h2 = false;
+    uint64_t v2_das_depth_window_s = 60;
+    uint64_t v2_das_depth_min_samples = 20;
+    double v2_das_lmax_rate_up_per_s = 0.05;
+    double v2_das_lmax_rate_down_per_s = 0.01;
+    double v2_das_exposure_headroom_frac = 0.20;
     double jump_ticks = 0.0;
     uint64_t jump_cooldown_ms = 0;
     // The same cooldown written in basis points of the current mid: when `jump_bps > 0` the trigger compares the

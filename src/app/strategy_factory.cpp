@@ -311,6 +311,13 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
             .turnover_exp = config.v2_das_turnover_exp,
             .turnover_floor = config.v2_das_turnover_floor,
             .turnover_cap = config.v2_das_turnover_cap,
+            .h2 = config.v2_das_h2,
+            .depth_window_s = config.v2_das_depth_window_s,
+            .depth_min_samples = config.v2_das_depth_min_samples,
+            .lmax_rate_up_per_s = config.v2_das_lmax_rate_up_per_s,
+            .lmax_rate_down_per_s = config.v2_das_lmax_rate_down_per_s,
+            .exposure_headroom_frac = config.v2_das_exposure_headroom_frac,
+            .exposure_ceiling_usd = config.max_exposure_usd,
         };
         base_config.signal.flow_guard = config.flow_guard;
         // The live candidate's mode: the depth head with the flow guards off. The mode is a whole arm, so it sets the
