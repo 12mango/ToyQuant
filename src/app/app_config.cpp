@@ -118,6 +118,29 @@ constexpr std::string_view kObiAdverseThresholdPrefix = "--obi-adverse-threshold
 constexpr std::string_view kObiAdverseTicksPrefix = "--obi-adverse-ticks=";
 // The B5 top-1 imbalance guard (replay-only): the at-risk side is cancelled and withheld at or above this magnitude.
 constexpr std::string_view kObiCancelThresholdPrefix = "--obi-cancel-threshold=";
+// V2 Module 2 generic depth-adaptive sizing (replay-only, out/v2daswork).
+constexpr std::string_view kV2DasLevelsPrefix = "--v2-das-levels=";
+constexpr std::string_view kV2DasTargetFracPrefix = "--v2-das-target-frac=";
+constexpr std::string_view kV2DasTargetFloorPrefix = "--v2-das-target-floor-usd=";
+constexpr std::string_view kV2DasTargetCapPrefix = "--v2-das-target-cap-usd=";
+constexpr std::string_view kV2DasLmaxFracPrefix = "--v2-das-lmax-frac=";
+constexpr std::string_view kV2DasLmaxFloorPrefix = "--v2-das-lmax-floor-usd=";
+constexpr std::string_view kV2DasLmaxCapPrefix = "--v2-das-lmax-cap-usd=";
+constexpr std::string_view kV2DasTurnoverWindowPrefix = "--v2-das-turnover-window-s=";
+constexpr std::string_view kV2DasTurnoverRefPrefix = "--v2-das-turnover-ref=";
+constexpr std::string_view kV2DasTurnoverExpPrefix = "--v2-das-turnover-exp=";
+constexpr std::string_view kV2DasTurnoverFloorPrefix = "--v2-das-turnover-floor=";
+constexpr std::string_view kV2DasTurnoverCapPrefix = "--v2-das-turnover-cap=";
+// H2 risk/exposure normalizer flags.
+constexpr std::string_view kV2DasH2Prefix = "--v2-das-h2=";
+constexpr std::string_view kV2DasH2bPrefix = "--v2-das-h2b=";
+constexpr std::string_view kV2DasH2bFloorPrefix = "--v2-das-h2b-floor-frac=";
+constexpr std::string_view kV2DasH2bDropCapPrefix = "--v2-das-h2b-drop-cap-frac=";
+constexpr std::string_view kV2DasDepthWindowPrefix = "--v2-das-depth-window-s=";
+constexpr std::string_view kV2DasDepthMinSamplesPrefix = "--v2-das-depth-min-samples=";
+constexpr std::string_view kV2DasLmaxRateUpPrefix = "--v2-das-lmax-rate-up-per-s=";
+constexpr std::string_view kV2DasLmaxRateDownPrefix = "--v2-das-lmax-rate-down-per-s=";
+constexpr std::string_view kV2DasExposureHeadroomPrefix = "--v2-das-exposure-headroom-frac=";
 constexpr std::string_view kFlowGuardPrefix = "--flow-guard=";
 constexpr std::string_view kTradeWindowPrefix = "--trade-window=";
 constexpr std::string_view kToxicityFlowThresholdPrefix = "--toxicity-flow-threshold=";
@@ -2224,6 +2247,247 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.obi_cancel_threshold = threshold;
             }
+            // V2 Module 2 generic DAS (replay-only, default off): coin-agnostic depth + natural-turnover sizing.
+            else if (flag.compare(0, kV2DasLevelsPrefix.size(), kV2DasLevelsPrefix) == 0)
+            {
+                uint64_t v = 0;
+                std::istringstream stream(std::string(flag.substr(kV2DasLevelsPrefix.size())));
+                if (!(stream >> v) || v < 1 || v > 10)
+                {
+                    error = "--v2-das-levels is a depth level count in [1, 10]";
+                    return false;
+                }
+                cfg.v2_das_levels = v;
+            }
+            else if (flag.compare(0, kV2DasTargetFracPrefix.size(), kV2DasTargetFracPrefix) == 0)
+            {
+                double v = 0.0;
+                std::istringstream stream(std::string(flag.substr(kV2DasTargetFracPrefix.size())));
+                if (!(stream >> v) || !std::isfinite(v) || v <= 0.0 || v > 1.0)
+                {
+                    error = "--v2-das-target-frac is a fraction of own-side depth USD in (0, 1]";
+                    return false;
+                }
+                cfg.v2_das_target_frac = v;
+            }
+            else if (flag.compare(0, kV2DasTargetFloorPrefix.size(), kV2DasTargetFloorPrefix) == 0)
+            {
+                double v = 0.0;
+                std::istringstream stream(std::string(flag.substr(kV2DasTargetFloorPrefix.size())));
+                if (!(stream >> v) || !std::isfinite(v) || v <= 0.0 || v > 1000.0)
+                {
+                    error = "--v2-das-target-floor-usd is USD in (0, 1000]";
+                    return false;
+                }
+                cfg.v2_das_target_floor_usd = v;
+            }
+            else if (flag.compare(0, kV2DasTargetCapPrefix.size(), kV2DasTargetCapPrefix) == 0)
+            {
+                double v = 0.0;
+                std::istringstream stream(std::string(flag.substr(kV2DasTargetCapPrefix.size())));
+                if (!(stream >> v) || !std::isfinite(v) || v <= 0.0 || v > 1000.0)
+                {
+                    error = "--v2-das-target-cap-usd is USD in (0, 1000]";
+                    return false;
+                }
+                cfg.v2_das_target_cap_usd = v;
+            }
+            else if (flag.compare(0, kV2DasLmaxFracPrefix.size(), kV2DasLmaxFracPrefix) == 0)
+            {
+                double v = 0.0;
+                std::istringstream stream(std::string(flag.substr(kV2DasLmaxFracPrefix.size())));
+                if (!(stream >> v) || !std::isfinite(v) || v <= 0.0 || v > 1.0)
+                {
+                    error = "--v2-das-lmax-frac is a fraction of the thinner-side depth USD in (0, 1]";
+                    return false;
+                }
+                cfg.v2_das_lmax_frac = v;
+            }
+            else if (flag.compare(0, kV2DasLmaxFloorPrefix.size(), kV2DasLmaxFloorPrefix) == 0)
+            {
+                double v = 0.0;
+                std::istringstream stream(std::string(flag.substr(kV2DasLmaxFloorPrefix.size())));
+                if (!(stream >> v) || !std::isfinite(v) || v <= 0.0 || v > 1000.0)
+                {
+                    error = "--v2-das-lmax-floor-usd is USD in (0, 1000]";
+                    return false;
+                }
+                cfg.v2_das_lmax_floor_usd = v;
+            }
+            else if (flag.compare(0, kV2DasLmaxCapPrefix.size(), kV2DasLmaxCapPrefix) == 0)
+            {
+                double v = 0.0;
+                std::istringstream stream(std::string(flag.substr(kV2DasLmaxCapPrefix.size())));
+                if (!(stream >> v) || !std::isfinite(v) || v <= 0.0 || v > 1000.0)
+                {
+                    error = "--v2-das-lmax-cap-usd is USD in (0, 1000]";
+                    return false;
+                }
+                cfg.v2_das_lmax_cap_usd = v;
+            }
+            else if (flag.compare(0, kV2DasTurnoverWindowPrefix.size(), kV2DasTurnoverWindowPrefix) == 0)
+            {
+                uint64_t v = 0;
+                std::istringstream stream(std::string(flag.substr(kV2DasTurnoverWindowPrefix.size())));
+                if (!(stream >> v) || v > 3600)
+                {
+                    error = "--v2-das-turnover-window-s is seconds in [0, 3600] (0 = turnover off)";
+                    return false;
+                }
+                cfg.v2_das_turnover_window_s = v;
+            }
+            else if (flag.compare(0, kV2DasTurnoverRefPrefix.size(), kV2DasTurnoverRefPrefix) == 0)
+            {
+                double v = 0.0;
+                std::istringstream stream(std::string(flag.substr(kV2DasTurnoverRefPrefix.size())));
+                if (!(stream >> v) || !std::isfinite(v) || v <= 0.0 || v > 1000.0)
+                {
+                    error = "--v2-das-turnover-ref is R_ref in (0, 1000]";
+                    return false;
+                }
+                cfg.v2_das_turnover_ref = v;
+            }
+            else if (flag.compare(0, kV2DasTurnoverExpPrefix.size(), kV2DasTurnoverExpPrefix) == 0)
+            {
+                double v = 0.0;
+                std::istringstream stream(std::string(flag.substr(kV2DasTurnoverExpPrefix.size())));
+                if (!(stream >> v) || !std::isfinite(v) || v <= 0.0 || v > 2.0)
+                {
+                    error = "--v2-das-turnover-exp is the exponent in (0, 2]";
+                    return false;
+                }
+                cfg.v2_das_turnover_exp = v;
+            }
+            else if (flag.compare(0, kV2DasTurnoverFloorPrefix.size(), kV2DasTurnoverFloorPrefix) == 0)
+            {
+                double v = 0.0;
+                std::istringstream stream(std::string(flag.substr(kV2DasTurnoverFloorPrefix.size())));
+                if (!(stream >> v) || !std::isfinite(v) || v <= 0.0 || v > 1.0)
+                {
+                    error = "--v2-das-turnover-floor is m_floor in (0, 1]";
+                    return false;
+                }
+                cfg.v2_das_turnover_floor = v;
+            }
+            else if (flag.compare(0, kV2DasTurnoverCapPrefix.size(), kV2DasTurnoverCapPrefix) == 0)
+            {
+                double v = 0.0;
+                std::istringstream stream(std::string(flag.substr(kV2DasTurnoverCapPrefix.size())));
+                if (!(stream >> v) || !std::isfinite(v) || v < 0.0 || v > 10.0)
+                {
+                    error = "--v2-das-turnover-cap is m_cap in [0, 10]";
+                    return false;
+                }
+                cfg.v2_das_turnover_cap = v;
+            }
+            // H2 risk/exposure normalizer (replay-only, default off).
+            else if (flag == "--v2-das-h2")
+            {
+                cfg.v2_das_h2 = true;
+            }
+            else if (flag.compare(0, kV2DasH2Prefix.size(), kV2DasH2Prefix) == 0)
+            {
+                int v = -1;
+                std::istringstream stream(std::string(flag.substr(kV2DasH2Prefix.size())));
+                if (!(stream >> v) || (v != 0 && v != 1))
+                {
+                    error = "--v2-das-h2 is a switch: 1 (H2 risk normalizer) or 0 (legacy DAS / off)";
+                    return false;
+                }
+                cfg.v2_das_h2 = (v == 1);
+            }
+            else if (flag == "--v2-das-h2b")
+            {
+                cfg.v2_das_h2b = true;
+            }
+            else if (flag.compare(0, kV2DasH2bPrefix.size(), kV2DasH2bPrefix) == 0)
+            {
+                int v = -1;
+                std::istringstream stream(std::string(flag.substr(kV2DasH2bPrefix.size())));
+                if (!(stream >> v) || (v != 0 && v != 1))
+                {
+                    error = "--v2-das-h2b is a switch: 1 (H2b) or 0";
+                    return false;
+                }
+                cfg.v2_das_h2b = (v == 1);
+            }
+            else if (flag.compare(0, kV2DasH2bFloorPrefix.size(), kV2DasH2bFloorPrefix) == 0)
+            {
+                double v = 0.0;
+                std::istringstream stream(std::string(flag.substr(kV2DasH2bFloorPrefix.size())));
+                if (!(stream >> v) || !std::isfinite(v) || v < 0.0 || v >= 0.9)
+                {
+                    error = "--v2-das-h2b-floor-frac is a fraction in [0, 0.9) of E_eff (H2c-1F uses 0.80)";
+                    return false;
+                }
+                cfg.v2_das_h2b_floor_frac = v;
+            }
+            else if (flag.compare(0, kV2DasH2bDropCapPrefix.size(), kV2DasH2bDropCapPrefix) == 0)
+            {
+                double v = 0.0;
+                std::istringstream stream(std::string(flag.substr(kV2DasH2bDropCapPrefix.size())));
+                if (!(stream >> v) || !std::isfinite(v) || v < 0.0 || v >= 0.9)
+                {
+                    error = "--v2-das-h2b-drop-cap-frac is a fraction in [0, 0.9) (H2c-2C uses 0.25)";
+                    return false;
+                }
+                cfg.v2_das_h2b_drop_cap_frac = v;
+            }
+            else if (flag.compare(0, kV2DasDepthWindowPrefix.size(), kV2DasDepthWindowPrefix) == 0)
+            {
+                uint64_t v = 0;
+                std::istringstream stream(std::string(flag.substr(kV2DasDepthWindowPrefix.size())));
+                if (!(stream >> v) || v > 3600)
+                {
+                    error = "--v2-das-depth-window-s is seconds in [0, 3600] (0 = raw depth, no median)";
+                    return false;
+                }
+                cfg.v2_das_depth_window_s = v;
+            }
+            else if (flag.compare(0, kV2DasDepthMinSamplesPrefix.size(), kV2DasDepthMinSamplesPrefix) == 0)
+            {
+                uint64_t v = 0;
+                std::istringstream stream(std::string(flag.substr(kV2DasDepthMinSamplesPrefix.size())));
+                if (!(stream >> v) || v < 1 || v > 10000)
+                {
+                    error = "--v2-das-depth-min-samples is a sample count in [1, 10000]";
+                    return false;
+                }
+                cfg.v2_das_depth_min_samples = v;
+            }
+            else if (flag.compare(0, kV2DasLmaxRateUpPrefix.size(), kV2DasLmaxRateUpPrefix) == 0)
+            {
+                double v = 0.0;
+                std::istringstream stream(std::string(flag.substr(kV2DasLmaxRateUpPrefix.size())));
+                if (!(stream >> v) || !std::isfinite(v) || v < 0.0 || v > 10.0)
+                {
+                    error = "--v2-das-lmax-rate-up-per-s is a relative rate in [0, 10] per second";
+                    return false;
+                }
+                cfg.v2_das_lmax_rate_up_per_s = v;
+            }
+            else if (flag.compare(0, kV2DasLmaxRateDownPrefix.size(), kV2DasLmaxRateDownPrefix) == 0)
+            {
+                double v = 0.0;
+                std::istringstream stream(std::string(flag.substr(kV2DasLmaxRateDownPrefix.size())));
+                if (!(stream >> v) || !std::isfinite(v) || v < 0.0 || v >= 1.0)
+                {
+                    error = "--v2-das-lmax-rate-down-per-s is a relative rate in [0, 1) per second";
+                    return false;
+                }
+                cfg.v2_das_lmax_rate_down_per_s = v;
+            }
+            else if (flag.compare(0, kV2DasExposureHeadroomPrefix.size(), kV2DasExposureHeadroomPrefix) == 0)
+            {
+                double v = 0.0;
+                std::istringstream stream(std::string(flag.substr(kV2DasExposureHeadroomPrefix.size())));
+                if (!(stream >> v) || !std::isfinite(v) || v < 0.0 || v >= 0.9)
+                {
+                    error = "--v2-das-exposure-headroom-frac is a fraction in [0, 0.9) of the exposure ceiling";
+                    return false;
+                }
+                cfg.v2_das_exposure_headroom_frac = v;
+            }
             else if (flag.compare(0, kFlowGuardPrefix.size(), kFlowGuardPrefix) == 0)
             {
                 const std::string mode = std::string(flag.substr(kFlowGuardPrefix.size()));
@@ -3722,6 +3986,91 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         {
             error = "--obi-cancel-threshold is the active_l2 touch-imbalance guard: it needs --strategy active_l2";
             return false;
+        }
+        // V2 Module 2 generic DAS validation (replay-only): everything else about the module is inert unless the
+        // two fractions are set; a run that names any non-default DAS field must arm both and stay on active_l2's
+        // I1/P1 USD-cap path.  --v2-das-levels alone does not arm it (used for the default-off parity check).
+        if (cfg.v2_das_target_frac > 0.0 || cfg.v2_das_lmax_frac > 0.0 ||
+            cfg.v2_das_target_floor_usd != 0.75 || cfg.v2_das_target_cap_usd != 4.30 ||
+            cfg.v2_das_lmax_floor_usd != 6.0 || cfg.v2_das_lmax_cap_usd != 60.0 ||
+            cfg.v2_das_turnover_window_s != 300 || cfg.v2_das_turnover_ref != 1.0 ||
+            cfg.v2_das_turnover_exp != 0.5 || cfg.v2_das_turnover_floor != 0.5 || cfg.v2_das_turnover_cap != 1.0 ||
+            cfg.v2_das_h2 || cfg.v2_das_h2b || cfg.v2_das_h2b_floor_frac != 0.0 || cfg.v2_das_h2b_drop_cap_frac != 0.0 ||
+            cfg.v2_das_depth_window_s != 60 || cfg.v2_das_depth_min_samples != 20 ||
+            cfg.v2_das_lmax_rate_up_per_s != 0.05 || cfg.v2_das_lmax_rate_down_per_s != 0.01 ||
+            cfg.v2_das_exposure_headroom_frac != 0.20)
+        {
+            if (!(cfg.v2_das_target_frac > 0.0 && cfg.v2_das_lmax_frac > 0.0))
+            {
+                error = "--v2-das-target-frac and --v2-das-lmax-frac must both be set to arm generic DAS";
+                return false;
+            }
+            if (cfg.v2_das_h2b)
+            {
+                if (!cfg.v2_das_h2)
+                {
+                    error = "--v2-das-h2b is the H2b mode: it needs --v2-das-h2=1 as well";
+                    return false;
+                }
+                if (!(cfg.usd_cap_k > 0.0))
+                {
+                    error = "--v2-das-h2b target = L_max_eff / K: it needs --usd-cap-k > 0 (the seat target/L_max anchor)";
+                    return false;
+                }
+                if (!(cfg.v2_das_lmax_frac > 0.0))
+                {
+                    error = "--v2-das-h2b needs --v2-das-lmax-frac > 0 (the depth fraction; H2b arms use 0.07)";
+                    return false;
+                }
+            }
+            if ((cfg.v2_das_h2b_floor_frac > 0.0 || cfg.v2_das_h2b_drop_cap_frac > 0.0) && !cfg.v2_das_h2b)
+            {
+                error = "--v2-das-h2b-floor-frac / --v2-das-h2b-drop-cap-frac are H2c flags: they need --v2-das-h2b=1";
+                return false;
+            }
+            if (cfg.v2_das_h2)
+            {
+                // H2 reads the seat exposure ceiling (--max-exposure-usd) and the seat target/K anchor; the fixed
+                // target/L_max USD tiers belong to legacy DAS only and are refused in H2 to keep H2 dimensionless.
+                if (!(cfg.max_exposure_usd > 0.0))
+                {
+                    error = "--v2-das-h2 binds clip and L_max to the remaining --max-exposure-usd room: name "
+                            "--max-exposure-usd > 0";
+                    return false;
+                }
+                if (!(cfg.v2_das_target_floor_usd == 0.75 && cfg.v2_das_target_cap_usd == 4.30 &&
+                      cfg.v2_das_lmax_floor_usd == 6.0 && cfg.v2_das_lmax_cap_usd == 60.0))
+                {
+                    error = "--v2-das-h2 is dimensionless: the legacy --v2-das-*-usd floors/caps are not used in H2";
+                    return false;
+                }
+                if (!(cfg.target_notional_usd > 0.0) || !(cfg.usd_cap_k > 0.0))
+                {
+                    error = "--v2-das-h2 reads the I1/P1 USD-cap path: it needs --target-notional-usd and --usd-cap-k";
+                    return false;
+                }
+            }
+            if (!(cfg.v2_das_target_cap_usd >= cfg.v2_das_target_floor_usd) ||
+                !(cfg.v2_das_lmax_cap_usd >= cfg.v2_das_lmax_floor_usd))
+            {
+                error = "--v2-das floors must not exceed their caps (target and lmax)";
+                return false;
+            }
+            if (!(cfg.v2_das_turnover_floor <= cfg.v2_das_turnover_cap))
+            {
+                error = "--v2-das-turnover-floor must not exceed --v2-das-turnover-cap";
+                return false;
+            }
+            if (!(cfg.target_notional_usd > 0.0) || !(cfg.usd_cap_k > 0.0))
+            {
+                error = "--v2-das-* reads the I1/P1 USD-cap path: it needs --target-notional-usd and --usd-cap-k";
+                return false;
+            }
+            if (cfg.strategy_name != "active_l2" && cfg.strategy_name != "adaptive_l2")
+            {
+                error = "--v2-das-* is the active_l2 quote-size path: it needs --strategy active_l2";
+                return false;
+            }
         }
         if ((cfg.single_sided_enter > 0 || cfg.single_sided_exit > 0) && cfg.strategy_name != "active_l2" &&
             cfg.strategy_name != "adaptive_l2")

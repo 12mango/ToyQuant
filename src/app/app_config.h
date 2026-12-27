@@ -651,6 +651,35 @@ struct AppConfig
     // cancelled and withheld (imb >= X the ask, imb <= -X the bid), with no hysteresis or cooldown. 0 leaves it off,
     // so every recorded run stands; absent from the live-key schema.
     double obi_cancel_threshold = 0.0;
+    // V2 Module 2 generic depth-adaptive sizing (replay-only, default off; out/v2daswork): coin-agnostic depth +
+    // natural-turnover sizing, see strategy/maker/v2_das.h. One global parameter set; USD floors/caps are global risk
+    // limits; absent from the live schema. Armed when target_frac and lmax_frac are both > 0.
+    uint64_t v2_das_levels = 5;
+    double v2_das_target_frac = 0.0;
+    double v2_das_target_floor_usd = 0.75;
+    double v2_das_target_cap_usd = 4.30;
+    double v2_das_lmax_frac = 0.0;
+    double v2_das_lmax_floor_usd = 6.0;
+    double v2_das_lmax_cap_usd = 60.0;
+    uint64_t v2_das_turnover_window_s = 300;
+    double v2_das_turnover_ref = 1.0;
+    double v2_das_turnover_exp = 0.5;
+    double v2_das_turnover_floor = 0.5;
+    double v2_das_turnover_cap = 1.0;
+    // H2 risk/exposure normalizer (replay-only, default off; V2_DAS_H2_PREREG.md): no fixed-dollar target/L_max
+    // tiers; robust 60 s median depth, rate-limited L_max, and clip/L_max bound to the --max-exposure-usd room
+    // before fills. The H2 arms pass h2=1 + target/lmax fracs and none of the legacy usd tiers.
+    bool v2_das_h2 = false;
+    // H2b (2026-12-27): base-like envelope (L_max = 0.03*depth, target = L_max_eff/--usd-cap-k), resting-add cancel,
+    // m_eff=1 when the exposure room binds. Requires --v2-das-h2=1; defaults off.
+    bool v2_das_h2b = false;
+    double v2_das_h2b_floor_frac = 0.0;    // H2c-1F: L_max floor as a fraction of E_eff (0=off; 0.80)
+    double v2_das_h2b_drop_cap_frac = 0.0; // H2c-2C: max 1-min L_max fall (0=off; 0.25)
+    uint64_t v2_das_depth_window_s = 60;
+    uint64_t v2_das_depth_min_samples = 20;
+    double v2_das_lmax_rate_up_per_s = 0.05;
+    double v2_das_lmax_rate_down_per_s = 0.01;
+    double v2_das_exposure_headroom_frac = 0.20;
     double jump_ticks = 0.0;
     uint64_t jump_cooldown_ms = 0;
     // The same cooldown written in basis points of the current mid: when `jump_bps > 0` the trigger compares the
