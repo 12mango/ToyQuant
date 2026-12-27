@@ -289,6 +289,74 @@ void test_h2_exposure_room()
     assert(!v2_das::exposure_clips_h2(no_e, in).valid);
 }
 
+v2_das::Config h2b_config()
+{
+    auto c = h2_config(); // E=12, h2=true, target/lmax fracs .001/.008
+    c.h2b = true;
+    c.target_k = 8.0;
+    c.lmax_frac = 0.03;
+    c.exposure_headroom_frac = 0.30; // E_eff = 8.4
+    return c;
+}
+
+void test_h2b_turnover_room_and_target()
+{
+    auto c = h2b_config();
+    assert(c.h2_ready());
+    // AIXBT-like: E=12, 30% headroom -> E_eff 8.4; ref .01, ctVal 10 -> 84 ct exposure room.
+    // Dmin 5000, m=.5 -> Lmax_pre=.03*5000*.5=75 USD = 750 ct > room -> m_eff=1, Lmax_raw=.03*5000=150.
+    v2_das::H2StateInputs in{};
+    in.bid_depth_raw_usd = 5000; in.ask_depth_raw_usd = 5000;
+    in.bid_depth_robust_usd = 5000; in.ask_depth_robust_usd = 5000;
+    in.turnover_usd = 5000; in.depth_warm = true; // R = 5000/10000 = .5 -> m=sqrt(.5)=.7071 (>floor)
+    in.exposure_ceiling_usd = 12.0; in.exposure_headroom_frac = 0.30; in.ref_price = 0.01; in.ct_val = 10.0;
+    in.upc = 1e7; in.target_k = 8.0;
+    auto o = v2_das::evaluate_h2(c, in);
+    assert(o.valid && o.h2b);
+    // m_eff=1 because 750 ct > 84 ct room; Lmax_raw overwritten with m_eff=1.
+    assert(o.room_bound_turnover && near(o.multiplier, 1.0));
+    assert(near(o.lmax_raw_usd, 150.0) && near(o.lmax_usd, 150.0));
+    // Exposure clips: l0=84 ct (8.4 USD), target=8.4/8=1.05 USD -> 10.5 ct -> 11 ct (llround half away).
+    v2_das::H2ExposureInputs ex{};
+    ex.target_bid_usd = o.target_bid_usd; ex.target_ask_usd = o.target_ask_usd; ex.lmax_usd = o.lmax_usd;
+    ex.ref_price = 0.01; ex.ct_val = 10.0; ex.upc = 1e7; ex.exposure_ceiling_usd = 12.0;
+    ex.exposure_headroom_frac = 0.30; ex.min_ct = 1; ex.lot = 1;
+    auto eo = v2_das::exposure_clips_h2(c, ex);
+    assert(eo.valid && eo.exposure_l0_ct == 84 && eo.l0_ct == 84 && eo.exposure_bound);
+    assert(near(eo.l0_usd, 8.4));
+    assert(eo.target_bid_ct == 11 && eo.target_ask_ct == 11);
+    assert(eo.clip_bid_ct == 11 && eo.clip_ask_ct == 11 && eo.room_bid_ct == 84 && eo.room_ask_ct == 84);
+    // UP-like: E=77.4, headroom .30 -> E_eff 54.18; ref .25, ctVal 10 -> 21 ct room. Dmin=1000, m=.707 -> Lmax_pre=21.2<54.18
+    // so m_eff = m (.7071); Lmax_raw=.03*1000*.7071=21.21; lmax_ct=floor(21.21/2.5)=8; l0=8; l0_usd=20; target=20/12.
+    auto u = h2b_config();
+    u.exposure_ceiling_usd = 77.4; u.target_k = 12.0;
+    v2_das::H2StateInputs ui{};
+    ui.bid_depth_raw_usd = 1000; ui.ask_depth_raw_usd = 1000;
+    ui.bid_depth_robust_usd = 1000; ui.ask_depth_robust_usd = 1000;
+    ui.turnover_usd = 1414.2; ui.depth_warm = true; // R=.7071 -> m=.8409; Lmax_pre=.03*1000*.8409=25.23<54.18
+    ui.exposure_ceiling_usd = 77.4; ui.exposure_headroom_frac = 0.30; ui.ref_price = 0.25; ui.ct_val = 10.0;
+    ui.upc = 1e7; ui.target_k = 12.0;
+    auto uo = v2_das::evaluate_h2(u, ui);
+    assert(uo.valid && uo.h2b && !uo.room_bound_turnover);
+    const double m_u = std::pow(1414.2 / 2000.0, 0.5); // .8409
+    assert(near(uo.multiplier, m_u, 1e-6));
+    assert(near(uo.lmax_raw_usd, 0.03 * 1000.0 * m_u, 1e-6));
+    v2_das::H2ExposureInputs ux{};
+    ux.target_bid_usd = uo.target_bid_usd; ux.target_ask_usd = uo.target_ask_usd; ux.lmax_usd = uo.lmax_usd;
+    ux.ref_price = 0.25; ux.ct_val = 10.0; ux.upc = 1e7; ux.exposure_ceiling_usd = 77.4;
+    ux.exposure_headroom_frac = 0.30; ux.min_ct = 1; ux.lot = 1;
+    auto ue = v2_das::exposure_clips_h2(u, ux);
+    assert(ue.valid && ue.exposure_l0_ct == 21);
+    const int64_t expect_lmax_ct = static_cast<int64_t>(std::floor(uo.lmax_usd / 2.5 + 1e-9));
+    assert(ue.lmax_ct == expect_lmax_ct && ue.l0_ct == expect_lmax_ct && !ue.exposure_bound);
+    assert(ue.target_bid_ct == static_cast<int64_t>(std::llround((ue.l0_usd / 12.0) / 2.5)));
+    // H2b needs target_k > 0 and the room-binding m_eff rule needs E/P/ctVal: without them it is not ready / m_eff=m.
+    auto bad = h2b_config(); bad.target_k = 0.0;
+    assert(!bad.h2_ready());
+    // H2b with target_k, E, headroom: must still respect the hard exposure room (l0 <= floor(0.70E/(P*ctVal))).
+    assert(ue.l0_ct <= 21);
+}
+
 } // namespace
 
 int main()
@@ -300,6 +368,7 @@ int main()
     test_invalid_and_custom_config();
     test_h2_dimensionless_and_rate();
     test_h2_exposure_room();
+    test_h2b_turnover_room_and_target();
     std::printf("v2_das_test: ok\n");
     return 0;
 }

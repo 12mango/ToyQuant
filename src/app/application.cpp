@@ -384,6 +384,8 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .v2_das_turnover_floor = cfg_.v2_das_turnover_floor,
         .v2_das_turnover_cap = cfg_.v2_das_turnover_cap,
         .v2_das_h2 = cfg_.v2_das_h2,
+        .v2_das_h2b = cfg_.v2_das_h2b,
+        .v2_das_target_k = cfg_.usd_cap_k,
         .v2_das_depth_window_s = cfg_.v2_das_depth_window_s,
         .v2_das_depth_min_samples = cfg_.v2_das_depth_min_samples,
         .v2_das_lmax_rate_up_per_s = cfg_.v2_das_lmax_rate_up_per_s,

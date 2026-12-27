@@ -62,6 +62,10 @@ struct Config
 
     // ---- H2 (risk / exposure normalizer; replay-only; defaults inert) ------------------------------------------
     bool h2{false};
+    // H2b (2026-12-27): base-like envelope + resting-add cancels + turnover-not-below-room. target = L_max_eff / K
+    // with K = --usd-cap-k; lmax_frac 0.03; headroom 0.30; m_eff=1 when the exposure room binds.
+    bool h2b{false};
+    double target_k{0.0}; // K = --usd-cap-k (seat target/L_max anchor); 0 => H2b not ready
     uint64_t depth_window_s{60};      // trailing median window for robust depth
     uint64_t depth_min_samples{20};   // samples needed before the median is used (else raw)
     double lmax_rate_up_per_s{0.05};  // L_max may rise at most 5%/s
@@ -75,7 +79,8 @@ struct Config
     {
         return h2 && armed() && exposure_ceiling_usd > 0.0 && std::isfinite(exposure_ceiling_usd) &&
                depth_min_samples > 0 && lmax_rate_up_per_s >= 0.0 && lmax_rate_down_per_s >= 0.0 &&
-               exposure_headroom_frac >= 0.0 && exposure_headroom_frac < 0.9;
+               exposure_headroom_frac >= 0.0 && exposure_headroom_frac < 0.9 &&
+               (!h2b || (target_k > 0.0 && std::isfinite(target_k) && lmax_frac > 0.0));
     }
 };
 
@@ -171,6 +176,13 @@ struct H2StateInputs
     double prev_lmax_usd{0.0}; // 0 on the first valid view (no rate limit yet)
     double dt_s{0.0};          // seconds since the previous valid view; capped at 5 s internally
     bool depth_warm{false};    // caller: the trailing window has >= depth_min_samples
+    // H2b only: exposure room inputs for m_eff=1 when the room binds (ignored when h2b=false).
+    double exposure_ceiling_usd{0.0};
+    double exposure_headroom_frac{0.30};
+    double ref_price{0.0};
+    double ct_val{0.0};
+    double upc{1.0};
+    double target_k{0.0};
 };
 
 struct H2StateOutputs
@@ -190,6 +202,8 @@ struct H2StateOutputs
     bool turnover_cap{false};
     bool rate_bound{false};
     bool depth_warm{false};
+    bool h2b{false};
+    bool room_bound_turnover{false}; // m_eff forced to 1 because the exposure room binds
 };
 
 inline H2StateOutputs evaluate_h2(const Config& c, const H2StateInputs& in)
@@ -219,10 +233,40 @@ inline H2StateOutputs evaluate_h2(const Config& c, const H2StateInputs& in)
         o.turnover_cap = raw >= c.turnover_cap;
     }
     o.multiplier = m;
-    // Dimensionless fractions only: no USD target/L_max floors or caps in H2.
-    o.target_bid_usd = c.target_frac * db * m;
-    o.target_ask_usd = c.target_frac * da * m;
-    o.lmax_raw_usd = c.lmax_frac * o.min_depth_usd * m;
+    if (c.h2b)
+    {
+        // H2b turnover semantics: when the exposure room binds, m_eff=1 so turnover does not shrink the cap/clip
+        // below the room the seat is allowed to use.  Need P, ctVal, upc and E/headroom from the caller.
+        o.h2b = true;
+        double m_eff = m;
+        if (in.exposure_ceiling_usd > 0.0 && in.ref_price > 0.0 && in.ct_val > 0.0 && in.upc > 0.0)
+        {
+            const double e_eff = in.exposure_ceiling_usd * (1.0 - in.exposure_headroom_frac);
+            const double pv = in.ref_price * in.ct_val;
+            const int64_t exposure_l0 = static_cast<int64_t>(std::floor(e_eff / pv + 1e-9));
+            const double lmax_pre = c.lmax_frac * o.min_depth_usd * m;
+            const int64_t lmax_pre_ct = static_cast<int64_t>(std::floor(lmax_pre / pv + 1e-9));
+            if (exposure_l0 < lmax_pre_ct)
+            {
+                m_eff = 1.0;
+                o.room_bound_turnover = true;
+            }
+        }
+        o.multiplier = m_eff;
+        o.turnover_floor = o.turnover_floor && (m_eff == m);
+        o.turnover_cap = o.turnover_cap && (m_eff == m);
+        // target is L_max_eff / K, computed in exposure_clips_h2 where the effective cap is known; keep zero here.
+        o.target_bid_usd = 0.0;
+        o.target_ask_usd = 0.0;
+        o.lmax_raw_usd = c.lmax_frac * o.min_depth_usd * m_eff;
+    }
+    else
+    {
+        // Dimensionless fractions only: no USD target/L_max floors or caps in H2.
+        o.target_bid_usd = c.target_frac * db * m;
+        o.target_ask_usd = c.target_frac * da * m;
+        o.lmax_raw_usd = c.lmax_frac * o.min_depth_usd * m;
+    }
 
     // Rate-limited L_max: down <= r_dn/s, up <= r_up/s; dt capped at 5 s; first valid view uses raw.
     o.lmax_usd = o.lmax_raw_usd;
@@ -309,8 +353,17 @@ inline H2ExposureOutputs exposure_clips_h2(const Config& c, const H2ExposureInpu
     o.exposure_bound = o.lmax_ct > 0 && o.exposure_l0_ct < o.lmax_ct;
     o.l0_usd = static_cast<double>(o.l0_ct) * pv;
 
-    o.target_bid_ct = h2_target_contracts(in.target_bid_usd, in.ref_price, in.ct_val, min_ct, lot);
-    o.target_ask_ct = h2_target_contracts(in.target_ask_usd, in.ref_price, in.ct_val, min_ct, lot);
+    double target_bid_usd = in.target_bid_usd;
+    double target_ask_usd = in.target_ask_usd;
+    if (c.h2b && c.target_k > 0.0)
+    {
+        // H2b: target = L_max_eff / K for both sides (the seat's base target/L_max anchor; no fixed-$ tier).
+        const double eff_lmax_usd = std::min(in.lmax_usd, o.l0_usd);
+        target_bid_usd = eff_lmax_usd / c.target_k;
+        target_ask_usd = target_bid_usd;
+    }
+    o.target_bid_ct = h2_target_contracts(target_bid_usd, in.ref_price, in.ct_val, min_ct, lot);
+    o.target_ask_ct = h2_target_contracts(target_ask_usd, in.ref_price, in.ct_val, min_ct, lot);
 
     // Room is bounded on BOTH sides against the signed position, so a clip on the reducing side cannot flip through
     // flat and open the opposite side beyond l0 either (the 06:05 smoke cell showed a long 35 ct + two 81/88 ct sells

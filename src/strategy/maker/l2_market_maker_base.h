@@ -1498,6 +1498,12 @@ class L2MarketMakerBase : public Strategy
             hin.prev_lmax_usd = v2_h2_prev_lmax_usd_;
             hin.dt_s = dt_s;
             hin.depth_warm = warm;
+            hin.exposure_ceiling_usd = config_.v2_das.exposure_ceiling_usd;
+            hin.exposure_headroom_frac = config_.v2_das.exposure_headroom_frac;
+            hin.ref_price = 0.5 * (view.top.bid_price + view.top.ask_price);
+            hin.ct_val = ct_val;
+            hin.upc = upc;
+            hin.target_k = config_.v2_das.target_k;
             v2_h2_state_ = v2_das::evaluate_h2(config_.v2_das, hin);
             v2_h2_exp_ = v2_das::H2ExposureOutputs{};
             v2_h2_this_view_ = false;
@@ -3255,6 +3261,8 @@ class L2MarketMakerBase : public Strategy
         it_orders_per_side_ = 1;
         v2_das_this_view_ = false;
         v2_h2_this_view_ = false;
+        v2_h2_cancel_add_bid_ = false;
+        v2_h2_cancel_add_ask_ = false;
         it_inv_ratio_ = 0.0;
         it_skew_ratio_ = 0.0;
         it_skew_curve_ = 0;
@@ -3336,6 +3344,28 @@ class L2MarketMakerBase : public Strategy
             v2_h2_exp_ = v2_das::exposure_clips_h2(config_.v2_das, ein);
             if (v2_h2_exp_.valid)
             {
+                if (config_.v2_das.h2b)
+                {
+                    // H2b (a): cancel resting adds when the current room (per-order room x N) can no longer fund
+                    // them, or when the per-order room cannot fund the minimum; adds only, never a forced sale.
+                    const double working_bid_ct = ein.working_bid_units / upc;
+                    const double working_ask_ct = ein.working_ask_units / upc;
+                    const int64_t n_orders = static_cast<int64_t>(std::max<uint64_t>(1, orders_per_side));
+                    const int64_t total_room_bid = v2_h2_exp_.room_bid_ct * n_orders;
+                    const int64_t total_room_ask = v2_h2_exp_.room_ask_ct * n_orders;
+                    if (position_ >= 0 && working_bid_ct > 0.0 &&
+                        (static_cast<double>(total_room_bid) < working_bid_ct || v2_h2_exp_.room_bid_ct < min_ct))
+                    {
+                        request_cancel_side(Side::Buy);
+                        v2_h2_cancel_add_bid_ = true;
+                    }
+                    if (position_ <= 0 && working_ask_ct > 0.0 &&
+                        (static_cast<double>(total_room_ask) < working_ask_ct || v2_h2_exp_.room_ask_ct < min_ct))
+                    {
+                        request_cancel_side(Side::Sell);
+                        v2_h2_cancel_add_ask_ = true;
+                    }
+                }
                 l0_base_units = v2_h2_exp_.l0_ct * static_cast<int64_t>(unit);
                 c0_base_units = l0_base_units;
                 eff_limit_ = l0_base_units;
@@ -3745,23 +3775,32 @@ class L2MarketMakerBase : public Strategy
             // rate-limited L_max, exposure-room L0, H2 pre-bound clips/rooms and the bound flags.
             if (v2_h2_this_view_ && v2_h2_state_.valid && v2_h2_exp_.valid)
             {
+                const bool h2b = config_.v2_das.h2b;
+                const double h2b_target = (h2b && config_.v2_das.target_k > 0.0)
+                                              ? v2_h2_exp_.l0_usd / config_.v2_das.target_k
+                                              : v2_h2_state_.target_bid_usd;
                 std::fprintf(stdout,
-                             "[DAS] ts=%llu price=%.6f levels=%llu h2=1 valid=1 bid_usd=%.4f ask_usd=%.4f "
+                             "[DAS] ts=%llu price=%.6f levels=%llu h2=1 h2b=%d valid=1 bid_usd=%.4f ask_usd=%.4f "
                              "d_bid_raw=%.4f d_ask_raw=%.4f d_bid_rob=%.4f d_ask_rob=%.4f min_usd=%.4f tot_usd=%.4f "
-                             "turn_usd=%.4f prints=%llu ratio=%.5f m=%.5f depth_warm=%d tgt_bid_usd=%.4f "
-                             "tgt_ask_usd=%.4f lmax_raw_usd=%.4f lmax_usd=%.4f lmax_ct=%.2f l0_ct=%.2f "
+                             "turn_usd=%.4f prints=%llu ratio=%.5f m=%.5f m_eff=%.5f depth_warm=%d tgt_bid_usd=%.4f "
+                             "tgt_ask_usd=%.4f lmax_raw_usd=%.4f lmax_usd=%.4f lmax_eff_usd=%.4f target_k=%.3f "
+                             "lmax_ct=%.2f l0_ct=%.2f "
                              "l0_usd=%.4f exposure_l0_ct=%.2f exposure_bound=%d rate_bound=%d room_bid_ct=%.2f "
                              "room_ask_ct=%.2f room_bound_bid=%d room_bound_ask=%d clip_bid_ct=%.2f clip_ask_ct=%.2f "
-                             "pos_ct=%.2f share_bound=%d room_bound=%d turn_floor=%d turn_cap=%d\n",
+                             "pos_ct=%.2f share_bound=%d room_bound=%d turn_floor=%d turn_cap=%d "
+                             "cancel_add_bid=%d cancel_add_ask=%d\n",
                              static_cast<unsigned long long>(ts), it_price_,
-                             static_cast<unsigned long long>(config_.v2_das.levels), v2_h2_state_.bid_depth_usd,
+                             static_cast<unsigned long long>(config_.v2_das.levels), h2b ? 1 : 0,
+                             v2_h2_state_.bid_depth_usd,
                              v2_h2_state_.ask_depth_usd, v2_inputs_.bid_depth_usd, v2_inputs_.ask_depth_usd,
                              v2_h2_state_.depth_warm ? v2_inputs_.bid_depth_usd : 0.0,
                              v2_h2_state_.depth_warm ? v2_inputs_.ask_depth_usd : 0.0, v2_h2_state_.min_depth_usd,
                              v2_h2_state_.total_depth_usd, v2_inputs_.turnover_usd,
                              static_cast<unsigned long long>(v2_inputs_.prints), v2_h2_state_.turnover_ratio,
-                             v2_h2_state_.multiplier, v2_h2_state_.depth_warm ? 1 : 0, v2_h2_state_.target_bid_usd,
-                             v2_h2_state_.target_ask_usd, v2_h2_state_.lmax_raw_usd, v2_h2_state_.lmax_usd,
+                             v2_h2_state_.multiplier, v2_h2_state_.multiplier,
+                             v2_h2_state_.depth_warm ? 1 : 0, h2b_target,
+                             h2b_target, v2_h2_state_.lmax_raw_usd, v2_h2_state_.lmax_usd, v2_h2_exp_.l0_usd,
+                             config_.v2_das.target_k,
                              static_cast<double>(v2_h2_exp_.lmax_ct), static_cast<double>(v2_h2_exp_.l0_ct),
                              v2_h2_exp_.l0_usd, static_cast<double>(v2_h2_exp_.exposure_l0_ct),
                              v2_h2_exp_.exposure_bound ? 1 : 0, v2_h2_state_.rate_bound ? 1 : 0,
@@ -3769,7 +3808,8 @@ class L2MarketMakerBase : public Strategy
                              v2_h2_exp_.room_bound_bid ? 1 : 0, v2_h2_exp_.room_bound_ask ? 1 : 0,
                              static_cast<double>(v2_h2_exp_.clip_bid_ct), static_cast<double>(v2_h2_exp_.clip_ask_ct),
                              pos_ct, it_share_bound_, it_room_bound_, v2_h2_state_.turnover_floor ? 1 : 0,
-                             v2_h2_state_.turnover_cap ? 1 : 0);
+                             v2_h2_state_.turnover_cap ? 1 : 0, v2_h2_cancel_add_bid_ ? 1 : 0,
+                             v2_h2_cancel_add_ask_ ? 1 : 0);
             }
             else
             {
@@ -3875,6 +3915,8 @@ class L2MarketMakerBase : public Strategy
     uint64_t v2_h2_last_ts_{0};
     double v2_h2_prev_lmax_usd_{0.0};
     bool v2_h2_this_view_{false};
+    bool v2_h2_cancel_add_bid_{false};
+    bool v2_h2_cancel_add_ask_{false};
     int64_t v2_l0_ct_{0};
     double v2_l0_usd_{0.0};
     double v2_last_logged_l0_{0.0};

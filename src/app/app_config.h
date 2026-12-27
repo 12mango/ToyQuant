@@ -663,6 +663,9 @@ struct AppConfig
     // tiers; robust 60 s median depth, rate-limited L_max, and clip/L_max bound to the --max-exposure-usd room
     // before fills. The H2 arms pass h2=1 + target/lmax fracs and none of the legacy usd tiers.
     bool v2_das_h2 = false;
+    // H2b (2026-12-27): base-like envelope (L_max = 0.03*depth, target = L_max_eff/--usd-cap-k), resting-add cancel,
+    // m_eff=1 when the exposure room binds. Requires --v2-das-h2=1; defaults off.
+    bool v2_das_h2b = false;
     uint64_t v2_das_depth_window_s = 60;
     uint64_t v2_das_depth_min_samples = 20;
     double v2_das_lmax_rate_up_per_s = 0.05;

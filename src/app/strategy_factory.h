@@ -256,6 +256,8 @@ struct StrategyFactoryConfig
     // H2 risk/exposure normalizer (replay-only, default off): dimensionless target/L_max, robust depth, rate-limited
     // L_max, and the seat exposure ceiling passed to the module so the room is the actual --max-exposure-usd.
     bool v2_das_h2 = false;
+    bool v2_das_h2b = false;
+    double v2_das_target_k = 0.0; // K = --usd-cap-k for H2b target = L_max_eff / K
     uint64_t v2_das_depth_window_s = 60;
     uint64_t v2_das_depth_min_samples = 20;
     double v2_das_lmax_rate_up_per_s = 0.05;

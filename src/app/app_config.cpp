@@ -133,6 +133,7 @@ constexpr std::string_view kV2DasTurnoverFloorPrefix = "--v2-das-turnover-floor=
 constexpr std::string_view kV2DasTurnoverCapPrefix = "--v2-das-turnover-cap=";
 // H2 risk/exposure normalizer flags.
 constexpr std::string_view kV2DasH2Prefix = "--v2-das-h2=";
+constexpr std::string_view kV2DasH2bPrefix = "--v2-das-h2b=";
 constexpr std::string_view kV2DasDepthWindowPrefix = "--v2-das-depth-window-s=";
 constexpr std::string_view kV2DasDepthMinSamplesPrefix = "--v2-das-depth-min-samples=";
 constexpr std::string_view kV2DasLmaxRateUpPrefix = "--v2-das-lmax-rate-up-per-s=";
@@ -2388,6 +2389,21 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.v2_das_h2 = (v == 1);
             }
+            else if (flag == "--v2-das-h2b")
+            {
+                cfg.v2_das_h2b = true;
+            }
+            else if (flag.compare(0, kV2DasH2bPrefix.size(), kV2DasH2bPrefix) == 0)
+            {
+                int v = -1;
+                std::istringstream stream(std::string(flag.substr(kV2DasH2bPrefix.size())));
+                if (!(stream >> v) || (v != 0 && v != 1))
+                {
+                    error = "--v2-das-h2b is a switch: 1 (H2b) or 0";
+                    return false;
+                }
+                cfg.v2_das_h2b = (v == 1);
+            }
             else if (flag.compare(0, kV2DasDepthWindowPrefix.size(), kV2DasDepthWindowPrefix) == 0)
             {
                 uint64_t v = 0;
@@ -3950,7 +3966,7 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             cfg.v2_das_lmax_floor_usd != 6.0 || cfg.v2_das_lmax_cap_usd != 60.0 ||
             cfg.v2_das_turnover_window_s != 300 || cfg.v2_das_turnover_ref != 1.0 ||
             cfg.v2_das_turnover_exp != 0.5 || cfg.v2_das_turnover_floor != 0.5 || cfg.v2_das_turnover_cap != 1.0 ||
-            cfg.v2_das_h2 || cfg.v2_das_depth_window_s != 60 || cfg.v2_das_depth_min_samples != 20 ||
+            cfg.v2_das_h2 || cfg.v2_das_h2b || cfg.v2_das_depth_window_s != 60 || cfg.v2_das_depth_min_samples != 20 ||
             cfg.v2_das_lmax_rate_up_per_s != 0.05 || cfg.v2_das_lmax_rate_down_per_s != 0.01 ||
             cfg.v2_das_exposure_headroom_frac != 0.20)
         {
@@ -3958,6 +3974,24 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
             {
                 error = "--v2-das-target-frac and --v2-das-lmax-frac must both be set to arm generic DAS";
                 return false;
+            }
+            if (cfg.v2_das_h2b)
+            {
+                if (!cfg.v2_das_h2)
+                {
+                    error = "--v2-das-h2b is the H2b mode: it needs --v2-das-h2=1 as well";
+                    return false;
+                }
+                if (!(cfg.usd_cap_k > 0.0))
+                {
+                    error = "--v2-das-h2b target = L_max_eff / K: it needs --usd-cap-k > 0 (the seat target/L_max anchor)";
+                    return false;
+                }
+                if (!(cfg.v2_das_lmax_frac > 0.0))
+                {
+                    error = "--v2-das-h2b needs --v2-das-lmax-frac > 0 (the depth fraction; H2b arms use 0.03)";
+                    return false;
+                }
             }
             if (cfg.v2_das_h2)
             {
