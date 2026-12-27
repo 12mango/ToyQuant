@@ -881,6 +881,24 @@
     "quadrant": "boundary",
     "unit": "ratio"
   },
+  "engine.warmup_max_wait_s": {
+    "applies_when": "active_l2 warmup: limits the trade side's wait to this many seconds of view clock since the reset/first valid view (still requiring 2 valid views); 0 = off (the 16-trade rule only); V2 starting point 4 trades / 60 s",
+    "authority": "OWNER_ONLY",
+    "evidence_ref": "P3 DNA 0-order diagnosis 2026-12-26 (DNA_ZERO_ORDER_DIAG.md); V2 engineering backlog Module 3",
+    "kind": "independent",
+    "okx_status": "active",
+    "quadrant": "boundary",
+    "unit": "seconds"
+  },
+  "engine.warmup_trades": {
+    "applies_when": "active_l2 warmup: trade events required before quoting (the view side stays 2 valid views); with warmup_max_wait_s > 0 it is the count the time bound replaces",
+    "authority": "OWNER_ONLY",
+    "evidence_ref": "P3 DNA 0-order diagnosis 2026-12-26 (DNA_ZERO_ORDER_DIAG.md); V2 engineering backlog Module 3",
+    "kind": "independent",
+    "okx_status": "active",
+    "quadrant": "boundary",
+    "unit": "trades"
+  },
   "engine.wind_down_adverse_bps": {
     "applies_when": "only with the wind-down clock pair (wind_down_end + wind_down_skew_minutes)",
     "authority": "OWNER_ONLY",

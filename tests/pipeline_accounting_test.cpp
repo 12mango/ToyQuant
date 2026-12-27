@@ -1675,7 +1675,7 @@ int main()
                "[HEARTBEAT] state=quoting quote_age_ms=1234 risk_pause=7 position=-11 fills=3 "
                "regime=active refused_by_adapter=0 refused_delta=0 risk_paused=0 kill_switch=0 "
                "orders_sent=0 max_orders=0 venue_rate_limited=0 venue_rate_limited_delta=0 "
-               "venue_orders_per_second=0 risk_orders_per_second=0 risk_order_burst=0");
+               "venue_orders_per_second=0 risk_orders_per_second=0 risk_order_burst=0 strategy_warming=0 warmup_trades=0/0 warmup_views=0/0");
 
         // A resting quote is not a pause; a quote whose cancel is outstanding is. A risk pause and the kill switch
         // share `blocked`; a refusal storm is its own `refusing` state; the adapter cap latch outranks a scheduled
@@ -1697,8 +1697,34 @@ int main()
         state.refused_delta = 0;
         state.market_event_seen = false;
         assert(heartbeat_state_of(state) == HeartbeatState::Warmup);
-        // The session's own state outranks the strategy's: a STANDBY or a HALTED latch is not quoting.
+        // A warming strategy is Warmup even with market events, and outranks a pending cancel, a refusal storm and a
+        // risk pause: it has no orders to cancel or refuse (2026-12-26, the P3 DNA 0-order diagnosis).
         state.market_event_seen = true;
+        state.strategy_warming = true;
+        assert(heartbeat_state_of(state) == HeartbeatState::Warmup);
+        state.pending_cancel_orders = 1;
+        assert(heartbeat_state_of(state) == HeartbeatState::Warmup);
+        state.pending_cancel_orders = 0;
+        state.refused_delta = 10;
+        assert(heartbeat_state_of(state) == HeartbeatState::Warmup);
+        state.refused_delta = 0;
+        state.risk_paused = true;
+        assert(heartbeat_state_of(state) == HeartbeatState::Warmup);
+        state.risk_paused = false;
+        state.strategy_warming = false;
+        assert(heartbeat_state_of(state) == HeartbeatState::Quoting);
+        // The warmup's own line: the state name plus the appended progress fields.
+        HeartbeatTick warm_tick = tick;
+        warm_tick.strategy_warming = true;
+        warm_tick.warmup_trades_seen = 3;
+        warm_tick.warmup_trades_needed = 16;
+        warm_tick.warmup_views_seen = 2;
+        warm_tick.warmup_views_needed = 2;
+        const std::string warm_line = format_heartbeat(warm_tick, 1234);
+        assert(warm_line.find("[HEARTBEAT] state=warmup ") == 0);
+        assert(warm_line.find("strategy_warming=1 warmup_trades=3/16 warmup_views=2/2") != std::string::npos);
+        assert(heartbeat_state_of(warm_tick) == HeartbeatState::Warmup);
+        // The session's own state outranks the strategy's: a STANDBY or a HALTED latch is not quoting.
         state.regime = "standby";
         assert(heartbeat_state_of(state) == HeartbeatState::Standby);
         state.adapter_cap = true;
@@ -1734,7 +1760,7 @@ int main()
                "[HEARTBEAT] state=quoting quote_age_ms=60000 risk_pause=7 position=-11 fills=3 "
                "regime=active refused_by_adapter=0 refused_delta=0 risk_paused=0 kill_switch=0 "
                "orders_sent=0 max_orders=0 venue_rate_limited=0 venue_rate_limited_delta=0 "
-               "venue_orders_per_second=0 risk_orders_per_second=0 risk_order_burst=0");
+               "venue_orders_per_second=0 risk_orders_per_second=0 risk_order_burst=0 strategy_warming=0 warmup_trades=0/0 warmup_views=0/0");
         assert(!heartbeat.due(60'001));
         heartbeat.observe_quote(65'000, 1);
         live_tick.orders_sent = 1;
@@ -1744,7 +1770,7 @@ int main()
                "[HEARTBEAT] state=quoting quote_age_ms=55000 risk_pause=7 position=-11 fills=3 "
                "regime=active refused_by_adapter=0 refused_delta=0 risk_paused=0 kill_switch=0 "
                "orders_sent=1 max_orders=0 venue_rate_limited=0 venue_rate_limited_delta=0 "
-               "venue_orders_per_second=0 risk_orders_per_second=0 risk_order_burst=0");
+               "venue_orders_per_second=0 risk_orders_per_second=0 risk_order_burst=0 strategy_warming=0 warmup_trades=0/0 warmup_views=0/0");
 
         // A replay constructs it disabled, and neither a tick nor a submission can print.
         Heartbeat replay(false, 0, 60'000);

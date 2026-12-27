@@ -1678,6 +1678,40 @@ params:
     unit: ratio
     evidence_ref: "UP native s_up/e_up per-profile envelope (owner 10:30 12-23): kill_switch_loss_usd = s*K*N0; default 1.860465 (32/17.20) / 7.720930 (132.8/17.20), bit-identical to the 1x K=4 anchor when absent (s)"
     okx_status: active
+  engine.warmup_max_wait_s:
+    name: engine.warmup_max_wait_s
+    type: number
+    default: 0.0  # app_config.h: warmup_max_wait_s = 0.0
+    range: {min: 0}  # "--warmup-max-wait-s must be non-negative"
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--warmup-max-wait-s"
+    cpp_field: warmup_max_wait_s
+    quadrant: boundary
+    kind: independent
+    authority: OWNER_ONLY
+    unit: seconds
+    evidence_ref: "P3 DNA 0-order diagnosis 2026-12-26 (DNA_ZERO_ORDER_DIAG.md); V2 engineering backlog Module 3"
+    okx_status: active
+    applies_when: "active_l2 warmup: limits the trade side's wait to this many seconds of view clock since the reset/first valid view (still requiring 2 valid views); 0 = off (the 16-trade rule only); V2 starting point 4 trades / 60 s"
+  engine.warmup_trades:
+    name: engine.warmup_trades
+    type: integer
+    default: 16  # app_config.h: warmup_trades = 16
+    range: {min: 0}  # "--warmup-trades must be a non-negative integer"
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--warmup-trades"
+    cpp_field: warmup_trades
+    quadrant: boundary
+    kind: independent
+    authority: OWNER_ONLY
+    unit: trades
+    evidence_ref: "P3 DNA 0-order diagnosis 2026-12-26 (DNA_ZERO_ORDER_DIAG.md); V2 engineering backlog Module 3"
+    okx_status: active
+    applies_when: "active_l2 warmup: trade events required before quoting (the view side stays 2 valid views); with warmup_max_wait_s > 0 it is the count the time bound replaces"
   engine.wind_down_adverse_bps:
     name: engine.wind_down_adverse_bps
     type: number

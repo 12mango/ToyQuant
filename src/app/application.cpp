@@ -339,6 +339,9 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .wind_down_adverse_bps = cfg_.wind_down_adverse_bps,
         .max_hold_seconds = cfg_.max_hold_seconds,
         .hold_skew_ticks = cfg_.hold_skew_ticks,
+        // The active_l2 warmup: 16 trades / 2 views / no time bound by default, so the recorded replays stay identical.
+        .warmup_trades = cfg_.warmup_trades,
+        .warmup_max_wait_s = cfg_.warmup_max_wait_s,
         .as_skew_bps = cfg_.as_skew_bps,
         .as_skew_ticks = cfg_.as_skew_ticks,
         .session_start_minute = cfg_.session_start_minute,

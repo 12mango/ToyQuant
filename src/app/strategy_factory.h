@@ -181,6 +181,10 @@ struct StrategyFactoryConfig
     // From --max-hold-seconds / --hold-skew-ticks: the hold-timer's age ceiling and the closing-side walk.
     double max_hold_seconds = 0.0;
     double hold_skew_ticks = 1.0;
+    // From --warmup-trades / --warmup-max-wait-s: the active_l2 warmup's trade count and view-clock bound (default
+    // 16 / 0 = the recorded 16-trade, 2-valid-view rule; the bound still requires the 2 valid views).
+    uint64_t warmup_trades = 16;
+    double warmup_max_wait_s = 0.0;
     // From --as-skew-bps / --session-start: the time-decaying skew and the clock it counts down from. The session
     // start is minutes of the UTC day; -1 is the unset sentinel so that a genuine 00:00 start is not read as absent.
     double as_skew_bps = 0.0;

@@ -112,8 +112,13 @@ struct ActiveL2MarketMakerConfig
     // bands. Below the first percent the adding side quotes full size; each band it crosses scales the adding side's
     // NEW quotes, while the prices and the closing side keep their size. Empty is off.
     std::vector<std::pair<double, double>> volume_skew;
+    // The warmup gate: quote only after `warmup_views` valid two-sided views AND `warmup_trades` trade events. The
+    // defaults (16 / 2) are the recorded rule; `warmup_max_wait_s > 0` completes the trade side after that many
+    // seconds of view clock since the reset/first valid view, while still requiring the valid views (P3 DNA 0-order
+    // diagnosis, 2026-12-26: on a holiday-thin tape 16 trades took 17-23 minutes, silently).
     uint64_t warmup_trades{0};
     uint64_t warmup_views{0};
+    double warmup_max_wait_s{0.0};
 };
 
 // Adds a volatility halt to the L2 maker.
@@ -159,8 +164,16 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
             if (cold.depth_depletion) depth_plugin_.update(view, depth_params());
         }
         update_ml_toxicity(view);
-        if (view.top.bid_price > 0.0 && view.top.ask_price > 0.0) ++valid_views_;
-        if (!warmup_complete()) return {};
+        // The warmup's view side and its clock: the first valid view after a reset starts the view-clock wait; the
+        // trade side completes at the trade count, or (with `warmup_max_wait_s > 0`) after that many seconds of view
+        // clock, always provided both valid views have been seen.
+        if (view.top.bid_price > 0.0 && view.top.ask_price > 0.0)
+        {
+            if (warmup_start_ts_ == 0) warmup_start_ts_ = view.ts;
+            last_valid_view_ts_ = view.ts;
+            ++valid_views_;
+        }
+        if (!warmup_complete(last_valid_view_ts_)) return {};
         if (should_pause(view.ts)) return pause();
         std::vector<StrategyOrder> orders = L2MarketMakerBase::on_l2_market_view(view);
         apply_retreats(orders, view);
@@ -491,6 +504,8 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
         depth_plugin_.reset_view();
         market_trades_ = 0;
         valid_views_ = 0;
+        warmup_start_ts_ = 0;
+        last_valid_view_ts_ = 0;
     }
 
     void on_market_trade(const MarketTrade& trade) override
@@ -536,6 +551,15 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     {
         QuoteState state = L2MarketMakerBase::quote_state();
         state.risk_paused = should_pause(last_ts_);
+        // The warmup progress at this beat: the heartbeat and the runtime state JSON read it, so a warming seat says
+        // `state=warmup ... warmup_trades=x/16 warmup_views=y/2` rather than `quoting, orders_sent=0`. The elapsed
+        // time is on the view clock of the last valid view, not the wall clock: a feed that has gone silent is the
+        // heartbeat's quote-age fact, not a warmup that ended by itself.
+        state.strategy_warming = !warmup_complete(last_valid_view_ts_);
+        state.warmup_trades_seen = market_trades_;
+        state.warmup_trades_needed = config_.warmup_trades;
+        state.warmup_views_seen = valid_views_;
+        state.warmup_views_needed = config_.warmup_views;
         return state;
     }
 
@@ -667,9 +691,18 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
 
    private:
 
-    bool warmup_complete() const
+    // The warmup's completion at `ts` (the view clock of the view being decided, or the last valid view for a
+    // heartbeat between views). Both valid views are always required; the trade side is the trade count, or -- when
+    // `warmup_max_wait_s > 0` -- that many seconds of view clock since the reset/first valid view. With the default
+    // 16 trades / 2 views / no time bound this is the recorded rule, bit for bit.
+    bool warmup_complete(uint64_t ts) const
     {
-        return market_trades_ >= config_.warmup_trades && valid_views_ >= config_.warmup_views;
+        if (valid_views_ < config_.warmup_views) return false;
+        if (market_trades_ >= config_.warmup_trades) return true;
+        if (config_.warmup_max_wait_s <= 0.0 || warmup_start_ts_ == 0 || ts <= warmup_start_ts_) return false;
+        const double units = static_cast<double>(clock_units_per_second(ts));
+        if (!(units > 0.0)) return false;
+        return static_cast<double>(ts - warmup_start_ts_) / units >= config_.warmup_max_wait_s;
     }
 
     std::vector<StrategyOrder> pause()
@@ -743,4 +776,8 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     uint64_t ml_toxicity_triggers_ask_{0};
     uint64_t market_trades_{0};
     uint64_t valid_views_{0};
+    // The warmup's view clock: the first valid view after a reset starts `warmup_start_ts_`; `last_valid_view_ts_`
+    // is what `quote_state()` evaluates the time bound at between views.
+    uint64_t warmup_start_ts_{0};
+    uint64_t last_valid_view_ts_{0};
 };

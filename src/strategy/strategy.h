@@ -342,6 +342,16 @@ class Strategy
     {
         bool risk_paused{false};
         std::size_t pending_cancel_orders{0};
+        // The active_l2 warmup's progress at this point (2026-12-26): a warming strategy emits no orders until it has
+        // seen `warmup_trades_needed` trade events and `warmup_views_needed` valid two-sided views (or the time bound
+        // completes the trade side). The heartbeat, the runtime state JSON and `--ops seats` read these so a warmup
+        // cannot read as `state=quoting, orders_sent=0` (P3/DNA_ZERO_ORDER_DIAG.md). Strategies without a warmup
+        // report `strategy_warming=false` and 0/0.
+        bool strategy_warming{false};
+        uint64_t warmup_trades_seen{0};
+        uint64_t warmup_trades_needed{0};
+        uint64_t warmup_views_seen{0};
+        uint64_t warmup_views_needed{0};
     };
 
     virtual QuoteState quote_state() const

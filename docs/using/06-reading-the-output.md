@@ -39,7 +39,9 @@ mechanical rather than a matter of taste:
 > The live heartbeat (`[HEARTBEAT]`, never a replay line) says why a seat is silent without conflating the reasons:
 > `state=blocked` is a risk pause or the kill switch (`risk_paused`/`kill_switch` say which), `state=refusing` is a
 > per-beat adapter refusal storm (`refused_delta`), and `state=adapter_cap` is the session order budget spent and
-> latched; `orders_sent` and `max_orders` sit beside them, and `quote_age_ms` ages from the last order actually sent
+> latched; `state=warmup` covers both a session that has seen no market event yet and the `active_l2` maker that is
+> still gathering its warmup trades/views (`strategy_warming=1`), so a warming seat never reads as `quoting,
+> orders_sent=0`; `orders_sent` and `max_orders` sit beside them, and `quote_age_ms` ages from the last order actually sent
 > rather than from a refused attempt. Appended after `max_orders` on a newer binary are the adapter rate facts the daily
 > report stamps a scheduled standby close from: `venue_rate_limited` (cumulative adapter rate refusals),
 > `venue_rate_limited_delta` (since the previous beat), and the allowance windows `venue_orders_per_second`,
@@ -144,7 +146,14 @@ incomplete, so the line is read with them in mind.
 /// details | The warm-up, and the exit a mark is not money
 
 **The warm-up.** The mainline does not quote until it has seen 16 trades and 2 valid views (`warmup_trades` and
-`warmup_views` in `src/strategy/maker/active_l2_market_maker.h`), and `trend_l2` waits for its slow average before it will act.
+`warmup_views` in `src/strategy/maker/active_l2_market_maker.h`; the trade count and an optional view-clock bound are the
+live keys `--warmup-trades` and `--warmup-max-wait-s`, default 16 and 0 = off), and `trend_l2` waits for its slow average
+before it will act. While warming, the live `[HEARTBEAT]` says `state=warmup` with the appended `strategy_warming=1
+warmup_trades=x/16 warmup_views=y/2`, the runtime state JSON carries `strategy_warming`, `warmup_trades_seen/needed`
+and `warmup_views_seen/needed` (read by `--ops seats`), and the daily report names the warmup in its verdict, mail and
+ledger row; a warming seat no longer reads as `state=quoting, orders_sent=0`. `--warmup-max-wait-s=T` completes the
+trade side after `T` seconds of view clock since the reset/first valid view while still requiring the 2 valid views,
+and every regime boundary (the daily 00:00->00:01 row) restarts the counters and the bound.
 The *book* has no cold period to match: the incremental reader's first batch is the day's snapshot, so the first decision
 is taken on a two-sided book. On the recorded BTC window the warm-up is shorter than a second -- 16 trades at that
 window's own density of about 4,100 a minute is 0.23 s, against a 0.49 h window -- and on the two-hour SPY window about

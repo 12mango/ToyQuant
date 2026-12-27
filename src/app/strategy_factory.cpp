@@ -410,6 +410,10 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.as_skew_inward_round = config.as_skew_inward_round;
         apply_iteration_policy(base_config, instrument, config);
         auto active_config = make_active_l2_config(base_config);
+        // The active_l2 warmup: 16 trades / 2 valid views by default (the recorded rule), with the optional view-clock
+        // bound; the defaults leave every recorded replay bit-identical (P3/DNA_ZERO_ORDER_DIAG.md, V2 Module 3).
+        active_config.warmup_trades = config.warmup_trades;
+        active_config.warmup_max_wait_s = config.warmup_max_wait_s;
         active_config.depth_depletion_pct = config.depth_depletion_pct;
         active_config.depth_depletion_ticks = config.depth_depletion_ticks;
         active_config.depth_depletion_ttl_ms = config.depth_depletion_ttl_ms;

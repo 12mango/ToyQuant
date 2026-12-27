@@ -728,10 +728,93 @@ int main()
         },
         .warmup_trades = 2,
         .warmup_views = 2});
+    // The warmup's progress is observable before it blocks the quote path (2026-12-26): a `quote_state()` while warming
+    // says so with the counters a heartbeat and the runtime JSON read, so a warming seat cannot read as quoting.
+    {
+        const auto initial = warming.quote_state();
+        assert(initial.strategy_warming);
+        assert(initial.warmup_trades_seen == 0 && initial.warmup_trades_needed == 2);
+        assert(initial.warmup_views_seen == 0 && initial.warmup_views_needed == 2);
+    }
     assert(warming.on_l2_market_view(view).empty());
+    {
+        const auto one_view = warming.quote_state();
+        assert(one_view.strategy_warming);
+        assert(one_view.warmup_trades_seen == 0 && one_view.warmup_views_seen == 1);
+    }
     warming.on_market_trade(MarketTrade{101, view.symbol.str(), 6421.5, 1, Side::Buy, 1, "test"});
     warming.on_market_trade(MarketTrade{102, view.symbol.str(), 6421.5, 1, Side::Sell, 2, "test"});
+    {
+        // Two trades seen but still one valid view: the view side of the gate holds.
+        const auto trades_only = warming.quote_state();
+        assert(trades_only.strategy_warming);
+        assert(trades_only.warmup_trades_seen == 2 && trades_only.warmup_trades_needed == 2);
+        assert(trades_only.warmup_views_seen == 1);
+    }
     assert(warming.on_l2_market_view(view).size() == 2);
+    {
+        const auto warm = warming.quote_state();
+        assert(!warm.strategy_warming);
+        assert(warm.warmup_trades_seen == 2 && warm.warmup_views_seen == 2);
+    }
+
+    // `--warmup-max-wait-s=T` (2026-12-26): the trade side completes after T seconds of view clock (the fixtures count
+    // from zero in microseconds; 30 s = 30,000,000 units) while the two valid views are still required. With T=30 and
+    // zero trades: the 2nd valid view at +10 s is still warming; the 3rd at +30 s quotes. An invalid view between
+    // them advances the clock without counting a valid view -- the bound cannot complete the warmup on one view.
+    {
+        const auto timed_base = [&]()
+        {
+            return ActiveL2MarketMakerConfig{
+                .base = L2MarketMakerBaseConfig{
+                    .risk = {.inventory_limit = 100},
+                    .quote = {.order_size = 1, .base_spread = 1.0, .tick_size = 0.5},
+                    .signal = {.signal_mode = L2SignalMode::Flow},
+                },
+                .warmup_trades = 16,
+                .warmup_views = 2,
+                .warmup_max_wait_s = 30.0};
+        };
+        ActiveL2MarketMaker timed(timed_base());
+        L2MarketView t0 = view;
+        t0.ts = 100;
+        assert(timed.on_l2_market_view(t0).empty());
+        L2MarketView early = view;
+        early.ts = 100 + 10'000'000;  // +10 s: second valid view, under the 30 s bound
+        assert(timed.on_l2_market_view(early).empty());
+        {
+            const auto q = timed.quote_state();
+            assert(q.strategy_warming);
+            assert(q.warmup_trades_seen == 0 && q.warmup_trades_needed == 16);
+            assert(q.warmup_views_seen == 2 && q.warmup_views_needed == 2);
+        }
+        L2MarketView at_bound = view;
+        at_bound.ts = 100 + 30'000'000;  // +30 s: the trade side completes by the bound, views already 2/2
+        assert(timed.on_l2_market_view(at_bound).size() == 2);
+        {
+            const auto q = timed.quote_state();
+            assert(!q.strategy_warming);
+            assert(q.warmup_trades_seen == 0 && q.warmup_trades_needed == 16);
+        }
+
+        // Two valid views are still required: with one valid view, a view whose top is empty at +31 s does not count
+        // and the bound does not complete the warmup; the next valid view does.
+        ActiveL2MarketMaker needs_views(timed_base());
+        assert(needs_views.on_l2_market_view(t0).empty());
+        L2MarketView invalid = view;
+        invalid.ts = 100 + 31'000'000;
+        invalid.top.bid_price = 0.0;
+        invalid.top.ask_price = 0.0;
+        assert(needs_views.on_l2_market_view(invalid).empty());
+        {
+            const auto q = needs_views.quote_state();
+            assert(q.strategy_warming);
+            assert(q.warmup_views_seen == 1);
+        }
+        L2MarketView second = view;
+        second.ts = 100 + 32'000'000;
+        assert(needs_views.on_l2_market_view(second).size() == 2);
+    }
 
     ActiveL2MarketMaker time_aware(ActiveL2MarketMakerConfig{
         .base = L2MarketMakerBaseConfig{
@@ -2041,6 +2124,54 @@ int main()
                                                       .asks = {{0.04001, 100}},
                                                       .exchange = "okx"});
         const L2MarketView wired_view = wired_book.market_view();
+        // The factory's warmup defaults are the recorded 16 trades / 2 views / no time bound, and the factory threads
+        // its config fields into the active_l2 config (2026-12-26). A non-default config is passed explicitly below.
+        {
+            const StrategyFactoryConfig defaults;
+            assert(defaults.warmup_trades == 16);
+            assert(defaults.warmup_max_wait_s == 0.0);
+        }
+        // `make_strategy("active_l2", ...)` carries the warmup config through: 3 trades / 2 views / a 5 s bound. With
+        // zero trades the bound completes the trade side after 5 s of view clock, and the quote state reports 3/2.
+        {
+            const auto wired_timed = make_strategy("active_l2",
+                                                   StrategyFactoryConfig{.instrument = &up_fine,
+                                                                         .base_spread_bps = 25.0,
+                                                                         .explicit_venue_tick = true,
+                                                                         .signal_mode = "depth_noguard",
+                                                                         .warmup_trades = 3,
+                                                                         .warmup_max_wait_s = 5.0});
+            const auto before = wired_timed->quote_state();
+            assert(before.strategy_warming);
+            assert(before.warmup_trades_seen == 0 && before.warmup_trades_needed == 3);
+            assert(before.warmup_views_seen == 0 && before.warmup_views_needed == 2);
+            L2OrderBook timed_book(0.00001);
+            timed_book.apply_snapshot(MarketDepthSnapshot{.ts = 100,
+                                                          .symbol = "UP-USDT-SWAP",
+                                                          .sequence = 1,
+                                                          .bids = {{0.03999, 100}},
+                                                          .asks = {{0.04001, 100}},
+                                                          .exchange = "okx"});
+            L2MarketView timed_view = timed_book.market_view();
+            assert(wired_timed->on_l2_market_view(timed_view).empty());
+            const auto one = wired_timed->quote_state();
+            assert(one.strategy_warming && one.warmup_views_seen == 1 && one.warmup_trades_needed == 3);
+            // +5 s (the fixture clock counts microseconds from zero) is the bound; the second valid view quotes.
+            L2OrderBook timed_book2(0.00001);
+            timed_book2.apply_snapshot(MarketDepthSnapshot{.ts = 5'000'100,
+                                                           .symbol = "UP-USDT-SWAP",
+                                                           .sequence = 2,
+                                                           .bids = {{0.03999, 100}},
+                                                           .asks = {{0.04001, 100}},
+                                                           .exchange = "okx"});
+            timed_view = timed_book2.market_view();
+            const auto at_bound = wired_timed->on_l2_market_view(timed_view);
+            assert(at_bound.size() == 2);
+            const auto after = wired_timed->quote_state();
+            assert(!after.strategy_warming);
+            assert(after.warmup_trades_seen == 0 && after.warmup_trades_needed == 3);
+            assert(after.warmup_views_seen == 2 && after.warmup_views_needed == 2);
+        }
         // active_l2 carries the factory's warmup (16 trades, 2 views): feed it so the next view is a quoting one.
         for (int trade = 0; trade < 16; ++trade)
             wired->on_market_trade(MarketTrade{.ts = 90,
@@ -3861,6 +3992,48 @@ int main()
         assert(warm.net_position() == 1);  // the account is not the view state
         assert(warm.on_l2_market_view(view).empty());  // the warmup restarts after the reset
         assert(warm.on_l2_market_view(view).size() == 2);
+    }
+
+    // The daily 00:00 -> 00:01 re-warm with a view-clock bound (2026-12-26): the boundary's reset_view_state restarts
+    // both the counters and the bound's view clock, so a new ACTIVE window does not inherit the previous window's
+    // elapsed time. With warmup_trades=16, warmup_max_wait_s=30 and zero trades: the first window quotes at +30 s;
+    // after the reset the first view is warming again and the new window runs its own 30 s, not the old one's.
+    {
+        ActiveL2MarketMaker rebounded(ActiveL2MarketMakerConfig{
+            .base = L2MarketMakerBaseConfig{
+                .risk = {.inventory_limit = 100},
+                .quote = {.order_size = 1, .base_spread = 1.0, .tick_size = 0.5},
+                .signal = {.imbalance_shift = 1.0},
+            },
+            .warmup_trades = 16,
+            .warmup_views = 2,
+            .warmup_max_wait_s = 30.0,
+        });
+        L2MarketView first = view;
+        first.ts = 100;
+        assert(rebounded.on_l2_market_view(first).empty());
+        L2MarketView first_done = view;
+        first_done.ts = 100 + 30'000'000;
+        assert(rebounded.on_l2_market_view(first_done).size() == 2);
+        assert(!rebounded.quote_state().strategy_warming);
+        // The regime boundary resets the view state (apply_regime calls reset_view_state): the new window's first view
+        // is a fresh warmup, and its own clock starts at that view.
+        rebounded.reset_view_state();
+        L2MarketView next = view;
+        next.ts = 200'000'000;
+        assert(rebounded.on_l2_market_view(next).empty());
+        {
+            const auto q = rebounded.quote_state();
+            assert(q.strategy_warming);
+            assert(q.warmup_views_seen == 1 && q.warmup_trades_seen == 0);
+        }
+        L2MarketView next_29 = view;
+        next_29.ts = 229'000'000;  // +29 s of the new window: still warming (the old window's elapsed time is gone)
+        assert(rebounded.on_l2_market_view(next_29).empty());
+        L2MarketView next_30 = view;
+        next_30.ts = 230'000'000;  // +30 s of the new window: quotes
+        assert(rebounded.on_l2_market_view(next_30).size() == 2);
+        assert(!rebounded.quote_state().strategy_warming);
     }
 
     // The B5 top-1 imbalance guard (--obi-cancel-threshold=X): the thin side of a one-sided touch is the at-risk

@@ -422,7 +422,14 @@ void L2Session::refresh_runtime_state()
     state.venue_orders_per_second = live_venue != nullptr ? live_venue->max_orders_per_second() : 0;
     state.risk_orders_per_second = cfg_.max_orders_per_second;
     state.risk_order_burst = cfg_.order_burst;
-    state.risk_paused = strategy_.quote_state().risk_paused;
+    const auto quote_state = strategy_.quote_state();
+    state.risk_paused = quote_state.risk_paused;
+    // The warmup's progress rides the same beat: a warming seat's runtime state says so, not just `orders_sent=0`.
+    state.strategy_warming = quote_state.strategy_warming;
+    state.warmup_trades_seen = quote_state.warmup_trades_seen;
+    state.warmup_trades_needed = quote_state.warmup_trades_needed;
+    state.warmup_views_seen = quote_state.warmup_views_seen;
+    state.warmup_views_needed = quote_state.warmup_views_needed;
     state.kill_switch = pipeline_ != nullptr && pipeline_->kill_switch_triggered();
     std::string error;
     if (!write_runtime_state(cfg_.runtime_json_path, state, error))
@@ -956,6 +963,12 @@ void L2Session::heartbeat_tick(bool market_event)
     HeartbeatTick tick;
     tick.market_event_seen = market_event_seen_;
     tick.risk_paused = quote.risk_paused;
+    // The active_l2 warmup's progress: a warming seat must read `state=warmup`, not `quoting, orders_sent=0`.
+    tick.strategy_warming = quote.strategy_warming;
+    tick.warmup_trades_seen = quote.warmup_trades_seen;
+    tick.warmup_trades_needed = quote.warmup_trades_needed;
+    tick.warmup_views_seen = quote.warmup_views_seen;
+    tick.warmup_views_needed = quote.warmup_views_needed;
     // The refusal delta is the storm signal and the runtime state's `refused_delta`; compute it before the runtime
     // write so both carry the same beat.
     const std::uint64_t refused_now = pipeline_->refused_by_adapter();

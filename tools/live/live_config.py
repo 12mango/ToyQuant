@@ -287,7 +287,11 @@ DEFAULT_OFF = {("engine", "usd_cap_k"): "zero", ("engine", "aging_add_stop_s"): 
                ("engine", "aging_add_stop_max_s"): "number:1800.0",
                ("engine", "as_skew_ticks"): "zero",
                ("engine", "usd_cap_stop_mult"): "number:1.8604651162790697",
-               ("engine", "usd_cap_exposure_mult"): "number:7.720930232558141"}
+               ("engine", "usd_cap_exposure_mult"): "number:7.720930232558141",
+               # 2026-12-26 (V2 Module 3): the active_l2 warmup defaults are 16 trades / no time bound; a
+               # defaults-writing profile emits neither flag (a profile that wants 4 trades / 60 s writes them).
+               ("engine", "warmup_trades"): "number:16.0",
+               ("engine", "warmup_max_wait_s"): "zero"}
 
 
 def _off_value(name, value) -> bool:
@@ -531,6 +535,21 @@ def validate(values, source="<text>"):
             if name == "engine.clip_taper_p" and numeric > 8.0:
                 raise ValueError(f"{source}: {name} must be at most 8 (the engine refuses a larger taper exponent), "
                                  f"got {values[_pair(name)]!r}")
+    # The active_l2 warmup (2026-12-26): the trade count is a non-negative integer, the view-clock bound a non-negative
+    # number; zero trades leaves the two valid views alone, zero bound is the recorded 16-trade rule only. The engine
+    # refuses the same values; refusing them here keeps the flags off a unit's ExecStartPre too.
+    if ("engine", "warmup_trades") in values:
+        raw = str(values[("engine", "warmup_trades")]).strip()
+        if not raw.isdigit():
+            raise ValueError(f"{source}: engine.warmup_trades must be a non-negative integer, got {raw!r}")
+    if ("engine", "warmup_max_wait_s") in values:
+        raw = str(values[("engine", "warmup_max_wait_s")]).strip()
+        try:
+            numeric = float(raw)
+        except ValueError:
+            raise ValueError(f"{source}: engine.warmup_max_wait_s is a number, got {raw!r}")
+        if numeric < 0.0:
+            raise ValueError(f"{source}: engine.warmup_max_wait_s must not be negative (0 = off), got {raw!r}")
     mode = values.get(("engine", "aging_add_stop_mode"))
     if mode is not None:
         if str(mode).strip() not in ("hard", "soft"):
@@ -1380,6 +1399,14 @@ schedule:
                 ("engine", "clip_taper_p"): "0", ("engine", "aging_add_stop_mode"): "hard"}
     assert flags(defaults) == flags(base_pos)
     assert not any(f.startswith(("--usd-cap-k", "--aging-add-stop", "--clip-taper-p")) for f in flags(defaults))
+    # The active_l2 warmup live keys (2026-12-26): 16 trades / no time bound are the recorded defaults and are omitted
+    # from the argv when written; a V2 profile's 4 trades / 60 s bound emits both flags; a negative value is refused.
+    warm_base = {**base_pos, ("engine", "warmup_trades"): "16", ("engine", "warmup_max_wait_s"): "0"}
+    assert flags(warm_base) == flags(base_pos)
+    assert not any(f.startswith(("--warmup-trades", "--warmup-max-wait-s")) for f in flags(warm_base))
+    warm_v2 = {**base_pos, ("engine", "warmup_trades"): "4", ("engine", "warmup_max_wait_s"): "60"}
+    warm_flags = flags(warm_v2)
+    assert "--warmup-trades=4" in warm_flags and "--warmup-max-wait-s=60" in warm_flags, warm_flags
 
     def refuses(candidate, needle):
         try:
@@ -1389,6 +1416,8 @@ schedule:
         else:
             raise AssertionError(f"{needle!r} was accepted")
 
+    refuses({**base_pos, ("engine", "warmup_trades"): "-1"}, "warmup_trades")
+    refuses({**base_pos, ("engine", "warmup_max_wait_s"): "-0.5"}, "warmup_max_wait_s")
     base_a1 = {key: value for key, value in a1.items()
                if key not in (("engine", "kill_switch_loss_usd"), ("engine", "max_exposure_usd"))}
     refuses(base_a1, "kill_switch_loss_usd")
