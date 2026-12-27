@@ -40,6 +40,58 @@ def expected_at(rows, minute: int):
     return None
 
 
+def row_dict(row) -> dict:
+    start, stop, mode, clip, cap, spread, skew = row
+    return {"mode": mode, "order_size": int(clip), "inventory_limit": int(cap),
+            "spread_ticks": float(spread), "skew_bps": float(skew),
+            "window": f"{start // 60:02d}:{start % 60:02d}-{stop // 60:02d}:{stop % 60:02d}"}
+
+
+def row_matches(state, row) -> bool:
+    """Whether the runtime state carries this schedule row's mode and all four parameters."""
+    want = row if isinstance(row, dict) else row_dict(row)
+    if str(state.get("regime")) != want["mode"]:
+        return False
+    for key in ("order_size", "inventory_limit", "spread_ticks", "skew_bps"):
+        if key in state:
+            try:
+                if abs(float(state[key]) - float(want[key])) > 1e-9:
+                    return False
+            except (TypeError, ValueError):
+                return False
+    return True
+
+
+def boundary_grace(rows, now_s: int, grace_s: float, state):
+    """An adjacent schedule row the runtime matches within `grace_s` seconds of a row boundary, or None.
+
+    The engine applies a schedule row at a market view after the boundary, so a guard read in the last seconds before a
+    boundary can still see the previous row (or the first seconds after it can still see the row being replaced): on
+    2026-12-27 00:00:50Z the guard read UP's runtime in the active row 10 s before the 00:01 standby->active boundary,
+    while the engine's active->standby transition landed at 00:00:59.708Z; the guard's 45 s retry re-read at 00:00:50 and
+    failed, mailing one alert. A runtime matching the row on the other side of a boundary within `grace_s` is that
+    transition race, not a stalled seat. Outside the grace -- or with any parameter different from the adjacent row --
+    the mismatch stands (fail closed). `rows` is the table the engine took (config or matching sidecar).
+    """
+    if grace_s <= 0 or not rows:
+        return None
+    ordered = sorted(rows, key=lambda r: r[0])
+    for i, row in enumerate(ordered):
+        boundary_s = row[0] * 60
+        prev_row = ordered[i - 1] if i > 0 else ordered[-1]
+        # At/after the boundary the engine may still be finishing the previous row (no longer than grace_s).
+        if 0 <= now_s - boundary_s <= grace_s and row_matches(state, prev_row):
+            return {"row": row_dict(prev_row), "relation": "previous",
+                    "boundary": f"{boundary_s // 3600:02d}:{boundary_s % 3600 // 60:02d}",
+                    "distance_s": now_s - boundary_s, "grace_s": grace_s}
+        # Before the boundary the engine may already have applied the next row (no earlier than grace_s).
+        if 0 < boundary_s - now_s <= grace_s and row_matches(state, row):
+            return {"row": row_dict(row), "relation": "next",
+                    "boundary": f"{boundary_s // 3600:02d}:{boundary_s % 3600 // 60:02d}",
+                    "distance_s": boundary_s - now_s, "grace_s": grace_s}
+    return None
+
+
 def parse_schedule_rows(serialized: str, fallback: list) -> list:
     """The sidecar's `schedule=` text as the reader's row list, or `fallback` when it does not parse."""
     rows = []
@@ -65,7 +117,10 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--state", required=True, help="the runtime state JSON the engine wrote")
     ap.add_argument("--config", required=True, help="the seat's live yaml")
-    ap.add_argument("--now", default="", help="the UTC clock to compare at, HH:MM (default: the state's last event)")
+    ap.add_argument("--now", default="", help="the UTC clock to compare at, HH:MM or HH:MM:SS (default: the state's last event)")
+    ap.add_argument("--boundary-grace-s", type=float, default=15.0,
+                    help="seconds either side of a schedule boundary in which a runtime matching the adjacent row is a "
+                         "transition race, not a mismatch (default 15, 0 = no grace; the guard passes its own value)")
     ap.add_argument("--json", action="store_true", help="print the verdict as JSON")
     ap.add_argument("--lock-dir", default="/var/lib/toyquant",
                     help="where the HALTED lock of the day lives (default /var/lib/toyquant)")
@@ -81,12 +136,23 @@ def main() -> int:
         print("health_schedule: the config carries no schedule to compare with")
         return 2
     if args.now:
-        hour, _, minute = args.now.partition(":")
-        minute_of_day = int(hour) * 60 + int(minute or 0)
-        clock = f"{minute_of_day // 60:02d}:{minute_of_day % 60:02d}"
+        parts = args.now.split(":")
+        if len(parts) not in (2, 3):
+            raise SystemExit("health_schedule: --now must be HH:MM or HH:MM:SS")
+        try:
+            hour, minute = int(parts[0]), int(parts[1])
+            second = int(parts[2]) if len(parts) == 3 else 0
+        except ValueError:
+            raise SystemExit("health_schedule: --now must be HH:MM or HH:MM:SS")
+        if not ((0 <= hour < 24) and (0 <= minute < 60) and (0 <= second < 60)):
+            raise SystemExit("health_schedule: --now must be HH:MM or HH:MM:SS in 00:00-23:59:59")
+        now_s = hour * 3600 + minute * 60 + second
+        minute_of_day = now_s // 60
+        clock = f"{hour:02d}:{minute:02d}"
     else:
         last_ms = int(state.get("last_event_utc_ms", 0))
-        minute_of_day = (last_ms // 60_000) % 1_440
+        now_s = (last_ms // 1000) % 86_400
+        minute_of_day = now_s // 60
         clock = dt.datetime.fromtimestamp(last_ms / 1000, dt.timezone.utc).strftime("%H:%M")
     # The HALTED lock (S3): the day's lock and the in-memory latch must agree. A lock the engine has not taken is a
     # restart that will halt on its next start; a latch without a lock is a trip whose write failed. While the lock
@@ -120,6 +186,11 @@ def main() -> int:
             except Exception as error:  # noqa: BLE001 -- a sidecar the reader cannot parse is a mismatch
                 sidecar_problems.append(f"the sidecar {sidecar_path} does not parse: {error}")
     expected = expected_at(taken_rows, minute_of_day)
+    # A boundary transition race (2026-12-27): a runtime that matches the adjacent row within the grace is not a
+    # stalled seat; the old HALTED lock path and a mismatched parameter still fail closed.
+    grace = None
+    if not lock_present and expected is not None and not row_matches(state, expected):
+        grace = boundary_grace(taken_rows, now_s, args.boundary_grace_s, state)
     # The adapter's local session order cap latch is a runtime fact beside the schedule, not a second schedule: it is
     # reported here and checked for internal consistency, while the guard's runtime-cap check is what alarms on it
     # (2026-12-18). A consistent latch therefore leaves the schedule verdict OK and makes `adapter_cap=True` visible.
@@ -139,6 +210,8 @@ def main() -> int:
             problems.append(f"regime {state.get('regime')} != halted while {lock_path} stands")
     elif expected is None:
         problems.append(f"no schedule row covers {clock}")
+    elif grace is not None:
+        pass  # the runtime matches the adjacent row within the boundary grace: a transition race, not a mismatch
     else:
         if state.get("regime") != expected["mode"]:
             problems.append(f"regime {state.get('regime')} != {expected['mode']} ({expected['window']})")
@@ -153,15 +226,20 @@ def main() -> int:
                "expected": expected, "regime": state.get("regime"),
                "position_units": state.get("position_units"), "halted": bool(state.get("halted")),
                "adapter_cap": adapter_cap, "orders_sent": orders_sent, "max_orders": max_orders,
-               "refused_by_adapter": refused_by_adapter}
+               "refused_by_adapter": refused_by_adapter, "boundary_grace": grace}
     if args.json:
         print(json.dumps(verdict))
     elif problems:
         print("health_schedule: MISMATCH at " + clock + ": " + "; ".join(problems))
     else:
+        grace_text = ""
+        if grace is not None:
+            when = "after" if grace["relation"] == "previous" else "before"
+            grace_text = (f" boundary_grace={grace['relation']} row {grace['row']['window']}, "
+                          f"{grace['distance_s']:g}s {when} boundary {grace['boundary']}, grace {grace['grace_s']:g}s")
         print(f"health_schedule: OK at {clock} regime={state.get('regime')} position={state.get('position_units')} "
               f"halted={bool(state.get('halted'))} adapter_cap={adapter_cap} orders_sent={orders_sent} "
-              f"max_orders={max_orders}")
+              f"max_orders={max_orders}{grace_text}")
     return 0 if not problems else 1
 
 
@@ -264,7 +342,74 @@ schedule:
         carry_state.write_text(json.dumps(carry))
         result = at_cap()
         assert result.returncode == 1 and "adapter_cap is set" in result.stdout, result.stdout
-    print("health_schedule self-test OK (the tiling, the expected row, the hash, the mismatch, the adapter-cap latch)")
+        # --- boundary grace (2026-12-27): the 00:00:50Z guard read 10 s before the 00:01 boundary while the engine's
+        # active->standby landed at 00:00:59.708Z. An adjacent-row match inside ±15 s of a boundary is a transition
+        # race (OK, named); outside the grace, or with a parameter different from the adjacent row, the mismatch stands.
+        allday = Path(tmp) / "live-allday.yaml"
+        allday.write_text("link:\n  market_endpoint: 127.0.0.1:8765\nengine:\n  symbol: UP-USDT-SWAP\n"
+                          "  strategy: active_l2\nschedule:\n  a1: \"00:00-00:01 standby 0 0 3 0\"\n"
+                          "  a2: \"00:01-24:00 active 100000000 500000000 3 10\"\n")
+        ad_rows = schedule_rows(allday)
+        ad_active = {"regime": "active", "order_size": 100000000, "inventory_limit": 500000000,
+                     "spread_ticks": 3.0, "skew_bps": 10.0, "halted": False, "position_units": 0,
+                     "schedule_hash": config_hash(ad_rows), "schedule_rows": 2,
+                     "last_event_utc_ms": 1798329650000}
+        ad_standby = {"regime": "standby", "order_size": 0, "inventory_limit": 0, "spread_ticks": 3.0,
+                      "skew_bps": 0.0, "halted": False, "position_units": 0,
+                      "schedule_hash": config_hash(ad_rows), "schedule_rows": 2,
+                      "last_event_utc_ms": 1798329660000}
+        def at(clock, state_obj, config, *extra):
+            path = Path(tmp) / "runtime-b.json"
+            path.write_text(json.dumps(state_obj))
+            return subprocess.run([sys.executable, str(Path(__file__).resolve()), "--state", str(path),
+                                   "--config", str(config), "--now", clock, "--lock-dir", tmp, *extra],
+                                  capture_output=True, text=True)
+        # 00:00:50: active runtime 10 s before the 00:01 standby->active boundary -> next row (active) matches.
+        r = at("00:00:50", ad_active, allday)
+        assert r.returncode == 0 and "boundary_grace=next row 00:01-24:00, 10s before boundary 00:01, grace 15s" in r.stdout, r.stdout
+        # 00:00:05: active runtime 5 s after the 00:00 boundary -> previous row (active 00:01-24:00) matches.
+        r = at("00:00:05", ad_active, allday)
+        assert r.returncode == 0 and "boundary_grace=previous row 00:01-24:00, 5s after boundary 00:00, grace 15s" in r.stdout, r.stdout
+        # 00:00:20 is 20 s after 00:00 and 40 s before 00:01: outside the 15 s grace, fail closed.
+        r = at("00:00:20", ad_active, allday)
+        assert r.returncode == 1 and "MISMATCH at 00:00: regime active != standby" in r.stdout, r.stdout
+        # Grace 0 disables the allowance (the pre-fix behaviour at 00:00:50).
+        r = at("00:00:50", ad_active, allday, "--boundary-grace-s", "0")
+        assert r.returncode == 1 and "MISMATCH at 00:00" in r.stdout, r.stdout
+        # A parameter different from the adjacent row is not a transition race: fail closed inside the grace.
+        bad = dict(ad_active, skew_bps=9.0)
+        r = at("00:00:50", bad, allday)
+        assert r.returncode == 1 and "skew_bps 9.0 != 0.0" in r.stdout, r.stdout
+        # A wrong schedule hash is still a mismatch while the regime match is in grace (hash is checked independently).
+        r = at("00:00:50", dict(ad_active, schedule_hash="not-the-hash"), allday)
+        assert r.returncode == 1 and "schedule_hash does not match" in r.stdout, r.stdout
+        # 00:01:10: a standby runtime 10 s after the 00:01 boundary -> previous row (standby 00:00-00:01) matches.
+        r = at("00:01:10", ad_standby, allday)
+        assert r.returncode == 0 and "boundary_grace=previous row 00:00-00:01, 10s after boundary 00:01, grace 15s" in r.stdout, r.stdout
+        # 00:01:20: 20 s after the boundary, outside grace -> fail closed.
+        r = at("00:01:20", ad_standby, allday)
+        assert r.returncode == 1 and "MISMATCH at 00:01: regime standby != active" in r.stdout, r.stdout
+        # Timer seat (NES): at 09:00 the 06:00-09:00 active row becomes standby. A standby runtime at 08:59:50 (10 s
+        # before 09:00) matches the next row; at 08:59:20 (40 s before) it fails closed; a stale active runtime at
+        # 09:00:10 (10 s after) matches the previous row, at 09:00:20 it fails closed; mid-row stays fail closed.
+        timer_active = {"regime": "active", "order_size": 10000000, "inventory_limit": 190000000,
+                        "spread_ticks": 3.0, "skew_bps": 0.0, "halted": False, "position_units": 0,
+                        "schedule_hash": config_hash(rows), "schedule_rows": 5}
+        timer_standby = {"regime": "standby", "order_size": 0, "inventory_limit": 0, "spread_ticks": 3.0,
+                         "skew_bps": 0.0, "halted": False, "position_units": 0,
+                         "schedule_hash": config_hash(rows), "schedule_rows": 5}
+        r = at("08:59:50", timer_standby, cfg)
+        assert r.returncode == 0 and "boundary_grace=next row 09:00-18:00, 10s before boundary 09:00, grace 15s" in r.stdout, r.stdout
+        r = at("08:59:20", timer_standby, cfg)
+        assert r.returncode == 1 and "MISMATCH at 08:59" in r.stdout, r.stdout
+        r = at("09:00:10", timer_active, cfg)
+        assert r.returncode == 0 and "boundary_grace=previous row 06:00-09:00, 10s after boundary 09:00, grace 15s" in r.stdout, r.stdout
+        r = at("09:00:20", timer_active, cfg)
+        assert r.returncode == 1 and "MISMATCH at 09:00" in r.stdout, r.stdout
+        r = at("12:00", timer_active, cfg)
+        assert r.returncode == 1 and "MISMATCH at 12:00: regime active != standby" in r.stdout, r.stdout
+    print("health_schedule self-test OK (the tiling, the expected row, the hash, the mismatch, the adapter-cap latch, "
+          "the boundary grace)")
     return 0
 
 
