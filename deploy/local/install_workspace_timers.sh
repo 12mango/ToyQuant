@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The workspace timers and services, as one installable command: the new-listing recorder (a systemd user unit), the
 # daily UP capture (00:00-15:30 UTC, 15.5 hours), the daily D-1 official-depth fetch (01:00 UTC), the **project-wide
-# disk-space guard** (reclaim + C: alert every 10 min; 2026-12-21) and, where the research lane is present, the
-# Polymarket capture (a supervised always-on service). They run on the *workspace*, not the live host, and they were
+# disk-space guard** (silent reclaim + C: floor every 5 min; 2026-12-21, silent 2026-12-28) and, where the research lane
+# is present, the Polymarket capture (a supervised always-on service). They run on the *workspace*, not the live host,
+# and they were
 # machine-local files under ~/.config/systemd/user until 2026-12-04 -- a new workspace would have had to re-derive them.
 #
 # Why 00:00 and not 12:30 (measured 2026-12-05). The day-level filter's signal is the 24 h mid RV ending at the 12:30
@@ -195,15 +196,18 @@ WantedBy=default.target
 UNIT
 }
 
-# The project-wide disk guard (2026-12-21). The old unit was Polymarket-pilot-only: it reclaimed the pilot's archived
-# cuts and logged C: free, while OKX research runs, orders/logs, worktrees and closed-line scan cuts grew the WSL VHDX
-# 475 -> 536 GB in four hours and no alert reached the owner. This unit runs the whole-project guard every 10 minutes:
-# safe reclaim, C: floor, Desktop/balloon/mail alert; the Polymarket reclaim is invoked inside it, so the pilot's
-# reclaim still runs. `--apply` is explicit so a hand-run without it is a dry run.
+# The project-wide disk guard (2026-12-21, silent 2026-12-28). The old unit was Polymarket-pilot-only: it reclaimed the
+# pilot's archived cuts and logged C: free, while OKX research runs, orders/logs, worktrees and closed-line scan cuts
+# grew the WSL VHDX 475 -> 536 GB in four hours and no alert reached the owner. The 2026-12-27/28 fill (C: 23 -> 1.9 GB,
+# WSL crash) showed the 10-minute guard reclaimed 0 because it never removed a whole old closed window. This unit runs
+# the whole-project guard every 5 minutes: silent reclaim (whole old closed windows oldest-first to a 100 GB target),
+# C: floor, no mail/Desktop/balloon; the Polymarket reclaim is invoked inside it, so the pilot's reclaim still runs.
+# `--apply` is explicit so a hand-run without it is a dry run; `--no-alert` keeps the automatic path silent (policy
+# `alerts_enabled: false` is the backstop). `--test-alert` is the explicit manual delivery test.
 render_space_guard_service() {
   cat <<UNIT
 [Unit]
-Description=ToyQuant project-wide disk guard (safe reclaim + C: floor + owner alert; Polymarket reclaim kept)
+Description=ToyQuant project-wide disk guard (silent reclaim + C: floor; no alert channels; Polymarket reclaim kept)
 After=network-online.target
 Wants=network-online.target
 
@@ -212,7 +216,7 @@ Type=oneshot
 WorkingDirectory=$ROOT
 Environment=HOME=$HOME
 Environment=PATH=$PYTHON_DIR:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-ExecStart=$PYTHON $ROOT/tools/ops/space_guard.py reclaim --apply --alert
+ExecStart=$PYTHON $ROOT/tools/ops/space_guard.py reclaim --apply --no-alert
 TimeoutStartSec=900
 StandardOutput=append:$OUT_ROOT/runtime/space_guard.timer.log
 StandardError=append:$OUT_ROOT/runtime/space_guard.timer.log
@@ -222,10 +226,10 @@ UNIT
 render_space_guard_timer() {
   cat <<UNIT
 [Unit]
-Description=ToyQuant project-wide disk guard every 10 minutes (reclaim + C: alert; replaces the Polymarket-only timer)
+Description=ToyQuant project-wide disk guard every 5 minutes (silent reclaim + C: floor; replaces the Polymarket-only timer)
 
 [Timer]
-OnCalendar=*:0/10
+OnCalendar=*:0/5
 Persistent=true
 RandomizedDelaySec=30
 Unit=toyquant-space-guard.service
@@ -258,12 +262,15 @@ self_test() {
   local sg_timer sg_service
   sg_timer=$(render_space_guard_timer)
   sg_service=$(render_space_guard_service)
-  printf '%s\n' "$sg_timer" | grep -q '^OnCalendar=\*:0/10$' || { echo "self-test: the space guard timer is not every 10 min" >&2; failed=1; }
+  printf '%s\n' "$sg_timer" | grep -q '^OnCalendar=\*:0/5$' || { echo "self-test: the space guard timer is not every 5 min" >&2; failed=1; }
   printf '%s\n' "$sg_timer" | grep -q '^Unit=toyquant-space-guard.service$' || { echo "self-test: the space guard timer names the wrong unit" >&2; failed=1; }
-  printf '%s\n' "$sg_service" | grep -q 'tools/ops/space_guard.py reclaim --apply --alert' || { echo "self-test: the space guard service does not run the project-wide guard" >&2; failed=1; }
+  printf '%s\n' "$sg_service" | grep -q 'tools/ops/space_guard.py reclaim --apply --no-alert' || { echo "self-test: the space guard service does not run the project-wide guard silently" >&2; failed=1; }
+  if printf '%s\n' "$sg_service" | grep -q -- '--alert'; then
+    echo "self-test: the space guard service re-enables an alert channel (owner requirement 2026-12-28: silent)" >&2; failed=1
+  fi
   [ -f "$ROOT/tools/ops/space_guard.py" ] || { echo "self-test: tools/ops/space_guard.py is absent" >&2; failed=1; }
   [ "$failed" = 0 ] || return 1
-  echo "install_workspace_timers self-test OK (UP $UP_MAX_SECONDS s < $UP_TIMEOUT_SECONDS s; DNA $DNA_MAX_SECONDS s < $DNA_TIMEOUT_SECONDS s; project-wide space guard every 10 min, parsed from the rendered units)"
+  echo "install_workspace_timers self-test OK (UP $UP_MAX_SECONDS s < $UP_TIMEOUT_SECONDS s; DNA $DNA_MAX_SECONDS s < $DNA_TIMEOUT_SECONDS s; silent project-wide space guard every 5 min, parsed from the rendered units)"
   return 0
 }
 

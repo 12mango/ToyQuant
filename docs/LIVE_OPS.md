@@ -26,25 +26,31 @@ the `.last` mail times; a deploy installs the notifier that writes it. A read ru
 
 ## When C: is filling / before a heavy run
 
-The workspace's project-wide disk guard runs every 10 minutes (`toyquant-space-guard.timer`, installed by
-`deploy/local/install_workspace_timers.sh`): it reclaims regenerable heavy run materials, keeps the Polymarket reclaim
-working, and alerts the owner when C: falls below 30 GB. The guard is the whole project's, not the Polymarket pilot's --
-the 2026-12-21 incident grew the WSL VHDX 475 -> 536 GB in four hours while C: fell to 4.4 GB and the old pilot-only
-timer neither reclaimed OKX artifacts nor alerted.
+The workspace's project-wide disk guard runs every 5 minutes (`toyquant-space-guard.timer`, installed by
+`deploy/local/install_workspace_timers.sh`): it reclaims regenerable heavy run materials and, when C: free is below
+80 GB, whole old closed `out/windows/<name>` dirs oldest-first until C: free reaches 100 GB or no candidate remains; it
+keeps the Polymarket reclaim working and is **silent** -- no mail, no Desktop file, no balloon (owner decision
+2026-12-28; policy `alerts_enabled: false` is the backstop). The guard is the whole project's, not the Polymarket
+pilot's -- the 2026-12-21 incident grew the WSL VHDX 475 -> 536 GB in four hours while C: fell to 4.4 GB and the old
+pilot-only timer neither reclaimed OKX artifacts nor alerted; the 2026-12-27/28 fill (C: 23 -> 1.9 GB, WSL crash) showed
+the 10-minute guard reclaimed 0 because it never removed a whole old closed run.
 
 | step | command | what it answers |
 |---|---|---|
-| is the guard alive? | `systemctl --user list-timers toyquant-space-guard.timer`; `tail -5 ~/tq-roots/out/runtime/space_guard.log` | next fire and the last C:/WSL/VHDX line (`C_free=`, `vhdx_alloc=`, `level=`) |
+| is the guard alive? | `systemctl --user list-timers toyquant-space-guard.timer`; `tail -5 ~/tq-roots/out/runtime/space_guard.log` | next fire and the last C:/WSL/VHDX line (`C_free=`, `vhdx_alloc=`, `level=`; `level` is `ok` >= 80, `warn` 60-80, `stop` 25-60, `emergency` < 25) |
 | what is filling C:? | `python3 tools/ops/space_guard.py status --top` | C: free, WSL used/free, VHDX allocated vs apparent, and the largest `out/`, `windows/`, `cuts/` and data directories |
-| what would be reclaimed? | `python3 tools/ops/space_guard.py reclaim --dry-run` | every path the policy would delete and the GB (default is a dry run; `--apply` deletes) |
-| run a heavy batch safely | `bash tools/ops/run_guarded.sh --heavy -- <command>` | reclaim first when C: < 40 GB; OK >= 40 GB, WARN 30-40 GB, STOP HEAVY below 30 GB (refused, exit 75), EMERGENCY below 15 GB; `TQ_GUARD_FORCE=1` overrides a refusal loudly |
-| test the alert path | `python3 tools/ops/space_guard.py --test-alert` | an archive row in `space_guard_alerts.jsonl` and mail if `deploy/notify.py`'s SMTP is configured (Desktop file disabled 2026-12-24: `windows_desktop_glob` is empty; the balloon and mail channels are unchanged) |
+| what would be reclaimed? | `python3 tools/ops/space_guard.py reclaim --dry-run` | every path the policy would delete and the GB (default is a dry run; `--apply` deletes); add `--c-free-override-gb 79` to simulate the high-watermark or `34.9` for the emergency tier without touching the disk |
+| run a heavy batch safely | `bash tools/ops/run_guarded.sh --heavy -- <command>` | reclaim first (silently) when C: < 80 GB; OK >= 80 GB, WARN 60-80 GB, STOP HEAVY below 60 GB (refused, exit 75; hard stop below 40 GB), EMERGENCY below 25 GB; `TQ_GUARD_FORCE=1` overrides a refusal loudly. Keep C: above 70 GB |
+| test the alert path | `python3 tools/ops/space_guard.py --test-alert` | the explicit manual delivery test: an archive row in `space_guard_alerts.jsonl` and mail if `deploy/notify.py`'s SMTP is configured (Desktop file disabled 2026-12-24: `windows_desktop_glob` is empty; automatic runs send nothing) |
 
-The guard protects `lat250` resume directories, the active OKX windows (`okx-archetypes`, `okx-p1-reanchor`,
-`okx-highprice-ev-fu2`, `okx-p0-hardcode-v2`, `okx-mech-fills`), `out/runtime`, live records, the 12-19..22 inputs,
-current-line cuts and all `data/v2`; it skips anything a live process holds open or that changed in the last 15 minutes.
-The WSL VHDX is sparse with discard, so freed blocks return to C: without a manual compact -- the apply line prints the
-before/after C: free and VHDX allocation. To change the policy, edit `tools/ops/space_guard_policy.json` and dry-run.
+The guard protects `lat250` resume directories, the active/protected windows (`okx-archetypes`, `okx-p1-reanchor`,
+`okx-highprice-ev-fu2`, `okx-p0-hardcode-v2`, `okx-mech-fills`, `poly-*`, `p3-*`, `okx-iteration-screening`),
+`out/runtime`, `out/jobs`, `out/build`, live records, current-line cuts (`cuts/up-live-full`, `cuts/poly`) and all
+`data/v2`; it skips anything a live process holds open or that changed recently (2-day whole-window age, 15-minute run
+age). `never_delete_windows` (`p3-*`, `poly-*`, `okx-iteration-screening`) are never deleted; below 35 GB (emergency)
+old protected windows older than 7 days become eligible. The WSL VHDX is sparse with discard, so freed blocks return to
+C: without a manual compact -- the apply line prints the before/after C: free and VHDX allocation. To change the policy,
+edit `tools/ops/space_guard_policy.json` and dry-run.
 
 ## Before the open (T-15 minutes)
 

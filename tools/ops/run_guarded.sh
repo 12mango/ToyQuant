@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
 # Run one heavy command behind the project-wide C: floor.  The guard reclaims first when C: is below the reclaim trigger
-# (40 GB), then decides: OK >= 40 GB, WARN 30-40 GB (the command proceeds, the owner is warned), STOP HEAVY below 30 GB
-# (C: is too close to the 20 GB floor; the command is refused), EMERGENCY below 15 GB (refused).
+# (80 GB; whole old closed windows are reclaimed oldest-first to the 100 GB target), then decides: OK >= 80 GB,
+# WARN 60-80 GB (the command proceeds with caution), STOP HEAVY below 60 GB (C: is too close to the 40 GB heavy floor;
+# the command is refused), EMERGENCY below 25 GB (refused).
 #
 #   bash tools/ops/run_guarded.sh --heavy -- python3 research/okx_archetypes/run_archetypes.py ...
 #   bash tools/ops/run_guarded.sh --light -- make -C tools ...
 #   TQ_GUARD_NO_RECLAIM=1 bash tools/ops/run_guarded.sh --heavy -- <command>   # check only, do not reclaim
 #   TQ_GUARD_FORCE=1       bash tools/ops/run_guarded.sh --heavy -- <command>   # proceed even on STOP (loud)
 #
+# The automatic space management is silent (owner decision 2026-12-28): the verdict is printed here and logged in
+# ~/tq-roots/out/runtime/space_guard.log; no mail, Desktop file or balloon is sent.  A heavy run should always use
+# `--heavy` and leave C: above 70 GB; this wrapper's exit 75 is the guard refusing to start it.
+#
 # Exit codes: 0 the command was started and its own status is returned; 75 the guard refused (EX_TEMPFAIL);
-# 2 the wrapper was called without a command.  The guard's message names C: free, the run's log line and the alert path.
+# 2 the wrapper was called without a command.  The guard's message names C: free and the log path.
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 . "$ROOT/tools/lib/roots.sh"
