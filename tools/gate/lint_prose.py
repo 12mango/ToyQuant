@@ -636,11 +636,15 @@ def main():
                         # self-test, named in docs/TOOLS.md with the tool's maintenance half.
                         # `tools/ops/space_guard.py` and `run_guarded.sh` own these: the reclaim apply/dry switch, the
                         # alert delivery test and its simulated level, the heavy/light floor and strict-warn modes,
-                        # the no-reclaim/no-poly/no-popup test and selector switches. Named in docs/TOOLS.md and
-                        # docs/LIVE_OPS.md with the tools; they are operator/guard knobs, not engine flags.
+                        # the no-reclaim/no-poly/no-popup test and selector switches, and the alert switch itself
+                        # (`--no-alert` is the silent automatic path, `--alert` only opts in when the policy also
+                        # sets `alerts_enabled`; the owner asked for silent space management on 2026-12-28).
+                        # Named in docs/TOOLS.md and docs/LIVE_OPS.md with the tools; they are operator/guard knobs,
+                        # not engine flags.
                         "--floor-usd", "--cap-usd", "--force-maintenance", "--self-test-prune",
                         "--apply", "--test-alert", "--c-free-override-gb", "--light", "--strict-warn",
-                        "--heavy", "--no-reclaim", "--no-poly", "--no-popup", "--protect", "--desktop-dir"}:
+                        "--heavy", "--no-reclaim", "--no-poly", "--no-popup", "--protect", "--desktop-dir",
+                        "--alert", "--no-alert"}:
             problems.append(f"{flag} is mentioned in a document and is not a flag the binary accepts")
     for model in sorted(models):
         if model not in text.lower():
