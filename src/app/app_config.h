@@ -168,6 +168,11 @@ struct AppConfig
     // `max(min_half_width_ticks, round(bps / tick_bps))` ticks of the effective tick, so one setting is the same
     // economic distance on every instrument and tick regime. 0 uses the tick form.
     double base_spread_bps = 0.0;
+    // Replay-only upper cap on the bps quote-distance tick count (task-46 P1-B): with the bps ruler live the half
+    // width is min(max(min_ticks, round(base_spread_bps / tick_bps)), quote_max_ticks) ticks, i.e.
+    // delta = min(D bps, K * tick_bps) in the existing tick rounding. One-sided (upper cap only; no lower bound), so
+    // coarse-tick days where round(D/tick_bps) <= K are bit-identical; 0 leaves every recorded run unchanged.
+    double quote_max_ticks = 0.0;
     // The effective venue tick for a replay (replay-only, default off): --venue-tick-size=T sets the tick the replay
     // prices its book, matcher, validators and quote grid on, so a venue that has moved its tickSz can be replayed
     // without editing the compiled InstrumentSpec. Absent (`has_venue_tick_size` false) the compiled spec tick is the

@@ -181,6 +181,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.state_routed_no_taker = config.state_routed_no_taker;
         base_config.quote.extra_layers = config.extra_layers;
         base_config.quote.base_spread_bps = config.base_spread_bps;
+        base_config.quote.quote_max_ticks = config.quote_max_ticks;
         base_config.quote.explicit_venue_tick = config.explicit_venue_tick;
         base_config.risk.onesided_inventory_frac = config.onesided_inventory_frac;
         base_config.risk.layer_gate_pos_frac = config.layer_gate_pos_frac;
@@ -356,6 +357,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         base_config.risk.state_routed_no_taker = config.state_routed_no_taker;
         base_config.quote.extra_layers = config.extra_layers;
         base_config.quote.base_spread_bps = config.base_spread_bps;
+        base_config.quote.quote_max_ticks = config.quote_max_ticks;
         base_config.quote.explicit_venue_tick = config.explicit_venue_tick;
         base_config.risk.onesided_inventory_frac = config.onesided_inventory_frac;
         base_config.risk.layer_gate_pos_frac = config.layer_gate_pos_frac;

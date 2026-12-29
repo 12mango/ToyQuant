@@ -82,6 +82,8 @@ constexpr std::string_view kTrendEntryPrefix = "--trend-entry=";
 // The size throttle's two knobs: the adverse mark that arms it, and the size the adding side is cut to while armed.
 constexpr std::string_view kThrottleAdversePrefix = "--throttle-adverse-bps=";
 constexpr std::string_view kThrottleUnitsPrefix = "--throttle-units=";
+// Replay-only upper tick cap on the bps quote distance (task-46 P1-B; not a live key, not in params_schema.yaml).
+constexpr std::string_view kQuoteMaxTicksPrefix = "--quote-max-ticks=";
 constexpr std::string_view kAmendInsteadOfCancelFlag = "--amend-instead-of-cancel";
 constexpr std::string_view kDepthLevelsPrefix = "--depth-levels=";
 constexpr std::string_view kInventoryTierFracPrefix = "--inventory-tier-frac=";
@@ -1590,6 +1592,18 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 }
                 cfg.throttle_units = units;
             }
+            else if (flag.compare(0, kQuoteMaxTicksPrefix.size(), kQuoteMaxTicksPrefix) == 0)
+            {
+                // Replay-only upper tick cap on the bps quote distance (task-46 P1-B); not a live key.
+                std::istringstream stream(flag.substr(kQuoteMaxTicksPrefix.size()));
+                double ticks = 0.0;
+                if (!(stream >> ticks) || !(ticks >= 0.0) || !std::isfinite(ticks))
+                {
+                    error = "--quote-max-ticks must not be negative";
+                    return false;
+                }
+                cfg.quote_max_ticks = ticks;
+            }
             else if (flag == kAmendInsteadOfCancelFlag)
                 cfg.amend_instead_of_cancel = true;
             else if (flag.compare(0, kDepthLevelsPrefix.size(), kDepthLevelsPrefix) == 0)
@@ -2967,6 +2981,11 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         // The refresh threshold and the A-S volatility reference each have a tick-count and a bps ruler. They are the
         // same rule written on two units, so naming both would leave the run silently reading one: the tick form
         // becomes 10x narrower in bps when a venue tick goes 0.0001 -> 0.00001, which is why the bps form exists.
+        if (cfg.quote_max_ticks > 0.0 && !(cfg.base_spread_bps > 0.0))
+        {
+            error = "--quote-max-ticks is an upper tick cap on the --quote-distance-bps ruler: name --quote-distance-bps";
+            return false;
+        }
         if (cfg.refresh_price_bps > 0.0 && cfg.refresh_price_ticks_override > 0)
         {
             error = "--refresh-price-bps and --refresh-price-ticks are one refresh threshold in two units: name one, "

@@ -233,6 +233,10 @@ struct L2MarketMakerBaseConfig
         // whole reason the rule exists. Zero, the default, leaves `base_spread` alone and every recorded number
         // where it was.
         double base_spread_bps{0.0};
+        // Replay-only upper tick cap on the bps quote distance (--quote-max-ticks=K): the bps ruler's tick count is
+        // min(max(min_ticks, round(base_spread_bps / tick_bps)), K), i.e. delta = min(D bps, K*tick_bps). One-sided
+        // upper cap only (coarse days unchanged); 0 leaves every recorded run bit-identical.
+        double quote_max_ticks{0.0};
         // Whether an explicit effective venue tick is in force (replay-only --venue-tick-size). It moves two things
         // together: the bps rule floors at one tick instead of the recorded two (`max(1, round(D / tick_bps))`), and
         // the grid snaps absorb the binary quotient error that otherwise puts a price already on the grid one tick
@@ -1909,8 +1913,10 @@ class L2MarketMakerBase : public Strategy
         {
             const double tick_bps = config_.quote.tick_size / fair_price * 1e4;
             const double min_ticks = config_.quote.explicit_venue_tick ? 1.0 : 2.0;
-            half_width = std::max(min_ticks, std::round(config_.quote.base_spread_bps / tick_bps)) *
-                         config_.quote.tick_size;
+            double width_ticks = std::max(min_ticks, std::round(config_.quote.base_spread_bps / tick_bps));
+            if (config_.quote.quote_max_ticks > 0.0)
+                width_ticks = std::min(width_ticks, config_.quote.quote_max_ticks);
+            half_width = width_ticks * config_.quote.tick_size;
         }
         // Owner P1 skew curve (default linear = the recorded arithmetic): the inventory shift reads f(u), not u, so
         // convex/stepped give less at low/mid inventory and the same at |u| = 1; the tier/neutral-band gates below

@@ -53,6 +53,9 @@ struct StrategyFactoryConfig
     // The same distance in basis points of the reference price, from --quote-distance-bps; the strategy turns it into
     // `max(min_ticks, round(bps / tick_bps))` ticks of the effective tick. 0 leaves the tick-count form.
     double base_spread_bps = 0.0;
+    // Replay-only upper tick cap on the bps quote distance (--quote-max-ticks=K): ticks = min(max(min_ticks,
+    // round(bps/tick_bps)), K); 0 is off.
+    double quote_max_ticks = 0.0;
     // Whether an explicit effective venue tick (--venue-tick-size, replay-only) is in force: it lowers the bps rule's
     // floor from the recorded two ticks to one and gives the grid snaps the 1e-9-tick tolerance a fine tick needs.
     // False is every recorded run.

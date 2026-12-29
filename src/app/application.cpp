@@ -256,6 +256,7 @@ StrategyFactoryConfig Application::strategy_config(const InstrumentSpec& instrum
         .reduce_only_exit = cfg_.reduce_only_exit,
         .base_spread_ticks_override = cfg_.base_spread_ticks,
         .base_spread_bps = cfg_.base_spread_bps,
+        .quote_max_ticks = cfg_.quote_max_ticks,
         // The bps rule's floor is the recorded two ticks by default; an explicit effective venue tick uses the
         // one-tick minimum (and the fine-tick grid snap tolerance) so a bps target worth one tick is not doubled.
         .explicit_venue_tick = cfg_.has_venue_tick_size,
