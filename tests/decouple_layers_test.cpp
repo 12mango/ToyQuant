@@ -253,11 +253,26 @@ void test_risk_guardrails()
     assert(decouple::risk::jump_threshold_bps(1.5, 0.0001, 0.0) == -1.0);
 
     // Speed halt: bps ruler when named and mid/tick valid; otherwise ticks; one branch live.
-    assert(!decouple::risk::halted_by_speed(100.0, 0.0, 1.0, 0.0001, 0.0344));
-    assert(decouple::risk::halted_by_speed(100.0, 0.0, 4.0, 0.0001, 0.0344));  // 4 ticks = 116.3 bps/s >= 100
-    assert(decouple::risk::halted_by_speed(0.0, 6.0, 6.0, 0.0001, 0.0344));
-    assert(!decouple::risk::halted_by_speed(0.0, 6.0, 5.999, 0.0001, 0.0344));
-    assert(decouple::risk::halted_by_speed(100.0, 9.0, 9.0, 0.0001, 0.0));  // invalid mid falls back to the tick ruler
+    assert(!decouple::risk::halted_by_speed(100.0, 0.0, 0.0, 1.0, 0.0001, 0.0344));
+    assert(decouple::risk::halted_by_speed(100.0, 0.0, 0.0, 4.0, 0.0001, 0.0344));  // 4 ticks = 116.3 bps/s >= 100
+    assert(decouple::risk::halted_by_speed(0.0, 6.0, 0.0, 6.0, 0.0001, 0.0344));
+    assert(!decouple::risk::halted_by_speed(0.0, 6.0, 0.0, 5.999, 0.0001, 0.0344));
+    assert(decouple::risk::halted_by_speed(100.0, 9.0, 0.0, 9.0, 0.0001, 0.0));  // invalid mid falls back to the tick ruler
+    // Replay-only bps floor under the tick ruler (task-40): max(ticks/s at the mid, floor) bps/s.
+    // Fine tick: 0.00001 at a 0.080 mid = 1.25 bps/tick, so 6 ticks/s = 7.5 bps/s is under the 9-bps floor: with the
+    // floor the threshold is 9 bps/s = 7.2 ticks/s; without it, 6 ticks/s. The floor only raises the threshold.
+    assert(decouple::risk::halted_by_speed(0.0, 6.0, 0.0, 6.0, 0.00001, 0.080));     // no floor: 6 ticks -> halt
+    assert(decouple::risk::halted_by_speed(0.0, 6.0, 0.0, 6.5, 0.00001, 0.080));
+    assert(!decouple::risk::halted_by_speed(0.0, 6.0, 9.0, 6.5, 0.00001, 0.080));   // floor 9: 6.5 ticks = 8.125 < 9
+    assert(!decouple::risk::halted_by_speed(0.0, 6.0, 9.0, 7.1, 0.00001, 0.080));   // 7.1 ticks = 8.875 < 9
+    assert(decouple::risk::halted_by_speed(0.0, 6.0, 9.0, 7.2, 0.00001, 0.080));    // 7.2 ticks = 9.0 >= 9 -> halt
+    // Coarse tick: 0.0001 at a 0.060 mid = 16.67 bps/tick, so the 6-tick ruler (100 bps/s) is above the floor and the
+    // floor cannot lower it (0.54 ticks = 9 bps/s must NOT halt).
+    assert(!decouple::risk::halted_by_speed(0.0, 6.0, 9.0, 0.54, 0.0001, 0.060));
+    assert(!decouple::risk::halted_by_speed(0.0, 6.0, 9.0, 5.99, 0.0001, 0.060));
+    assert(decouple::risk::halted_by_speed(0.0, 6.0, 9.0, 6.0, 0.0001, 0.060));
+    // The floor is inert beside the bps ruler (1 tick/s at 29.07 bps/tick = 29 bps/s: under 100, would pass a 9 floor).
+    assert(!decouple::risk::halted_by_speed(100.0, 0.0, 9.0, 1.0, 0.0001, 0.0344));
 
     // Jump/pause state machine (units = clock units per second; 1000 = millisecond clock).
     using Params = decouple::risk::JumpPauseParams;

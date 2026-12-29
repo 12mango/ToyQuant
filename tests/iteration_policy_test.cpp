@@ -2223,6 +2223,18 @@ int main()
         refused({"--refresh-price-ticks=1", "--refresh-price-bps=25"}, "one refresh threshold");
         refused({"--as-skew-vol-scale-ref=5", "--as-skew-vol-scale-ref-bps=125"}, "one volatility reference");
         refused({"--refresh-price-bps=-1"}, "refresh-price-bps must not be negative");
+        // task-40: replay-only bps floors under the tick rulers (not live keys).
+        accepted({"--pause-ticks-per-second=6", "--pause-floor-bps=9"},
+                 [](const AppConfig& c) { assert(c.pause_floor_bps == 9.0 && c.pause_ticks_per_second == 6.0); });
+        accepted({"--refresh-price-ticks=1", "--refresh-floor-bps=2"},
+                 [](const AppConfig& c) { assert(c.refresh_floor_bps == 2.0); });
+        accepted({"--pause-ticks-per-second=6", "--pause-floor-bps=0", "--refresh-floor-bps=0"},
+                 [](const AppConfig& c) { assert(c.pause_floor_bps == 0.0 && c.refresh_floor_bps == 0.0); });
+        refused({"--pause-bps-per-second=9", "--pause-floor-bps=9"}, "pause-floor-bps is a bps floor");
+        refused({"--pause-ticks-per-second=0", "--pause-floor-bps=9"}, "pause-floor-bps needs a positive");
+        refused({"--refresh-price-bps=2", "--refresh-floor-bps=2"}, "refresh-floor-bps is a bps floor");
+        refused({"--pause-ticks-per-second=6", "--pause-floor-bps=-1"}, "pause-floor-bps must not be negative");
+        refused({"--refresh-price-ticks=1", "--refresh-floor-bps=-1"}, "refresh-floor-bps must not be negative");
         refused({"--as-skew-vol-scale-ref-bps=-1"}, "as-skew-vol-scale-ref-bps must not be negative");
         refused({"--depth-shift-bps=1001"}, "depth-shift-bps");
         {

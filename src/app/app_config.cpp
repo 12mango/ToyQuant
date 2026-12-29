@@ -82,6 +82,9 @@ constexpr std::string_view kTrendEntryPrefix = "--trend-entry=";
 // The size throttle's two knobs: the adverse mark that arms it, and the size the adding side is cut to while armed.
 constexpr std::string_view kThrottleAdversePrefix = "--throttle-adverse-bps=";
 constexpr std::string_view kThrottleUnitsPrefix = "--throttle-units=";
+// The replay-only bps floors under the tick rulers (task-40; not live keys, not in config/params_schema.yaml).
+constexpr std::string_view kPauseFloorBpsPrefix = "--pause-floor-bps=";
+constexpr std::string_view kRefreshFloorBpsPrefix = "--refresh-floor-bps=";
 constexpr std::string_view kAmendInsteadOfCancelFlag = "--amend-instead-of-cancel";
 constexpr std::string_view kDepthLevelsPrefix = "--depth-levels=";
 constexpr std::string_view kInventoryTierFracPrefix = "--inventory-tier-frac=";
@@ -398,7 +401,9 @@ void print_usage(const char* executable)
                      "--calib=auto|off|require (default auto) | --calib-config=PATH | --calib-hash=SHA256 | "
                      "at a full position, --refresh-price-ticks=N is how far the strategy's own fair price "
                      "has to move before its resting quotes are pulled and replaced (or --refresh-price-bps=D for "
-                     "the same threshold in basis points of the last quoted fair; name one ruler), --edge-cover-ticks=N "
+                     "the same threshold in basis points of the last quoted fair; name one ruler; --refresh-floor-bps=F "
+                     "replay-only is a bps floor under the tick ruler: max(refresh ticks * tick, F bps of the last fair)), "
+                     "--edge-cover-ticks=N "
                      "requires a quote to cover N ticks on top of the maker fee before it is placed, and "
                      "--min-spread-ticks=N quotes only where the touch is at least N ticks wide, and "
                      "--max-spread-ticks=N quotes only where it is narrower than N; 0 leaves each of them at "
@@ -589,7 +594,10 @@ void print_usage(const char* executable)
                      "the active halt's threshold, which is 9.0 ticks a second and always on, so a large value is what "
                      "turns it off, and --pause-bps-per-second=B is the same halt in basis points a second converted at "
                      "the current mid, which is the form one threshold can carry between instruments; the two forms are "
-                     "mutually exclusive -- a run names one ruler; --inv-above-frac=F samples the position against F of "
+                     "mutually exclusive -- a run names one ruler; --pause-floor-bps=F (replay-only) is a bps/s floor "
+                     "under the tick ruler -- the halt fires at max(ticks/s at the mid, F) bps/s, so a coarse-tick "
+                     "instrument keeps its larger tick threshold and a fine-tick one is floored at F; it needs the tick "
+                     "ruler, not --pause-bps-per-second; --inv-above-frac=F samples the position against F of "
                      "the inventory cap on every event and prints how long it sat at or above it and the marked PnL it "
                      "accrued there (0, the default, measures nothing)\n";
         std::cerr << "   V2 DAS (replay-only, default off; no live key): the depth-adaptive sizing arm. Generic DAS "
@@ -1589,6 +1597,30 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     return false;
                 }
                 cfg.throttle_units = units;
+            }
+            else if (flag.compare(0, kPauseFloorBpsPrefix.size(), kPauseFloorBpsPrefix) == 0)
+            {
+                // Replay-only floor under the tick speed ruler (task-40); not a live key.
+                std::istringstream stream(flag.substr(kPauseFloorBpsPrefix.size()));
+                double bps = 0.0;
+                if (!(stream >> bps) || !(bps >= 0.0) || !std::isfinite(bps))
+                {
+                    error = "--pause-floor-bps must not be negative";
+                    return false;
+                }
+                cfg.pause_floor_bps = bps;
+            }
+            else if (flag.compare(0, kRefreshFloorBpsPrefix.size(), kRefreshFloorBpsPrefix) == 0)
+            {
+                // Replay-only floor under the tick refresh ruler (task-40); not a live key.
+                std::istringstream stream(flag.substr(kRefreshFloorBpsPrefix.size()));
+                double bps = 0.0;
+                if (!(stream >> bps) || !(bps >= 0.0) || !std::isfinite(bps))
+                {
+                    error = "--refresh-floor-bps must not be negative";
+                    return false;
+                }
+                cfg.refresh_floor_bps = bps;
             }
             else if (flag == kAmendInsteadOfCancelFlag)
                 cfg.amend_instead_of_cancel = true;
@@ -2950,6 +2982,19 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     "run has to say which ruler its number was measured on";
             return false;
         }
+        // The replay-only floor is a third term under the tick ruler only: it is not a second ruler and cannot be
+        // named beside the bps ruler or with the tick ruler switched off (explicit 0).
+        if (cfg.pause_floor_bps > 0.0 && cfg.pause_bps_per_second > 0.0)
+        {
+            error = "--pause-floor-bps is a bps floor under the tick ruler: name it with --pause-ticks-per-second, "
+                    "not --pause-bps-per-second";
+            return false;
+        }
+        if (cfg.pause_floor_bps > 0.0 && cfg.pause_ticks_per_second <= 0.0)
+        {
+            error = "--pause-floor-bps needs a positive --pause-ticks-per-second ruler (the floor sits under it)";
+            return false;
+        }
         // The same rule for the forced-flow trigger: ticks, bps and the tick-scaled ruler are one threshold on three
         // rulers, and naming two would leave the run silently reading one. The tick/bps pair keeps its own sentence.
         if (cfg.jump_ticks > 0.0 && cfg.jump_bps > 0.0)
@@ -2971,6 +3016,12 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
         {
             error = "--refresh-price-bps and --refresh-price-ticks are one refresh threshold in two units: name one, "
                     "because a run has to say which ruler it measured";
+            return false;
+        }
+        if (cfg.refresh_floor_bps > 0.0 && cfg.refresh_price_bps > 0.0)
+        {
+            error = "--refresh-floor-bps is a bps floor under the tick ruler: name it with --refresh-price-ticks, "
+                    "not --refresh-price-bps";
             return false;
         }
         if (cfg.as_skew_vol_scale_ref_bps > 0.0 && cfg.as_skew_vol_scale_ref > 0.0)

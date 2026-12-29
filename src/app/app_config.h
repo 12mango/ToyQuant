@@ -391,6 +391,9 @@ struct AppConfig
     // From --pause-bps-per-second: the same halt in price terms, converted at the current mid. When above zero the bps
     // branch is taken ahead of the tick threshold; the parser refuses a run that explicitly names both rulers positive.
     double pause_bps_per_second = 0.0;
+    // From --pause-floor-bps (replay-only; not a live key): a bps/s floor under the tick ruler, so the halt fires at
+    // max(ticks/s at the mid, floor) bps/s. Needs the tick ruler (not --pause-bps-per-second); 0 leaves it alone.
+    double pause_floor_bps = 0.0;
     // The in-session reduction slice's boundary as a fraction of the inventory cap (0 measures nothing, the default):
     // `[EXECUTION]` prints `inv_above_frac`, `seconds_above_inv_frac` and `pnl_bps_above_cap` only when this is above zero.
     double inv_above_frac = 0.0;
@@ -603,6 +606,9 @@ struct AppConfig
     // distance that survives a venue tick change (one old tick ~25 bps at 0.04 becomes ~2.5 bps at 0.00001). 0
     // leaves the tick-count ruler in charge; the parser refuses naming both so a run says which ruler it measured.
     double refresh_price_bps = 0.0;
+    // From --refresh-floor-bps (replay-only; not a live key): a bps floor under the tick refresh ruler, so the
+    // threshold is max(refresh ticks * tick size, floor bps of the last fair price). Needs the tick ruler; 0 leaves it.
+    double refresh_floor_bps = 0.0;
     // The decision layer's expected-value gate: a quote must cover the maker fee plus this many extra
     // ticks, and 0 leaves the gate off, which is what every run recorded in the documents asks for.
     double edge_cover_ticks = 0.0;

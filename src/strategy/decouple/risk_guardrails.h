@@ -70,14 +70,26 @@ inline double jump_threshold_bps(double jump_bps_per_tick, double tick_size, dou
 }
 
 // The speed halt: a tick speed is a price speed once the instrument is known; exactly one of the two rulers is live
-// (the parser accepts one flag, the other threshold stays at its default of 0).
-inline bool halted_by_speed(double pause_bps_per_second, double pause_ticks_per_second, double volatility_ticks,
-                            double tick_size, double last_mid)
+// (the parser accepts one flag, the other threshold stays at its default of 0). The replay-only floor
+// (--pause-floor-bps) is a third term under the *tick* ruler only: with it the halt fires when the tick speed crosses
+// its tick threshold OR the price speed crosses the floor, i.e. max(pause_ticks_per_second * tick_bps, floor) bps/s.
+// A coarse-tick instrument keeps its larger tick threshold; a fine-tick one whose tick threshold is under the floor
+// halts at the floor instead of on ordinary noise. 0 leaves the tick ruler alone (every recorded run).
+inline bool halted_by_speed(double pause_bps_per_second, double pause_ticks_per_second, double pause_floor_bps,
+                            double volatility_ticks, double tick_size, double last_mid)
 {
     if (pause_bps_per_second > 0.0 && last_mid > 0.0 && tick_size > 0.0)
     {
         const double speed_bps = volatility_ticks * tick_size / last_mid * 1.0e4;
         return speed_bps >= pause_bps_per_second;
+    }
+    if (pause_floor_bps > 0.0 && last_mid > 0.0 && tick_size > 0.0)
+    {
+        // max(ticks/s at the mid, floor) bps/s: the halt fires at the larger of the two thresholds, i.e. the tick
+        // count must be reached AND the price speed must reach the floor (so the floor can only raise a threshold
+        // whose tick form is under it, never lower a coarse-tick one).
+        const double speed_bps = volatility_ticks * tick_size / last_mid * 1.0e4;
+        return volatility_ticks >= pause_ticks_per_second && speed_bps >= pause_floor_bps;
     }
     return volatility_ticks >= pause_ticks_per_second;
 }

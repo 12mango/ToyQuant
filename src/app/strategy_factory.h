@@ -206,12 +206,16 @@ struct StrategyFactoryConfig
     // From --pause-bps-per-second: the same halt in price terms, converted at the current mid. When above zero it is the
     // ruler the strategy reads; the parser refuses a run that explicitly names both rulers positive.
     double pause_bps_per_second = 0.0;
+    // From --pause-floor-bps (replay-only): the bps/s floor under the tick halt ruler; 0 leaves the tick ruler alone.
+    double pause_floor_bps = 0.0;
     // The inventory-aware strategy's quote shift at a full inventory, in ticks. 0 leaves its own default.
     double inventory_shift_ticks_override = 0.0;
     uint64_t refresh_price_ticks_override = 0;
     // From --refresh-price-bps: the same refresh threshold in basis points of the last quoted fair price. 0 leaves
     // the tick-count ruler in charge; the parser refuses naming both.
     double refresh_price_bps = 0.0;
+    // From --refresh-floor-bps (replay-only): the bps floor under the tick refresh ruler; 0 leaves the tick ruler alone.
+    double refresh_floor_bps = 0.0;
     // The decision layer's expected-value gate: extra ticks a quote has to cover on top of the maker fee.
     // 0 leaves the gate off, which is what every run recorded in the documents asks for.
     double edge_cover_ticks_override = 0.0;

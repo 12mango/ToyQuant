@@ -157,6 +157,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
                                 refresh_price_ticks_override > 0 ? refresh_price_ticks_override
                                                                 : 2);
         base_config.quote.refresh_price_bps = config.refresh_price_bps;
+        base_config.quote.refresh_floor_bps = config.refresh_floor_bps;
         base_config.quote.min_order_quantity = instrument ? instrument->min_order_quantity : 1;
         base_config.risk.flatten_band_units = config.flatten_band_units;
         // The same fee terms the active strategy is given, so a comparison of the two is a comparison of the
@@ -266,6 +267,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
                                 refresh_price_ticks_override > 0 ? refresh_price_ticks_override
                                                                 : 2);
         base_config.quote.refresh_price_bps = config.refresh_price_bps;
+        base_config.quote.refresh_floor_bps = config.refresh_floor_bps;
         base_config.quote.min_order_quantity = instrument ? instrument->min_order_quantity : 1;
         base_config.risk.skew_limit = config.skew_limit;
         base_config.risk.reduce_only_exit = config.reduce_only_exit;
@@ -463,6 +465,8 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
         // one above zero and the strategy's `halted_by_speed` reads it instead of the tick form.
         if (config.pause_bps_per_second > 0.0)
             active_config.pause_after_bps_per_second = config.pause_bps_per_second;
+        // The replay-only bps floor under the tick ruler: a no-op unless the run named one.
+        active_config.pause_floor_bps = config.pause_floor_bps;
         active_config.jump_window_ms = config.jump_window_ms;
         active_config.jump_ticks = config.jump_ticks;
         active_config.jump_bps = config.jump_bps;
@@ -565,6 +569,7 @@ std::unique_ptr<Strategy> make_strategy(const std::string& strategy_name,
                 .refresh_price_ticks = refresh_price_ticks_override > 0 ? refresh_price_ticks_override
                                                                    : 1,
                 .refresh_price_bps = config.refresh_price_bps,
+                .refresh_floor_bps = config.refresh_floor_bps,
                 .max_quote_age = 20,
             },
             .signal = {

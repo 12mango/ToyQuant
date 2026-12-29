@@ -247,6 +247,9 @@ struct L2MarketMakerBaseConfig
         // once. 0 leaves the tick-count ruler in charge, so every recorded run is unchanged; the parser refuses
         // naming both.
         double refresh_price_bps{0.0};
+        // The replay-only bps floor under the tick refresh ruler (--refresh-floor-bps): with the tick ruler live the
+        // threshold is max(refresh ticks * tick size, floor bps of the last fair price). 0 leaves the tick ruler alone.
+        double refresh_floor_bps{0.0};
         uint64_t max_quote_age{20};
         // How many quote cycles a stale quote is held while its own queue is being consumed, and the
         // inventory ratio the maker treats as neutral when quote_at_best_when_neutral is on.
@@ -1632,13 +1635,19 @@ class L2MarketMakerBase : public Strategy
         if (market_moved) ++quote_age_;
         // The refresh threshold: a bps distance of the last quoted fair price when the run named one, else the
         // recorded tick count. `refresh_price_bps > 0` is the only branch that changes; with it absent the expression
-        // is the recorded one, so every recorded run keeps its refresh decisions.
+        // is the recorded one, so every recorded run keeps its refresh decisions. The replay-only floor
+        // (--refresh-floor-bps) applies under the tick ruler only: max(tick count * tick size, floor bps of the last
+        // fair price). 0 leaves the recorded expression untouched.
+        const double refresh_base =
+            (config_.quote.refresh_price_bps > 0.0 && last_fair_price_ > 0.0
+                 ? config_.quote.refresh_price_bps / 1e4 * last_fair_price_
+                 : static_cast<double>(config_.quote.refresh_price_ticks) * config_.quote.tick_size);
+        const double refresh_floor =
+            (!(config_.quote.refresh_price_bps > 0.0) && config_.quote.refresh_floor_bps > 0.0 && last_fair_price_ > 0.0)
+                ? config_.quote.refresh_floor_bps / 1e4 * last_fair_price_
+                : 0.0;
         const bool price_changed =
-            last_fair_price_ <= 0.0 ||
-            std::abs(fair_price - last_fair_price_) >=
-                (config_.quote.refresh_price_bps > 0.0 && last_fair_price_ > 0.0
-                     ? config_.quote.refresh_price_bps / 1e4 * last_fair_price_
-                     : static_cast<double>(config_.quote.refresh_price_ticks) * config_.quote.tick_size);
+            last_fair_price_ <= 0.0 || std::abs(fair_price - last_fair_price_) >= std::max(refresh_base, refresh_floor);
         // Holding a stale quote while the queue in front of it is being consumed is deliberate: that
         // consumption is the only mechanism that moves the order towards the front, so pulling the
         // quote to chase the price throws away the position it was accumulated for.

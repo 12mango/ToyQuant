@@ -38,6 +38,10 @@ struct ActiveL2MarketMakerConfig
     // noise) and 72 bps/s on a 12 bps tick (too late to help), so a threshold in ticks buys nothing that travels between
     // instruments. Registered as Tier 1 #10 in `docs/ROADMAP.md` with the bar that closes it.
     double pause_after_bps_per_second{0.0};
+    // The replay-only bps floor under the tick ruler (--pause-floor-bps): with the tick ruler live the halt fires at
+    // max(ticks/s at the mid, this floor) bps/s, so a fine-tick instrument whose tick threshold is under the floor
+    // halts at the floor while a coarse-tick one keeps its larger tick threshold. 0 leaves the tick ruler alone.
+    double pause_floor_bps{0.0};
     // The floor that makes the speed above rate-dependent. See the note on the threshold.
     double min_elapsed_seconds{0.05};
     // The forced-flow cooldown, which is a different measurement from the speed above: a mid-price move of at least
@@ -645,7 +649,8 @@ class ActiveL2MarketMaker final : public L2MarketMakerBase
     bool halted_by_speed() const
     {
         return decouple::risk::halted_by_speed(config_.pause_after_bps_per_second, config_.pause_after_ticks_per_second,
-                                               volatility_ticks_, config_.base.quote.tick_size, last_mid_);
+                                               config_.pause_floor_bps, volatility_ticks_, config_.base.quote.tick_size,
+                                               last_mid_);
     }
 
     bool should_pause(uint64_t ts) const
