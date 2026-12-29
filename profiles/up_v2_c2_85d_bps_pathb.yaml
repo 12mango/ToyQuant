@@ -1,7 +1,9 @@
 # UP Path B (bps / virtual-tick-anchored) — live-replacement candidate from 2026-12-29 (owner 00:38 conditional auto
 # serial deployment; lead 00:50: one-line fill, plan first).
 #
-# This is `profiles/up_v2_c2_85d_bps.yaml` with ONE field changed: `engine.quote_distance_bps` 15 -> 20 (the Path B
+# `profiles/up_v2_c2_85d_bps.yaml` with `engine.quote_distance_bps` 15 -> 20 (Path B) and the 2026-12-29 N860K12 sizing fill:
+# `target_notional_usd` 4.30 -> 8.60 (N0 1.5x -> 2.0x), `max_exposure_usd` 77.4 -> 154.8, `kill_switch_loss_usd` 25.8 -> 51.6.
+# Originally:
 # plateau center; fill 18/20/22 when the up-finegrid 85d plateau + 12-28 read lands — task-25). Every other field is
 # byte-identical to the 15-bps profile, which stays in the tree untouched as the rollback target
 # (`--ops profile --seat up --profile profiles/up_v2_c2_85d_bps.yaml` + `--ops restart --seat up`).
@@ -16,7 +18,7 @@
 #   MTM S08: usd_cap_stop_mult: 0.08, kill_switch_loss_usd: 4.128   (0.08 x 12 x 4.30; ±0.01 tolerance)
 #   MTM S10: usd_cap_stop_mult: 0.10, kill_switch_loss_usd: 5.16    (0.10 x 12 x 4.30)
 #   THR150 (only with the optional keys): throttle_adverse_bps: 150, throttle_units: 0
-#   max_exposure_usd stays 77.4; seat manifest ceiling stays 77.4; nothing else moves.
+#   2026-12-29 14:50 sizing fill: N0 4.30 -> 8.60 (N860K12), max_exposure 77.4 -> 154.8, kill_switch 25.8 -> 51.6; seat ceiling/risk updated; rollback = git revert of the fill + seat restart.
 #
 # ----------------------------------------------------------------------------------------------------------------------
 # Original 85d-all-bps header (2026-12-26), still true of the geometry:
@@ -59,6 +61,7 @@ engine:
   strategy: active_l2
   signal_mode: depth_noguard
   quote_distance_bps: 20      # Path B (was 15): 8 ticks = 20.38 bps at 0.03925, 31 ticks = 19.87 at 0.156; fill 18/20/22
+  # N860K12 (owner 14:50 12-29): target_notional_usd 4.30 -> 8.60, kill_switch_loss_usd 25.8 -> 51.6; K12 unchanged
   refresh_price_bps: 7        # 85d old 1 tick ~6.4-7.1 bps; physical
   order_size: 100000000
   inventory_limit: 500000000
@@ -76,8 +79,8 @@ engine:
   fat_finger_bps: 200
   order_burst: 4
   max_orders_per_second: 20
-  max_exposure_usd: 77.4
-  kill_switch_loss_usd: 25.8
+  max_exposure_usd: 154.8
+  kill_switch_loss_usd: 51.6
   settle_residual: true
   settle_slippage_ticks: 0.0
   close_out: true
@@ -85,7 +88,7 @@ engine:
   record_orders: /var/lib/toyquant/live
   log_queue_book: true
   log_shadow_state: true
-  target_notional_usd: 4.30
+  target_notional_usd: 8.60
   usd_cap_k: 12
   usd_cap_stop_mult: 0.5
   usd_cap_exposure_mult: 1.5

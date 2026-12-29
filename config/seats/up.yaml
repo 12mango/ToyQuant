@@ -12,12 +12,13 @@
 # schedule.
 # V1 freeze 2026-12-26: full-size 85d_allbps (vol_ref=32) at 0.00001; 12-26 live-capture 4h+12h smoke PASS all 6.
 # 2026-12-29 Path B (owner 00:38 conditional auto serial deployment): profile -> up_v2_c2_85d_bps_pathb.yaml
+# 2026-12-29 14:50 sizing fill (owner: best experimental result): N0 4.30 -> 8.60 (N860K12), ceiling 77.4 -> 154.8; stop 25.8 -> 51.6; rollback = git revert of the fill commit + seat restart
 # (quote_distance_bps 15 -> plateau center, default 20; fill 18/20/22 at task-25; optional MTM/THR fill points in that
 # profile). Ceiling 77.4 / stop 25.80 / share 0.03927 / tick 0.00001 unchanged. Rollback profile =
 # profiles/up_v2_c2_85d_bps.yaml (15 bps, untouched); a profile-only rollback needs no git revert.
 instrument: UP-USDT-SWAP
 profile: profiles/up_v2_c2_85d_bps_pathb.yaml
-ceiling: 77.4                # max_exposure_usd: UP finalist intermediate ruler e*K*N0 = 1.5*51.60 = 77.40; must equal the profile's, checked
+ceiling: 154.8               # max_exposure_usd: N860K12 sizing e*K*N0 = 1.5*103.20 = 154.80; must equal the profile's, checked
 floor: 50000                 # L4 turnover_24h_usd floor; must equal config/liquidity_floors.json, checked
 ports:
   market: 8765
