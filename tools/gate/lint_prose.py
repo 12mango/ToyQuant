@@ -636,6 +636,10 @@ def main():
                         # and the account and market facts the bounds are evaluated against. Both are study/gate tools'
                         # knobs rather than engine flags, which is the only kind this list may carry.
                         "--k", "--profile", "--equity", "--price", "--sigma", "--beta", "--ct-val",
+                        # `tools/gate/check_params.py` also owns this one: the per-seat profile sweep against
+                        # seats_risk.json (the 2026-12-30 stale-peak gate; the same derivation as --profile/--usd-cap-k,
+                        # run for every config/seats manifest). Named in docs/TOOLS.md and docs/LIVE_OPS.md with the tool.
+                        "--seats-profiles",
                         # `tools/live/liquidity_gate.py` owns this one: the turnover floor a live season must clear. It is a
                         # seat's exogenous constant (the owner's, like `Cap`) and not a measurement knob, and the gate
                         # refuses a missing one as a failure rather than as a skip.

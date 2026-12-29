@@ -111,10 +111,15 @@ when the fills are older than the archive.
 2. For a sizing change: update **both** the profile (`target_notional_usd` / `usd_cap_k` / stop and exposure mults) and
    the manifest `ceiling` (1.5 x L_max) and `config/seats_risk.json` row (peak / share / total_share / note) and
    `config/account_policy.yaml` note; run the static battery
-   (`check_seats --check`, `check_params --profile <p> --usd-cap-k <K> --seats`, `check_params --seats`,
-   `--conflicts --profile <p>`, `check_config.sh <changed>`, `live_config.py --check <p>`, `check_deploy.py`) and commit.
-   The account/β arithmetic for a ramp is `research/iteration_2026-12-28/DEPLOY_LEDGER/DEPLOY_LEDGER_1229.md` (task-48);
-   the signer states the active set before GO.
+   (`check_seats --check`, `check_params --seats-profiles`, `check_params --profile <p> --usd-cap-k <K> --seats`,
+   `check_params --seats`, `--conflicts --profile <p>`, `check_config.sh <changed>`, `live_config.py --check <p>`,
+   `check_deploy.py`) and commit. **`--seats-profiles` is the gate that catches a stale `peak_contracts`:** `--seats`
+   trusts the risk row, so on 2026-12-30 the 12-29 UP fill passed `--seats`, commit and deploy with
+   `peak_contracts 288` while the Chain-1 peak at the declared mark 0.0413 was 291 ct (`402e286` fixed the row;
+   `verify_l2` now runs the sweep at commit/deploy, and `check_params --seats-profiles` on main prints
+   `[SEATS-PROFILES] seats=4 checked=3 skipped_no_usd_cap=nes problems=0`, UP 291 included). The account/β arithmetic
+   for a ramp is `research/iteration_2026-12-28/DEPLOY_LEDGER/DEPLOY_LEDGER_1229.md` (task-48); the signer states the
+   active set before GO.
 3. `--ops seat --seat <s>` renders the config and env from the manifest, refuses a port collision, a non-perpetual
    instrument, a ceiling above the account policy, backs up what was there, and -- **only for a newly listed scheduled
    seat** -- writes `/etc/toyquant/stopped-<s>` (the new-seat hold: the guard skips a held inactive seat, so no dark-seat

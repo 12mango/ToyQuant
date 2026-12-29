@@ -922,6 +922,9 @@ assert -1.0 <= i <= 1.0 and abs(i) > 0.1, i' "$fair_line" || fairref_ok=1
   # is the backstop (owner 2026-12-07). This ran only by hand until 2026-12-07, when a 5/19 NES cell at 1.006x was
   # caught by a manual `--seats` read and not by the gate.
   python3 tools/gate/check_params.py --seats >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # Every seat's profile through the Chain-1 peak derivation against seats_risk.json (2026-12-30: --seats trusts the
+  # row, so the 12-29 UP fill's peak 288 vs 291 passed commit/deploy until the audit ran this sweep; fixed 402e286).
+  python3 tools/gate/check_params.py --seats-profiles >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The generated schema against the three sources it is derived from: the registry's five fields, live_config.FLAGS'
   # flag and allowlist, and the C++ AppConfig defaults and parse branches. A schema the sources no longer produce is a
   # red gate, not a note -- the mirror is only worth something if drift fails the build.

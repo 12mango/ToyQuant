@@ -946,6 +946,53 @@ def usd_cap_line(summary):
     return "[USD-CAP] " + " ".join(parts)
 
 
+def seats_profiles_sweep(seats_path, seats_dir=None, root=None, beta=0.07):
+    """Hold every manifest's profile through the Chain-1 derivation against seats_risk.json.
+
+    2026-12-30 audit: `--seats` trusts `peak_contracts` in the risk row, and `verify_l2` did not run `--profile ...
+    --usd-cap-k ... --seats` for each seat, so the 12-29 N860K12 fill (`c953829`) left UP `peak_contracts` at 288 while
+    the Chain-1 peak at the declared mark 0.0413 was 291 ct (fixed on main `402e286`) and every commit/deploy gate
+    passed. This sweep is the missing gate: for each `config/seats/<name>.yaml` whose profile names `engine.usd_cap_k`,
+    it runs the same `usd_cap_checks` as `--profile <p> --usd-cap-k <K> --seats` (manifest ceiling, profile ceiling,
+    share, ladder peak at the row's mark, 1.0x/1.5x, equity floor); a seat without `usd_cap_k` is skipped by name (its
+    window/ceiling still audited by `--seats`). Returns (problems, lines, counts).
+    """
+    root = Path(root) if root is not None else ROOT
+    seats_dir = Path(seats_dir) if seats_dir is not None else root / "config" / "seats"
+    seats_path = Path(seats_path)
+    try:
+        equity = float(json.loads(seats_path.read_text())["equity_usd"])
+    except (OSError, KeyError, ValueError, json.JSONDecodeError) as error:
+        return [f"seats-profiles: cannot read equity from {seats_path}: {error}"], [], {"seats": 0, "checked": 0,
+                                                                                          "skipped": []}
+    policy_path = root / "config" / "account_policy.yaml"
+    manifests = sorted(seats_dir.glob("*.yaml"))
+    problems, lines, skipped = [], [], []
+    checked = 0
+    for manifest_path in manifests:
+        seat = manifest_path.stem
+        manifest = yaml.safe_load(manifest_path.read_text(errors="replace")) or {}
+        profile_ref = manifest.get("profile")
+        profile_path = root / str(profile_ref) if profile_ref else None
+        if not profile_ref or not profile_path or not profile_path.is_file():
+            problems.append(f"seats-profiles: {seat}: manifest profile {profile_ref!r} is not a file")
+            continue
+        values = load_profile_values([str(profile_path)])
+        k = number(values, ("engine", "usd_cap_k"))
+        if not (k > 0.0):
+            skipped.append(seat)
+            continue
+        chain_problems, chain_summary = usd_cap_checks(
+            values, k, equity, beta, seats_path=seats_path, profile_path=str(profile_ref), seats_dir=seats_dir,
+            root=root, policy_path=policy_path if policy_path.is_file() else None)
+        checked += 1
+        for problem in chain_problems:
+            problems.append(f"{seat}: {problem}")
+        if chain_summary is not None:
+            lines.append(f"[{seat}] {usd_cap_line(chain_summary)} ({len(chain_problems)} problem(s))")
+    return problems, lines, {"seats": len(manifests), "checked": checked, "skipped": skipped}
+
+
 def self_test():
     """A clean profile, and the six mutations that are exactly the failures this file was written from."""
     clean = {("engine", "order_size"): "100000000", ("engine", "inventory_limit"): "500000000",
@@ -1198,10 +1245,44 @@ def self_test():
     specs = {"engine.x": {"quadrant": "boundary", "kind": "derived", "authority": "OWNER_ONLY", "unit": "usd",
                           "evidence_ref": "a row", "okx_status": "cold", "reopen_conditions": "a row"}}
     assert any("derived_from" in problem for problem in schema_problems(specs)), schema_problems(specs)
+    # `--seats-profiles`: the sweep that catches a stale peak_contracts (the 2026-12-30 UP 288-vs-291 gap). A synthetic
+    # manifest+profile+seats_risk tree: good passes, a peak 5 ct below the Chain-1 ladder is named with the seat.
+    with tempfile.TemporaryDirectory() as sweep_tmp:
+        sroot = Path(sweep_tmp)
+        (sroot / "config" / "seats").mkdir(parents=True)
+        (sroot / "profiles").mkdir()
+        (sroot / "config" / "seats" / "x.yaml").write_text(
+            "instrument: X-USDT-SWAP\nprofile: profiles/x.yaml\nceiling: 7.20\nfloor: 50000\n"
+            "ports:\n  market: 8795\n  order: 8796\ncontract_size: 10\ntick_size: 0.00001\nlot_size: 1\n"
+            "window:\n  start: \"00:01\"\n  stop: \"24:00\"\nbar: self-test\n")
+        (sroot / "profiles" / "x.yaml").write_text(
+            "link:\n  market_endpoint: 127.0.0.1:8795\n  venue_endpoint: 127.0.0.1:8796\n"
+            "engine:\n  symbol: X-USDT-SWAP\n  strategy: active_l2\n  target_notional_usd: 0.40\n"
+            "  usd_cap_k: 12\n  usd_cap_stop_mult: 0.5\n  usd_cap_exposure_mult: 1.5\n"
+            "  kill_switch_loss_usd: 2.40\n  max_exposure_usd: 7.20\n  extra_layers: 1\n"
+            "  inventory_limit: 500000000\n  base_spread_ticks: 3\n"
+            "schedule:\n  boundary: \"00:00-00:01 standby 0 0 3 0\"\n  day: \"00:01-24:00 active 100000000 500000000 3 10\"\n")
+        (sroot / "config" / "account_policy.yaml").write_text(
+            "max_total_ceiling_usd: 2956.14\nmax_ceiling_to_equity: 1.5\n")
+        risk = {"equity_usd": 1970.76, "total_share": 0.0036534,
+                "seats": {"x": {"ct_val": 10.0, "mark": 0.0128, "peak_contracts": 43.0, "share": 0.0036534,
+                                "window": {"start": "00:01", "stop": "24:00"}, "note": "fixture"}}}
+        risk_path = sroot / "config" / "seats_risk.json"
+        risk_path.write_text(json.dumps(risk))
+        good_problems, good_lines, good_counts = seats_profiles_sweep(
+            risk_path, seats_dir=sroot / "config" / "seats", root=sroot)
+        assert not good_problems and good_counts == {"seats": 1, "checked": 1, "skipped": []}, (good_problems, good_counts)
+        assert any("K=12 N0=0.40 L_max=4.80" in line for line in good_lines), good_lines
+        risk["seats"]["x"]["peak_contracts"] = 38.0
+        risk_path.write_text(json.dumps(risk))
+        stale_problems, _stale_lines, _stale_counts = seats_profiles_sweep(
+            risk_path, seats_dir=sroot / "config" / "seats", root=sroot)
+        assert any("x: usd-cap:" in problem and "peak_contracts 38 is below the Chain 1 peak 43" in problem
+                   for problem in stale_problems), stale_problems
     print("check_params self-test OK (the clean profile passes, six mutations each name their invariant, the target-notional "
           "clip, the USD-ized cap declaration and the ceiling/share chain are pinned, a derived dollar without a "
-          "formula is refused, and the conflict lint passes the legal profiles and names a silent override, an ignored "
-          "inventory cap and a deprecated key)")
+          "formula is refused, the conflict lint passes the legal profiles and names a silent override, an ignored "
+          "inventory cap and a deprecated key, and the seat-profile sweep passes a clean tree and names a stale peak)")
     return 0
 
 
@@ -1256,6 +1337,11 @@ def main(argv):
                              "kill_switch_loss_usd = s*L_max, max_exposure_usd = e*L_max (s/e from engine.usd_cap_stop_mult/usd_cap_exposure_mult, defaults 1.860465/7.720930); needs "
                              "--profile and --equity; with --seats also holds the manifest ceiling, the seats_risk.json "
                              "share and the account policy's 750/1.5x to the same numbers")
+    parser.add_argument("--seats-profiles", nargs="?", const=str(SEATS_RISK), default=None, metavar="JSON",
+                        help="sweep every config/seats/<name>.yaml profile through the Chain-1 derivation (same checks "
+                             "as --profile <p> --usd-cap-k <K> --seats: share, ceiling, ladder peak at the row's mark, "
+                             "1.0x/1.5x, equity floor) so a fill cannot leave seats_risk.json's peak stale; seats with "
+                             "no engine.usd_cap_k are skipped by name")
     parser.add_argument("--flags-table", action="store_true",
                         help="print the schema as a markdown table the page carries")
     parser.add_argument("--check-document", metavar="PAGE",
@@ -1287,6 +1373,16 @@ def main(argv):
         print(f"[CONFLICTS] profiles={len(args.profile)} errors={total_errors} warnings={total_warnings} "
               f"annotations={total_annotations}")
         return 1 if (total_errors or total_warnings) else 0
+    if args.seats_profiles:
+        sweep_problems, sweep_lines, sweep_counts = seats_profiles_sweep(args.seats_profiles)
+        for line in sweep_lines:
+            print(line)
+        for problem in sweep_problems:
+            print(f"check_params: {problem}", file=sys.stderr)
+        skipped = f" skipped_no_usd_cap={','.join(sweep_counts['skipped'])}" if sweep_counts["skipped"] else ""
+        print(f"[SEATS-PROFILES] seats={sweep_counts['seats']} checked={sweep_counts['checked']}{skipped} "
+              f"problems={len(sweep_problems)}")
+        return 1 if sweep_problems else 0
     if args.seats:
         timeline = seat_timeline(Path(args.seats))
         for name in sorted(timeline["peaks"]):
