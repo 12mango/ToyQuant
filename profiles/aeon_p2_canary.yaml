@@ -68,8 +68,8 @@ engine:
   live_orders: true
   starting_cash: venue
 link:
-  market_endpoint: 127.0.0.1:8785
-  venue_endpoint: 127.0.0.1:8786
+  market_endpoint: 127.0.0.1:8795
+  venue_endpoint: 127.0.0.1:8796
   order_latency_us: 250000
   cancel_latency_us: 250000
   venue_max_orders: 200000
