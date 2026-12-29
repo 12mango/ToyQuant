@@ -437,6 +437,20 @@ PYSCAN
     done
     ;;
   restart)
+    # 2026-12-30 03:26-04:28 HKT incident: restarting an active seat over an open position/resting orders orphaned
+    # fills (UP/N1075 and AEON/$400 ledger breaks; cleaned by stop -> cancel -> flatten -> unlock -> seat-start).
+    # `restart` is only safe on a flat, order-free seat; refuse active seats with open state unless ALLOW_OPEN=1.
+    _rg_seat=${SEAT:-up}; _rg_seat=${_rg_seat%%,*}
+    if [ "$(sudo systemctl is-active "toyquant-live@$_rg_seat" 2>/dev/null || true)" = "active" ] && [ -z "${ALLOW_OPEN:-}" ]; then
+      _rg_inst=$(sudo bash /tmp/toyquant-seat-inventory.sh --facts "$_rg_seat" 2>/dev/null | sed -n 's/^instrument=//p' | head -1)
+      _rg_pos=$(sudo env INST_ID="$_rg_inst" python3 "$TOOL" position 2>/dev/null | sed -n 's/.*"pos": *"\(-\{0,1\}[0-9.]*\)".*/\1/p' | head -1)
+      _rg_pend=$(sudo env INST_ID="$_rg_inst" python3 "$TOOL" pending 2>/dev/null | grep -c '"ordId"' || true)
+      if [ -z "$_rg_pos" ] || [ -z "$_rg_pend" ] || [ "$_rg_pos" != "0" ] || [ "$_rg_pend" -gt 0 ]; then
+        echo "restart: REFUSED $_rg_seat: active with position='${_rg_pos:-?}' pending=${_rg_pend:-?}; a restart over open state can orphan orders/fills and break the ledger." >&2
+        echo "restart: flush first: --ops stop --seat $_rg_seat -> cancel -> flatten -> unlock -> seat-start; or ALLOW_OPEN=1 to override (unsafe)." >&2
+        exit 9
+      fi
+    fi
     # The relay first, for the same reason the deploy does it: the preflight's sixth check asks whether the two
     # sockets are open, and on a host that is stopped they are not -- so the order is restart the relay, wait for
     # its ports (`Type=simple` reports the unit started before it binds), run the preflight against that relay,
