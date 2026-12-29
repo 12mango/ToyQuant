@@ -1,6 +1,6 @@
 {
   "equity_usd": 1970.76,
-  "note": "Owner GO pending 2026-12-23 (finalist volscale_budget600_act; Path A new-keys release + intermediate ruler): equity $1,970.76 (owner +$1,000 top-up, --ops account 17:11Z); UP ceiling 154.80 = e_up*K*N0 = 1.5*103.20 (N860K12, 2026-12-29 14:50), share 0.07855; DNA 332.52/0.16873 and NES 53.80/0.0273 unchanged; sum of active shares 0.23530; sum of ceilings 463.72 = 0.235x of equity; 1.0x max concurrent peak (UP 59.47 + DNA 221.68 + NES 52.71 = 333.86) = 0.169x; account_policy 2956.14 (1.5 x E) unchanged; E_min 368.57, covered (+1,602.19). AEON 2026-12-29: Step 0 canary ceiling $7.20 (share 0.0036534) added staged-not-live; account_policy 2956.14 unchanged; E_min $16.00 covered; no top-up. AEON 2026-12-29: Step 0 canary ceiling $7.20 (share 0.0036534) added staged-not-live; account_policy 2956.14 unchanged; E_min $34.29 at beta 0.07 covered; no top-up.",
+  "note": "2026-12-30 03:05 HKT owner-delegated ramp: UP N1075K12 (ceiling 193.5, stop 23.58, exp 193.5, share 0.09819, peak 364=$150.33) + AEON $400 (ceiling 600, stop 62.27, exp 600, share 0.30445, peak 3645=$466.56) + NES 53.80 + DNA 77.40(stress declared). sum ceilings $924.70 <= 2956.14; declared stops 62.27+23.58+DNA 23.80+NES 26.90=$136.55; E_min(β07)=$1,950.71 <= equity $1,970.76 (zero top-up); β15=$910.33 (β15 not on main; main default 0.07). Real-tail stop policy B = max(2*|worst-1d|, cumDD); rollback profiles canary $4.80 / pathb N860K12.",
   "seats": {
     "dna": {
       "ct_val": 10.0,
@@ -19,25 +19,25 @@
     "up": {
       "ct_val": 10.0,
       "mark": 0.0413,
-      "peak_contracts": 291,
-      "share": 0.0785484,
+      "peak_contracts": 364,
+      "share": 0.0981855,
       "window": {
         "start": "00:00",
         "stop": "24:00"
       },
-      "note": "UP finalist (volscale_budget600_act; Path A, intermediate ruler): as_skew_vol_scale_ref 5 + hard age600 + aging_budget_u_s 600 + aging_budget_taper_p 2 + aging_budget_taper_min 1 + aging_budget_clock activity; K=12@1x, N0=8.60, L_max=K*N0=103.20; s_up 0.5 -> linked stop $51.60 = 0.5*103.20; e_up 1.5 -> linked exposure/ceiling $154.80 = 1.5*103.20; share 0.07855 = 154.80/1970.76; peak_contracts 291 = L0_ct(0.0413) 249 + 2x clip 21 = $120.18 (<= 154.80); corrected 2026-12-30 from 288 (flow-opt audit: derived 291; 1.0x peak 246.90); E_min = 51.60/0.07 = $737.14; 2026-12-29 14:50 N860K12 sizing fill (UP +$161.30 85d, +$14.78 fine; stop 51.6, exp 154.8); 1.0x concurrent peak 333.86 = UP 59.47 + DNA 221.68 + NES 52.71 = 0.169x (06:00-12:00); sum ceilings 463.72; account_policy 2956.14 unchanged. DNA 332.52/0.16873 and NES 53.80/0.0273 unchanged."
+      "note": "UP N1075K12 (2026-12-30 03:05 HKT owner-delegated ramp): Q20/K12, N0 $10.75 -> L_max $129.0; real-tail stop policy B $23.58; exposure/ceiling $193.5 = 1.5*129; share 0.09819 = 193.5/1970.76; peak_contracts 364 = L0_ct(0.0413) 312 + 2*clip 26 = $150.33 <= 193.5; E_min 23.58/0.07=$336.86; clean 85/85 (+$207.11, DD 17.23, worst -11.79); rollback pathb N860K12."
     },
     "aeon": {
       "ct_val": 10.0,
       "mark": 0.0128,
-      "peak_contracts": 43,
-      "share": 0.0036534,
+      "peak_contracts": 3645,
+      "share": 0.3044511,
       "window": {
         "start": "00:01",
         "stop": "24:00"
       },
-      "note": "AEON tiny canary Step 0 (owner 12-29 12:50 gate pending; staged, not live): base P2 K12, N0 $0.40 -> L_max $4.80, stop $2.40 = 0.5*4.80, exposure/ceiling $7.20 = 1.5*4.80; share 0.0036534 = 7.20/1970.76; peak_contracts 43 = L0_ct(0.0128) 37 + 2*clip 3 = $5.50 <= 7.20 (0.0125 gives L0 38, clip 3, peak 44); E_min = 2.40/0.07 = $34.29 at the tracked beta 0.07 ($16.00 at beta 0.15); 1.0x concurrent peak adds $5.50; sum of manifest ceilings = 7.20 + 77.40(dna) + 53.80(nes) + 77.40(up) = $215.80 <= 2956.14 (1.5x E); no adaptive flag; evidence AEON_DEEPDIVE.md + AEON_DEEPDIVE_adaptive.md; rollback AEON_DEEPDIVE_adaptive.md §5.6."
+      "note": "AEON $400 (2026-12-30 03:05 HKT owner-delegated ramp): base P2 K12, N0 $33.3333 -> L_max $400; real-tail stop policy B $62.27; exposure/ceiling $600 = 1.5*400; share 0.30445 = 600/1970.76; peak_contracts 3645 = L0_ct(0.0128) 3125 + 2*clip 260 = $466.56 <= 600; E_min 62.27/0.07=$889.57; $400 clean 85/85 (+$322.52, DD 62.27, worst -27.28); $500 fail; $600 venue cap; rollback canary $4.80."
     }
   },
-  "total_share": 0.1487718
+  "total_share": 0.4692066
 }

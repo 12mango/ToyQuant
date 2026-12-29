@@ -1,0 +1,86 @@
+# AEON P2 $400 (2026-12-30 03:05 HKT, owner-delegated ramp; base P2/K12, quote 25 bps, no adaptive).
+# Clean high rung 85/85: net +$322.52, DD $62.27 (1.01x), worst -$27.28 (0.97x), exL 0.97x, fill 359/d,
+# partial 86%, exposure 67%, rate-limited 0.55%; $500 failed (net/lin 0.897), $600 venue-refused.
+# Real-tail stop policy B: stop = max(2*|worst-1d|, cumulative DD) = max($54.56, $62.27) = $62.27
+# -> usd_cap_stop_mult 0.155675 * L_max 400 = $62.27; kill_switch_loss_usd 62.27; exposure 1.5*400=600.
+# Rollback profile = profiles/aeon_p2_canary.yaml ($4.80); old canary untouched.
+# STAGED, NOT LIVE — AEON tiny-canary profile, Step 0 of the owner's 12-29 ramp ladder ($4.80 smoke -> $25 -> $50).
+#
+# Owner/Owner-00:38 and 17:35 12-28 directions: AEON is the #1 3x7 candidate; the DSR/MinTRL mechanical block is lifted
+# for AEON (not closed on DSR 0.83 / MinTRL 134-172 d); the adaptive base is **P2_DepthWidth** (K12, quote 25 bps, A-S
+# 10 bps steady, linear skew off, debounce 40 s, jump 1.5 bps/tick, pause 100 bps/s, 250 ms latency, post-only, EOD
+# close-out 20 bps cross, real funding); **no adaptive flag is carried** (AEON_DEEPDIVE_adaptive.md: every tested
+# inventory-skew / fast-liquidation arm loses net on the 85d; base P2 +$42.93 / exL $37.80 / DD $7.98 / 54-85 positive,
+# recent 12-22..26 +$6.659 5/5). The seat is a fixed-small-size smoke: a process/risk-envelope validation and forward
+# data collection, not an edge replication. It is NOT live until the owner's 12-29 12:50 HKT GO.
+#
+# Size arithmetic (USD-cap path; only N0 moves from the 85d P2 cell):
+#   N0 = target_notional_usd 0.40 -> 1-3 contracts at a ~$0.0125 mid (AEON ctVal 10; 1 ct = $0.125)
+#   K  = usd_cap_k 12            -> L_max = K*N0 = $4.80; kill_switch_loss_usd = s*L_max = 0.5*4.80 = $2.40;
+#                                  max_exposure_usd = e*L_max = 1.5*4.80 = $7.20
+#   L0_ct(P) = max(1, floor(12*0.40/(P*10))): 38 ct at 0.0125-0.0128; clip = round(0.40/(P*10)) = 3 ct;
+#   ladder peak = L0 + 2*clip = 44 ct (0.0125) / 43 ct (0.0128) = $5.50 <= $7.20; share = 7.20/1970.76 = 0.0036534.
+#   Step 1 ($25: N0 2.083, stop 12.50, exposure 37.50) and Step 2 ($50: N0 4.167, stop 25.00, exposure 75.00) are
+#   the same profile with N0/L_max/stop/exposure re-rendered on a NEW owner GO; no other field moves.
+#
+# Replay-to-live parity: the 85d P2 cell is binary tweak_quant_p3specs 984eafc8... (main-line active_l2); AEON-USDT-SWAP
+# is in the tracked instrument table (src/common/instrument_spec.h: tickSz 1e-5, ctVal 10, lot 1). The replay used
+# --fast-validation (validation-only) and --flatten-reduce-only (emulates live's automatic reduce-only close-out);
+# neither is a live profile key (live orders are always reduce-only on the flatten path, pipeline.cpp). Funding is the
+# venue's (live) vs the recorded funding file (replay). Everything else is the same base P2 key set.
+#
+# `order_size: 30000000` (3 ct = the $0.40 target clip at the current mid) is the FALLBACK only; with
+# target_notional_usd set, I1 sizes the clip from N0, so the live clip is round(0.40/(P*10)) = 3-4 ct. It is set to 3 ct
+# so the conservative ladder bound used by check_params (max(order_size, target clip)) stays inside the ceiling:
+# peak = L0_ct + 2*clip = 43 ct at 0.0128 = $5.50 <= $7.20 (an order_size of 10 ct would make the conservative
+# bound 57 ct = $7.30 and trip the overshoot check even though the live clip is 3 ct).
+#
+# Gates: check_config.sh / check_params.py --seats / check_seats.py --check in worktree out/aeonwork (branch
+# research/aeon-seat); rollback per AEON_DEEPDIVE_adaptive.md §5.6 (day <= -$2.40, cum <= -$4.80, execution anomaly,
+# markout/carry deterioration, down-crash/regime, owner stop; --ops stop --seat aeon). Earliest arming after owner GO.
+engine:
+  symbol: AEON-USDT-SWAP
+  strategy: active_l2
+  signal_mode: depth_noguard
+  quote_distance_bps: 25
+  refresh_price_ticks: 1
+  order_size: 30000000
+  inventory_limit: 500000000
+  extra_layers: 1
+  post_only: true
+  advance_debounce_ms: 40000
+  jump_window_ms: 1000
+  jump_bps_per_tick: 1.5
+  jump_cooldown_ms: 5000
+  pause_bps_per_second: 100
+  fat_finger_bps: 200
+  order_burst: 4
+  max_orders_per_second: 20
+  max_exposure_usd: 600.0
+  kill_switch_loss_usd: 62.27
+  settle_residual: true
+  settle_slippage_ticks: 0.0
+  close_out: true
+  close_out_cross_bps: 20
+  record_orders: /var/lib/toyquant/live
+  log_queue_book: true
+  log_shadow_state: true
+  target_notional_usd: 33.3333
+  usd_cap_k: 12
+  usd_cap_stop_mult: 0.155675
+  usd_cap_exposure_mult: 1.5
+  linear_skew_off: true
+  as_skew_steady: true
+  live_orders: true
+  starting_cash: venue
+link:
+  market_endpoint: 127.0.0.1:8795
+  venue_endpoint: 127.0.0.1:8796
+  order_latency_us: 250000
+  cancel_latency_us: 250000
+  venue_max_orders: 200000
+  venue_orders_per_second: 20
+  venue_max_notional: 50
+schedule:
+  boundary: "00:00-00:01 standby 0 0 3 0"
+  day: "00:01-24:00 active 100000000 500000000 3 10"

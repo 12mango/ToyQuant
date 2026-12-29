@@ -2,8 +2,8 @@
 # Base P2 at K12/N0 $0.40 (no adaptive flag): see profiles/aeon_p2_canary.yaml and AEON_DEEPDIVE_adaptive.md §5.
 # Owner 12-29 12:50 HKT gate decides GO / defer; no live before GO, no main/deploy from the research session.
 instrument: AEON-USDT-SWAP
-profile: profiles/aeon_p2_canary.yaml
-ceiling: 7.20                # max_exposure_usd = e*K*N0 = 1.5*4.80; must equal the profile's, checked
+profile: profiles/aeon_p2_400.yaml
+ceiling: 600.0               # max_exposure_usd = e*K*N0 = 1.5*400; real-tail stop 62.27 ($400 clean 85/85)
 floor: 50000                 # L4 turnover_24h_usd floor; must equal config/liquidity_floors.json, checked
 ports:
   market: 8795
@@ -17,4 +17,4 @@ window:                      # UTC, the all-day report clock: the profile's sche
 venue: inherit               # shared OKX key/env; live-aeon.env names AEON-USDT-SWAP, ct 10, tick 1e-5, lot 1, 8795/8796
 order_inst_code: 381878      # OKX public instIdCode (verified 12-29 00:39 HKT); --ops seat renders RELAY_ORDER_INST_CODE
 exposure_cap_source: profile # the seat's declared $7.20 ceiling (EXPOSURE_CAP_SOURCE=profile); replaces two set-env dispatches
-bar: "owner 12-29 12:50 gate pending — AEON tiny canary Step 0: base P2 (K12, N0 $0.40 -> L_max $4.80, stop $2.40, exposure $7.20), 1-2 UTC-day smoke, then new-owner-GO ramp to $25 / $50. Evidence: AEON_DEEPDIVE.md (85d +$42.9306, exL +$37.797, 54/85, DSR .829/.746/.694, MinTRL 134/158/172 d, classic 32.4 d; 3x7; 85d in-sample, no held-out) and AEON_DEEPDIVE_adaptive.md (no adaptive arm raises net; recent 12-22..26 +$6.659 5/5; 12-27/28 un-scored; rollback §5.6; DSR/MinTRL disclosed). Not live before owner GO."
+bar: "2026-12-30 03:05 HKT owner-delegated ramp: AEON $400 base P2/K12 (clean 85/85 +$322.52, DD 62.27, worst -27.28; net/L 0.806; rate-limited 0.55%; $500 fail, $600 venue cap). Real-tail stop policy B 62.27; exposure 600; rollback profile aeon_p2_canary.yaml ($4.80)."

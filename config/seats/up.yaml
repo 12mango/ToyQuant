@@ -17,8 +17,8 @@
 # profile). Ceiling 77.4 / stop 25.80 / share 0.03927 / tick 0.00001 unchanged. Rollback profile =
 # profiles/up_v2_c2_85d_bps.yaml (15 bps, untouched); a profile-only rollback needs no git revert.
 instrument: UP-USDT-SWAP
-profile: profiles/up_v2_c2_85d_bps_pathb.yaml
-ceiling: 154.8               # max_exposure_usd: N860K12 sizing e*K*N0 = 1.5*103.20 = 154.80; must equal the profile's, checked
+profile: profiles/up_v2_c2_85d_bps_pathb_n1075.yaml
+ceiling: 193.5               # max_exposure_usd: N1075K12 sizing e*K*N0 = 1.5*129.0 = 193.50; real-tail stop 23.58
 floor: 50000                 # L4 turnover_24h_usd floor; must equal config/liquidity_floors.json, checked
 ports:
   market: 8765
@@ -30,4 +30,4 @@ window:                      # UTC, the all-day report clock: the profile's sche
   start: "00:01"
   stop: "24:00"
 venue: inherit               # UP is the shared live.env's instrument and key; no per-seat trio
-bar: "owner GO pending 2026-12-23 (finalist volscale_budget600_act; Path A new-keys release): UP finalist = volscale_budget600_act (as_skew_vol_scale_ref: 5 + hard age600 + aging_budget_u_s: 600, aging_budget_taper_p: 2, aging_budget_taper_min: 1, aging_budget_clock: activity) on C1_as10 + Chain 1 K12@1x + T*=age600, intermediate ruler s_up 0.5 / e_up 1.5 -> kill_switch_loss_usd $25.80 = 0.5*51.60, max_exposure_usd/ceiling $77.40 = 1.5*51.60, E_min $368.57 (equity $1,970.76 covers; floor top-up $368.58); evidence: okx-attribution-results-2026-12-23.md (E4 volscale +13.68, DD 6.18, worst -4.00; E2/E4/R4/R5 + pre-registered final-selection bar) and e4_se_rederive; prior bar: owner 2026-12-23 00:58 HKT UP v2 (C1_as10 + K12@1x + T*=age600, ceiling 398.40; okx-parameter-selection-standard-2026-12-23); 2026-12-29 Path B (owner 00:38): quote_distance_bps 15->20 (pathb profile; Task-25 plateau/tail read in UP_FINEGRID_adaptive), ceiling 77.4/stop 25.80/share 0.03927 unchanged, rollback = profiles/up_v2_c2_85d_bps.yaml"
+bar: "2026-12-30 03:05 HKT owner-delegated ramp: UP N1075K12 (2.5x; clean 85/85 +$207.11, DD 17.23, worst -11.79, net/L 1.606; N1505 3.5x clean but tail taller; real-tail stop policy B 23.58; exposure 193.5; rollback pathb N860K12). Original: owner GO pending 2026-12-23 (finalist volscale_budget600_act; Path A new-keys release): UP finalist = volscale_budget600_act (as_skew_vol_scale_ref: 5 + hard age600 + aging_budget_u_s: 600, aging_budget_taper_p: 2, aging_budget_taper_min: 1, aging_budget_clock: activity) on C1_as10 + Chain 1 K12@1x + T*=age600, intermediate ruler s_up 0.5 / e_up 1.5 -> kill_switch_loss_usd $25.80 = 0.5*51.60, max_exposure_usd/ceiling $77.40 = 1.5*51.60, E_min $368.57 (equity $1,970.76 covers; floor top-up $368.58); evidence: okx-attribution-results-2026-12-23.md (E4 volscale +13.68, DD 6.18, worst -4.00; E2/E4/R4/R5 + pre-registered final-selection bar) and e4_se_rederive; prior bar: owner 2026-12-23 00:58 HKT UP v2 (C1_as10 + K12@1x + T*=age600, ceiling 398.40; okx-parameter-selection-standard-2026-12-23); 2026-12-29 Path B (owner 00:38): quote_distance_bps 15->20 (pathb profile; Task-25 plateau/tail read in UP_FINEGRID_adaptive), ceiling 77.4/stop 25.80/share 0.03927 unchanged, rollback = profiles/up_v2_c2_85d_bps.yaml"
