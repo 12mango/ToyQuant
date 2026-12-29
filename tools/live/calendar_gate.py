@@ -36,7 +36,12 @@ from pathlib import Path
 
 # The host's copy. The bootstrap seeds it from `deploy/calendar.yaml`; a checkout reads the tracked file.
 PRECEDENCE = ("/etc/toyquant/calendar.yaml", "deploy/calendar.yaml")
-REPO_CALENDAR = Path(__file__).resolve().parents[2] / "deploy" / "calendar.yaml"
+_LG_PARENTS = Path(__file__).resolve().parents
+# The ops workflow scp's this reader to /tmp/toyquant-calendar-gate.py for its pre-deploy --status precheck; a
+# /tmp copy has only two parents, so parents[2] raised IndexError (2026-12-30 03:14Z restart refusal). Fall back
+# to the deployed tree's calendar when the source tree is not on disk; PRECEDENCE still prefers /etc/toyquant.
+_LG_ROOT = _LG_PARENTS[2] if len(_LG_PARENTS) > 2 else Path("/opt/toyquant")
+REPO_CALENDAR = _LG_ROOT / "deploy" / "calendar.yaml"
 
 SECTIONS = {"tokens": ("instrument", "kind", "date", "band_hours", "size", "pct_circulating", "policy",
                        "source", "note"),
