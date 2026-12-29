@@ -338,6 +338,7 @@ def rule_ops_actions(texts):
                            ("unlock", "unlock_seat.sh"),
                            ("orders", "order_summary.py"), ("record", "record_window.sh"),
                            ("cancel", "okx_probe.py"), ("fills", "okx_probe.py"),
+                           ("verify", "verify_seat.sh"),
                            ("triage", "alert_triage.py")):
         names = (script, "toyquant-" + script.replace("_", "-"))
         if f"- {action}" not in ops:
@@ -1118,7 +1119,7 @@ CLEAN = {
                 "sudo bash /opt/toyquant/deploy/preflight.sh\n"
                 "if systemctl is-active --quiet toyquant-live; then sudo bash /opt/toyquant/deploy/check_health.sh; fi\n"
                 "ssh host '\nset -euo pipefail\necho hello\n'\n",
-    "ops_workflow": "- seats\n- seat-start\n- retire-seat\n- orders\n- record\n- fills\n- profile\n- unlock\n- cancel\n- triage\n"
+    "ops_workflow": "- seats\n- seat-start\n- retire-seat\n- orders\n- record\n- fills\n- profile\n- unlock\n- cancel\n- verify\n- triage\n"
                     "      - name: Send\n        run: |\n          scp deploy/ops_remote.sh host:/tmp/toyquant-ops-remote.sh\n"
                     "          scp deploy/alert_triage.py host:/tmp/toyquant-alert-triage.py\n"
                     "      - name: Run the action\n        run: |\n"
@@ -1133,6 +1134,7 @@ CLEAN = {
                   "  seats)\n  sudo bash /tmp/toyquant-seat-inventory.sh\n  ;;\n"
                   "  profile)\n  sudo bash /tmp/toyquant-install-profile.sh \"$SEAT\" /tmp/toyquant-profile.yaml\n  ;;\n"
                   "  seat-start)\n  sudo bash /tmp/toyquant-start-seat.sh \"$SEAT\"\n  ;;\n"
+                  "  verify)\n  sudo bash /tmp/toyquant-verify-seat.sh \"$SEAT\"\n  ;;\n"
                   "  retire-seat)\n  sudo bash /tmp/toyquant-retire-seat.sh --seat \"$SEAT\"\n  ;;\n"
                   "  orders)\n  sudo python3 /tmp/toyquant-order-summary.py --file x\n  ;;\n"
                   "  record)\n  RECORD=/var/lib/toyquant/live_orders.csv\n"

@@ -47,12 +47,29 @@ def row_dict(row) -> dict:
             "window": f"{start // 60:02d}:{start % 60:02d}-{stop // 60:02d}:{stop % 60:02d}"}
 
 
+def compare_keys(mode: str) -> tuple[str, ...]:
+    """The row parameters the runtime state is compared on, per row mode.
+
+    `order_size`, `inventory_limit` and `spread_ticks` are the row's own values in every mode. `skew_bps` is different:
+    the runtime state reports `strategy_.as_skew_bps()` (the strategy's effective A-S skew, which with `as_skew_steady`
+    is the profile's steady `as_skew_bps`), while a standby row in every profile carries the standby zeros (`...,3,0`).
+    In standby the seat is not quoting, so the row's skew is moot and comparing the strategy's steady skew with the
+    standby row's 0 is a false mismatch. Measured 2026-12-29 06:00-06:51Z: the venue calendar closed copy-trading
+    maintenance (08:00-08:20Z, 120-min lead) and gate_patrol degraded UP and AEON to standby rows (skew 0); the engine
+    kept its steady A-S skew 10, the guard read `health_schedule: MISMATCH ... skew_bps 10 != 0.0` on every tick and
+    mailed six false GUARD alarms. An active row still compares all four parameters, so a real skew drift is caught.
+    """
+    if mode == "standby":
+        return ("order_size", "inventory_limit", "spread_ticks")
+    return ("order_size", "inventory_limit", "spread_ticks", "skew_bps")
+
+
 def row_matches(state, row) -> bool:
-    """Whether the runtime state carries this schedule row's mode and all four parameters."""
+    """Whether the runtime state carries this schedule row's mode and its compared parameters."""
     want = row if isinstance(row, dict) else row_dict(row)
     if str(state.get("regime")) != want["mode"]:
         return False
-    for key in ("order_size", "inventory_limit", "spread_ticks", "skew_bps"):
+    for key in compare_keys(want["mode"]):
         if key in state:
             try:
                 if abs(float(state[key]) - float(want[key])) > 1e-9:
@@ -215,7 +232,7 @@ def main() -> int:
     else:
         if state.get("regime") != expected["mode"]:
             problems.append(f"regime {state.get('regime')} != {expected['mode']} ({expected['window']})")
-        for key in ("order_size", "inventory_limit", "spread_ticks", "skew_bps"):
+        for key in compare_keys(expected["mode"]):
             if key in state and abs(float(state[key]) - float(expected[key])) > 1e-9:
                 problems.append(f"{key} {state[key]} != {expected[key]}")
     if state.get("schedule_hash") and state["schedule_hash"] not in (config_hash(rows), sidecar_hash):
@@ -323,6 +340,46 @@ schedule:
         sidecar.write_text(f"hash=not-the-states\nrows=5\napply=now\nschedule={degraded}\n")
         result = at_0705()
         assert result.returncode == 1 and "schedule_hash" in result.stdout, result.stdout
+        # 2026-12-29 06:00-06:51Z: UP's profile carries `as_skew_steady` + `as_skew_bps: 10` and a day row skew 10; the
+        # calendar maintenance degraded it to standby rows (skew 0) while the engine's runtime state still reported
+        # `skew_bps: 10` (the strategy's steady A-S skew). That must be OK in standby; an active row still has to match
+        # all four parameters (a real skew drift is caught).
+        up_cfg = Path(tmp) / "live-up.yaml"
+        up_cfg.write_text("link:\n  market_endpoint: 127.0.0.1:8765\nengine:\n  symbol: UP-USDT-SWAP\n"
+                          "  strategy: active_l2\n"
+                          "schedule:\n  boundary: \"00:00-00:01 standby 0 0 3 0\"\n"
+                          "  day: \"00:01-24:00 active 100000000 500000000 3 10\"\n")
+        up_rows = schedule_rows(up_cfg)
+        up_degraded = "00:00-00:01,standby,0,0,3,0;00:01-24:00,standby,0,0,3,0"
+        up_digest = hashlib.sha256(up_degraded.encode()).hexdigest()
+        (Path(tmp) / "schedule-up.txt").write_text(
+            f"hash={up_digest}\nrows=2\napply=now\nschedule={up_degraded}\n")
+        up_state = Path(tmp) / "runtime-up.json"
+        up_state.write_text(json.dumps({
+            "regime": "standby", "order_size": 0, "inventory_limit": 0, "spread_ticks": 3.0, "skew_bps": 10.0,
+            "schedule_hash": up_digest, "schedule_rows": 2, "position_units": 0, "halted": False,
+            "last_event_utc_ms": 1798505040000}))
+        up_run = lambda: subprocess.run([sys.executable, str(Path(__file__).resolve()), "--state", str(up_state),
+                                         "--config", str(up_cfg), "--now", "07:05", "--lock-dir", tmp],
+                                        capture_output=True, text=True)
+        result = up_run()
+        assert result.returncode == 0 and "regime=standby" in result.stdout, result.stdout + result.stderr
+        # The standby row's own parameters still bind: wrong order_size is a mismatch even though skew is ignored.
+        bad_size = json.loads(up_state.read_text())
+        bad_size["order_size"] = 100000000
+        up_state.write_text(json.dumps(bad_size))
+        result = up_run()
+        assert result.returncode == 1 and "order_size" in result.stdout, result.stdout
+        # An active row compares skew: state active with skew 0 against the day row's 10 is a mismatch by name.
+        (Path(tmp) / "schedule-up.txt").write_text(
+            f"hash={config_hash(up_rows)}\nrows=2\nschedule=00:00-00:01,standby,0,0,3,0;00:01-24:00,active,100000000,500000000,3,10\n")
+        active_bad = {"regime": "active", "order_size": 100000000, "inventory_limit": 500000000,
+                      "spread_ticks": 3.0, "skew_bps": 0.0, "schedule_hash": config_hash(up_rows),
+                      "schedule_rows": 2, "position_units": 0, "halted": False,
+                      "last_event_utc_ms": 1798505040000}
+        up_state.write_text(json.dumps(active_bad))
+        result = up_run()
+        assert result.returncode == 1 and "skew_bps 0.0 != 10.0" in result.stdout, result.stdout
         # The adapter cap latch is reported as a runtime fact beside the schedule, not a schedule mismatch: a consistent
         # latch (orders_sent >= max_orders) leaves the verdict OK and prints adapter_cap=True; an inconsistent latch
         # (orders_sent below its own budget) is a problem. 2026-12-18: the guard reads the latch from the runtime JSON.
@@ -376,10 +433,12 @@ schedule:
         # Grace 0 disables the allowance (the pre-fix behaviour at 00:00:50).
         r = at("00:00:50", ad_active, allday, "--boundary-grace-s", "0")
         assert r.returncode == 1 and "MISMATCH at 00:00" in r.stdout, r.stdout
-        # A parameter different from the adjacent row is not a transition race: fail closed inside the grace.
-        bad = dict(ad_active, skew_bps=9.0)
+        # A parameter different from the adjacent row is not a transition race: fail closed inside the grace. (The
+        # parameter is one the standby row compares; skew is compared on active rows only -- see the 2026-12-29 case
+        # below, where the engine's steady A-S skew 10 is correct in standby.)
+        bad = dict(ad_active, spread_ticks=9.0)
         r = at("00:00:50", bad, allday)
-        assert r.returncode == 1 and "skew_bps 9.0 != 0.0" in r.stdout, r.stdout
+        assert r.returncode == 1 and "spread_ticks 9.0 != 3.0" in r.stdout, r.stdout
         # A wrong schedule hash is still a mismatch while the regime match is in grace (hash is checked independently).
         r = at("00:00:50", dict(ad_active, schedule_hash="not-the-hash"), allday)
         assert r.returncode == 1 and "schedule_hash does not match" in r.stdout, r.stdout

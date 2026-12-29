@@ -64,6 +64,33 @@ if sudo test -f /etc/toyquant/seats; then
     SEAT_UNITS="$SEAT_UNITS toyquant-relay@$seat toyquant-live@$seat"
   done
 fi
+# The venue calendar gate the live unit runs as its own ExecStartPre (`--config ... --calendar /etc/toyquant/calendar.yaml`).
+# `--status` is the one-line precheck added for the 2026-12-29 copy-trading maintenance: at 07:09Z `--ops restart --seat up`
+# restarted into the gate, the unit's ExecStartPre exited 3, the start limit tripped and UP stayed down until 12:31Z. A
+# restart/start now refuses before touching a unit and names the hour the gate reopens; read actions print the same line.
+CALENDAR_GATE=${CALENDAR_GATE:-$(if sudo test -f /tmp/toyquant-calendar-gate.py; then echo /tmp/toyquant-calendar-gate.py; else echo /opt/toyquant/tools/live/calendar_gate.py; fi)}
+CALENDAR_FILE=${CALENDAR_FILE:-/etc/toyquant/calendar.yaml}
+calendar_status() {  # calendar_status <seat>: the gate's one status line; exit 0 open, 3 closed, other = check refused
+  local seat=$1
+  if ! sudo test -f "$CALENDAR_GATE" || ! sudo test -f "$CALENDAR_FILE"; then
+    echo "calendar: no gate/calendar on the host ($CALENDAR_GATE / $CALENDAR_FILE)"
+    return 0
+  fi
+  sudo python3 "$CALENDAR_GATE" --config "/etc/toyquant/live-$seat.yaml" --calendar "$CALENDAR_FILE" --status 2>&1
+}
+calendar_precheck() {  # calendar_precheck <seat>: refuse a maintenance/start action while the calendar closes the seat
+  local seat=$1 out rc
+  out=$(calendar_status "$seat"); rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    3) echo "calendar closed for $seat: $out"
+       echo "calendar: no unit touched -- retry after the until above"
+       return 3 ;;
+    *) echo "calendar check refused for $seat (rc=$rc): $out; no unit touched" >&2
+       return "$rc" ;;
+  esac
+}
+
 case "$ACTION" in
   status)
     for unit in toyquant-relay toyquant-live toyquant-guard.timer toyquant-gate-patrol.timer toyquant-report.timer \
@@ -89,6 +116,8 @@ case "$ACTION" in
         sudo python3 /opt/toyquant/tools/live/health_schedule.py --state "/var/lib/toyquant/runtime-$SEAT.json" \
           --config "/etc/toyquant/live-$SEAT.yaml" --seat "$SEAT" --lock-dir /var/lib/toyquant --now "$(date -u +%H:%M)"
         echo "-- health_schedule exit=$?"
+        echo "-- seat $SEAT calendar (restart precheck; exit 3 = closed until the until= hour)"
+        calendar_status "$SEAT"; echo "-- calendar_gate exit=$?"
         # The state itself, one field per line: a mismatch names a field, and the next question is what the engine
         # actually wrote. It carries no secret (regime, sizes, position, pid), so it belongs in the action's answer.
         echo "-- seat $SEAT runtime state"
@@ -397,6 +426,15 @@ PYSCAN
     [ -n "${UNTIL:-}" ] && triage_args+=(--until "$UNTIL")
     [ -n "${LINES:-}" ] && triage_args+=(--lines "$LINES")
     sudo python3 /tmp/toyquant-alert-triage.py "${triage_args[@]}"
+    # The calendar context an alert reader needs before acting: a seat closed by a venue maintenance window is expected
+    # to sit standby/degraded (and a restart refused until the gate reopens); without this the standby skew mismatch of
+    # 2026-12-29 read as an unexplained guard failure. Read-only and after the reader, so its exit status is unchanged.
+    echo '-- calendar and gate maintenance (restart precheck)'
+    for calendar_seat in $(printf '%s\n' "$SEAT_LIST" | tr ',' ' '); do
+      [ -n "$calendar_seat" ] || continue
+      cal_out=$(calendar_status "$calendar_seat"); cal_rc=$?
+      printf '  %-6s exit=%s %s\n' "$calendar_seat" "$cal_rc" "$cal_out"
+    done
     ;;
   restart)
     # The relay first, for the same reason the deploy does it: the preflight's sixth check asks whether the two
@@ -408,6 +446,7 @@ PYSCAN
       # A seat's pair, with its own ports from `--facts`. `preflight.sh` and `check_health.sh` read seat 1's
       # config, so running them here would check a file this seat does not use -- the seat's `ExecStartPre`
       # runs its own config check, which is the one that matters.
+      calendar_precheck "$SEAT" || exit $?
       MKT=$(printf '%s\n' "$FACTS" | sed -n 's/^market_port=//p')
       ORD=$(printf '%s\n' "$FACTS" | sed -n 's/^order_port=//p')
       echo "restart: $SEAT on $MKT / $ORD; preflight and health are seat 1's, so the unit's own check is the judge"
@@ -417,6 +456,7 @@ PYSCAN
       sudo systemctl restart "toyquant-live@$SEAT"
     else
       # The folded seat: no --seat means @up, which replaced the plain pair. The plain units are retired.
+      calendar_precheck up || exit $?
       sudo systemctl reset-failed toyquant-relay@up toyquant-live@up || true
       sudo systemctl restart toyquant-relay@up
       seat_market=$(sed -n 's/^RELAY_MARKET_LISTEN=//p' /etc/toyquant/live-up.env 2>/dev/null | tail -1)
@@ -869,6 +909,13 @@ PYSCAN
     # seats file, so it answers for the templated layout too (2026-12-11 audit). Read-only; the exit status is the
     # verdict, which is what a dispatch's `wait` reports.
     sudo bash /opt/toyquant/deploy/check_health.sh
+    ;;
+  verify)
+    # One read for "is this seat healthy after a fill / a start / a restart": units, check_health, calendar, the
+    # runtime-vs-schedule check and the host inventory, ending in one VERIFY line. Read-only; the script is the tree's,
+    # sent with the workflow (its own self-test runs in predeploy).
+    if [ -z "${SEAT:-}" ]; then echo "verify needs a seat (--seat)" >&2; exit 2; fi
+    sudo bash /tmp/toyquant-verify-seat.sh "$SEAT"
     ;;
   diagnose)
     # The question a deploy asks when bootstrap says "install toyquant-relay" and the next `systemctl restart`

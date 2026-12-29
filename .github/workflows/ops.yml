@@ -27,6 +27,7 @@ on:
           - cancel      # cancel every resting order the venue still lists for the seat's instrument, then show what is left
           - flatten     # close the venue's position at the market, reduceOnly, then show what is left
           - health      # the deploy's health verdict: the units, the relays, the sockets and the [Mode] line, for every active seat
+          - verify      # one read after a fill/start: units + check_health + calendar + runtime-vs-schedule + inventory, one VERIFY line (--seat)
           - diagnose    # why systemd and this repository disagree: the units it knows, and what is on disk
           - cleanup     # remove a retired seat's orphan yaml (no env beside it) and live*.bak* older than a day
           - preflight   # would tonight's session start? the config, the binary and the sockets, without starting it
@@ -141,6 +142,17 @@ jobs:
           scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             deploy/start_seat.sh \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-start-seat.sh"
+          # The composite read: units, health, calendar, runtime-vs-schedule and inventory in one dispatch, ending in one
+          # VERIFY line; the branch runs the version this commit carries.
+          scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
+            deploy/verify_seat.sh \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-verify-seat.sh"
+          # The calendar gate itself travels, so the new `--status` precheck in start_seat/restart/verify/triage works
+          # from the commit even before a deploy replaces the host copy under /opt/toyquant (the unit's own ExecStartPre
+          # keeps using the deployed copy). 2026-12-29 07:09Z: the maintenance restart failed at that ExecStartPre.
+          scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
+            tools/live/calendar_gate.py \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-calendar-gate.py"
           # The manual unlock travels with the workflow: `--ops unlock` archives the HALTED lock's reason before it
           # removes the lock, and that logic must be the version this commit carries (it is the operator's way out of a
           # halted seat, so a stale host copy is not acceptable).

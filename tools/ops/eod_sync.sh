@@ -27,7 +27,14 @@ self_test() {
     || { echo "eod_sync self-test: the manifest write is missing: $out" >&2; return 1; }
   printf '%s' "$out" | grep -q "copy $TQ_OUT_DIR/data_manifest.jsonl $MANIFEST_CLOUD/data_manifest.jsonl" \
     || { echo "eod_sync self-test: the manifest push is wrong: $out" >&2; return 1; }
-  echo "eod_sync self-test OK (the runtime, study and manifest pushes all name their layer)"
+  # The guard's own logs are rewritten every five minutes; copying them races rclone (2026-12-29 15:40Z: runtime step
+  # failed after five retries on "source file is being updated"). They are excluded from the lake sync and bounded
+  # locally by the guard's own rotation.
+  printf '%s' "$out" | grep -q -- "--exclude space_guard.log" \
+    || { echo "eod_sync self-test: the volatile guard logs are not excluded from the runtime sync: $out" >&2; return 1; }
+  printf '%s' "$out" | grep -q -- "--exclude space_guard.timer.log" \
+    || { echo "eod_sync self-test: space_guard.timer.log is not excluded: $out" >&2; return 1; }
+  echo "eod_sync self-test OK (the runtime, study and manifest pushes all name their layer; the guard's own logs are excluded)"
   return 0
 }
 
@@ -39,9 +46,22 @@ for sub in runtime study; do
   src="$TQ_OUT_DIR/$sub"
   if [ "$dry" = "1" ]; then
     # The dry-run prints the command regardless of the directory -- the self-test checks the command, not this host's disk.
-    echo "cloud_sync sync $src $CLOUD/$sub"
+    if [ "$sub" = "runtime" ]; then
+      echo "cloud_sync sync $src $CLOUD/$sub --exclude space_guard.log --exclude space_guard.timer.log --exclude space_guard.lock --exclude space_guard_state.json"
+    else
+      echo "cloud_sync sync $src $CLOUD/$sub"
+    fi
   elif [ -d "$src" ]; then
-    bash "$ROOT/tools/ops/cloud_sync.sh" sync "$src" "$CLOUD/$sub" || echo "eod_sync: $sub sync failed" >&2
+    if [ "$sub" = "runtime" ]; then
+      # The space guard appends while rclone reads; exclude its continuously rewritten files from the lake sync (the
+      # guard's own log and the timer's journal, the lock and the state snapshot). The actions manifests are written
+      # once and stay. 2026-12-29 15:40Z: "source file is being updated" exhausted five retries on space_guard.log.
+      bash "$ROOT/tools/ops/cloud_sync.sh" sync "$src" "$CLOUD/$sub" \
+        --exclude 'space_guard.log' --exclude 'space_guard.timer.log' --exclude 'space_guard.lock' \
+        --exclude 'space_guard_state.json' || echo "eod_sync: $sub sync failed" >&2
+    else
+      bash "$ROOT/tools/ops/cloud_sync.sh" sync "$src" "$CLOUD/$sub" || echo "eod_sync: $sub sync failed" >&2
+    fi
   fi
 done
 

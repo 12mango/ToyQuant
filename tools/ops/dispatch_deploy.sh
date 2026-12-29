@@ -22,6 +22,11 @@
 #   tools/ops/dispatch_deploy.sh wait             # block until the newest run finishes
 #   tools/ops/dispatch_deploy.sh health         # every seat's readiness, units, timers and record in one dispatch;
 #                                                # run it first when a window behaves oddly or before a launch
+#   tools/ops/dispatch_deploy.sh run --ops verify --seat up
+#                                                # one read after a fill/start: units + check_health + calendar +
+#                                                # runtime-vs-schedule + inventory, ending in one VERIFY line
+#   (predeploy for a mutating --ops action self-tests only the scripts that action ships and runs, ~20-30 s instead of
+#    the ~145 s full set; `--full-predeploy` or TOYQUANT_PREDEPLOY_FULL=1 restores the whole set for a dispatch.)
 #   tools/ops/dispatch_deploy.sh window [--seat NAME] [save] [target]
 #                                                 # dispatch `--ops ledger`, wait, and save the series into
 #                                                 # `$TQ_OUT_DIR/runtime/window_ledger[-NAME].csv` (default
@@ -147,6 +152,7 @@ cmd_run() {
       # so the base is named here or the classifier answers `full` -- which is the safe default.
       --base-sha) base_sha=${2:-}; shift 2 ;;
       --no-predeploy) SKIP_PREDEPLOY=1; shift ;;
+      --full-predeploy) FORCE_FULL_PREDEPLOY=1; shift ;;
       --allow-dirty) ALLOW_DIRTY=1; shift ;;
       *) echo "dispatch_deploy: unknown argument $1" >&2; return 2 ;;
     esac
@@ -177,7 +183,7 @@ cmd_run() {
     # are read from, and an action that cannot be aimed at a seat answers only for seat 1 (measured 2026-11-29:
     # `--ops tail-logs --seat nes` was refused here, and the diagnosis of a seat with an empty record waited a round trip).
     case "$workflow:${action:-}" in
-      ops.yml:seat|ops.yml:seat-start|ops.yml:retire-seat|ops.yml:profile|ops.yml:arm-seat|ops.yml:set-key|ops.yml:stop|ops.yml:cancel|ops.yml:flatten|ops.yml:lock|ops.yml:unlock|ops.yml:account|ops.yml:unset-key|ops.yml:set-env|ops.yml:orders|ops.yml:record|ops.yml:fills|ops.yml:report|ops.yml:tail-logs|ops.yml:journal|ops.yml:ledger|ops.yml:status|ops.yml:seats-check|ops.yml:seat-probe|ops.yml:reload|ops.yml:restart) ;;
+      ops.yml:seat|ops.yml:seat-start|ops.yml:retire-seat|ops.yml:profile|ops.yml:arm-seat|ops.yml:set-key|ops.yml:stop|ops.yml:cancel|ops.yml:flatten|ops.yml:lock|ops.yml:unlock|ops.yml:account|ops.yml:unset-key|ops.yml:set-env|ops.yml:orders|ops.yml:record|ops.yml:fills|ops.yml:report|ops.yml:tail-logs|ops.yml:journal|ops.yml:ledger|ops.yml:status|ops.yml:seats-check|ops.yml:seat-probe|ops.yml:reload|ops.yml:restart|ops.yml:verify) ;;
       *) echo "dispatch_deploy: --seat is the seat-scoped actions' input (seat, seat-start, retire-seat, orders, record, ...), not $workflow's (action '${action:-none}')" >&2
          return 2 ;;
     esac
@@ -235,12 +241,11 @@ cmd_run() {
   # Fail-fast, locally, in about three seconds: a fault found on the host costs a runner start, a build, an upload and a
   # journal round trip (measured 2026-11-27, several of four to five minutes each).
   if [ "${SKIP_PREDEPLOY:-0}" != 1 ] && [ "$DRY_RUN" = 0 ]; then
-    if [ "$read_only" = 1 ]; then
-      if ! TOYQUANT_PREDEPLOY_READ_ONLY=1 bash tools/ops/predeploy.sh; then
-        echo "dispatch_deploy: predeploy refused; nothing was dispatched" >&2
-        return 1
-      fi
-    elif ! bash tools/ops/predeploy.sh; then
+    # The predeploy mode travels with the dispatch: a reader runs the static checks (plus its own fast shipped
+    # self-test), an ops write runs the self-tests of the scripts that action ships and runs, a deploy runs all of
+    # them. `--full-predeploy` / TOYQUANT_PREDEPLOY_FULL=1 forces the whole set for any dispatch.
+    if ! TOYQUANT_PREDEPLOY_READ_ONLY="$read_only" TOYQUANT_PREDEPLOY_ACTION="${action:-}" \
+         TOYQUANT_PREDEPLOY_FULL="${FORCE_FULL_PREDEPLOY:-0}" bash tools/ops/predeploy.sh; then
       echo "dispatch_deploy: predeploy refused; nothing was dispatched" >&2
       return 1
     fi
@@ -642,8 +647,9 @@ main() {
 }
 
 # The actions that only read: no file is installed, no unit is started, so they are allowed on a dirty tree (cmd_run)
-# and their dispatch checks are the static half of predeploy only (~2 s, not the 67-103 s of host self-tests).
-READER_ACTIONS="${READER_ACTIONS:-status seats seats-check timers orders record report ledger tail-logs triage journal account diagnose}"
+# and their dispatch checks are the static half of predeploy (plus, for triage/verify, their own shipped self-test);
+# measured 2026-12-30: read-only predeploy 13.4 s, full 145.6 s, ops action-scoped ~21-29 s.
+READER_ACTIONS="${READER_ACTIONS:-status seats seats-check timers orders record report ledger tail-logs triage journal account diagnose verify}"
 
 SLUG=${TOYQUANT_REPO:-$(repo_slug)}
 if [ -z "$SLUG" ]; then

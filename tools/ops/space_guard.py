@@ -99,7 +99,12 @@ DEFAULT_POLICY = {
 ALERT_COOLDOWN_S = 1800
 ALERT_ARCHIVE = "space_guard_alerts.jsonl"
 LOG_NAME = "space_guard.log"
+TIMER_LOG_NAME = "space_guard.timer.log"
 STATE_NAME = "space_guard_state.json"
+# The guard writes a line every five minutes and the timer appends the unit's journal to space_guard.timer.log; keep
+# one generation of each so the runtime directory is bounded (the 2026-12-30 02:15Z read: space_guard.log 2.1 MB,
+# space_guard.timer.log 1.4 MB, both growing without limit). Rotation runs at the start of a pass and before an append.
+LOG_ROTATE_BYTES = 4 * 1024 * 1024
 
 
 def load_policy(path: Path | None, extra_protect: list[str] | None, repo: Path, out_root: Path,
@@ -254,7 +259,11 @@ def snapshot(policy: dict, c_override: float | None = None) -> dict:
         wsl_free = wsl_used = None
     vhdx = vhdx_info(policy)
     level = level_of(c_free, policy)
+    # `free_gb` is decimal GB, while `df -h` prints GiB: 72.5 GB here is 67.5 GiB there. Report both so the owner's
+    # "C > 70G" (`df`) and the guard's thresholds (decimal GB) cannot be read as a disagreement.
+    c_free_gib = round(c_free * 1e9 / (1024 ** 3), 1) if c_free is not None else None
     return {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "c_free_gb": c_free,
+            "c_free_gib": c_free_gib,
             "wsl_free_gb": wsl_free, "wsl_used_gb": wsl_used, "vhdx_alloc_gb": vhdx["alloc_gb"],
             "vhdx_apparent_gb": vhdx["apparent_gb"], "vhdx": vhdx["path"], "level": level}
 
@@ -747,6 +756,7 @@ def _log_line(out_root: Path, text: str, echo: bool = True) -> None:
     try:
         runtime = out_root / "runtime"
         runtime.mkdir(parents=True, exist_ok=True)
+        rotate_log(runtime / LOG_NAME)
         with open(runtime / LOG_NAME, "a", encoding="utf-8") as handle:
             handle.write(line + "\n")
     except OSError:
@@ -921,9 +931,29 @@ def send_alert(snap: dict, policy: dict, action_note: str, top: list[dict], out_
     return {"delivered": bool(deliver and not note), "channels": channels, "text": text, "note": note}
 
 
+def rotate_log(path: Path, limit: int = LOG_ROTATE_BYTES) -> bool:
+    """Keep one old generation of a guard log: over `limit`, move it to `<name>.1` (replacing the previous one)."""
+    try:
+        if path.is_file() and path.stat().st_size > limit:
+            os.replace(path, path.with_name(path.name + ".1"))
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def rotate_guard_logs(out_root: Path) -> None:
+    """Bound the two logs the guard owns. Called at the start of a pass (the timer log is the unit's stdout append, so
+    rotating it before any line is printed keeps the new generation clean)."""
+    runtime = out_root / "runtime"
+    rotate_log(runtime / LOG_NAME)
+    rotate_log(runtime / TIMER_LOG_NAME)
+
+
 def write_log_line(out_root: Path, snap: dict, extra: str = "", echo: bool = True) -> None:
+    gib = f" ({snap['c_free_gib']}GiB)" if snap.get("c_free_gib") is not None else ""
     _log_line(out_root,
-              f"{snap['ts']}: C_free={snap['c_free_gb']}GB WSL_free={snap['wsl_free_gb']}GB "
+              f"{snap['ts']}: C_free={snap['c_free_gb']}GB{gib} WSL_free={snap['wsl_free_gb']}GB "
               f"WSL_used={snap['wsl_used_gb']}GB vhdx_alloc={snap['vhdx_alloc_gb']}G "
               f"vhdx_apparent={snap['vhdx_apparent_gb']}G level={snap['level']}"
               + (f" {extra}" if extra else ""), echo=echo)
@@ -1390,10 +1420,21 @@ def self_test() -> int:
                                                                     "window-emergency"], payload
         log_text = (out_root / "runtime" / "space_guard.log").read_text(encoding="utf-8")
         assert "reclaim-done" in log_text and "whole=5" in log_text, log_text
+        # 2026-12-30: the guard's own logs are bounded (one old generation kept past LOG_ROTATE_BYTES) and C_free is
+        # reported in both units: the guard's decimal GB (72.5) and `df`'s GiB (67.5) are the same space, not a
+        # disagreement about the 70G red line.
+        with tempfile.TemporaryDirectory() as tmp_log:
+            log = Path(tmp_log) / "space_guard.log"
+            log.write_bytes(b"x" * (LOG_ROTATE_BYTES + 1))
+            assert rotate_log(log) and not log.exists() and log.with_name("space_guard.log.1").exists(), "rotation did not roll the log"
+            log.write_bytes(b"small")
+            assert not rotate_log(log) and log.exists(), "a small log was rotated"
+            assert round(72.5 * 1e9 / (1024 ** 3), 1) == 67.5, "the GB/GiB pair moved"
         print("space_guard self-test OK (policy thresholds 80/60/40/25 & target 100 pinned; heavy-file pruning and "
               "protected roots; whole-window oldest-first to target with research-heavy, never-delete/protected/"
               "lat250/active skipped; emergency tier >7d with never-delete/active/young kept; ensure codes 0/10/20/30; "
-              "silent automatic paths, manual test alert delivered; manifest and space_guard.log written)")
+              "silent automatic paths, manual test alert delivered; manifest and space_guard.log written; logs rotated, "
+              "C-free reported in GB and GiB)")
         return 0
     finally:
         for proc in children:
@@ -1456,6 +1497,7 @@ def main(argv=None) -> int:
     policy = load_policy(policy_path, args.protect, repo, out_root, data_root, tmp_root)
     if args.test_alert:
         return cmd_test_alert(args, policy, out_root, repo, data_root, tmp_root)
+    rotate_guard_logs(out_root)
     if args.command == "status":
         return cmd_status(args, policy, out_root, repo, data_root, tmp_root)
     if args.command == "ensure":

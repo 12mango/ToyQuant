@@ -938,6 +938,10 @@ assert -1.0 <= i <= 1.0 and abs(i) > 0.1, i' "$fair_line" || fairref_ok=1
   # the window, a running instance, a two-contract clip and the main seat's ceiling. Both were written in answer to the
   # 2026-11-29 NES start, and neither had a self-test in this list until it was asked for.
   bash deploy/start_seat.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  # The post-change composite read and the dispatch-time predeploy: the calendar precheck and the action-scoped
+  # self-test table are the fast path's two new moving parts (2026-12-30), so their own self-tests ride the tier.
+  bash deploy/verify_seat.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
+  bash tools/ops/predeploy.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   bash deploy/seat_probe.sh --self-test >> "$TOOL_CHECK_LOG" 2>&1 || tool_check=1
   # The profile installer's two targets: seat 1 is the plain unit's `live.yaml`/`live.env`, a named seat is
   # `live-<seat>.*`. Its self-test existed and no tier ran it, which is how the 2026-12-02 install wrote an inert

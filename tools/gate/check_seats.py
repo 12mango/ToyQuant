@@ -155,6 +155,14 @@ def validate(seats, policy, floors, profiles_root):
             problems.append(f"{prefix} floor {manifest['floor']} != liquidity_floors {floor}")
         if not str(manifest.get("bar") or "").strip():
             problems.append(f"{prefix} bar is empty: a seat trades only with its admission citation on record")
+        # Optional env facts the writer renders into live-<seat>.env when named (2026-12-29: AEON spent two set-env
+        # dispatches on them after the render). Absent keys are allowed: the host's existing lines are preserved.
+        inst_code = manifest.get("order_inst_code")
+        if inst_code is not None and (isinstance(inst_code, bool) or not str(inst_code).isdigit()):
+            problems.append(f"{prefix} order_inst_code {inst_code!r} is not the venue's numeric instrument id")
+        cap_source = manifest.get("exposure_cap_source")
+        if cap_source is not None and cap_source not in ("profile", "share"):
+            problems.append(f"{prefix} exposure_cap_source {cap_source!r} is not profile or share")
         # Rule 7: a scheduled seat's report clock (the manifest window) must equal its trading clock (the profile's
         # schedule ACTIVE rows); an unscheduled seat has one clock, the env window, and nothing to compare.
         trading = schedule_sessions(prof)
@@ -278,8 +286,16 @@ def cmd_self_test():
         drift["sched"] = {**scheduled, "window": {"start": "06:00,15:00", "stop": "12:00,18:00"}}
         unpaired = dict(good)
         unpaired["sched"] = {**scheduled, "window": {"start": "00:01,06:00", "stop": "24:00"}}
+        bad_code = dict(good)
+        bad_code["aaa"] = {**good["aaa"], "order_inst_code": "AEON"}
+        bad_cap = dict(good)
+        bad_cap["aaa"] = {**good["aaa"], "exposure_cap_source": "ceiling"}
+        with_code = dict(good)
+        with_code["aaa"] = {**good["aaa"], "order_inst_code": 381878, "exposure_cap_source": "profile"}
         cases = [
             ("symbol mismatch", bad_symbol, "instrument"),
+            ("bad order_inst_code", bad_code, "order_inst_code"),
+            ("bad exposure_cap_source", bad_cap, "exposure_cap_source"),
             ("ceiling mismatch", bad_ceiling, "ceiling"),
             ("floor mismatch", bad_floor, "floor"),
             ("port collision", collision, "collides"),
@@ -303,8 +319,14 @@ def cmd_self_test():
         if not any("sum(ceiling)" in problem for problem in validate(over, over_policy, floors, root)):
             print("check_seats self-test: an over-budget sum was not refused", file=sys.stderr)
             return 1
+        # The two optional env facts are accepted when well-formed and refused by name when not (cases above); a seat
+        # that names neither stays valid (the host's own env lines are preserved by the writer).
+        if validate(with_code, policy, floors, root):
+            print(f"check_seats self-test: a manifest with order_inst_code/exposure_cap_source was refused: "
+                  f"{validate(with_code, policy, floors, root)}", file=sys.stderr)
+            return 1
     print("check_seats self-test OK (clean mirror green; symbol/ceiling/floor/port/bar/key refusals, the over-budget sum, "
-          "and the scheduled-seat two-clock refusals named)")
+          "the optional order_inst_code/exposure_cap_source checks, and the scheduled-seat two-clock refusals named)")
     return 0
 
 

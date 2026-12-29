@@ -16,13 +16,16 @@ tails:
 | the whole picture | `bash tools/ops/dispatch_deploy.sh triage` | the alert archive (what was mailed, and whether it was a start notice or a failure alarm), failed units now, package-driven restarts from unattended-upgrades/needrestart and the packages they upgraded, unit state, the needrestart exemption, and the journal tails of the units that alerted -- saved to `out/runtime/triage-<UTC>.txt` |
 | a past window | `bash tools/ops/dispatch_deploy.sh triage --since <ISO> --until <ISO>` | the same picture bounded to the window (default: the last 24 hours) |
 | the raw slice | `bash tools/ops/dispatch_deploy.sh run --ops journal --since <ISO> --until <ISO>` | every unit, apt and sudo/ssh row behind the report, for a clean stop with no package cause |
+| the calendar context | the `-- calendar and gate maintenance` block in `triage`; `bash tools/ops/dispatch_deploy.sh run --ops verify --seat <seat>` | each seat's `calendar_gate --status` line (`status=open` or `status=closed until=<UTC> reason=...`): a seat closed by a venue maintenance window is expected to sit standby/degraded, and `--ops restart` / `--ops seat-start` refuse until the reopen hour instead of starting into the gate |
 
 The notifier appends every attempted mail to `/var/lib/toyquant/notify/alerts.jsonl` (unit, event, subject, body and
 send result); the report's `-- diagnosis` is deterministic: a `[ToyQuant OK] ... 启动` mail is a start notice, not a
 failure alarm; a package-driven restart names the upgraded packages and whether the needrestart exemption held (`-r l`
 puts exempt units under "Service restarts being deferred"); a clean stop with no package agent points at the sudo/ssh
 rows in `journal`. If the archive is absent (the host's notifier predates the archive), triage says so and falls back to
-the `.last` mail times; a deploy installs the notifier that writes it. A read runs the static predeploy only (a few seconds) rather than the 67-103 s of host self-tests a deploy pays.
+the `.last` mail times; a deploy installs the notifier that writes it. **Two 2026-12-29 alerts are now handled at the source:** a guard failure on a seat degraded to standby by a venue maintenance window (`health_schedule: skew_bps 10 != 0.0`) was a false mismatch -- the engine's runtime `skew_bps` is the strategy's steady A-S skew (10), while a standby row carries 0 and the seat is not quoting -- so `health_schedule.py` compares `skew_bps` on ACTIVE rows only (the standby row's size, inventory and spread still bind, and an active-row skew drift still fails); and `triage` prints the calendar status block, while `restart`/`seat-start` refuse a closed calendar before touching a unit (2026-12-29 07:09Z: a restart inside the 08:00-08:20Z copy-trading maintenance hit the unit's gate, the start limit and 5 h of downtime).
+
+**Dispatch cost (measured 2026-12-30 02:2x HKT on an idle host):** a full predeploy (deploy / every self-test) **145.6 s**; a read-only dispatch **13.4 s** (static checks only, plus the reader's own fast self-test: triage 6.0 s, verify <1 s); a mutating `--ops` action **~21-29 s** (static checks + the self-tests of the scripts that action ships and runs: seat -> seat_files 10.6 + window_timers 0.9; seat-start -> start_seat 2.0; verify -> verify_seat <1; etc.). `--full-predeploy` or `TOYQUANT_PREDEPLOY_FULL=1` forces the whole set for a dispatch; an unmapped action keeps it by default. The static checks, `check_deploy` and its self-test, `lint_prose`, `check_links` and the dirty-tree refusal run in every mode.
 
 ## When C: is filling / before a heavy run
 
@@ -37,7 +40,7 @@ the 10-minute guard reclaimed 0 because it never removed a whole old closed run.
 
 | step | command | what it answers |
 |---|---|---|
-| is the guard alive? | `systemctl --user list-timers toyquant-space-guard.timer`; `tail -5 ~/tq-roots/out/runtime/space_guard.log` | next fire and the last C:/WSL/VHDX line (`C_free=`, `vhdx_alloc=`, `level=`; `level` is `ok` >= 80, `warn` 60-80, `stop` 25-60, `emergency` < 25) |
+| is the guard alive? | `systemctl --user list-timers toyquant-space-guard.timer`; `tail -5 ~/tq-roots/out/runtime/space_guard.log` | next fire and the last C:/WSL/VHDX line (`C_free=<GB>GB (<GiB>GiB)`, `vhdx_alloc=`, `level=`; `level` is `ok` >= 80, `warn` 60-80, `stop` 25-60, `emergency` < 25). `C_free` is decimal GB, `df` prints GiB: 72.5 GB = 67.5 GiB, so the 70G red line in `df` is 75 GB here; both units are printed since 2026-12-30 |
 | what is filling C:? | `python3 tools/ops/space_guard.py status --top` | C: free, WSL used/free, VHDX allocated vs apparent, and the largest `out/`, `windows/`, `cuts/` and data directories |
 | what would be reclaimed? | `python3 tools/ops/space_guard.py reclaim --dry-run` | every path the policy would delete and the GB (default is a dry run; `--apply` deletes); add `--c-free-override-gb 79` to simulate the high-watermark or `34.9` for the emergency tier without touching the disk |
 | run a heavy batch safely | `bash tools/ops/run_guarded.sh --heavy -- <command>` | reclaim first (silently) when C: < 80 GB; OK >= 80 GB, WARN 60-80 GB, STOP HEAVY below 60 GB (refused, exit 75; hard stop below 40 GB), EMERGENCY below 25 GB; `TQ_GUARD_FORCE=1` overrides a refusal loudly. Keep C: above 70 GB |
@@ -49,8 +52,11 @@ The guard protects `lat250` resume directories, the active/protected windows (`o
 `data/v2`; it skips anything a live process holds open or that changed recently (2-day whole-window age, 15-minute run
 age). `never_delete_windows` (`p3-*`, `poly-*`, `okx-iteration-screening`) are never deleted; below 35 GB (emergency)
 old protected windows older than 7 days become eligible. The WSL VHDX is sparse with discard, so freed blocks return to
-C: without a manual compact -- the apply line prints the before/after C: free and VHDX allocation. To change the policy,
-edit `tools/ops/space_guard_policy.json` and dry-run.
+C: without a manual compact -- the apply line prints the before/after C: free and VHDX allocation. The guard's own two
+logs are bounded (one `.1` generation past 4 MB) and are **excluded from the EOD lake sync** (`eod_sync.sh` syncs the
+runtime root without `space_guard.log`, `space_guard.timer.log`, `space_guard.lock`, `space_guard_state.json`): rclone
+kept catching the log mid-rewrite on 2026-12-29 15:40Z and exhausted five retries. To change the policy, edit
+`tools/ops/space_guard_policy.json` and dry-run.
 
 ## Before the open (T-15 minutes)
 
@@ -60,6 +66,7 @@ edit `tools/ops/space_guard_policy.json` and dry-run.
 | every seat on the host | `bash tools/ops/dispatch_deploy.sh run --ops seats` | one line a seat: ceiling, both ports, the unit, the ceiling sum against the equity, each active seat's **live venue vs runtime-ledger position** (`status=ok`; a mismatch warns, the runtime state being the last heartbeat's, and an inactive seat is skipped), and the **session-cap usage** (warn at 80% of `max_orders`, which latches the seat off for the process) |
 | this seat's pair | `bash tools/ops/dispatch_deploy.sh run --ops status --seat <seat>` | the seat's unit `active`, `NRestarts=0`, `[RECON] ... status=ok` |
 | would it start | `bash tools/ops/dispatch_deploy.sh run --ops seat-probe --seat <seat>` | the last `[START] step=...` is the session line; the probe refuses inside 13:25-15:35 UTC by design |
+| this seat after any change | `bash tools/ops/dispatch_deploy.sh run --ops verify --seat <seat>` | one read: units `active` + `NRestarts=0`, `check_health.sh`, the calendar (`status=open`), `health_schedule: OK`, the runtime fields, the inventory sum, and one `VERIFY: seat=<seat> OK ...` line; a closed calendar or inactive unit fails it by name |
 | the venue's band | the probe's own line | the book's mid inside the venue's price band, not at its edge |
 
 > The one failure this checklist exists for: a seat quoting the production book at
@@ -86,17 +93,56 @@ when the fills are older than the archive.
 
 ## Promoting a profile or a new instrument
 
-1. Put the profile in the tree: `profiles/<instrument>_v1.yaml`.
-2. Check it with `tools/gate/check_params.py` at the cell's own price, sigma and
-   equity; the couplings it enforces are the overshoot, the stop clamp, the burst
-   and the two pause rulers.
-3. Write the seat's two files with `--ops seat` (it renders the config and the
-   env, refuses a port collision, an instrument that is not a venue perpetual, and
-   a ceiling above the template's).
-4. Start the pair with `--ops seat-start --seat <seat>` and read its last ten
-   journal lines.
-5. Enable the timer **last**, and only after the probe above passed. Between
-   windows `deploy/activate.sh` starts nothing: the window timer starts the session.
+**The fast path (2026-12-30; 2026-12-29 AEON launch took ~6 writes + ~5 reads; a sizing fill took 2 writes + ~6 reads):**
+
+| what | before (2026-12-29) | now (one read each) |
+|---|---|---|
+| sizing fill (profile + seat ceiling + seats_risk) | `--ops seat` -> `--ops restart` -> status, health, seats, tail-logs, orders, account (8 dispatches) | **`--ops seat --seat <s>` -> `--ops restart --seat <s>` -> `--ops verify --seat <s>`** (3; verify replaces 5-6 reads) |
+| new scheduled seat | `--ops seat` -> `--ops stop` -> `--ops set-env` x2 -> deploy -> `--ops seat-start` -> 5-6 reads (11-12 dispatches) | **`--ops seat --seat <s>`** (renders the two env facts from the manifest, writes the new-seat hold) -> **deploy** -> **`--ops seat-start --seat <s>`** -> **`--ops verify --seat <s>`** (4; 3 dispatches + the deploy that was already required) |
+| each dispatch's local predeploy | 145.6 s full self-tests | read 13.4 s; write ~21-29 s (only the scripts the action ships/runs) |
+
+1. Put the profile in the tree (`profiles/<instrument>_v1.yaml`) and, for a new seat, its manifest
+   (`config/seats/<seat>.yaml`). A new seat's manifest should name `order_inst_code: <OKX instIdCode>` and
+   `exposure_cap_source: profile|share`: `--ops seat` then renders `RELAY_ORDER_INST_CODE` and `EXPOSURE_CAP_SOURCE` into
+   `live-<seat>.env` itself, instead of two `--ops set-env` dispatches after the render (the 2026-12-29 AEON launch did
+   those by hand). A seat whose manifest omits them keeps its existing env lines -- the writer never drops a line it does
+   not own. A manifest field also has to be valid: `order_inst_code` digits, `exposure_cap_source` `profile` or `share`
+   (`check_seats` names a bad value).
+2. For a sizing change: update **both** the profile (`target_notional_usd` / `usd_cap_k` / stop and exposure mults) and
+   the manifest `ceiling` (1.5 x L_max) and `config/seats_risk.json` row (peak / share / total_share / note) and
+   `config/account_policy.yaml` note; run the static battery
+   (`check_seats --check`, `check_params --profile <p> --usd-cap-k <K> --seats`, `check_params --seats`,
+   `--conflicts --profile <p>`, `check_config.sh <changed>`, `live_config.py --check <p>`, `check_deploy.py`) and commit.
+   The account/β arithmetic for a ramp is `research/iteration_2026-12-28/DEPLOY_LEDGER/DEPLOY_LEDGER_1229.md` (task-48);
+   the signer states the active set before GO.
+3. `--ops seat --seat <s>` renders the config and env from the manifest, refuses a port collision, a non-perpetual
+   instrument, a ceiling above the account policy, backs up what was there, and -- **only for a newly listed scheduled
+   seat** -- writes `/etc/toyquant/stopped-<s>` (the new-seat hold: the guard skips a held inactive seat, so no dark-seat
+   alarm can fire while the deploy/start is in flight; `--ops seat-start` clears it on success, `--ops stop` still works
+   for a manual hold, and a re-render of an already-listed seat never writes one).
+4. New seat: commit+push+sync -> `--ops seat --seat <s>` -> one `deploy` (ships the floor row, runs `seat_ready`, enables
+   the units) -> `--ops seat-start --seat <s>` (repairs file identity, stops/starts in the deterministic order, refuses a
+   closed calendar before touching a unit) -> `--ops verify --seat <s>`. Sizing fill of a live seat:
+   commit+push+sync -> `--ops seat --seat <s>` -> `--ops restart --seat <s>` -> `--ops verify --seat <s>`.
+   `--ops restart` and `--ops seat-start` now run `calendar_gate.py --status` first: inside a maintenance window they
+   print `calendar closed for <s>: status=closed until=<UTC> reason=...`, touch no unit, keep the old process/hold, and
+   exit 3 -- retry at or after the `until` hour. A restart inside the 2026-12-29 08:00-08:20Z copy-trading maintenance
+   failed the unit's `ExecStartPre`, hit the start limit and left UP down from 07:09Z to 12:31Z.
+5. Rollback a fill: point the profile/ceiling/risk back (or `git revert <fill>`), push/sync, `--ops seat --seat <s>` (and
+   `--ops restart --seat <s>` if running), then `--ops verify --seat <s>`; a seat rollback is
+   `--ops stop/cancel/flatten --seat <s>`, `--ops retire-seat --seat <s>` plus the tracked revert. **No dispatch is
+   needed for a profile-only rollback of a running seat beyond `--ops seat` + `--ops restart`; no binary rebuild is
+   needed for any sizing/MTM/center change.**
+6. Enable the timer/units **last**, and only after the probe above passed: a scheduled all-day seat has no window timer
+   (`window_timers.sh` removes them); the deploy's bootstrap enables `toyquant-relay@<s>` and `toyquant-live@<s>`.
+   **Do not use `--ops arm-seat` for a scheduled all-day seat** (it restarts the window timers); its verb is
+   `--ops seat-start`.
+7. **Predeploy modes**: a reader runs static checks only; a mutating `--ops` action self-tests the scripts it ships and
+   runs; a deploy runs all self-tests; `--full-predeploy` / `TOYQUANT_PREDEPLOY_FULL=1` forces the whole set for any
+   dispatch. An unmapped action keeps the full set. `--no-predeploy` is unchanged.
+8. **After a WSL reboot**, `/tmp` is empty; run worktree gates with `TQ_DATA_DIR` exported to the data root (`$HOME/tq-roots/data` on this host),
+   and remove a 0-byte `/tmp/depth_200k_base.csv` / `/tmp/depth_2m.csv` before re-running `verify_l2.sh` (a 0-byte slice
+   makes `ensure_slices` skip it, `[ -f ]` only; measured 2026-12-29 09:09Z).
 
 ### The exposure ceiling: declared in the profile, or derived from share
 
@@ -169,6 +215,11 @@ not a script revert.
 > A halt is an action by a person. Do not restart the seat by hand to "see if it
 > works"; a restart inside a window starts a second session with its own
 > `[RECON]` and splits one day's record into two.
+
+A venue maintenance window is a fourth state to read before acting: `triage`'s calendar block and `--ops verify` say
+`calendar: status=closed until=<UTC> reason=...`, the guard accepts a degraded standby seat (skew is a strategy fact,
+not a row fact; see above), and `stop`/`restart`/`seat-start` refuse a closed calendar before touching a unit. Do not
+read a maintenance standby as a stalled seat or force a restart into it.
 
 A stop writes an operator **hold** (`/etc/toyquant/stopped-<seat>`, the stop's UTC epoch and action): the rejection
 guard treats a held, inactive scheduled seat as a stop somebody chose rather than a dark seat, so the 10-minute guard

@@ -549,6 +549,19 @@ def main():
                         # The same script's read-only mode: a reader dispatch keeps the static predeploy and skips the
                         # 67-103 s host self-tests. The dispatcher sets it for a reader action; a by-hand run names it.
                         "--read-only",
+                        # The dispatcher's escape hatch for the action-scoped predeploy (2026-12-30): an ops write runs
+                        # the self-tests of the scripts its action ships and runs; this flag (or
+                        # TOYQUANT_PREDEPLOY_FULL=1) restores the whole set for that dispatch. The dispatcher's flag,
+                        # not the engine's, and named in `docs/LIVE_OPS.md` with the fast path.
+                        "--full-predeploy",
+                        # The predeploy's action-scoped mode (`--action NAME`, or TOYQUANT_PREDEPLOY_ACTION) and its
+                        # plan printer (`--plan`, which lists the chosen checks and runs none); both are the
+                        # dispatcher/predeploy's flags and are named with the fast path in `docs/LIVE_OPS.md`.
+                        "--action", "--plan",
+                        # `tools/live/calendar_gate.py` owns this one: the one-line restart precheck (`status=open` or
+                        # `status=closed until=... reason=...`; exit 3 closed) that `start_seat.sh` and `--ops restart`
+                        # read before touching a unit. Named in `docs/TOOLS.md` with the tool, not an engine flag.
+                        "--status",
                         # The readers' line-count cap: `--ops tail-logs/journal/triage` and the `dispatch_deploy.sh`
                         # writer that carries it. A reader's own switch, never the engine's.
                         "--lines",

@@ -245,13 +245,15 @@ def hits(events, instrument, window_start, window_end, source="<calendar>"):
             band = _number(event, "band_hours", DEFAULT_BAND_HOURS, source)
             found.append({"layer": "token", "name": f"{event['instrument']} {event.get('kind', 'event')}",
                           "when": f"{event['date']} (+/-{band:g} h)", "policy": event.get("policy", "skip"),
-                          "verified": True, "detail": event.get("source", "")})
+                          "verified": True, "detail": event.get("source", ""),
+                          "until": f"{end:%Y-%m-%dT%H:%MZ}"})
     for event in events.get("maintenance", []):
         begin, end = _instant(event["begin"], source), _instant(event["end"], source)
         if window_start < end and window_end > begin:
             found.append({"layer": "maintenance", "name": event["title"],
                           "when": f"{begin:%Y-%m-%dT%H:%MZ}..{end:%H:%MZ}", "policy": event.get("policy", "skip"),
-                          "verified": True, "detail": event.get("source", "")})
+                          "verified": True, "detail": event.get("source", ""),
+                          "until": f"{end:%Y-%m-%dT%H:%MZ}"})
     for event in events["macro"]:
         at = macro_instant(event, source)
         lead = timedelta(minutes=_number(event, "lead_minutes", DEFAULT_LEAD_MINUTES, source))
@@ -259,7 +261,7 @@ def hits(events, instrument, window_start, window_end, source="<calendar>"):
             verified = _truthy(event, "verified")
             found.append({"layer": "macro", "name": event["name"], "when": f"{at:%Y-%m-%dT%H:%MZ}",
                           "policy": event.get("policy", "skip") if verified else "warn", "verified": verified,
-                          "detail": event.get("source", "")})
+                          "detail": event.get("source", ""), "until": f"{at:%Y-%m-%dT%H:%MZ}"})
     return found
 
 
@@ -283,6 +285,25 @@ def check(events, instrument, window_start, window_end, source="<calendar>"):
     if not lines:
         lines.append(f"calendar: open {instrument} {describe(window_start, window_end)} -- no event in the band")
     return 0, lines
+
+
+def status_verdict(events, instrument, window_start, window_end, source="<calendar>"):
+    """One machine-readable line for a maintenance/restart precheck: open, or closed with the hour it reopens.
+
+    `--status` exists so `deploy/start_seat.sh` and `--ops restart` can refuse a restart inside a venue maintenance
+    window *before* touching a unit -- the unit's own `ExecStartPre=calendar_gate.py` would otherwise fail the start,
+    hit the start limit and leave the seat down (measured 2026-12-29 07:09Z: copy-trading maintenance 08:00-08:20Z,
+    120-min lead from 06:00Z; UP restart failed and stayed down until 12:31Z). The closing event's end (maintenance),
+    the macro instant or the token band's end is the `until`; a restart at or after it is a fresh gate evaluation.
+    """
+    found = hits(events, instrument, window_start, window_end, source)
+    closing = [event for event in found if event["policy"] == "skip"]
+    if closing:
+        until = max(event["until"] for event in closing if event.get("until")) if any(
+            event.get("until") for event in closing) else ""
+        reason = "; ".join(event["name"] for event in closing)
+        return 3, f"calendar: status=closed instrument={instrument} until={until} reason={reason}"
+    return 0, f"calendar: status=open instrument={instrument} window={describe(window_start, window_end)}"
 
 
 def horizon(events, start, days, source="<calendar>"):
@@ -528,6 +549,12 @@ macro:
         assert status == 3 and any("Upgrade" in line for line in lines), (status, lines)
         earlier = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
         assert check(auto_events, "UP-USDT-SWAP", earlier, earlier + timedelta(hours=2), "auto")[0] == 0
+        # --status: the restart precheck's one line. Closed names the hour it reopens (the maintenance end) and the
+        # reason; open says so with the window it measured. 2026-12-29 07:09Z: 08:00-08:20Z maintenance, 120-min lead.
+        st, line = status_verdict(auto_events, "UP-USDT-SWAP", overlapping, overlapping + timedelta(hours=2), "auto")
+        assert st == 3 and "status=closed" in line and "until=2026-12-01T16:00Z" in line and "Upgrade" in line, (st, line)
+        st, line = status_verdict(auto_events, "UP-USDT-SWAP", earlier, earlier + timedelta(hours=2), "auto")
+        assert st == 0 and "status=open" in line, (st, line)
         # An auto layer that cannot be parsed warns and is skipped: the `meta` table says no meta row can close or open a
         # window, so an empty value in the daily cross-check's status file must not become one (measured 2026-11-30:
         # `note: ""` in macro-crosscheck.yaml refused the file, and the live unit's `ExecStartPre` reads this calendar,
@@ -568,6 +595,9 @@ def main():
     parser.add_argument("--window-start", default="", metavar="HH:MM", help="a named window's open, UTC")
     parser.add_argument("--window-end", default="", metavar="HH:MM", help="a named window's close, UTC")
     parser.add_argument("--date", default="", metavar="YYYY-MM-DD", help="the day a --window-start names")
+    parser.add_argument("--status", action="store_true",
+                        help="one machine-readable line for a restart precheck: status=open, or status=closed with "
+                             "until=<UTC> and the reason; exit 3 when closed (the same status the gate returns)")
     parser.add_argument("--list", action="store_true", help="print the next --days of events and exit 0")
     parser.add_argument("--days", type=int, default=60, help="the horizon for --list (default: 60)")
     parser.add_argument("--audit", action="store_true",
@@ -618,6 +648,10 @@ def main():
     except (Refused, ValueError) as error:
         print(f"calendar_gate: {error}", file=sys.stderr)
         return 2
+    if args.status:
+        status, line = status_verdict(events, instrument, start, end, ", ".join(paths))
+        print(line)
+        return status
     status, lines = check(events, instrument, start, end, ", ".join(paths))
     for line in lines:
         print(line)

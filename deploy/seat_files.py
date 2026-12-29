@@ -62,7 +62,8 @@ GROUP = os.environ.get("TOYQUANT_GROUP", "toyquant")
 
 
 def parse_assignments(keys, values):
-    allowed = set(YAML_KEYS) | set(ENV_KEYS) | set(WINDOW_KEYS) | {"market_port", "order_port"}
+    allowed = (set(YAML_KEYS) | set(ENV_KEYS) | set(WINDOW_KEYS)
+               | {"market_port", "order_port", "order_inst_code", "exposure_cap_source"})
     if len(keys) != len(values):
         raise SystemExit(f"seat_files: {len(keys)} key(s) against {len(values)} value(s) -- they are zipped, so they must match")
     spec = {}
@@ -113,6 +114,16 @@ def check_spec(seat, spec, budget):
     record = spec.get("record_orders")
     if record and not record.startswith("/"):
         raise SystemExit(f"seat_files: record_orders '{record}' must be an absolute path (the unit's StateDirectory owns it)")
+    # Two env facts a new seat needs but the manifest used to leave to two `--ops set-env` dispatches after the render
+    # (2026-12-29 AEON: seat render, stop, set-env RELAY_ORDER_INST_CODE, set-env EXPOSURE_CAP_SOURCE, deploy, seat-start).
+    # Carrying them in the manifest makes `--ops seat` render the complete pair; absent keys keep the seat's existing env
+    # lines (the UP/NES/DNA host-set shape) so a re-render still preserves what the operator put there.
+    code = spec.get("order_inst_code")
+    if code and not re.fullmatch(r"\d+", str(code)):
+        raise SystemExit(f"seat_files: order_inst_code '{code}' is not the venue's numeric instrument id")
+    cap = spec.get("exposure_cap_source")
+    if cap and cap not in ("profile", "share"):
+        raise SystemExit(f"seat_files: exposure_cap_source '{cap}' must be profile or share")
 
 
 def render_yaml(template, seat, spec):
@@ -151,6 +162,12 @@ def render_env(seat, spec, existing=""):
     managed = {"RELAY_INSTRUMENT", "RELAY_CONTRACT_SIZE", "RELAY_TICK_SIZE", "RELAY_LOT_SIZE",
                "RELAY_QUANTITY_SCALE", "RELAY_ORDER_INST_TYPE", "RELAY_MARKET_LISTEN",
                "RELAY_ORDER_LISTEN", "WINDOW_START", "WINDOW_STOP"}
+    # The two manifest-carried env facts are managed only when the manifest names them: a seat whose manifest omits them
+    # keeps its own lines (the host-set UP/NES/DNA shape), so a re-render cannot drop them.
+    if "order_inst_code" in spec:
+        managed.add("RELAY_ORDER_INST_CODE")
+    if "exposure_cap_source" in spec:
+        managed.add("EXPOSURE_CAP_SOURCE")
     kept = []
     for line in existing.splitlines():
         if not line.strip() or line.startswith("# Seat "):
@@ -171,6 +188,10 @@ def render_env(seat, spec, existing=""):
     for key, name in WINDOW_KEYS.items():
         if key in spec:
             lines.append(f"{name}={spec[key]}")
+    if "order_inst_code" in spec:
+        lines.append(f"RELAY_ORDER_INST_CODE={spec['order_inst_code']}")
+    if "exposure_cap_source" in spec:
+        lines.append(f"EXPOSURE_CAP_SOURCE={spec['exposure_cap_source']}")
     lines += kept
     return "\n".join(lines) + "\n"
 
@@ -203,6 +224,10 @@ def manifest_to_spec(manifest):
         spec["window_start"] = window["start"]
     if "stop" in window:
         spec["window_stop"] = window["stop"]
+    if manifest.get("order_inst_code") not in (None, ""):
+        spec["order_inst_code"] = str(manifest["order_inst_code"])
+    if manifest.get("exposure_cap_source"):
+        spec["exposure_cap_source"] = str(manifest["exposure_cap_source"])
     return spec
 
 
@@ -353,8 +378,16 @@ def install(etc, repo, seat, spec, dry_run=False):
     return write_rendered(etc, repo, seat, yaml_text, env_text, dry_run)
 
 
-def write_rendered(etc, repo, seat, yaml_text, env_text, dry_run=False):
-    """Install the two rendered files atomically (dry-run prints and writes nothing), and name the seat in `seats`."""
+def write_rendered(etc, repo, seat, yaml_text, env_text, dry_run=False, hold_new_scheduled=False):
+    """Install the two rendered files atomically (dry-run prints and writes nothing), and name the seat in `seats`.
+
+    `hold_new_scheduled` (manifest path only): a seat just added to `seats` whose rendered config carries a `schedule:`
+    block is an all-day seat with no window timer, so until `--ops seat-start` runs it is a *dark* scheduled seat to
+    `deploy/reject_guard_seats.sh` (45 s grace). Writing `/etc/toyquant/stopped-<seat>` here closes the gap at the
+    source and removes the `--ops stop` dispatch the 2026-12-29 AEON launch needed between the render and the deploy;
+    `--ops seat-start` clears the hold on a successful start, and a failed start leaves it (the seat is still stopped on
+    purpose). An already-listed seat (a sizing fill) never gets a hold written by a re-render.
+    """
     yaml_path = Path(etc) / f"live-{seat}.yaml"
     env_path = Path(etc) / f"live-{seat}.env"
     if dry_run:
@@ -394,11 +427,34 @@ def write_rendered(etc, repo, seat, yaml_text, env_text, dry_run=False):
             print(f"seat_files: wrote {target}")
     seats = Path(etc) / "seats"
     named = [line.strip() for line in seats.read_text().splitlines()] if seats.exists() else []
-    if seat not in named:
+    added = seat not in named
+    if added:
         seats.write_text("\n".join(named + [seat]) + "\n")
         print(f"seat_files: added '{seat}' to {seats}")
     else:
         print(f"seat_files: {seats} already names '{seat}'")
+    if hold_new_scheduled and added:
+        hold = Path(etc) / f"stopped-{seat}"
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        note = (f"{int(datetime.datetime.now(datetime.timezone.utc).timestamp())} {stamp} new scheduled seat held by "
+                f"--ops seat (rendered from manifest); cleared by --ops seat-start\n")
+        if dry_run:
+            print(f"== would write {hold} (new scheduled seat hold; the guard skips a held inactive seat)\n{note}", end="")
+        else:
+            hold.write_text(note)
+            try:
+                os.chmod(hold, 0o640)
+            except OSError:
+                pass
+            try:
+                shutil.chown(hold, group=GROUP)
+            except (LookupError, PermissionError, OSError) as error:
+                if os.geteuid() == 0:
+                    raise SystemExit(f"seat_files: could not give {hold} to group {GROUP} ({error}); the guard runs as "
+                                     f"root and reads it as {GROUP}")
+                print(f"seat_files: left {hold}'s group alone ({error}); a root install sets it")
+            print(f"seat_files: wrote the new-seat hold {hold} (the guard skips a held inactive seat; "
+                  f"--ops seat-start clears it)")
     return 0
 
 
@@ -420,7 +476,8 @@ def install_from_manifest(etc, repo, seat, manifest_path, profile_path, dry_run=
     env_path = Path(etc) / f"live-{seat}.env"
     existing = env_path.read_text(errors="replace") if env_path.is_file() else ""
     env_text = render_env(seat, spec, existing)
-    return write_rendered(etc, repo, seat, yaml_text, env_text, dry_run)
+    scheduled = bool((yaml.safe_load(yaml_text) or {}).get("schedule"))
+    return write_rendered(etc, repo, seat, yaml_text, env_text, dry_run, hold_new_scheduled=scheduled)
 
 
 def self_test():
@@ -557,8 +614,43 @@ def self_test():
         # The manifest is the one author: the rendered config is the profile byte-for-byte, modulo the record prefix.
         profile_norecord = re.sub(r"(?m)^(\s*)record_orders:.*$", lambda m: m.group(1) + "record_orders: /var/lib/toyquant/live-nes", profile)
         assert rendered == profile_norecord, "rendered config diverged from the profile"
+        # The new-seat hold: nes is a scheduled profile and was newly added to this host's seats -> the writer holds it
+        # at the source (the 2026-12-29 AEON launch needed a separate `--ops stop` between seat and deploy, and a guard
+        # tick in that gap could mail a dark-seat alarm). A re-render of an existing seat does not touch the hold.
+        hold_path = Path(etc3) / "stopped-nes"
+        assert hold_path.exists(), "a newly added scheduled seat got no hold"
+        assert "cleared by --ops seat-start" in hold_path.read_text(), hold_path.read_text()
+        hold_path.write_text("2026-12-29T03:00:00Z operator stop\
+")
+        install_from_manifest(etc3, str(repo), "nes", str(repo / "config" / "seats" / "nes.yaml"),
+                              str(repo / "profiles" / "nes_v1.yaml"))
+        assert hold_path.read_text() == "2026-12-29T03:00:00Z operator stop\
+", "a re-render rewrote an existing seat's hold"
+        # Manifest-carried env facts: order_inst_code + exposure_cap_source render into the env (2026-12-29 AEON spent
+        # two set-env dispatches on exactly these two keys). Absent keys keep an existing line.
+        manifest_path = Path(etc3) / "manifest-aeonlike.yaml"
+        manifest_path.write_text(yaml.safe_dump({
+            "instrument": "AEON-USDT-SWAP", "profile": "profiles/aeon_p2_canary.yaml", "ceiling": 6.0,
+            "floor": 50000, "ports": {"market": 8785, "order": 8795}, "contract_size": 10, "tick_size": 0.00001,
+            "lot_size": 1, "window": {"start": "00:01", "stop": "24:00"}, "venue": "inherit", "bar": "self-test",
+            "order_inst_code": 381878, "exposure_cap_source": "profile"}, sort_keys=False))
+        install_from_manifest(etc3, str(repo), "aeonx", str(manifest_path),
+                              str(repo / "profiles" / "aeon_p2_canary.yaml"))
+        aenv = (Path(etc3) / "live-aeonx.env").read_text()
+        assert "RELAY_ORDER_INST_CODE=381878" in aenv and "EXPOSURE_CAP_SOURCE=profile" in aenv, aenv
+        assert (Path(etc3) / "stopped-aeonx").exists(), "a newly added scheduled seat (aeonx) got no hold"
+        # A windowed profile (no schedule) gets no hold: a first-class refusal to hold a seat that its window timer owns.
+        manifest_win = Path(etc3) / "manifest-dna.yaml"
+        manifest_win.write_text(yaml.safe_dump({
+            "instrument": "DNA-USDT-SWAP", "profile": "profiles/dna_v1.yaml", "ceiling": 332.52, "floor": 50000,
+            "ports": {"market": 8899, "order": 8900}, "contract_size": 10, "tick_size": 0.0001, "lot_size": 1,
+            "window": {"start": "01:30", "stop": "04:30"}, "venue": "inherit", "bar": "self-test"},
+            sort_keys=False))
+        install_from_manifest(etc3, str(repo), "dnax", str(manifest_win), str(repo / "profiles" / "dna_v1.yaml"))
+        assert not (Path(etc3) / "stopped-dnax").exists(), "a windowed seat was held as if it were scheduled"
     print("seat_files self-test OK (a seat rendered and checked, idempotent on seats, four refusals, one unknown key, "
-          "a manifest render byte-identical to its profile)")
+          "a manifest render byte-identical to its profile, manifest env facts rendered, a new scheduled seat held at "
+          "the source and a windowed one not, an existing hold left alone)")
     return 0
 
 

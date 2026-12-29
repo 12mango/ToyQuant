@@ -24,6 +24,14 @@ SYSTEMCTL=${SYSTEMCTL:-systemctl}
 JOURNALCTL=${JOURNALCTL:-journalctl}
 RUNUSER=${RUNUSER-runuser}
 SETTLE_S=${SETTLE_S:-5}
+# The venue calendar gate the live unit runs as its own ExecStartPre, and the file the host's copy reads. The precheck
+# below runs it before any unit is touched; a host without either (a self-test, an old image) skips it and the unit's
+# own gate remains the judge. Overridable so the self-test can pin the refusal without a calendar file.
+# Prefer the gate ops.yml ships with the dispatch (`/tmp/toyquant-calendar-gate.py`, the version this commit carries),
+# else the deployed copy under /opt/toyquant; a host with neither (a self-test, an old image) skips the precheck and the
+# unit's own ExecStartPre remains the judge.
+CALENDAR_GATE=${CALENDAR_GATE:-$(if [ -f /tmp/toyquant-calendar-gate.py ]; then echo /tmp/toyquant-calendar-gate.py; else echo /opt/toyquant/tools/live/calendar_gate.py; fi)}
+CALENDAR_FILE=${CALENDAR_FILE:-/etc/toyquant/calendar.yaml}
 
 identity() {  # identity <file>: root:<service group>, 0640, then readable by the account that runs the unit
   local file=$1
@@ -139,6 +147,24 @@ wait_relay_ready() {  # wait_relay_ready <seat> <envfile>
   return 0
 }
 
+calendar_precheck() {  # calendar_precheck <seat> <yaml>: 0 open, 3 the venue calendar closes the window
+  # 2026-12-29 07:09Z: the copy-trading maintenance window (08:00-08:20Z, 120-min lead from 06:00Z) closed UP's
+  # calendar; `--ops restart` went ahead, the unit's ExecStartPre=calendar_gate.py exited 3, the start limit tripped
+  # and UP sat down until 12:31Z. Refusing here, before the engine is stopped and before the relay is touched, keeps
+  # the old process running (or the seat's hold in place) and names the hour the gate reopens.
+  local seat=$1 yaml=$2 out rc
+  [ -f "$CALENDAR_GATE" ] && [ -f "$CALENDAR_FILE" ] || return 0
+  out=$("${PYTHON:-python3}" "$CALENDAR_GATE" --config "$yaml" --calendar "$CALENDAR_FILE" --status 2>&1); rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    3) echo "start_seat: calendar closed for $seat: $out" >&2
+       echo "start_seat: no unit touched and the stop hold is kept -- retry after the until above" >&2
+       return 3 ;;
+    *) echo "start_seat: calendar check refused for $seat (rc=$rc): $out; no unit touched" >&2
+       return "$rc" ;;
+  esac
+}
+
 start() {  # start <seat> <0|1 start>
   local seat=$1 do_start=$2 yaml envfile active relay_ready=1
   yaml="$ETC_DIR/live-$seat.yaml"
@@ -152,6 +178,7 @@ start() {  # start <seat> <0|1 start>
   done
   echo "start_seat: identity repaired on $yaml and $envfile"
   [ "$do_start" = 1 ] || { echo "start_seat: repair only; the order leg is not started"; return 0; }
+  calendar_precheck "$seat" "$yaml" || return $?
   venue "$seat" || return 1
   "$SYSTEMCTL" reset-failed "$RELAY_PREFIX@$seat" "$UNIT_PREFIX@$seat" 2>/dev/null || true
   # One deterministic order, so no transaction races another: stop the engine first (a graceful wind-down, not a
@@ -265,8 +292,33 @@ self_test() {
   if grep -q 'systemctl restart' "$scratch/calls.log"; then
     echo "self-test: the restart still used a concurrent restart:" >&2; cat "$scratch/calls.log" >&2; rm -rf "$scratch"; return 1
   fi
+  # 2026-12-29 07:09Z: the calendar closes the seat; the precheck refuses with the reopen hour and touches NO unit
+  # (no systemctl call at all), keeping the engine that was running and the stop hold. An open calendar proceeds.
+  printf '#!/usr/bin/env python3\nimport sys\nprint("calendar: status=closed instrument=UP-USDT-SWAP until=2026-12-29T08:20Z reason=Copy trading maintenance")\nsys.exit(3)\n' > "$scratch/fake-calendar-closed.py"
+  printf '#!/usr/bin/env python3\nprint("calendar: status=open instrument=UP-USDT-SWAP window=2026-12-29T09:00Z..11:00Z")\n' > "$scratch/fake-calendar-open.py"
+  chmod +x "$scratch/fake-calendar-closed.py" "$scratch/fake-calendar-open.py"
+  printf 'maintenance: []\n' > "$scratch/calendar.yaml"
+  printf '2026-12-29T07:09:00Z operator fill\n' > "$scratch/stopped-testseat"
+  : > "$scratch/calls-closed.log"
+  ETC_DIR=$scratch OWNER_GROUP= RUNUSER= SETTLE_S=0 RELAY_WAIT_S=1 WAIT_PORTS_BIN="$scratch/fake-wait-ports-log.sh" \
+    SYSTEMCTL_LOG="$scratch/calls-closed.log" SYSTEMCTL=$scratch/fake-systemctl-log.sh JOURNALCTL=/bin/echo \
+    CALENDAR_GATE="$scratch/fake-calendar-closed.py" CALENDAR_FILE="$scratch/calendar.yaml" \
+    bash "$0" testseat > "$scratch/out7.txt" 2>&1
+  status=$?
+  [ "$status" -eq 3 ] || { echo "self-test: a calendar-closed start exited $status" >&2; cat "$scratch/out7.txt" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'calendar closed for testseat' "$scratch/out7.txt" || { echo "self-test: the calendar refusal was not named" >&2; cat "$scratch/out7.txt" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'until=2026-12-29T08:20Z' "$scratch/out7.txt" || { echo "self-test: the reopen hour was not named" >&2; cat "$scratch/out7.txt" >&2; rm -rf "$scratch"; return 1; }
+  [ ! -s "$scratch/calls-closed.log" ] || { echo "self-test: a calendar-closed start touched a unit:" >&2; cat "$scratch/calls-closed.log" >&2; rm -rf "$scratch"; return 1; }
+  [ -f "$scratch/stopped-testseat" ] || { echo "self-test: a calendar-closed start cleared the stop hold" >&2; rm -rf "$scratch"; return 1; }
+  ETC_DIR=$scratch OWNER_GROUP= RUNUSER= SETTLE_S=0 RELAY_WAIT_S=1 WAIT_PORTS_BIN="$scratch/fake-wait-ports-log.sh" \
+    SYSTEMCTL_LOG="$scratch/calls.log" SYSTEMCTL=$scratch/fake-systemctl-log.sh JOURNALCTL=/bin/echo \
+    CALENDAR_GATE="$scratch/fake-calendar-open.py" CALENDAR_FILE="$scratch/calendar.yaml" \
+    bash "$0" testseat > "$scratch/out8.txt" 2>&1
+  status=$?
+  [ "$status" -eq 0 ] || { echo "self-test: a calendar-open start exited $status" >&2; cat "$scratch/out8.txt" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'systemctl start toyquant-live@testseat' "$scratch/calls.log" || { echo "self-test: a calendar-open start did not start the engine" >&2; cat "$scratch/calls.log" >&2; rm -rf "$scratch"; return 1; }
   rm -rf "$scratch"
-  echo "start_seat self-test OK (0640 on both files, the seat's own venue kept, the shared file untouched, a simulated seat refused by name, a missing seat named, a start clears a stop hold and a failed start keeps it; an active seat stops its engine before stopping/starting the relay, waits for the relay's ports, then starts the engine with no concurrent restart)"
+  echo "start_seat self-test OK (0640 on both files, the seat's own venue kept, the shared file untouched, a simulated seat refused by name, a missing seat named, a start clears a stop hold and a failed start keeps it; an active seat stops its engine before stopping/starting the relay, waits for the relay's ports, then starts the engine with no concurrent restart; a calendar-closed start refuses with the reopen hour and touches no unit, an open one starts)"
   return 0
 }
 
