@@ -20,7 +20,7 @@ LOCK_DIR=${LOCK_DIR:-/var/lib/toyquant}
 SYSTEMCTL=${SYSTEMCTL:-systemctl}
 CHECK_HEALTH=${CHECK_HEALTH:-/opt/toyquant/deploy/check_health.sh}
 SEAT_INVENTORY=${SEAT_INVENTORY:-/tmp/toyquant-seat-inventory.sh}
-CALENDAR_GATE=${CALENDAR_GATE:-$(if [ -f /tmp/toyquant-calendar-gate.py ]; then echo /tmp/toyquant-calendar-gate.py; else echo /opt/toyquant/tools/live/calendar_gate.py; fi)}
+CALENDAR_GATE=${CALENDAR_GATE:-$(if [ -f /opt/toyquant/tools/live/calendar_gate.py ]; then echo /opt/toyquant/tools/live/calendar_gate.py; else echo /tmp/toyquant-calendar-gate.py; fi)}
 CALENDAR_FILE=${CALENDAR_FILE:-/etc/toyquant/calendar.yaml}
 HEALTH_SCHEDULE=${HEALTH_SCHEDULE:-/opt/toyquant/tools/live/health_schedule.py}
 

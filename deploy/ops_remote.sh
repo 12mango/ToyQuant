@@ -68,7 +68,7 @@ fi
 # `--status` is the one-line precheck added for the 2026-12-29 copy-trading maintenance: at 07:09Z `--ops restart --seat up`
 # restarted into the gate, the unit's ExecStartPre exited 3, the start limit tripped and UP stayed down until 12:31Z. A
 # restart/start now refuses before touching a unit and names the hour the gate reopens; read actions print the same line.
-CALENDAR_GATE=${CALENDAR_GATE:-$(if sudo test -f /tmp/toyquant-calendar-gate.py; then echo /tmp/toyquant-calendar-gate.py; else echo /opt/toyquant/tools/live/calendar_gate.py; fi)}
+CALENDAR_GATE=${CALENDAR_GATE:-$(if sudo test -f /opt/toyquant/tools/live/calendar_gate.py; then echo /opt/toyquant/tools/live/calendar_gate.py; else echo /tmp/toyquant-calendar-gate.py; fi)}
 CALENDAR_FILE=${CALENDAR_FILE:-/etc/toyquant/calendar.yaml}
 calendar_status() {  # calendar_status <seat>: the gate's one status line; exit 0 open, 3 closed, other = check refused
   local seat=$1
