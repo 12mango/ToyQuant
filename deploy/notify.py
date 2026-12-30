@@ -4,7 +4,8 @@
 `deploy/toyquant-live@.service` carries `OnFailure=toyquant-notify@%n.service` and an `ExecStartPost=... --event started`,
 so the instantiation names the unit and this file turns its journal into two short, plain-text mails:
 
-* **started**: `[ToyQuant OK] UP 启动 | 12/35 | 冷却盾: OFF` -- the seat, the cell, the fee, the shield's state and the
+* **started**: `[ToyQuant ✅] UP 启动 | N0 34.40 / stop 88.50 | 冷却盾: ON` (USD-cap risk block; legacy profiles without
+  `usd_cap_k` keep `clip/cap` in the subject) -- the seat, the fee, the shield's state and the
   three self-checks, and nothing else. The journal's `toyquant-test bash[396012]:` prefixes, its `min_commission_per_order=0`
   style constant fields and the whole startup dump are not carried.
 * **failure**: `[ToyQuant ALARM] DNA 异常退出 | 持仓: 0 | code=0` -- the position first (the only question a person asks
@@ -231,7 +232,7 @@ def env_value(name, seat):
 def seat_facts(seat):
     """The cell and the shield, from the files the engine was started with, not from a journal line."""
     facts = {"clip": None, "cap": None, "jump": "", "symbol": env_value("RELAY_INSTRUMENT", seat),
-             "units_per_contract": 1e7}
+             "units_per_contract": 1e7, "risk": "", "risk_short": ""}
     contract = first_number(r"([0-9.]+)", env_value("RELAY_CONTRACT_SIZE", seat) or "10") or 10.0
     facts["units_per_contract"] = contract * 1e6
     try:
@@ -248,6 +249,19 @@ def seat_facts(seat):
         facts["clip"] = round(order_size / units_per_contract, 1)
     if inventory:
         facts["cap"] = round(inventory / units_per_contract, 1)
+    # The USD-cap profiles (live since 2026-12-23; UP 8x N3440 and AEON $400 on 2026-12-30) declare their risk in
+    # dollars, not in the old schedule clip/cap: N0 target_notional_usd, L_max = K*N0 (usd_cap_k), the Policy-B stop
+    # kill_switch_loss_usd and the 1.5x exposure max_exposure_usd. The start mail read only order_size/inventory_limit
+    # and mailed `启动 | 10/50` after the UP 8x switch (owner 2026-12-30: "模板还是旧参数"); prefer the risk block
+    # when all four keys exist, and keep clip/cap as the legacy fallback for non-USD-cap profiles.
+    n0 = engine_number("target_notional_usd")
+    k = engine_number("usd_cap_k")
+    stop = engine_number("kill_switch_loss_usd")
+    exposure = engine_number("max_exposure_usd")
+    if n0 is not None and k and stop is not None and exposure is not None:
+        facts["risk"] = (f"N0 ${n0:.2f} · L_max ${n0 * k:.2f} · stop ${stop:.2f} · "
+                         f"exposure ${exposure:.2f}")
+        facts["risk_short"] = f"N0 {n0:.2f} / stop {stop:.2f}"
     jump_bps = engine_number("jump_bps")
     jump_bps_per_tick = engine_number("jump_bps_per_tick")
     if jump_bps or jump_bps_per_tick:
@@ -290,7 +304,10 @@ def compose_started(unit, state, tail, lines=5):
     shield = cell["jump"] or "OFF"
     market_port = env_value("RELAY_MARKET_LISTEN", seat) or "?"
     order_port = env_value("RELAY_ORDER_LISTEN", seat) or "?"
-    subject = f"[ToyQuant ✅] {seat.upper()} 启动 | {clip}/{cap} | 冷却盾: {shield.split(' ')[0]}"
+    if cell.get("risk_short"):
+        subject = f"[ToyQuant ✅] {seat.upper()} 启动 | {cell['risk_short']} | 冷却盾: {shield.split(' ')[0]}"
+    else:
+        subject = f"[ToyQuant ✅] {seat.upper()} 启动 | {clip}/{cap} | 冷却盾: {shield.split(' ')[0]}"
     body = [
         "=== 席位启动摘要 ===",
         f"状态:   OK 运行中 (quoting)",
@@ -300,7 +317,7 @@ def compose_started(unit, state, tail, lines=5):
         "",
         "=== 核心参数与账户 ===",
         f"初始权益:  {equity}",
-        f"规格上限:  clip {clip} / cap {cap}",
+        *([f"风控参数:  {cell['risk']}"] if cell.get("risk") else [f"规格上限:  clip {clip} / cap {cap}"]),
         f"冷却盾牌:  {shield}",
         f"费率模型:  Maker {fee} (prorata)",
         "",
@@ -565,6 +582,18 @@ def self_test():
     formula_subject, formula_body = compose_started("toyquant-live@formula", state, TAIL_STARTED, lines=5)
     assert formula_subject.startswith("[ToyQuant ✅] FORMULA 启动 | 12/35 | 冷却盾: ON"), formula_subject
     assert "冷却盾牌:  ON (1000ms / 1.5x tick_bps, floor 20bps / 5000ms, 双向)" in formula_body, formula_body
+    # The USD-cap risk block (owner 2026-12-30, UP 8x N3440): the old clip/cap subject read `10/50` for the 8x seat.
+    (etc / "live-risk.env").write_text("RELAY_INSTRUMENT=UP-USDT-SWAP\nRELAY_CONTRACT_SIZE=10\n"
+                                       "RELAY_MARKET_LISTEN=127.0.0.1:8765\nRELAY_ORDER_LISTEN=127.0.0.1:8766\n")
+    (etc / "live-risk.yaml").write_text("engine:\n  symbol: UP-USDT-SWAP\n  order_size: 100000000\n"
+                                       "  inventory_limit: 500000000\n  target_notional_usd: 34.4\n"
+                                       "  usd_cap_k: 12\n  kill_switch_loss_usd: 88.50\n"
+                                       "  max_exposure_usd: 619.2\n  jump_window_ms: 1000\n  jump_bps: 20\n"
+                                       "  jump_cooldown_ms: 5000\n")
+    risk_subject, risk_body = compose_started("toyquant-live@risk", state, TAIL_STARTED, lines=5)
+    assert risk_subject.startswith("[ToyQuant ✅] RISK 启动 | N0 34.40 / stop 88.50 | 冷却盾: ON"), risk_subject
+    assert "风控参数:  N0 $34.40 · L_max $412.80 · stop $88.50 · exposure $619.20" in risk_body, risk_body
+    assert "10/50" not in risk_subject and "规格上限" not in risk_body, (risk_subject, risk_body)
 
     # Rule 3: the failure mail puts the position in the subject and on its own line, and flags a naked one.
     subject, body = compose_failure("toyquant-live@dna.service", state, TAIL_FAILURE, lines=30)

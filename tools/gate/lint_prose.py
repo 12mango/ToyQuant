@@ -640,6 +640,10 @@ def main():
                         # seats_risk.json (the 2026-12-30 stale-peak gate; the same derivation as --profile/--usd-cap-k,
                         # run for every config/seats manifest). Named in docs/TOOLS.md and docs/LIVE_OPS.md with the tool.
                         "--seats-profiles",
+                        # `tools/gate/check_params.py` owns the stop-sum audit knobs: `--stop-sum-beta` (default 15%
+                        # survival beta; 0.07 for the old E07 view) and `--stop-sum-block` (opt-in hard failure; the
+                        # default is WARN). Named in docs/LIVE_OPS.md with the tool.
+                        "--stop-sum-beta", "--stop-sum-block",
                         # `tools/live/liquidity_gate.py` owns this one: the turnover floor a live season must clear. It is a
                         # seat's exogenous constant (the owner's, like `Cap`) and not a measurement knob, and the gate
                         # refuses a missing one as a failure rather than as a skip.

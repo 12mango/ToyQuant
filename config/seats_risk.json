@@ -1,6 +1,6 @@
 {
   "equity_usd": 1960.84,
-  "note": "2026-12-30 Step 3 UP 8x target (owner GO; ex-DNA; AEON unchanged): UP N3440K12 8x (ceiling 619.20, stop 88.50, share 0.3157830, peak 1950=$481.26 at mark 0.02468) + AEON $400 (ceiling 600, stop 62.27, share 0.3059913); NES/DNA retired/removed. Equity 1960.84; sum ceilings 1219.20 <= budget 2941.26 (1.5xE). Declared stops 150.77; Policy-B E07 = 2153.86 (7%), buffer -193.02, target buffer 300 -> top-up 493.02; survival beta 15%: beta_E 294.13, E15 1005.13, buffer15 955.71. Owner will top up ~$500 to align the Policy-B buffer; stop-sum WARN at 0.07 is non-blocking. 8x GRAY_ZONE (net/lin 0.962/0.964; DD 57.30; worst -44.25); N1505 3.5x is clean PASS. Rollback n1075/pathb.",
+  "note": "2026-12-30 Step 3 UP 8x target (owner GO; ex-DNA; AEON unchanged): UP N3440K12 8x (ceiling 619.20, stop 88.50, share 0.3157830, peak 1950=$481.26 at mark 0.02468) + AEON $400 (ceiling 600, stop 62.27, share 0.3059913); NES/DNA retired/removed. Equity 1960.84; sum ceilings 1219.20 <= budget 2941.26 (1.5xE). Declared stops 150.77; Policy-B E07 = 2153.86 (7%), buffer -193.02, target buffer 300 -> top-up 493.02; survival beta 15%: beta_E 294.13, E15 1005.13, buffer15 955.71. Owner 2026-12-30: no additional top-up; survival basis is beta 15%; --stop-sum-beta default aligned to 0.15 (E07 -193.02 is reference only). 8x GRAY_ZONE (net/lin 0.962/0.964; DD 57.30; worst -44.25); N1505 3.5x is clean PASS. Rollback n1075/pathb.",
   "seats": {
     "up": {
       "ct_val": 10.0,

@@ -21,4 +21,4 @@ max_total_ceiling_usd: 2941.26
 max_ceiling_to_equity: 1.5
 # 2026-12-29: AEON Step 0 canary ceiling $7.20 (staged, not live; owner 12-29 12:50 gate) added to seats_risk; sum of
 # manifest ceilings 215.80 <= 2956.14 (1.5 x E); no top-up; account policy numbers unchanged.
-# Round 4 offline target (2026-12-30; no live action): fresh equity $1,960.84 -> 1.5 x E = $2,941.26 (was $2,956.14 at the stale $1,970.76); NES retired/removed; UP 8x + AEON $400 (ceiling 600); DNA retired/removed (separate owner decision); sum of ceilings $1,219.20 <= $2,941.26. 1.0x peak $947.82 <= $1,960.84. DNA removal is a separate owner decision.
+# Round 4 offline target (2026-12-30; no live action): fresh equity $1,960.84 -> 1.5 x E = $2,941.26 (was $2,956.14 at the stale $1,970.76); NES retired/removed; UP 8x + AEON $400 (ceiling 600); DNA retired/removed (separate owner decision); sum of ceilings $1,219.20 <= $2,941.26. 1.0x peak $947.82 <= $1,960.84. DNA removal is a separate owner decision. 2026-12-30 owner: survival beta 15% is the active basis; no additional top-up; --stop-sum-beta default aligned to 0.15 (the 7% E07 figure remains a reference view only).

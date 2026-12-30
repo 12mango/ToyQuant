@@ -162,7 +162,10 @@ default is `share`):
 
 Under `profile` the equity is a feasibility bound, not a formula for the ceiling: the stop must
 fit `0.15 x E` (equity floor `stop / 0.15`), the ceiling sum must fit both
-`max_total_ceiling_usd` and `1.5 x E`, and the concurrent peak must fit `E`. The share in
+`max_total_ceiling_usd` and `1.5 x E`, and the concurrent peak must fit `E`. The
+`--seats-profiles` stop-sum audit uses the same survival beta by default (`--stop-sum-beta`,
+0.15 from 2026-12-30; pass 0.07 for the old Policy-B E07 view); it warns by default and
+`--stop-sum-block` is the opt-in failure. The share in
 `config/seats_risk.json` is the manifest ceiling over the stated equity; the manifest and the
 profile must carry the same ceiling. `tools/gate/check_params.py --seats` audits that chain (it
 names a stale share without failing), and the Chain 1 USD-ized cap is a live declaration since

@@ -990,7 +990,7 @@ def stop_sum_check(stops, beta, equity, exclude=(), block=False):
 
     `check_params` checks each seat's `stop <= beta*E` but never sums stops; an 8x UP + AEON $400 book can pass every
     gate with sum(stops) 150.77 > beta*E 137.26. This audit is a **warning by default** (it appends one `[STOP-SUM]`
-    line and changes no exit status); `--stop-sum-block` turns an excess into a problem. `exclude` names retired/stress
+    line and changes no exit status); `--stop-sum-block` turns an excess into a problem. Default basis is the survival beta (0.15 from 2026-12-30; pass 0.07 for the old Policy-B E07 view). `exclude` names retired/stress
     rows (e.g. dna,nes) so the active set can be audited separately; the line names included/excluded seats.
     """
     excluded = set(exclude or ())
@@ -1013,7 +1013,7 @@ def stop_sum_check(stops, beta, equity, exclude=(), block=False):
 
 
 def seats_profiles_sweep(seats_path, seats_dir=None, root=None, beta=0.15, stop_sum_exclude=(),
-                         stop_sum_block=False, stop_sum_beta=0.07):
+                         stop_sum_block=False, stop_sum_beta=0.15):
     """Hold every manifest's profile through the Chain-1 derivation against seats_risk.json.
 
     2026-12-30 audit: `--seats` trusts `peak_contracts` in the risk row, and `verify_l2` did not run `--profile ...
@@ -1461,8 +1461,8 @@ def main(argv):
                         help="comma list of seat names excluded from the --seats-profiles stop-sum audit (e.g. dna,nes)")
     parser.add_argument("--stop-sum-block", action="store_true",
                         help="turn a sum(stops) > stop-sum-beta*E excess into a check_params problem (default: warning only)")
-    parser.add_argument("--stop-sum-beta", type=float, default=0.07,
-                        help="basis of the stop-sum buffer audit (default 0.07 = Policy-B E07; survival --beta is separate)")
+    parser.add_argument("--stop-sum-beta", type=float, default=0.15,
+                        help="basis of the stop-sum audit (default 0.15 = survival beta, aligned with --beta 2026-12-30; pass 0.07 for the old Policy-B E07 view)")
     parser.add_argument("--seats-profiles", nargs="?", const=str(SEATS_RISK), default=None, metavar="JSON",
                         help="sweep every config/seats/<name>.yaml profile through the Chain-1 derivation (same checks "
                              "as --profile <p> --usd-cap-k <K> --seats: share, ceiling, ladder peak at the row's mark, "
