@@ -114,6 +114,7 @@ set(APP_SOURCES
     src/app/halt_lock.cpp
     src/app/live_identity.cpp
     src/app/schedule_sidecar.cpp
+    src/app/hot_config.cpp
     src/app/reload_signal.cpp
     src/app/close_out_controller.cpp
     src/app/fill_accounting.cpp

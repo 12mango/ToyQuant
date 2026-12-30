@@ -676,15 +676,34 @@ PYSCAN
     restart_open_guard "$_rg_seat" check || exit $?
     ;;
   reload)
-    # One seat's hot reload -- the unit's ExecReload runs the reader's --write-schedule (the SIGHUP sidecar) and signals
-    # the main process; the engine swaps the table in place and applies the row in force at the next boundary. A window
-    # or size change is therefore a dispatch, not a deploy (the owner's 2026-12-07 delegation: window changes are armed
-    # with the render). The seat is required: the reload is per-seat, and a reload of the wrong unit is a table nobody
-    # asked for.
+    # One seat's hot reload -- the unit's ExecReload runs deploy/reload_config.sh: the reader's `--write-reload` (the v2
+    # complete hot snapshot) and the SIGHUP. The engine validates it whole-file and applies the hot scalars and the row
+    # in force at its safe point; the operator's `--ops reload-config` is the same path with an approval token and mode.
+    # A window or size change is therefore a dispatch, not a deploy (the owner's 2026-12-07 delegation: window changes
+    # are armed with the render). The seat is required: the reload is per-seat, and a reload of the wrong unit is a
+    # table nobody asked for.
     [ -n "${SEAT:-}" ] || { echo "reload needs a seat (--seat 1|nes|up|dna|ol)" >&2; exit 2; }
     sudo systemctl reload "toyquant-live@${SEAT}" || exit 1
     sleep 2
     sudo journalctl -u "toyquant-live@${SEAT}" -n 8 --no-pager -q || true
+    ;;
+  reload-config)
+    # Phase 2 (lane B, V2 §3.1): the operator's v2 hot reload with the owner's approval token and an optional operator
+    # mode (`drain` arms the reduce-only latch; `active`/`schedule` releases it). The unit's ExecReload cannot carry a
+    # token, so this branch runs the tracked reload_config.sh itself with the commit's reader and schema (the same
+    # reason `--ops set-key` ships them): `--owner-go` is what the reader's upsize gate and the engine's require for
+    # any increase of N0/K/stop/exposure/inventory_limit. The seat is required; the engine's `[CONFIG_RELOAD]` line and
+    # the runtime JSON are the acceptance read.
+    [ -n "${SEAT:-}" ] || { echo "reload-config needs a seat (--seat up|aeon)" >&2; exit 2; }
+    rargs=(--seat "$SEAT" --apply "${APPLY:-now}")
+    [ -n "${OWNER_GO:-}" ] && rargs+=(--owner-go "$OWNER_GO")
+    [ -n "${INTENT:-}" ] && rargs+=(--intent "$INTENT")
+    [ -n "${MODE:-}" ] && rargs+=(--mode "$MODE")
+    sudo -u toyquant env LIVE_CONFIG="${LIVE_CONFIG:-/tmp/toyquant-live-config.py}" \
+      TOYQUANT_LIVE_SCHEMA="${TOYQUANT_LIVE_SCHEMA:-/tmp/toyquant-params-schema.yaml}" \
+      bash /tmp/toyquant-reload-config.sh "${rargs[@]}" || exit 1
+    sleep 2
+    sudo journalctl -u "toyquant-live@${SEAT}" -n 14 --no-pager -q || true
     ;;
   relay-restart-guarded)
     # The guarded relay restart: the relay only, and only when the guard's three checks pass -- off-window, no live
@@ -713,11 +732,12 @@ PYSCAN
     # seats kept trading (2026-12-11 audit); the seat is required and the list names what can be stopped.
     if [ -z "${SEAT:-}" ]; then echo "stop needs a seat (--seat); the seats are: ${SEAT_LIST:-seat 1}" >&2; exit 2; fi
     # A graceful stop, not a kill: the engine answers SIGTERM by cancelling what it holds and confirming zero
-    # (10 s), and the unit waits 12. Whatever is left afterwards is printed, because the decision to flatten is
-    # the operator's -- an action that closed a position a human was holding on purpose is worse than one that
-    # says what is still open. A named seat stops **that seat's** pair only, and the read afterwards is that
-    # seat's instrument: stopping the wrong seat, or reporting another instrument's position after it, are the
-    # two ways this action could lie.
+    # (bounded by its 10 s shutdown deadline; the unit waits 25 s). With the default `close_out_on_stop=false` a clean
+    # stop is **cancel-only** and leaves the position (Phase 1 split; the 2026-12-30 stop with the old close_out:true
+    # flattened 65 residual contracts), so what is left afterwards is printed -- the decision to flatten is the
+    # operator's. A profile that still sets `close_out_on_stop=true` closes after the sweep. A named seat stops **that
+    # seat's** pair only, and the read afterwards is that seat's instrument: stopping the wrong seat, or reporting
+    # another instrument's position after it, are the two ways this action could lie.
     if [ -n "${SEAT:-}" ]; then
       UNITS="toyquant-live@$SEAT toyquant-relay@$SEAT"
     else

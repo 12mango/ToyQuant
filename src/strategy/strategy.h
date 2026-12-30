@@ -197,6 +197,24 @@ enum class KillMode : uint8_t
     ReduceOnly
 };
 
+// Phase 2 (lane B, V2 §3.2): the hot-config subset a strategy reads per view. The session builds it from the
+// validated v2 sidecar (or the startup flags) and hands it down at the safe point, after the drain latch is armed and
+// before the next quote; every field is read per quote by the maker, so no order-path structure changes.
+struct StrategyHotConfig
+{
+    double target_notional_usd{0.0};
+    double usd_cap_k{0.0};
+    double refresh_price_bps{0.0};
+    uint64_t refresh_price_ticks{2};
+    double as_skew_bps{0.0};
+    int64_t skew_limit{0};
+    bool linear_skew_off{false};
+    bool as_skew_steady{false};
+    double as_skew_vol_scale_ref_bps{0.0};
+    bool as_skew_inward_round{false};
+    double max_exposure_usd{0.0};
+};
+
 class Strategy
 {
    public:
@@ -226,6 +244,19 @@ class Strategy
     // per-view never-flip flag when a price move carries |q|*P*ctVal above the ceiling. A strategy without a position
     // leaves it as the no-op it is.
     virtual void set_max_exposure_usd(double limit) { (void)limit; }
+
+    // Phase 2 (lane B): the SIGHUP hot reload. A strategy that can quote under a swapped config overrides these; the
+    // reload handler refuses a v2 sidecar on a strategy that cannot (`supports_hot_config`), so a default no-op can
+    // never leave the engine believing a resize took effect. The drain latch is armed before the caps swap and the
+    // strategy's own `exits_only_required()` carries it to the pipeline's never-flip gate.
+    virtual bool supports_hot_config() const { return false; }
+    virtual void set_hot_config(const StrategyHotConfig& config) { (void)config; }
+    virtual void set_drain(bool on) { (void)on; }
+    virtual bool drain_latched() const { return false; }
+    virtual bool over_cap() const { return false; }
+    virtual bool over_exposure() const { return false; }
+    // Cancel the resting quotes and rebuild them under the new config at the next view (`force_full_refresh_`).
+    virtual void request_hot_requote() {}
 
     // The engine's shadow state, for the default-off I1/I2/I3 policy only: the strategy reads sigma_short (I1), rv15
     // (I3) and the displayed queue at a candidate quote (diagnostic). It is null when no policy flag is on and when

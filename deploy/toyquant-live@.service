@@ -63,10 +63,13 @@ ExecStartPre=/bin/bash /opt/toyquant/deploy/rotate_order_record.sh %i
 # `--state .../runtime-<seat>.json` name and the HALTED lock's directory are the same directory.
 ExecStart=/bin/bash -c 'cfg=/etc/toyquant/live-%i.yaml; flags=$(python3 /opt/toyquant/tools/live/live_config.py --flags "$cfg" --resolve-window) || { echo "live_config.py refused $cfg (its own message is above)" >&2; exit 1; }; set -- $flags; if [ $# -lt 3 ]; then echo "live_config.py emitted $# argument(s): ws needs at least the endpoint, the symbol and the strategy" >&2; exit 1; fi; exec /opt/toyquant/toy_quant ws "$@" --runtime-json=/var/lib/toyquant/runtime-%i.json'
 ExecStartPost=/bin/bash -c 'python3 /opt/toyquant/deploy/notify.py --unit toyquant-live@%i --event started --lines 5 || true'
-# Phase 5a: the hot reload. The reader rewrites the sidecar (the engine has no YAML reader of its own) and the SIGHUP
-# makes the session validate and swap it at the next heartbeat; a refused check leaves the sidecar and the running table
-# alone. The sidecar lives beside the state the unit already owns (`StateDirectory=toyquant`).
-ExecReload=/bin/bash -c 'cfg=/etc/toyquant/live-%i.yaml; out=/var/lib/toyquant/schedule-%i.txt; python3 /opt/toyquant/tools/live/live_config.py --check "$cfg" --resolve-window || exit 1; python3 /opt/toyquant/tools/live/live_config.py --check "$cfg" --write-schedule "$out" --resolve-window || exit 1; kill -HUP "$MAINPID"' 
+# Phase 5a + Phase 2 (lane B, V2 §3.1): the hot reload. The tracked reload_config.sh runs the reader's `--write-reload`
+# (the v2 complete hot snapshot: version/hash/envelope/all hot keys + schedule) and SIGHUPs the MAINPID; the session
+# validates it whole-file, arms any drain before swapping the caps, and mirrors the effective config into the runtime
+# JSON in the same transaction. A refused reader exits non-zero, writes nothing the engine would take and never signals
+# it, so a refused reload cannot even be attempted. The sidecar lives beside the state the unit already owns
+# (`StateDirectory=toyquant`), and the operator's `--ops reload-config` runs the same script with the owner's token.
+ExecReload=/bin/bash /opt/toyquant/deploy/reload_config.sh %i
 KillSignal=SIGTERM
 TimeoutStopSec=25
 # The session's order record is one file per prefix, and the next session overwrites it (measured 2026-12-08: the

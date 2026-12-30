@@ -20,6 +20,7 @@ on:
           - restart-check  # read-only: evaluate the restart open-state guard for ONE seat; prints ALLOWED/REFUSED, touches no unit
           - reload      # hot-load one seat's live yaml via the unit's ExecReload (SIGHUP): the engine swaps the schedule
                         # and applies the row in force at the next boundary; a window change is a dispatch, not a deploy
+          - reload-config  # Phase 2: the v2 complete hot snapshot (--write-reload) with an optional owner approval token (--owner-go, required for any upsize) and operator mode (--mode drain|active); the engine validates it whole-file and applies it at its safe point
           - relay-restart-guarded  # restart the relay when safe: off-window with no session, or (all-day seats) during DNA's sleep with every seat flat at the venue and new code (the guard)
           - retire-seat1  # remove seat 1's facts from the shared env (the fold's first step), keep the credential
           - fold-finish   # enable @up's timers and retire the plain unit's (the fold's last step)
@@ -85,6 +86,18 @@ on:
       profile:
         description: profile only -- a path under profiles/, e.g. profiles/nes_v1.yaml
         default: ""
+      owner-go:
+        description: reload-config only -- the owner's approval token; required for any upsize (N0/K/stop/exposure/inventory_limit increase) and recorded in the [CONFIG_RELOAD] cut-over line
+        default: ""
+      intent:
+        description: reload-config only -- resize | mode | quote | rollback | none (empty = derived from the change)
+        default: ""
+      mode:
+        description: reload-config only -- schedule | active | drain (empty = the running config's mode; `drain` arms the reduce-only latch, `active`/`schedule` releases it)
+        default: ""
+      apply:
+        description: reload-config only -- now | boundary (empty = now)
+        default: ""
 
 concurrency:
   group: ops-${{ github.ref }}
@@ -148,6 +161,11 @@ jobs:
           scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             deploy/verify_seat.sh \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-verify-seat.sh"
+          # Phase 2: the reload body travels so `--ops reload-config` runs the reader and sequence this commit carries
+          # (the same path the unit's ExecReload runs on the host); the token is passed through the remote env.
+          scp -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
+            deploy/reload_config.sh \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/toyquant-reload-config.sh"
           # The calendar gate itself travels, so the new `--status` precheck in start_seat/restart/verify/triage works
           # from the commit even before a deploy replaces the host copy under /opt/toyquant (the unit's own ExecStartPre
           # keeps using the deployed copy). 2026-12-29 07:09Z: the maintenance restart failed at that ExecStartPre.
@@ -278,6 +296,12 @@ jobs:
           SEAT: ${{ inputs.seat }}
           PROFILE: ${{ inputs.profile }}
           PROBE_SECONDS: ${{ inputs.seconds }}
+          # Phase 2 reload-config: the owner's approval token (required by the reader and the engine for any upsize),
+          # the intent and the operator mode. Quoted with printf %q below like every other operator input.
+          OWNER_GO: ${{ inputs.owner-go }}
+          INTENT: ${{ inputs.intent }}
+          MODE: ${{ inputs.mode }}
+          APPLY: ${{ inputs.apply }}
           # Audit identity for the ALLOW_OPEN override: who ran the dispatch and which run. The remote guard's
           # restart-allow-open log records this beside the reason, target seat, position and pending count.
           ACTOR: ${{ github.actor }}
@@ -296,8 +320,14 @@ jobs:
           if [ -n "$AT" ]; then case "$AT" in *[!0-9T:.Z+-]* ) echo "::error::at must be an ISO-8601 UTC instant"; exit 2 ;; esac; fi
           if [ -n "$SINCE" ]; then case "$SINCE" in *[!0-9T:.Z+-]* ) echo "::error::since must be an ISO-8601 UTC instant"; exit 2 ;; esac; fi
           if [ -n "$UNTIL" ]; then case "$UNTIL" in *[!0-9T:.Z+-]* ) echo "::error::until must be an ISO-8601 UTC instant"; exit 2 ;; esac; fi
+          # Phase 2 reload-config inputs: a token is an identifier (its shell quoting is still printf %q below), and the
+          # intent/mode/apply are closed sets the reader and engine also enforce. Refuse at the dispatch, before the SSH.
+          if [ -n "$OWNER_GO" ]; then case "$OWNER_GO" in *[!A-Za-z0-9._:-]* ) echo "::error::owner-go must be letters, digits and . _ : -"; exit 2 ;; esac; fi
+          if [ -n "$INTENT" ]; then case "$INTENT" in resize|mode|quote|rollback|none) ;; *) echo "::error::intent must be resize|mode|quote|rollback|none"; exit 2 ;; esac; fi
+          if [ -n "$MODE" ]; then case "$MODE" in schedule|active|drain) ;; *) echo "::error::mode must be schedule|active|drain"; exit 2 ;; esac; fi
+          if [ -n "$APPLY" ]; then case "$APPLY" in now|boundary) ;; *) echo "::error::apply must be now|boundary"; exit 2 ;; esac; fi
           remote_env() { printf '%s=%q ' "$1" "$2"; }
-          remote_command="$(remote_env ACTION "$ACTION")$(remote_env LINES "$LINES")$(remote_env KEY "$KEY")$(remote_env VALUE "$VALUE")$(remote_env ADD "$ADD")$(remote_env AT "$AT")$(remote_env SINCE "$SINCE")$(remote_env UNTIL "$UNTIL")$(remote_env SEAT "$SEAT")$(remote_env PROFILE "$PROFILE")$(remote_env PROBE_SECONDS "$PROBE_SECONDS")$(remote_env ACTOR "$ACTOR")$(remote_env RUN_ID "$RUN_ID")bash /tmp/toyquant-ops-remote.sh"
+          remote_command="$(remote_env ACTION "$ACTION")$(remote_env LINES "$LINES")$(remote_env KEY "$KEY")$(remote_env VALUE "$VALUE")$(remote_env ADD "$ADD")$(remote_env AT "$AT")$(remote_env SINCE "$SINCE")$(remote_env UNTIL "$UNTIL")$(remote_env SEAT "$SEAT")$(remote_env PROFILE "$PROFILE")$(remote_env PROBE_SECONDS "$PROBE_SECONDS")$(remote_env ACTOR "$ACTOR")$(remote_env RUN_ID "$RUN_ID")$(remote_env OWNER_GO "$OWNER_GO")$(remote_env INTENT "$INTENT")$(remote_env MODE "$MODE")$(remote_env APPLY "$APPLY")bash /tmp/toyquant-ops-remote.sh"
           ssh -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
             "$remote_command"

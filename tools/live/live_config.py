@@ -948,6 +948,420 @@ def write_schedule(config_path: str, out_path: str) -> str:
     return f"live_config: wrote {out} rows={len(rows)} hash={digest[:12]}"
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Phase 2 (lane B, V2 §3.2): the v2 complete hot snapshot. `--write-reload` writes one versioned, hash-verified file
+# carrying every hot key and the schedule table; the engine validates it whole-file and applies it at its safe point.
+# The canonical payload text and hash are shared with `src/app/hot_config.cpp` so a no-op reload of the running config
+# hashes equal and logs `status=nochange` instead of re-applying.
+# ---------------------------------------------------------------------------------------------------------------
+HOT_PAYLOAD_ORDER = ("rows", "schedule", "mode", "target_notional_usd", "usd_cap_k", "usd_cap_stop_mult",
+                     "usd_cap_exposure_mult", "kill_switch_loss_usd", "max_exposure_usd", "inventory_limit",
+                     "refresh_price_bps", "refresh_price_ticks", "as_skew_bps", "skew_limit", "linear_skew_off",
+                     "as_skew_steady", "as_skew_vol_scale_ref_bps", "as_skew_inward_round")
+HOT_ENGINE_KEYS = frozenset(HOT_PAYLOAD_ORDER[3:])       # the engine.* keys of the snapshot (schedule/mode are not yaml keys)
+HOT_UPSIZE_FIELDS = ("target_notional_usd", "usd_cap_k", "kill_switch_loss_usd", "max_exposure_usd", "inventory_limit")
+HOT_BOOL_FIELDS = frozenset(("linear_skew_off", "as_skew_steady", "as_skew_inward_round"))
+HOT_INT_FIELDS = frozenset(("rows", "inventory_limit", "refresh_price_ticks", "skew_limit"))
+REFRESH_DEFAULT_TICKS = 2  # the active_l2/flow factory's tick default when no refresh ruler is named
+
+
+def canonical_number(value) -> str:
+    """The one decimal spelling `hot_config.cpp`'s `%.15g` prints, so Python and C++ hash the same text."""
+    number = float(value)
+    if number == 0.0:
+        return "0"
+    return format(number, ".15g")
+
+
+def _truthy_value(raw) -> bool:
+    return str(raw).strip().lower() in ("true", "yes", "on", "1")
+
+
+def hot_snapshot(values, mode="schedule", rows=None) -> dict:
+    """The hot payload the yaml renders, in the canonical order: the effective values the engine held from its flags.
+
+    The map is written to match `effective_hot_config_from_app_config` exactly for a yaml that renders flags, so the
+    first `--write-reload` after a deploy is a no-op hash match rather than a phantom resize.
+    """
+    def raw(key):
+        return values.get(("engine", key))
+
+    def num(key, default=0.0):
+        value = raw(key)
+        if value is None:
+            return float(default)
+        try:
+            return float(str(value).strip())
+        except ValueError:
+            raise ValueError(f"<hot>: engine.{key} is a number, got {value!r}")
+
+    def flag(key):
+        value = raw(key)
+        return False if value is None else _truthy_value(value)
+
+    if rows is None:
+        rows = schedule_rows(values) if any(section == "schedule" for section, _ in values) else []
+    if not rows:
+        raise ValueError("the config carries no schedule block to write -- a v2 snapshot always carries the full hot table")
+    n0 = num("target_notional_usd", 0.0)
+    k = num("usd_cap_k", 0.0)
+    s = num("usd_cap_stop_mult", 32.0 / 17.20)
+    e = num("usd_cap_exposure_mult", 132.8 / 17.20)
+    stop = num("kill_switch_loss_usd", 0.0)
+    exposure = num("max_exposure_usd", 0.0)
+    if k > 0.0:
+        l_max = k * n0
+        if raw("kill_switch_loss_usd") is None:
+            stop = s * l_max
+        if raw("max_exposure_usd") is None:
+            exposure = e * l_max
+        inv = 0  # the reader omits --inventory-limit under usd_cap_k, so the engine holds 0
+    else:
+        inv_raw = raw("inventory_limit")
+        inv = int(round(float(str(inv_raw).strip()))) if inv_raw is not None else 0
+    bps = num("refresh_price_bps", 0.0)
+    if bps > 0.0:
+        ticks = 0
+    else:
+        t_raw = raw("refresh_price_ticks")
+        ticks = int(round(float(str(t_raw).strip()))) if t_raw is not None else 0
+        if ticks <= 0:
+            ticks = REFRESH_DEFAULT_TICKS
+    serialized = schedule_serialized(rows)
+    return {
+        "rows": len(rows),
+        "schedule": serialized,
+        "mode": mode,
+        "target_notional_usd": n0,
+        "usd_cap_k": k,
+        "usd_cap_stop_mult": s,
+        "usd_cap_exposure_mult": e,
+        "kill_switch_loss_usd": stop,
+        "max_exposure_usd": exposure,
+        "inventory_limit": inv,
+        "refresh_price_bps": bps,
+        "refresh_price_ticks": ticks,
+        "as_skew_bps": num("as_skew_bps", 0.0),
+        "skew_limit": int(round(num("skew_limit", 0.0))),
+        "linear_skew_off": flag("linear_skew_off"),
+        "as_skew_steady": flag("as_skew_steady"),
+        "as_skew_vol_scale_ref_bps": num("as_skew_vol_scale_ref_bps", 0.0),
+        "as_skew_inward_round": flag("as_skew_inward_round"),
+    }
+
+
+def _hot_field_text(name, value) -> str:
+    if name in HOT_BOOL_FIELDS:
+        return "true" if value else "false"
+    if name in HOT_INT_FIELDS:
+        return str(int(value))
+    if isinstance(value, str):
+        return value
+    return canonical_number(value)
+
+
+def hot_canonical_payload(snapshot: dict) -> str:
+    return "".join(f"{name}={_hot_field_text(name, snapshot[name])}\n" for name in HOT_PAYLOAD_ORDER)
+
+
+def hot_config_hash(snapshot: dict) -> str:
+    return hashlib.sha256(hot_canonical_payload(snapshot).encode()).hexdigest()
+
+
+def _read_reload_file(path: Path):
+    """Parse a written sidecar's simple key=value lines (v1 or v2); None when the file is absent or unreadable."""
+    try:
+        text = Path(path).read_text()
+    except OSError:
+        return None
+    fields = {}
+    for line in text.splitlines():
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        fields[key] = value
+    return fields
+
+
+def _baseline_file(out_path: Path) -> tuple[dict | None, str]:
+    """The previous hot config from the v2 sidecar (preferred) or the saved rendered yaml; None when no baseline."""
+    previous = _read_reload_file(out_path)
+    if previous is not None and previous.get("version") == "2":
+        try:
+            return {field: (int(float(previous[field])) if field in HOT_INT_FIELDS
+                            else (previous[field] == "true" if field in HOT_BOOL_FIELDS
+                                  else (previous[field] if isinstance(previous[field], str) and field in ("schedule", "mode")
+                                        else float(previous[field]))))
+                    for field in HOT_PAYLOAD_ORDER if field in previous}, f"sidecar:{out_path}"
+        except (KeyError, TypeError, ValueError):
+            pass
+    previous_config = out_path.with_suffix(".yaml")
+    try:
+        prev_values = parse(previous_config.read_text(), str(previous_config))
+        if not any(section == "schedule" for section, _ in prev_values):
+            return None, "none"
+        snap = hot_snapshot(prev_values, mode=(previous or {}).get("mode", "schedule"))
+    except (OSError, ValueError):
+        return None, "none"
+    return snap, f"config:{previous_config}"
+
+
+def _runtime_path_for_out(out_path: Path) -> Path | None:
+    """`/var/lib/toyquant/schedule-<seat>.txt` -> `/var/lib/toyquant/runtime-<seat>.json` (None for another name)."""
+    name = out_path.name
+    if name.startswith("schedule-") and name.endswith(".txt"):
+        return out_path.with_name("runtime-" + name[len("schedule-"):-len(".txt")] + ".json")
+    return None
+
+
+def _baseline_hot(values, out_path: Path, runtime_json: Path | None = None) -> tuple[dict | None, str]:
+    """The effective config the engine is running, for the upsize/armed-limit gates and the mode default.
+
+    Preference: the runtime JSON the engine wrote (the actual effective values, including a drain), with
+    `inventory_limit` taken from the previous sidecar/yaml when the seat is off the USD cap (the runtime key of that
+    name is the schedule row's cap, not the hot field); then the previous v2 sidecar; then the previous rendered yaml.
+    `None` means no baseline exists: the reader cannot see an upsize and the engine still refuses one without
+    `owner_go`.
+    """
+    file_baseline, file_source = _baseline_file(out_path)
+    candidates = []
+    if runtime_json is not None:
+        candidates.append(Path(runtime_json))
+    derived = _runtime_path_for_out(out_path)
+    if derived is not None:
+        candidates.append(derived)
+    for candidate in candidates:
+        try:
+            state = json.loads(candidate.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(state, dict) and all(field in state for field in HOT_UPSIZE_FIELDS):
+            baseline = {field: float(state[field]) for field in HOT_UPSIZE_FIELDS}
+            baseline["mode"] = str(state.get("mode") or "schedule")
+            for field in ("refresh_price_bps", "refresh_price_ticks", "as_skew_bps", "skew_limit", "linear_skew_off",
+                          "as_skew_steady", "as_skew_vol_scale_ref_bps", "as_skew_inward_round"):
+                if field in state:
+                    baseline[field] = state[field]
+            if float(state.get("usd_cap_k", 0.0)) > 0.0:
+                baseline["inventory_limit"] = 0.0
+            elif file_baseline is not None and "inventory_limit" in file_baseline:
+                baseline["inventory_limit"] = float(file_baseline["inventory_limit"])
+            else:
+                baseline["inventory_limit"] = float(state.get("inventory_limit", 0.0) or 0.0)
+            return baseline, f"runtime:{candidate}"
+    return file_baseline, file_source
+
+
+def _restart_required_diff(values, previous_config: Path, now=None, resolve=False) -> list[str]:
+    """Names of restart-required keys that differ from the previously rendered yaml (empty when none or no baseline)."""
+    try:
+        previous = parse(previous_config.read_text(), str(previous_config))
+    except (OSError, ValueError):
+        return []
+    if resolve:
+        previous = resolve_window(previous, now)
+    changed = []
+    for key in sorted(set(previous) | set(values)):
+        section, name = key
+        if section == "schedule" or section == "window_overrides":
+            continue
+        if section == "engine" and name in HOT_ENGINE_KEYS:
+            continue
+        if previous.get(key) != values.get(key):
+            changed.append(f"{section}.{name}" if section else name)
+    return changed
+
+
+def _seat_ct_val(symbol: str):
+    """The seat manifest's contract_size for a symbol, when the tracked manifest is beside this tool."""
+    seats = Path(__file__).resolve().parents[2] / "config" / "seats"
+    try:
+        for path in sorted(seats.glob("*.yaml")):
+            fields = {}
+            for line in path.read_text().splitlines():
+                if line.lstrip().startswith("#") or ":" not in line:
+                    continue
+                key, _, value = line.partition(":")
+                fields.setdefault(key.strip(), value.split("#", 1)[0].strip())
+            if fields.get("instrument") == symbol and fields.get("contract_size"):
+                return float(fields["contract_size"])
+    except OSError:
+        pass
+    return None
+
+
+def _wall_check(values, snapshot: dict, *, mark=None, ct_val=None, now=None, resolve=False) -> None:
+    """The adapter wall against the opening clip (Phase A's wall<->clip rule): a reload may not make every opening
+    quote a refusal. Exact at a known mark + contract value; the target-notional bound when the mark is unknown."""
+    wall_raw = values.get(("link", "venue_max_notional"))
+    if wall_raw is None:
+        return
+    try:
+        wall = float(str(wall_raw).strip())
+    except ValueError:
+        raise ValueError(f"link.venue_max_notional is a number, got {wall_raw!r}")
+    if not (wall > 0.0):
+        return
+    n0 = float(snapshot["target_notional_usd"])
+    if mark is not None and ct_val is not None and mark > 0.0 and ct_val > 0.0:
+        if n0 > 0.0:
+            clip_ct = round(n0 / (mark * ct_val))
+        else:
+            rows = schedule_rows(values) if any(section == "schedule" for section, _ in values) else []
+            minute = (now.hour * 60 + now.minute) if now is not None else 0
+            clip_units = 0.0
+            for start, stop, _mode, clip, *_rest in rows:
+                if start <= minute < stop:
+                    clip_units = float(clip)
+                    break
+            clip_ct = clip_units / (ct_val * 1e6) if ct_val > 0 else 0.0
+        clip_usd = clip_ct * mark * ct_val
+        headroom = 0.5 * mark * ct_val
+        if clip_usd > 0.0 and clip_usd + headroom > wall + 1e-9:
+            raise ValueError(f"clip-over-wall: opening clip {clip_ct:g} contracts = {clip_usd:.2f} USD + rounding "
+                             f"headroom {headroom:.2f} > link.venue_max_notional {wall:.2f}: the adapter would refuse "
+                             f"every opening order")
+        return
+    if n0 > wall + 1e-9:
+        raise ValueError(f"clip-over-wall: target_notional_usd {n0:g} > link.venue_max_notional {wall:g} "
+                         f"(no mark to price the rounded clip; the target notional is its own floor)")
+
+
+def write_reload(config_path: str, out_path: str, *, owner_go: str = "", intent: str | None = None,
+                 mode: str | None = None, source: str = "operator", apply: str = "now", at: str | None = None,
+                 previous_config: str | None = None, runtime_json: str | None = None, ct_val: float | None = None,
+                 mark: float | None = None, resolve: bool = False, now=None) -> str:
+    """Write the v2 complete hot snapshot atomically, with every gate the reader can apply before the engine sees it.
+
+    Gates, in order: parse/validate the yaml; derive the canonical hot payload (hash shared with the engine); refuse a
+    restart-required change since the previously rendered yaml; refuse to disable an armed limit; require
+    `--owner-go` + `source=operator` for any upsize; refuse a stale `at`; check the opening clip against the adapter
+    wall when the mark is known; and write temp+rename plus the rendered-yaml baseline the next diff reads.
+    """
+    config_path = str(config_path)
+    out = Path(out_path)
+    values = parse(Path(config_path).read_text(), config_path)
+    if resolve:
+        values = resolve_window(values, now)
+    validate(values, config_path)
+    rows = schedule_rows(values) if any(section == "schedule" for section, _ in values) else []
+    if not rows:
+        raise ValueError(f"{config_path}: the config carries no schedule block to write")
+    if at is None:
+        at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        at_dt = datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        raise ValueError(f"--at {at!r} is not a UTC `YYYY-MM-DDTHH:MM:SSZ` instant")
+    runtime = Path(runtime_json) if runtime_json else None
+    baseline, baseline_source = _baseline_hot(values, out, runtime)
+    if mode is None:
+        mode = str(baseline.get("mode", "schedule")) if baseline else "schedule"
+    if mode not in ("schedule", "active", "drain"):
+        raise ValueError(f"--mode {mode!r} is not one of schedule, active, drain")
+    if apply not in ("now", "boundary"):
+        raise ValueError(f"--apply {apply!r} is not now or boundary")
+    if source not in ("operator", "patrol", "test"):
+        raise ValueError(f"--source {source!r} is not operator, patrol or test")
+    snapshot = hot_snapshot(values, mode=mode, rows=rows)
+    if intent is None:
+        size_changed = baseline is not None and any(
+            abs(float(baseline.get(f, 0.0)) - float(snapshot[f])) > 1e-12 for f in HOT_UPSIZE_FIELDS)
+        if baseline is not None and mode != baseline.get("mode", "schedule") and not size_changed:
+            intent = "mode"
+        elif size_changed:
+            intent = "resize"
+        else:
+            intent = "none"
+    if intent not in ("resize", "mode", "quote", "rollback", "none"):
+        raise ValueError(f"--intent {intent!r} is not resize, mode, quote, rollback or none")
+    schedule_hash = hashlib.sha256(snapshot["schedule"].encode()).hexdigest()
+    config_hash = hot_config_hash(snapshot)
+
+    # 1. restart-required diff against the last rendered yaml (explicit --previous-config or the saved sibling copy).
+    previous_yaml = Path(previous_config) if previous_config else out.with_suffix(".yaml")
+    changed_restart = _restart_required_diff(values, previous_yaml, now=now, resolve=resolve)
+    if changed_restart:
+        raise ValueError("restart-required:" + ",".join(changed_restart) +
+                         " changed since the last rendered config; only a process restart applies it (the hot reload "
+                         "refuses to pretend otherwise)")
+
+    # 2. cannot disable an armed limit, and the upsize gate, against the running baseline.
+    owner_go = (owner_go or "").strip()
+    if baseline is not None:
+        for field, label in (("kill_switch_loss_usd", "kill-switch"), ("max_exposure_usd", "max-exposure")):
+            try:
+                old = float(baseline.get(field, 0.0))
+            except (TypeError, ValueError):
+                old = 0.0
+            if old > 0.0 and float(snapshot[field]) <= 0.0:
+                raise ValueError(f"cannot-disable-{label}: {field} is armed at {old:g} in the running config; a reload "
+                                 f"may tighten a limit, never disable it")
+        if float(baseline.get("usd_cap_k", 0.0)) > 0.0 and float(snapshot["usd_cap_k"]) <= 0.0:
+            raise ValueError("cannot-disable-usd-cap: usd_cap_k is armed in the running config; a reload may not "
+                             "switch the USD cap off")
+        upsized = [field for field in HOT_UPSIZE_FIELDS
+                   if float(snapshot[field]) > float(baseline.get(field, 0.0)) + 1e-9]
+        if upsized:
+            if not owner_go:
+                raise ValueError("upsize-needs-owner-go:" + ",".join(upsized) +
+                                 " increased; pass --owner-go TOKEN (the owner's approval)")
+            if source != "operator":
+                raise ValueError(f"upsize-needs-operator-source:source={source}: an upsize is an operator action")
+    # 3. stale `at`: strictly newer than the sidecar the engine last took (the previous file's at).
+    previous_sidecar = _read_reload_file(out)
+    if previous_sidecar is not None and previous_sidecar.get("at"):
+        try:
+            previous_at = datetime.strptime(previous_sidecar["at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        except ValueError:
+            previous_at = None
+        if previous_at is not None:
+            if at_dt <= previous_at:
+                raise ValueError(f"stale-at: at={at} <= the sidecar's at={previous_sidecar['at']}; wait for the next "
+                                 f"second or pass a newer --at")
+    # 4. the adapter wall against the opening clip.
+    effective_mark = mark
+    if effective_mark is None and runtime is not None:
+        try:
+            effective_mark = float(json.loads(runtime.read_text()).get("mid", 0.0))
+        except (OSError, ValueError, TypeError):
+            effective_mark = None
+    if effective_mark is None:
+        runtime_derived = _runtime_path_for_out(out)
+        if runtime_derived is not None:
+            try:
+                state = json.loads(runtime_derived.read_text())
+                effective_mark = float(state.get("mid", 0.0)) if isinstance(state, dict) else None
+            except (OSError, ValueError, TypeError):
+                effective_mark = None
+    effective_ct = ct_val if ct_val is not None else _seat_ct_val(str(values.get(("engine", "symbol"), "")))
+    _wall_check(values, snapshot, mark=effective_mark, ct_val=effective_ct, now=now, resolve=resolve)
+
+    # 5. render + atomic write. The baseline yaml copy is the next reload's restart-required diff.
+    lines = ["# written by live_config.py --write-reload", "version=2", f"at={at}", f"source={source}",
+             f"intent={intent}", f"owner_go={owner_go}", f"apply={apply}", f"config_hash={config_hash}",
+             f"schedule_hash={schedule_hash}", hot_canonical_payload(snapshot).rstrip("\n")]
+    staging = out.with_suffix(out.suffix + ".tmp")
+    staging.write_text("\n".join(lines) + "\n")
+    staging.replace(out)
+    yaml_staging = previous_yaml.with_suffix(previous_yaml.suffix + ".tmp")
+    yaml_staging.write_text(Path(config_path).read_text())
+    yaml_staging.replace(previous_yaml)
+    changed_parts = []
+    for field in HOT_PAYLOAD_ORDER:
+        if baseline is None or field not in baseline:
+            continue
+        old_text = _hot_field_text(field, baseline[field])
+        new_text = _hot_field_text(field, snapshot[field])
+        if old_text != new_text:
+            changed_parts.append(f"{field}:{old_text}->{new_text}")
+    changed_text = ",".join(changed_parts)
+    return (f"live_config: wrote {out} version=2 rows={len(rows)} config_hash={config_hash} "
+            f"schedule_hash={schedule_hash[:12]} mode={mode} intent={intent} "
+            f"owner_go={'set' if owner_go else '-'} baseline={baseline_source}"
+            + (f" changed={changed_text}" if changed_text else ""))
+
+
 def flags(values):
     """The engine's arguments, one a line: the positionals first, then `--name=value` -- the two forms the parser reads.
     A switch is a bare flag when true and absent when false."""
@@ -1559,6 +1973,178 @@ schedule:
         assert "deprecated" in str(error), str(error)
     else:
         raise AssertionError("set_key accepted the deprecated inventory_shift_ticks")
+
+    # --- Phase 2 (lane B): the v2 complete hot snapshot (`--write-reload`) and its reader-side gates ---
+    hot_cfg = """link:
+  market_endpoint: 127.0.0.1:8765
+  venue_endpoint: 127.0.0.1:8766
+  venue_max_orders: 200000
+  venue_orders_per_second: 20
+  venue_max_notional: 50
+engine:
+  symbol: UP-USDT-SWAP
+  strategy: active_l2
+  live_orders: true
+  target_notional_usd: 10.75
+  usd_cap_k: 12
+  usd_cap_stop_mult: 0.1827907
+  usd_cap_exposure_mult: 1.5
+  kill_switch_loss_usd: 23.58
+  max_exposure_usd: 193.5
+  inventory_limit: 500000000
+  refresh_price_bps: 7
+  linear_skew_off: true
+  as_skew_steady: true
+  as_skew_vol_scale_ref_bps: 32
+  close_out: true
+schedule:
+  boundary: "00:00-00:01 standby 0 0 3 0"
+  day: "00:01-24:00 active 100000000 500000000 3 10"
+"""
+    def hot_fields(path):
+        return dict(line.split("=", 1) for line in Path(path).read_text().splitlines() if "=" in line)
+
+    def hot_refuses(config, out, expect, **kwargs):
+        try:
+            write_reload(str(config), str(out), **kwargs)
+        except ValueError as error:
+            assert expect in str(error), (expect, str(error))
+        else:
+            raise AssertionError(f"{expect!r} was accepted")
+
+    with _tempfile.TemporaryDirectory() as _hot:
+        _dir = Path(_hot)
+        p = _dir / "live.yaml"
+        p.write_text(hot_cfg)
+        out = _dir / "schedule-up.txt"
+        summary = write_reload(str(p), str(out), at="2026-12-31T01:05:00Z")
+        f = hot_fields(out)
+        assert f["version"] == "2" and f["rows"] == "2" and f["mode"] == "schedule", f
+        assert len(f["config_hash"]) == 64 and len(f["schedule_hash"]) == 64
+        assert f["schedule_hash"] == hashlib.sha256(f["schedule"].encode()).hexdigest()
+        # The snapshot's hash is the canonical payload's, and the fields equal what the flags give the engine.
+        snap = hot_snapshot(parse(p.read_text(), str(p)))
+        assert f["config_hash"] == hot_config_hash(snap), f
+        assert f["target_notional_usd"] == "10.75" and f["inventory_limit"] == "0", f
+        assert f["refresh_price_bps"] == "7" and f["refresh_price_ticks"] == "0", f
+        assert f["as_skew_bps"] == "0" and f["linear_skew_off"] == "true", f
+        assert f["as_skew_vol_scale_ref_bps"] == "32" and f["as_skew_inward_round"] == "false", f
+        assert f["owner_go"] == "" and f["apply"] == "now" and f["source"] == "operator", f
+        assert "baseline=none" in summary and "intent=none" in summary, summary
+        assert not (out.with_suffix(".txt.tmp")).exists() and out.with_suffix(".yaml").exists()
+        # `at` must be strictly newer than the sidecar last written: a second write at the same clock is refused.
+        hot_refuses(p, out, "stale-at", at="2026-12-31T01:05:00Z")
+        # Newer at, same config: no change, same hash, no `changed=` list.
+        again = write_reload(str(p), str(out), at="2026-12-31T01:06:00Z")
+        assert f"config_hash={f['config_hash']}" in again and "intent=none" in again and "changed=" not in again, again
+        # Mode-only change needs no owner-go: drain arms, active releases, and the intent is `mode`.
+        write_reload(str(p), str(out), at="2026-12-31T01:07:00Z", mode="drain")
+        assert hot_fields(out)["mode"] == "drain"
+        assert "intent=mode" in write_reload(str(p), str(out), at="2026-12-31T01:08:00Z", mode="active")
+        assert hot_fields(out)["mode"] == "active"
+        try:
+            write_reload(str(p), str(out), at="2026-12-31T01:09:00Z", mode="standby")
+        except ValueError as error:
+            assert "schedule, active, drain" in str(error), str(error)
+        else:
+            raise AssertionError("mode=standby was accepted by --write-reload")
+        # Upsize: N0/stop/exposure increased together (linked envelope); owner-go and operator source are required.
+        upsized = (hot_cfg.replace("target_notional_usd: 10.75", "target_notional_usd: 34.4")
+                   .replace("kill_switch_loss_usd: 23.58", "kill_switch_loss_usd: 75.456")
+                   .replace("max_exposure_usd: 193.5", "max_exposure_usd: 619.2"))
+        p.write_text(upsized)
+        hot_refuses(p, out, "upsize-needs-owner-go:target_notional_usd,kill_switch_loss_usd,max_exposure_usd",
+                    at="2026-12-31T01:10:00Z", mode="schedule")
+        hot_refuses(p, out, "upsize-needs-operator-source", at="2026-12-31T01:10:00Z", mode="schedule",
+                    owner_go="TOK", source="patrol")
+        up_summary = write_reload(str(p), str(out), at="2026-12-31T01:10:00Z", mode="schedule", owner_go="TOK")
+        fu = hot_fields(out)
+        assert fu["owner_go"] == "TOK" and fu["target_notional_usd"] == "34.4", fu
+        assert "intent=resize" in up_summary and "target_notional_usd:10.75->34.4" in up_summary, up_summary
+        # Downsize needs no owner-go and is a `resize`.
+        p.write_text(hot_cfg)
+        down = write_reload(str(p), str(out), at="2026-12-31T01:11:00Z", mode="schedule")
+        assert hot_fields(out)["target_notional_usd"] == "10.75" and "intent=resize" in down, down
+        # The wall: an opening clip over link.venue_max_notional is refused when a mark prices it, and by the
+        # target-notional floor before a mark exists.
+        big = (hot_cfg.replace("target_notional_usd: 10.75", "target_notional_usd: 60")
+               .replace("kill_switch_loss_usd: 23.58", "kill_switch_loss_usd: 131.609304")
+               .replace("max_exposure_usd: 193.5", "max_exposure_usd: 1080"))
+        p.write_text(big)
+        hot_refuses(p, out, "clip-over-wall: target_notional_usd 60", at="2026-12-31T01:12:00Z",
+                    mode="schedule", owner_go="TOK")
+        hot_refuses(p, out, "clip-over-wall: opening clip", at="2026-12-31T01:12:00Z", mode="schedule",
+                    owner_go="TOK", mark=0.02468, ct_val=10.0)
+        # A restart-required key changed in the yaml is refused by name (only a restart applies it).
+        restart = hot_cfg.replace("close_out: true", "close_out: false")
+        p.write_text(restart)
+        hot_refuses(p, out, "restart-required:engine.close_out", at="2026-12-31T01:13:00Z", mode="schedule")
+        # The v1 writer is unchanged: no version= line, same hash/rows/schedule shape.
+        old = _dir / "schedule-old.txt"
+        write_schedule(str(_dir / "live.yaml"), str(old))
+        assert "version=" not in old.read_text(), old.read_text()
+
+    # K=0 seats: the reader's default refresh ruler, the armed-limit gate, and disabling the USD cap.
+    k0_cfg = """link:
+  market_endpoint: 127.0.0.1:8765
+  venue_endpoint: 127.0.0.1:8766
+  venue_max_orders: 200000
+  venue_orders_per_second: 20
+engine:
+  symbol: NES-USDT-SWAP
+  strategy: active_l2
+  live_orders: true
+  target_notional_usd: 8.6
+  inventory_limit: 100000000
+  kill_switch_loss_usd: 20
+  max_exposure_usd: 100
+  close_out: true
+schedule:
+  day: "00:00-24:00 active 100000000 100000000 3 0"
+"""
+    with _tempfile.TemporaryDirectory() as _hot:
+        _dir = Path(_hot)
+        p = _dir / "live.yaml"
+        p.write_text(k0_cfg)
+        out = _dir / "schedule-nes.txt"
+        write_reload(str(p), str(out), at="2026-12-31T02:00:00Z")
+        f = hot_fields(out)
+        # Neither ruler named: the snapshot carries the factory's tick default, never 0/0 (which would freeze refresh).
+        assert f["refresh_price_bps"] == "0" and f["refresh_price_ticks"] == "2", f
+        assert f["usd_cap_k"] == "0" and f["inventory_limit"] == "100000000", f
+        p.write_text(k0_cfg.replace("kill_switch_loss_usd: 20", "kill_switch_loss_usd: 0")
+                     .replace("max_exposure_usd: 100", "max_exposure_usd: 0"))
+        hot_refuses(p, out, "cannot-disable-kill-switch", at="2026-12-31T02:01:00Z")
+        # Disabling the USD cap is refused even when stop/exposure are kept as independent limits.
+        cap_cfg = (k0_cfg.replace("target_notional_usd: 8.6", "target_notional_usd: 10.75")
+                   .replace("inventory_limit: 100000000", "inventory_limit: 500000000")
+                   .replace("kill_switch_loss_usd: 20", "kill_switch_loss_usd: 23.58")
+                   .replace("max_exposure_usd: 100", "max_exposure_usd: 193.5"))
+        # (a baseline with an armed USD cap first)
+        p.write_text(cap_cfg.replace("  target_notional_usd: 10.75\n",
+                                     "  target_notional_usd: 10.75\n  usd_cap_k: 12\n"
+                                     "  usd_cap_stop_mult: 0.1827907\n  usd_cap_exposure_mult: 1.5\n"))
+        out2 = _dir / "schedule-up.txt"
+        write_reload(str(p), str(out2), at="2026-12-31T02:00:00Z")
+        p.write_text(cap_cfg)
+        hot_refuses(p, out2, "cannot-disable-usd-cap", at="2026-12-31T02:01:00Z")
+
+    # The tracked live profiles render a valid v2 snapshot with a deterministic hash.
+    for legal in ("profiles/up_v2_c2_85d_bps_pathb_n1075.yaml", "profiles/aeon_p2_400.yaml"):
+        path = Path(__file__).resolve().parents[2] / legal
+        if not path.is_file():
+            continue
+        with _tempfile.TemporaryDirectory() as _hot:
+            p = Path(_hot) / "live.yaml"
+            p.write_text(path.read_text())
+            out = Path(_hot) / "schedule-seat.txt"
+            write_reload(str(p), str(out), at="2026-12-31T01:05:00Z")
+            first = hot_fields(out)["config_hash"]
+            out.unlink()
+            (Path(_hot) / "schedule-seat.yaml").unlink()
+            write_reload(str(p), str(out), at="2026-12-31T01:05:00Z")
+            assert hot_fields(out)["config_hash"] == first == hot_config_hash(
+                hot_snapshot(parse(p.read_text(), str(p)))), legal
     print("self-test OK")
     return 0
 
@@ -1671,6 +2257,36 @@ def main():
                              "tool leaves the file as written)")
     parser.add_argument("--write-schedule", metavar="OUT", default=None,
                         help="write the SIGHUP sidecar (hash/rows/schedule) the engine swaps on SIGHUP; needs --check FILE")
+    parser.add_argument("--write-reload", metavar="OUT", default=None,
+                        help="Phase 2: write the v2 complete hot snapshot (version=2, envelope, config/schedule hashes, "
+                             "all hot keys, schedule) the engine validates and applies whole-file; needs --check FILE")
+    parser.add_argument("--owner-go", metavar="TOKEN", default="",
+                        help="the owner's approval token; required by --write-reload for any upsize (N0/K/stop/exposure/"
+                             "inventory_limit) and recorded in the [CONFIG_RELOAD] cut-over line")
+    parser.add_argument("--intent", choices=("resize", "mode", "quote", "rollback", "none"), default=None,
+                        help="the reload's intent recorded in the envelope (default: derived from the change)")
+    parser.add_argument("--mode", choices=("schedule", "active", "drain"), default=None,
+                        help="the operator mode the snapshot carries (default: the running config's mode, else schedule); "
+                             "`drain` arms the reduce-only latch, `active`/`schedule` releases it")
+    parser.add_argument("--source", choices=("operator", "patrol", "test"), default="operator",
+                        help="who wrote the snapshot (default operator); an upsize needs source=operator")
+    parser.add_argument("--apply", choices=("now", "boundary"), default="now",
+                        help="apply the snapshot at the engine's next safe point (now, the default) or at the next row "
+                             "boundary")
+    parser.add_argument("--at", metavar="UTC", default=None,
+                        help="the snapshot's UTC clock `YYYY-MM-DDTHH:MM:SSZ` (default: now); must be strictly newer "
+                             "than the sidecar the engine last took")
+    parser.add_argument("--previous-config", metavar="FILE", default=None,
+                        help="the previously rendered yaml for the restart-required diff (default: the saved "
+                             "<out>.yaml baseline beside the sidecar)")
+    parser.add_argument("--runtime-json", metavar="FILE", default=None,
+                        help="the engine's runtime JSON for the upsize/armed-limit baseline and the wall mark "
+                             "(default: runtime-<seat>.json beside the sidecar)")
+    parser.add_argument("--ct-val", type=float, default=None,
+                        help="the contract value (contract_size*multiplier) for the exact wall check (default: the "
+                             "seat manifest's contract_size for the symbol)")
+    parser.add_argument("--mark", type=float, default=None,
+                        help="the current mark for the wall check (default: the runtime JSON's mid)")
     parser.add_argument("--now", metavar="HH:MM",
                         help="resolve window_overrides at this UTC clock (the default: now) -- the deploy's check of "
                              "both session windows without waiting for the clock")
@@ -1686,8 +2302,10 @@ def main():
             print(f"Error: {error}", file=sys.stderr)
             return 1
         return 0
-    if not arguments.flags and not arguments.check and not arguments.conflicts:
+    if not arguments.flags and not arguments.check and not arguments.conflicts and not arguments.write_reload:
         parser.error("name --flags FILE, --check FILE or --conflicts FILE")
+    if arguments.write_reload and not arguments.check:
+        parser.error("--write-reload needs --check FILE: the config it snapshots")
     target = arguments.flags or arguments.check or arguments.conflicts
     try:
         with open(target, encoding="utf-8") as handle:
@@ -1711,6 +2329,17 @@ def main():
         except (TypeError, ValueError):
             print(f"Error: --now {arguments.now!r} is not a UTC HH:MM", file=sys.stderr)
             return 2
+    if arguments.write_reload:
+        try:
+            print(write_reload(arguments.check, arguments.write_reload, owner_go=arguments.owner_go,
+                               intent=arguments.intent, mode=arguments.mode, source=arguments.source,
+                               apply=arguments.apply, at=arguments.at, previous_config=arguments.previous_config,
+                               runtime_json=arguments.runtime_json, ct_val=arguments.ct_val, mark=arguments.mark,
+                               resolve=bool(arguments.resolve_window), now=now))
+        except (OSError, ValueError) as error:
+            print(f"Error: {error}", file=sys.stderr)
+            return 2
+        return 0
     # The window resolution is opt-in: the unit's own start asks for it (the clock there is the window's), while a tool
     # that reads a profile for a derivation or a check (install_profile's inventory, the seat render's checks) sees the
     # file as written -- the base keys -- never a window that happens to contain the tool's own run time.

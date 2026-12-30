@@ -130,6 +130,46 @@ def config_hash(rows) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+# Phase 2 (lane B, V2 §2.2): the runtime JSON's hot-config fields are cross-checked against the v2 sidecar (when the
+# engine took it) or the tracked config yaml. A reload that changed memory but not the runtime JSON, or vice versa,
+# names the differing field here.
+HOT_COMPARE_KEYS = ("target_notional_usd", "usd_cap_k", "kill_switch_loss_usd", "max_exposure_usd",
+                    "refresh_price_bps", "refresh_price_ticks", "as_skew_bps", "skew_limit", "linear_skew_off",
+                    "as_skew_steady", "as_skew_vol_scale_ref_bps", "as_skew_inward_round")
+HOT_INT_KEYS = frozenset(("refresh_price_ticks", "skew_limit"))
+HOT_BOOL_KEYS = frozenset(("linear_skew_off", "as_skew_steady", "as_skew_inward_round"))
+
+
+def _hot_value(key, value):
+    if key in HOT_BOOL_KEYS:
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() in ("true", "1", "yes", "on")
+    if key in HOT_INT_KEYS:
+        return int(float(str(value).strip()))
+    return float(str(value).strip())
+
+
+def hot_problems(state, expected_fields, source_label: str) -> list[str]:
+    """Field mismatches between the runtime JSON and the expected hot config (a sidecar's or the yaml's)."""
+    problems = []
+    for key in HOT_COMPARE_KEYS:
+        if key not in state or key not in expected_fields:
+            continue
+        try:
+            got = _hot_value(key, state[key])
+            want = _hot_value(key, expected_fields[key])
+        except (TypeError, ValueError):
+            problems.append(f"{key} {state.get(key)!r} is not comparable with {expected_fields.get(key)!r}")
+            continue
+        if key in HOT_BOOL_KEYS:
+            if got != want:
+                problems.append(f"{key} {got} != {want} ({source_label})")
+        elif abs(float(got) - float(want)) > 1e-6:
+            problems.append(f"{key} {got} != {want} ({source_label})")
+    return problems
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--state", required=True, help="the runtime state JSON the engine wrote")
@@ -189,14 +229,28 @@ def main() -> int:
     taken_rows = rows
     sidecar_hash = ""
     sidecar_problems = []
+    sidecar_version = 0
+    sidecar_config_hash = ""
+    sidecar_fields = {}
     if sidecar_path and sidecar_path.exists():
         text = sidecar_path.read_text()
         sidecar_rows_text = ""
+        sidecar_lines = {}
         for line in text.splitlines():
-            if line.startswith("hash="):
-                sidecar_hash = line[5:].strip()
-            elif line.startswith("schedule="):
-                sidecar_rows_text = line[9:].strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            sidecar_lines[key] = value
+        sidecar_version = int(sidecar_lines.get("version", "1") or "1") if sidecar_lines.get("version", "1").isdigit() else 0
+        if sidecar_version == 2:
+            # v2 complete hot snapshot: the schedule hash and config hash both identify what the engine should have.
+            sidecar_hash = sidecar_lines.get("schedule_hash", "").strip()
+            sidecar_config_hash = sidecar_lines.get("config_hash", "").strip()
+            sidecar_rows_text = sidecar_lines.get("schedule", "").strip()
+            sidecar_fields = sidecar_lines
+        else:
+            sidecar_hash = sidecar_lines.get("hash", "").strip()
+            sidecar_rows_text = sidecar_lines.get("schedule", "").strip()
         if sidecar_hash and state.get("schedule_hash") == sidecar_hash:
             try:
                 taken_rows = parse_schedule_rows(sidecar_rows_text, rows)
@@ -239,11 +293,61 @@ def main() -> int:
         problems.append("schedule_hash does not match the config (a reload the engine has not taken)")
     if int(state.get("schedule_rows", 0)) != len(taken_rows):
         problems.append(f"schedule_rows {state.get('schedule_rows')} != {len(taken_rows)}")
+    # Phase 2 (V2 §2.2): the runtime JSON's hot fields against the v2 sidecar that was taken, or the tracked config
+    # when no v2 sidecar was taken. A reload that changed memory but not the runtime JSON names the differing field.
+    expected_hot = None
+    expected_hot_hash = ""
+    try:
+        config_values = live_config.parse(Path(args.config).read_text(), args.config)
+        if any(section == "window_overrides" for section, _ in config_values):
+            # The engine resolves window overrides at its own start clock, so the file as written is not the config
+            # the process holds; its config_hash cannot be compared against this yaml (a v2 sidecar still can).
+            expected_hot = None
+        else:
+            expected_hot = live_config.hot_snapshot(config_values)
+            expected_hot_hash = live_config.hot_config_hash(expected_hot)
+    except (OSError, ValueError):
+        expected_hot = None
+    state_config_hash = str(state.get("config_hash", "") or "")
+    state_mode = str(state.get("mode", "") or "")
+    sidecar_taken = bool(sidecar_hash and state.get("schedule_hash") == sidecar_hash)
+    if state_config_hash and sidecar_version == 2 and sidecar_taken and sidecar_fields:
+        if sidecar_config_hash and state_config_hash == sidecar_config_hash:
+            problems.extend(hot_problems(state, sidecar_fields, f"the v2 sidecar {sidecar_path}"))
+            want_mode = sidecar_fields.get("mode", "schedule")
+            if state_mode and state_mode != want_mode:
+                problems.append(f"mode {state_mode} != {want_mode} (the v2 sidecar)")
+        elif sidecar_config_hash and state_config_hash != sidecar_config_hash:
+            problems.append("config_hash does not match the sidecar (a reload the engine has not taken)")
+    elif state_config_hash and expected_hot is not None:
+        if sidecar_version == 1 and sidecar_taken:
+            # A v1 patrol/degrade sidecar changes only the schedule table; the hot scalars stay the config's.
+            problems.extend(hot_problems(state, expected_hot, "the config"))
+        elif state_config_hash != expected_hot_hash:
+            problems.append("config_hash does not match the config (a reload the engine has not taken)")
+        else:
+            problems.extend(hot_problems(state, expected_hot, "the config"))
+    # The drain invariant's own consistency: an explicit drain never clears itself, and a derived drain names its cause.
+    drain = state.get("drain")
+    drain_reason = state.get("drain_reason")
+    if drain is not None:
+        if bool(drain) and str(drain_reason or "none") == "none":
+            problems.append("drain is set but drain_reason is none")
+        if not bool(drain) and str(drain_reason or "none") != "none":
+            problems.append(f"drain is false but drain_reason is {drain_reason}")
+        if state_mode == "drain" and not bool(drain):
+            problems.append("mode is drain but drain is false (an explicit drain never clears itself)")
+        if str(drain_reason or "") == "mode" and state_mode != "drain":
+            problems.append(f"drain_reason mode but mode is {state_mode!r} (explicit drain needs mode=drain)")
     verdict = {"clock": clock, "ok": not problems, "problems": problems, "halted_lock": lock_path or None,
                "expected": expected, "regime": state.get("regime"),
                "position_units": state.get("position_units"), "halted": bool(state.get("halted")),
                "adapter_cap": adapter_cap, "orders_sent": orders_sent, "max_orders": max_orders,
-               "refused_by_adapter": refused_by_adapter, "boundary_grace": grace}
+               "refused_by_adapter": refused_by_adapter, "boundary_grace": grace,
+               "config_hash": state_config_hash or None, "mode": state_mode or None,
+               "drain": bool(drain) if drain is not None else None,
+               "drain_reason": drain_reason, "reload_refusals": state.get("reload_refusals"),
+               "sidecar_version": sidecar_version or None}
     if args.json:
         print(json.dumps(verdict))
     elif problems:
@@ -254,9 +358,18 @@ def main() -> int:
             when = "after" if grace["relation"] == "previous" else "before"
             grace_text = (f" boundary_grace={grace['relation']} row {grace['row']['window']}, "
                           f"{grace['distance_s']:g}s {when} boundary {grace['boundary']}, grace {grace['grace_s']:g}s")
+        detail = ""
+        if state_config_hash:
+            detail += f" config_hash={state_config_hash[:12]}"
+        if state_mode:
+            detail += f" mode={state_mode} drain={'1' if drain else '0'}"
+            if drain_reason:
+                detail += f" drain_reason={drain_reason}"
+        if "reload_refusals" in state:
+            detail += f" reload_refusals={state['reload_refusals']}"
         print(f"health_schedule: OK at {clock} regime={state.get('regime')} position={state.get('position_units')} "
               f"halted={bool(state.get('halted'))} adapter_cap={adapter_cap} orders_sent={orders_sent} "
-              f"max_orders={max_orders}{grace_text}")
+              f"max_orders={max_orders}{grace_text}{detail}")
     return 0 if not problems else 1
 
 
@@ -467,8 +580,65 @@ schedule:
         assert r.returncode == 1 and "MISMATCH at 09:00" in r.stdout, r.stdout
         r = at("12:00", timer_active, cfg)
         assert r.returncode == 1 and "MISMATCH at 12:00: regime active != standby" in r.stdout, r.stdout
+        # --- Phase 2 (lane B, V2 §2.2): a v2 sidecar + matching runtime hash/fields is accepted; a field that differs
+        # from the sidecar, a mismatched config_hash, and an inconsistent drain/mode are named. ---
+        v2_values = live_config.parse(allday.read_text(), str(allday))
+        v2_snap = live_config.hot_snapshot(v2_values)
+        v2_cfg_hash = live_config.hot_config_hash(v2_snap)
+        v2_sched_hash = hashlib.sha256(v2_snap["schedule"].encode()).hexdigest()
+        (Path(tmp) / "schedule-b.txt").write_text("\n".join([
+            "version=2", "at=2026-12-31T01:05:00Z", "source=operator", "intent=resize", "owner_go=", "apply=now",
+            f"config_hash={v2_cfg_hash}", f"schedule_hash={v2_sched_hash}",
+            live_config.hot_canonical_payload(v2_snap).rstrip("\n")]) + "\n")
+        v2_state = {
+            "regime": "active", "order_size": 100000000, "inventory_limit": 500000000, "spread_ticks": 3.0,
+            "skew_bps": 10.0, "halted": False, "position_units": 0,
+            "schedule_hash": v2_sched_hash, "schedule_rows": 2, "last_event_utc_ms": 1798329650000,
+            "config_hash": v2_cfg_hash, "config_version": 2, "last_reload_utc": "2026-12-31T01:05:00Z",
+            "reload_refusals": 0, "mode": "schedule", "drain": False, "drain_reason": "none",
+            "target_notional_usd": 0.0, "usd_cap_k": 0.0, "kill_switch_loss_usd": 0.0, "max_exposure_usd": 0.0,
+            "refresh_price_bps": 0.0, "refresh_price_ticks": 2, "as_skew_bps": 0.0, "skew_limit": 0,
+            "linear_skew_off": False, "as_skew_steady": False, "as_skew_vol_scale_ref_bps": 0.0,
+            "as_skew_inward_round": False,
+        }
+        r = at("12:00", v2_state, allday)
+        assert r.returncode == 0 and f"config_hash={v2_cfg_hash[:12]}" in r.stdout and \
+            "mode=schedule drain=0 drain_reason=none reload_refusals=0" in r.stdout, r.stdout + r.stderr
+        # The runtime's hot field disagrees with the v2 sidecar it says it took: the field is named.
+        r = at("12:00", dict(v2_state, target_notional_usd=10.75), allday)
+        assert r.returncode == 1 and "target_notional_usd 10.75 != 0.0" in r.stdout, r.stdout
+        # The runtime names a config the sidecar does not: a reload the engine has not taken.
+        r = at("12:00", dict(v2_state, config_hash="0" * 64), allday)
+        assert r.returncode == 1 and "config_hash does not match the sidecar" in r.stdout, r.stdout
+        # Drain consistency: an explicit mode=drain carries drain=true/drain_reason=mode (its own v2 snapshot, since
+        # mode is part of the config hash); the reverse is a mismatch.
+        drain_snap = dict(v2_snap)
+        drain_snap["mode"] = "drain"
+        drain_hash = live_config.hot_config_hash(drain_snap)
+        drain_sidecar_text = (Path(tmp) / "schedule-b.txt").read_text().replace(
+            f"config_hash={v2_cfg_hash}", f"config_hash={drain_hash}").replace("mode=schedule", "mode=drain")
+        (Path(tmp) / "schedule-b-drain.txt").write_text(drain_sidecar_text)
+        drain_state = dict(v2_state, config_hash=drain_hash, mode="drain", drain=True, drain_reason="mode")
+        (Path(tmp) / "runtime-b.json").write_text(json.dumps(drain_state))
+        r = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--state",
+                            str(Path(tmp) / "runtime-b.json"), "--config", str(allday), "--now", "12:00",
+                            "--lock-dir", tmp, "--sidecar", str(Path(tmp) / "schedule-b-drain.txt")],
+                           capture_output=True, text=True)
+        assert r.returncode == 0 and "mode=drain drain=1 drain_reason=mode" in r.stdout, r.stdout
+        # Restore the schedule-mode sidecar for the remaining cases.
+        (Path(tmp) / "schedule-b.txt").write_text(drain_sidecar_text.replace(
+            f"config_hash={drain_hash}", f"config_hash={v2_cfg_hash}").replace("mode=drain", "mode=schedule"))
+        r = at("12:00", dict(v2_state, drain=True, drain_reason="none"), allday)
+        assert r.returncode == 1 and "drain is set but drain_reason is none" in r.stdout, r.stdout
+        r = at("12:00", dict(v2_state, mode="drain", drain=False, drain_reason="none"), allday)
+        assert r.returncode == 1 and "mode is drain but drain is false" in r.stdout, r.stdout
+        r = at("12:00", dict(v2_state, drain=True, drain_reason="mode"), allday)
+        assert r.returncode == 1 and "drain_reason mode but mode is 'schedule'" in r.stdout, r.stdout
+        # A derived over-cap drain is consistent under mode=schedule.
+        r = at("12:00", dict(v2_state, drain=True, drain_reason="over_l_max"), allday)
+        assert r.returncode == 0 and "drain=1 drain_reason=over_l_max" in r.stdout, r.stdout
     print("health_schedule self-test OK (the tiling, the expected row, the hash, the mismatch, the adapter-cap latch, "
-          "the boundary grace)")
+          "the boundary grace, the v2 hot-config cross-check)")
     return 0
 
 
