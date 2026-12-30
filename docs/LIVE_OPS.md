@@ -158,7 +158,9 @@ pending ids in bounded rounds until the set is empty (two rounds without progres
 until two consecutive readings agree on units, convention and coin -- the mark is required to be positive, not compared
 -- re-checking pending after each (a late fill or a reappearing pending retries the sequence); reads the opening `EQUITY`; and checks the bound
 `|q| contracts <= L0_ct(mark)` and `|q|*mark*ctVal <= max_exposure_usd`. Anything unknown -- position, pending, mark,
-equity, unit convention, a non-integral contract -- refuses before a quote, with no adoption and no flatten. The
+equity, unit convention, a non-integral contract -- refuses before a quote, with no adoption and no flatten. A mark is
+accepted only when fresh (the row's `markPx` with a fresh `uTime`, or the public mark-price with a fresh `ts` within
+60 s; a stale/missing timestamp is `unavailable`). The
 position is then adopted at the opening venue equity and the adoption mark, `entry_fees = 0`, with the strategy's
 average entry, episode mid and aging/hold clocks seeded at the adoption moment. The logs are
 `[START] step=position-adopt q_units=... q_contracts=... mark=... avg_px=... equity=... l_max_ct=... exposure_usd=...

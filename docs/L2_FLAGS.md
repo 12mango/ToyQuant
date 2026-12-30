@@ -412,7 +412,9 @@ readings agree on units, convention and coin (re-checking pending after each), r
 bound (`|q| contracts <= L0_ct(mark)` under the USD cap, <= schedule-row/inventory cap otherwise; `exposure <=
 max_exposure_usd`), and adopts the position at the opening venue equity and the adoption mark with `entry_fees = 0`,
 seeding the strategy's average entry, episode mid and aging/hold clocks at the adoption moment. Unknown position, pending,
-mark, equity or unit convention refuses before a quote; an over-bound position refuses by default, and
+mark (a mark is accepted only when fresh: the row's `markPx` with a fresh `uTime`, or the public mark-price with a fresh
+`ts` within 60 s; a stale mark is `unavailable`), equity or unit convention refuses before a quote; an over-bound position
+refuses by default, and
 `--adopt-over-cap=drain` adopts it closing-side only through the same clamp/latch. `[START] step=position-adopt ...` and
 `[RECON] baseline position_units=... source=venue-adopted at=start ...` are logged (the at-start comparison is a
 tautology; the at-end recon is the accounting check), and the runtime JSON carries the adoption markers. The relay's
