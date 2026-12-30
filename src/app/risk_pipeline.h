@@ -71,7 +71,8 @@ class RiskPipeline
         FatFinger,
         RateLimit,
         Exposure,
-        Position
+        Position,
+        ExitsOnly
     };
 
     struct Decision
@@ -88,6 +89,12 @@ class RiskPipeline
     void set_kill_switch_loss_usd(double loss);
     void set_fat_finger_bps(double bps);
     void set_order_rate_limit(double orders_per_second, uint64_t burst);
+    // Phase 1 per-view never-flip latch: while set, any order that is not strictly exits-only (towards flat, on the
+    // closing side, never a flip) is refused. The strategy sets it for ReduceOnly/WindDown/over-cap/over-exposure;
+    // the pipeline clears it when the strategy says the state is over. Separate from the loss kill switch, which
+    // keeps its own reason and counter.
+    void set_exits_only(bool on) { exits_only_ = on; }
+    bool exits_only() const { return exits_only_; }
 
     // Called once per decision cycle, before the orders that cycle produced are checked. The switch is a
     // latch: it trips on the account's realised plus unrealised result and stays tripped, and the timestamp
@@ -175,6 +182,11 @@ class RiskPipeline
         return rate_limited_orders_;
     }
 
+    uint64_t exits_only_rejected_orders() const
+    {
+        return exits_only_rejected_orders_;
+    }
+
    private:
     using Check = Decision (RiskPipeline::*)(const StrategyOrder&, const RiskContext&);
 
@@ -183,29 +195,34 @@ class RiskPipeline
     Decision check_rate_limit(const StrategyOrder& order, const RiskContext& context);
     Decision check_exposure(const StrategyOrder& order, const RiskContext& context);
     Decision check_position(const StrategyOrder& order, const RiskContext& context);
+    Decision check_exits_only(const StrategyOrder& order, const RiskContext& context);
 
     // The position the order would leave, including the quantity already resting. `is_reducing` is true when
     // that position is closer to zero than the current one, which is what lets a control refuse new risk
     // without trapping a position that is already too large.
     static int64_t projected_position(const StrategyOrder& order, const RiskContext& context);
     static bool is_reducing(const StrategyOrder& order, const RiskContext& context);
+    static bool is_exits_only(const StrategyOrder& order, const RiskContext& context);
 
     RiskLimits limits_;
     bool kill_switch_triggered_{false};
+    bool exits_only_{false};
     uint64_t kill_switch_ts_{0};
     uint64_t kill_switch_rejected_orders_{0};
     uint64_t hard_limit_rejections_{0};
     uint64_t risk_rejected_orders_{0};
     uint64_t fat_finger_rejections_{0};
     uint64_t rate_limited_orders_{0};
+    uint64_t exits_only_rejected_orders_{0};
     // Token bucket state. `tokens_` starts full on the first order, which is what makes a burst of N
     // possible at the first event rather than after N seconds of waiting.
     double tokens_{0.0};
     double last_token_time_{0.0};
     bool bucket_initialized_{false};
 
-    const std::array<Check, 5> checks_{
+    const std::array<Check, 6> checks_{
         &RiskPipeline::check_kill_switch,
+        &RiskPipeline::check_exits_only,
         &RiskPipeline::check_fat_finger,
         &RiskPipeline::check_rate_limit,
         &RiskPipeline::check_exposure,

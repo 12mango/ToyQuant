@@ -2769,7 +2769,7 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                 return false;
             }
         }
-        if (cfg.close_out_cross_bps > 0.0 && !cfg.close_out)
+        if (cfg.close_out_cross_bps > 0.0 && !cfg.close_out && !cfg.close_out_on_stop)
         {
             error = "--close-out-cross-bps needs --close-out: there is no exit to price without it";
             return false;

@@ -216,6 +216,17 @@ class Strategy
     // expires); a strategy that cannot shed a position leaves it as the no-op it is.
     virtual void set_kill_mode(KillMode mode) { (void)mode; }
 
+    // The per-view never-flip contract (Phase 1, owner 2026-12-30): true while the strategy must quote only the
+    // reducing side -- ReduceOnly/WindDown, the kill latch, or the carried position above L_max/max_exposure. The
+    // pipeline turns this into its own exits_only latch, so an adding order cannot leave even if a strategy path
+    // forgets the regime clamp. A strategy that cannot reduce leaves it false.
+    virtual bool exits_only_required() const { return false; }
+
+    // The account exposure ceiling from --max-exposure-usd (0 = not named): the strategy reads it to raise the same
+    // per-view never-flip flag when a price move carries |q|*P*ctVal above the ceiling. A strategy without a position
+    // leaves it as the no-op it is.
+    virtual void set_max_exposure_usd(double limit) { (void)limit; }
+
     // The engine's shadow state, for the default-off I1/I2/I3 policy only: the strategy reads sigma_short (I1), rv15
     // (I3) and the displayed queue at a candidate quote (diagnostic). It is null when no policy flag is on and when
     // the session has no shadow state; a strategy that does not read it leaves this as the no-op it is.

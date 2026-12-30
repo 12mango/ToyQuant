@@ -1763,4 +1763,26 @@ int main()
         assert(live_order_id_seed(1796885575705LL) == 1796885575705ULL);
         assert(live_order_id_seed(1796885575705LL) != live_order_id_seed(1796885575706LL));
     }
+    // Phase 1 close-out split (owner 2026-12-30): live stop defaults to cancel-only; the scheduled boundary keeps
+    // close_out_on_boundary (default true) behind the legacy close_out master; a reload/patrol apply=now never closes;
+    // a replay's end-of-feed close keeps the legacy close_out so recorded runs are unchanged.
+    {
+        AppConfig cfg;
+        assert(!cfg.close_out && !cfg.close_out_on_stop && cfg.close_out_on_boundary);
+        assert(!close_out_on_stop_requested(cfg, true));
+        assert(!close_out_on_stop_requested(cfg, false));
+        assert(!close_out_on_boundary_requested(cfg, false));  // legacy close_out master is off
+        cfg.close_out = true;
+        assert(close_out_on_boundary_requested(cfg, false));
+        assert(!close_out_on_boundary_requested(cfg, true));   // reload/apply=now never closes
+        assert(!close_out_on_stop_requested(cfg, true));       // default stop is cancel-only even with close_out
+        assert(close_out_on_stop_requested(cfg, false));       // replay end-of-feed close keeps close_out
+        cfg.close_out_on_stop = true;
+        assert(close_out_on_stop_requested(cfg, true));
+        assert(close_out_on_stop_requested(cfg, false));
+        cfg.close_out_on_boundary = false;
+        assert(!close_out_on_boundary_requested(cfg, false));
+        assert(!close_out_on_boundary_requested(cfg, true));
+    }
+
 }

@@ -98,7 +98,7 @@ class L2Session
    private:
     // Phase 5a: the seat's regime table applied at every view the session processes -- the transition line and the
     // strategy's regime move together, so the replay and the live session share one application point.
-    void apply_regime(int64_t ts_ms, double mid);
+    void apply_regime(int64_t ts_ms, double mid, bool from_reload = false);
     // The replay has no idle timer: a minute boundary must flush the transition and its cancels before the next event,
     // or the active window's resting orders are exposed to the gap's first trade (2026-11-02: 39 s, two fills).
     void flush_regime_boundary(uint64_t event_ts_ms);

@@ -9,6 +9,14 @@ class LiveVenueDriver;
 class TickRecorder;
 struct AppConfig;
 
+// The two close-out decisions, in one place so a test can pin the split without a venue:
+//  * a live clean stop uses `close_out_on_stop` (default false, cancel-only); a replay's end-of-feed close keeps
+//    the legacy `close_out` (owner 2026-12-30: the live stop and the replay end are different events);
+//  * a scheduled boundary uses the legacy `close_out` master AND `close_out_on_boundary` (default true); a reload /
+//    patrol `apply=now` never closes (`from_reload`).
+bool close_out_on_stop_requested(const AppConfig& cfg, bool live_enabled);
+bool close_out_on_boundary_requested(const AppConfig& cfg, bool from_reload);
+
 // The session's end: the graceful stop on a signal, the close-out, the final mark, the reduction slice's
 // last period and the residual settlement. It is one object because those are one sequence, and because the
 // stop machine needs the venue's answers applied on the same thread that owns the accounting.

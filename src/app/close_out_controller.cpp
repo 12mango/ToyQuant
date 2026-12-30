@@ -18,6 +18,16 @@
 #include "lines/reconciliation.h"
 #include "utils/logger.h"
 
+bool close_out_on_stop_requested(const AppConfig& cfg, bool live_enabled)
+{
+    return live_enabled ? cfg.close_out_on_stop : cfg.close_out;
+}
+
+bool close_out_on_boundary_requested(const AppConfig& cfg, bool from_reload)
+{
+    return !from_reload && cfg.close_out && cfg.close_out_on_boundary;
+}
+
 namespace
 {
 constexpr auto kShutdownTick = std::chrono::milliseconds(50);

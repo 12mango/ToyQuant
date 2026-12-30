@@ -133,7 +133,17 @@ struct AppConfig
     bool post_only = false;
     // Close the position at the end of the input: stop with something on the book and the run has marked it at the
     // midpoint rather than closed it. Off, the default, leaves every recorded number exactly where it was.
+    // Legacy/master switch: a replay's end-of-feed close-out, and the gate for a scheduled boundary close. The live
+    // SIGTERM close-out is separately `close_out_on_stop` (owner 2026-12-30: stop must be cancel-only by default).
     bool close_out = false;
+    // A live clean stop/SIGTERM: true closes the position after the stop machine has cancelled (the old behaviour,
+    // measured 2026-12-30: it flattened 65 residual contracts); false, the default, leaves the position and the
+    // operator flattens explicitly. Replay's end-of-feed close keeps `close_out`, so the recorded runs are unchanged.
+    bool close_out_on_stop = false;
+    // A scheduled STANDBY/regime boundary (00:00-00:01 in both live profiles): true keeps the boundary close-out
+    // (owner 2026-12-30). A config reload / patrol `apply=now` never closes regardless; `close_out` remains the
+    // legacy master for a replay boundary, so old profiles keep their recorded close semantics.
+    bool close_out_on_boundary = true;
     // From --reduce-only-exit: inside the wind-down the closing side becomes a reduce-only taker at the touch, for what
     // is carried and never more. Off by default; every recorded wind-down was measured on the passive walk.
     bool reduce_only_exit = false;

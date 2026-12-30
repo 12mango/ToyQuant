@@ -87,6 +87,7 @@ L2Session::L2Session(const AppConfig& cfg, const InstrumentSpec& instrument, Log
             instrument_.contract_size * static_cast<double>(instrument_.quantity_scale),
             ShadowState::Allocation::ProRata);
     strategy_.set_shadow_state(shadow_state_.get());
+    strategy_.set_max_exposure_usd(cfg_.max_exposure_usd);
     // Phase 5a S3: the live identity comes from the unit's environment; a replay has no seat and no lock.
     seat_ = live_seat();
     state_dir_ = live_state_dir();
@@ -476,7 +477,7 @@ void L2Session::maybe_reload_schedule()
     // planned reload still waits for the boundary -- the safe default that a live seat has always had.
     if (apply_now && !schedule_.empty() && last_view_valid_)
     {
-        apply_regime(static_cast<int64_t>(wall_clock_ms()), last_view_mid_);
+        apply_regime(static_cast<int64_t>(wall_clock_ms()), last_view_mid_, /*from_reload=*/true);
     }
 }
 
@@ -593,7 +594,7 @@ void L2Session::flush_regime_boundary(uint64_t event_ts_ms)
     }
 }
 
-void L2Session::apply_regime(int64_t ts_ms, double mid)
+void L2Session::apply_regime(int64_t ts_ms, double mid, bool from_reload)
 {
     if (schedule_.empty())
     {
@@ -665,7 +666,7 @@ void L2Session::apply_regime(int64_t ts_ms, double mid)
     // close-out below still runs on its own boundary because reduce-only closes remain exempt from the session cap.
     const RegimeMode strategy_mode = adapter_cap_latched_ ? RegimeMode::Standby : row.mode;
     strategy_.set_regime(strategy_mode, row.order_size, row.inventory_limit, row.spread_ticks, row.skew_bps);
-    if (boundary.close_out && close_out_ != nullptr && cfg_.close_out)
+    if (boundary.close_out && close_out_ != nullptr && close_out_on_boundary_requested(cfg_, from_reload))
     {
         // A window run's STANDBY boundary ends the session with the live unit's graceful stop: the close-out cancels
         // and flattens the residual at the last event's book, and the continuous day run's STANDBY boundary does the

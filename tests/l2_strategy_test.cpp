@@ -1195,6 +1195,118 @@ int main()
         assert(shedding.on_l2_market_view(kill_view).size() == 2);
     }
 
+    // Phase 1 per-view never-flip: a regime ReduceOnly/WindDown drain is a passive limit (reduce_only remains false,
+    // post_only true), clamped to |q| - pending closing quantity; an over-cap or over-exposure ACTIVE view keeps only
+    // the closing side too. A closing order can never cross zero.
+    {
+        L2MarketMakerBase drain(L2MarketMakerBaseConfig{
+            .risk = {.inventory_limit = 100},
+            .quote = {.order_size = 10, .base_spread = 1.0, .tick_size = 0.5},
+            .signal = {.signal_mode = L2SignalMode::Baseline},
+        });
+        drain.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.0, 3, 201});
+        drain.on_order_update(ExecutionReport{.order_id = 201,
+                                              .side = exchange::Side::Buy,
+                                              .exec_type = ExecType::Trade,
+                                              .symbol = view.symbol.str(),
+                                              .price = 6421.0,
+                                              .quantity = 3,
+                                              .owner = "MarketMaker"});
+        assert(drain.net_position() == 3);
+        drain.set_regime(RegimeMode::ReduceOnly, 10, 100, 1.0, 0.0);
+        const auto orders = drain.on_l2_market_view(view);
+        assert(drain.exits_only_required());
+        assert(!orders.empty());
+        for (const auto& order : orders)
+        {
+            assert(order.side == Side::Sell);
+            assert(order.quantity <= 3);
+            assert(!order.reduce_only);   // passive limit, not a wire CLOSE
+            assert(order.post_only);
+        }
+    }
+    {
+        // A resting closing order of 2 leaves room 1 on the first view: the closing quote is clamped to 1, never 3.
+        L2MarketMakerBase pending(L2MarketMakerBaseConfig{
+            .risk = {.inventory_limit = 100},
+            .quote = {.order_size = 10, .base_spread = 1.0, .tick_size = 0.5},
+            .signal = {.signal_mode = L2SignalMode::Baseline},
+        });
+        pending.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.0, 3, 202});
+        pending.on_order_update(ExecutionReport{.order_id = 202,
+                                                .side = exchange::Side::Buy,
+                                                .exec_type = ExecType::Trade,
+                                                .symbol = view.symbol.str(),
+                                                .price = 6421.0,
+                                                .quantity = 3,
+                                                .owner = "MarketMaker"});
+        pending.on_order_submitted(StrategyOrder{Side::Sell, view.symbol.str(), 6422.0, 2, 203});
+        pending.set_regime(RegimeMode::ReduceOnly, 10, 100, 1.0, 0.0);
+        const auto clamped = pending.on_l2_market_view(view);
+        // The resting sell is itself due a refresh cancel on the first view, so this view may emit nothing; what the
+        // never-flip contract pins here is that any closing order it does emit is at most the remaining room 1, never 3.
+        for (const auto& order : clamped)
+        {
+            assert(order.side == Side::Sell);
+            assert(order.quantity <= 1);
+            assert(!order.reduce_only && order.post_only);
+        }
+    }
+    {
+        // |q| > L_max on an ACTIVE view (the L0_ct(P) shrink, or a carried position above a lowered cap): only the
+        // reducing side is quoted and it is clamped; the adding side is never emitted.
+        L2MarketMakerBase over(L2MarketMakerBaseConfig{
+            .risk = {.inventory_limit = 2},
+            .quote = {.order_size = 10, .base_spread = 1.0, .tick_size = 0.5},
+            .signal = {.signal_mode = L2SignalMode::Baseline},
+        });
+        over.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.0, 3, 211});
+        over.on_order_update(ExecutionReport{.order_id = 211,
+                                             .side = exchange::Side::Buy,
+                                             .exec_type = ExecType::Trade,
+                                             .symbol = view.symbol.str(),
+                                             .price = 6421.0,
+                                             .quantity = 3,
+                                             .owner = "MarketMaker"});
+        assert(over.net_position() == 3);
+        const auto orders = over.on_l2_market_view(view);
+        assert(over.exits_only_required());
+        assert(!orders.empty());
+        for (const auto& order : orders)
+        {
+            assert(order.side == Side::Sell);
+            assert(order.quantity <= 3);
+            assert(!order.reduce_only && order.post_only);
+        }
+    }
+    {
+        // The exposure ceiling, independent of the contract cap: |q|*P*ctVal > max_exposure_usd raises the same latch.
+        L2MarketMakerBase exposure(L2MarketMakerBaseConfig{
+            .risk = {.inventory_limit = 100, .max_exposure_usd = 1.0e-6},
+            .quote = {.order_size = 10, .base_spread = 1.0, .tick_size = 0.5,
+                      .units_per_contract = 10'000'000.0, .contract_size = 10.0},
+            .signal = {.signal_mode = L2SignalMode::Baseline},
+        });
+        exposure.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.0, 3, 221});
+        exposure.on_order_update(ExecutionReport{.order_id = 221,
+                                                 .side = exchange::Side::Buy,
+                                                 .exec_type = ExecType::Trade,
+                                                 .symbol = view.symbol.str(),
+                                                 .price = 6421.0,
+                                                 .quantity = 3,
+                                                 .owner = "MarketMaker"});
+        assert(exposure.net_position() == 3);
+        const auto orders = exposure.on_l2_market_view(view);
+        assert(exposure.exits_only_required());
+        assert(!orders.empty());
+        for (const auto& order : orders)
+        {
+            assert(order.side == Side::Sell);
+            assert(order.quantity <= 3);
+            assert(!order.reduce_only && order.post_only);
+        }
+    }
+
     // The depth-depletion pre-warning (#4): a 500 ms top-five collapse on the bid retreats the bid only, and only the
     // armed side's price moves -- the ask stays where the flag-off strategy puts it.
     {

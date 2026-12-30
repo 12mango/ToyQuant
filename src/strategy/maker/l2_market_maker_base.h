@@ -215,6 +215,9 @@ struct L2MarketMakerBaseConfig
         // (`skew_ratio * half_width`); the A-S term keeps `skew_ratio` and the comfort denominator (L0 unless
         // --skew-limit). False leaves every recorded row.
         bool linear_skew_off{false};
+        // The account exposure ceiling from --max-exposure-usd (0 = not named). Phase 1 per-view never-flip: when
+        // |q|*P*ctVal is above this, the quoting path keeps only the reducing side and clamps it to |q| - pending.
+        double max_exposure_usd{0.0};
     };
 
     // The quote block: sizes, spreads, the tick, the refresh cadence, the layers and the amend policy -- how a quote is shaped once the signal says where.
@@ -2010,6 +2013,14 @@ class L2MarketMakerBase : public Strategy
 
     RegimeMode regime() const { return regime_; }
 
+    bool exits_only_required() const override
+    {
+        return exits_required_ || kill_mode_ == KillMode::ReduceOnly || regime_ == RegimeMode::ReduceOnly ||
+               regime_ == RegimeMode::WindDown || over_cap_ || over_exposure_;
+    }
+
+    void set_max_exposure_usd(double limit) override { config_.risk.max_exposure_usd = limit; }
+
     double as_skew_bps() const override { return config_.risk.as_skew_bps; }
 
     // The session's loss-latch hand-down: the reduce-only mode with its own clock (the moment it was armed and the
@@ -2101,9 +2112,14 @@ class L2MarketMakerBase : public Strategy
         if (regime_ == RegimeMode::Standby)
         {
             cancel_pending_ = !open_orders_.empty();
+            update_exits_state(top);
             return {};
         }
         std::vector<StrategyOrder> orders = quote_active(symbol, top, fair_price);
+        // Phase 1 per-view never-flip: recompute after update_iteration has set L_eff/L0_ct, then clamp the closing
+        // side to |q| - pending_close. The regime filter alone only dropped the adding side; an over-cap/over-exposure
+        // active view still built both sides, and a closing quote larger than the position could flip it.
+        update_exits_state(top);
         if (regime_ == RegimeMode::ReduceOnly || regime_ == RegimeMode::WindDown)
         {
             std::erase_if(orders, [this](const StrategyOrder& order)
@@ -2116,7 +2132,79 @@ class L2MarketMakerBase : public Strategy
                 cancel_pending_ = true;
             }
         }
+        if (exits_required_)
+        {
+            orders = apply_exits_clamp(std::move(orders), kill_mode_ == KillMode::ReduceOnly);
+        }
         return orders;
+    }
+
+    // The per-view reduces-only state: L_eff (L0_ct under the USD cap, which shrinks as P rises), the configured
+    // exposure ceiling, and the regime/kill modes. `exits_required_` is what the pipeline latch reads.
+    void update_exits_state(const TopOfBook& top)
+    {
+        const double mid = (top.bid_price > 0.0 && top.ask_price > 0.0)
+                               ? 0.5 * (top.bid_price + top.ask_price)
+                               : last_view_mid_;
+        const double upc = config_.quote.units_per_contract > 0.0 ? config_.quote.units_per_contract : 1.0;
+        const double ct_val = (config_.quote.contract_size > 0.0 ? config_.quote.contract_size : 1.0) *
+                              (config_.quote.multiplier > 0.0 ? config_.quote.multiplier : 1.0);
+        const int64_t limit = risk_limit();
+        over_cap_ = limit > 0 && std::abs(position_) > limit;
+        over_exposure_ = config_.risk.max_exposure_usd > 0.0 && position_ != 0 && mid > 0.0 &&
+                         (static_cast<double>(std::abs(position_)) / upc) * mid * ct_val >
+                             config_.risk.max_exposure_usd;
+        exits_required_ = kill_mode_ == KillMode::ReduceOnly || regime_ == RegimeMode::ReduceOnly ||
+                          regime_ == RegimeMode::WindDown || over_cap_ || over_exposure_;
+    }
+
+    // The per-view clamp: keep only the reducing side, clamp each closing order to |q| - pending closing quantity, and
+    // never let a closing order cross zero. The kill latch's existing market/taker behaviour is preserved
+    // (`preserve_kill`); the new passive drains stay limit/post-only (reduce_only stays false so the live adapter does
+    // not turn them into a market CLOSE) and rely on this clamp + the pipeline's exits_only latch.
+    std::vector<StrategyOrder> apply_exits_clamp(std::vector<StrategyOrder> orders, bool preserve_kill)
+    {
+        if (position_ == 0)
+        {
+            if (!open_orders_.empty() || cancel_pending_) cancel_pending_ = true;
+            return {};
+        }
+        const bool closing_is_sell = position_ > 0;
+        const bool opening_is_sell = !closing_is_sell;
+        int64_t pending = 0;
+        for (const auto& entry : open_orders_)
+            if ((entry.second.side == Side::Sell) == closing_is_sell)
+                pending += static_cast<int64_t>(entry.second.quantity);
+        int64_t room = std::abs(position_) - pending;
+        for (const auto& entry : open_orders_)
+            if ((entry.second.side == Side::Sell) == opening_is_sell)
+            {
+                request_cancel_side(opening_is_sell ? Side::Sell : Side::Buy);
+                break;
+            }
+        if (room <= 0)
+        {
+            // The closing side already covers |q|: leave those working orders alone; only the adding side is pulled.
+            return {};
+        }
+        const uint64_t min_qty = config_.quote.min_order_quantity;
+        std::vector<StrategyOrder> out;
+        out.reserve(orders.size());
+        for (auto& order : orders)
+        {
+            if ((order.side == Side::Sell) != closing_is_sell) continue;
+            if (room <= 0) break;
+            int64_t quantity = static_cast<int64_t>(order.quantity);
+            if (quantity <= 0) continue;
+            if (quantity > room) quantity = room;
+            if (!preserve_kill && !order.reduce_only && static_cast<uint64_t>(quantity) < min_qty) continue;
+            order.quantity = static_cast<uint64_t>(quantity);
+            if (!preserve_kill && !order.reduce_only)
+                order.post_only = true;
+            room -= quantity;
+            out.push_back(order);
+        }
+        return out;
     }
 
    private:
@@ -3647,6 +3735,11 @@ class L2MarketMakerBase : public Strategy
     uint64_t cancel_adds_orders_{0};
     // The loss latch's reduce-only state (see apply_kill_mode): its mode, the arming view and the last reducing fill.
     KillMode kill_mode_{KillMode::None};
+    // Phase 1 per-view never-flip state, recomputed on each quote from the carried position, L_eff (L0_ct under the USD
+    // cap) and max_exposure_usd; the pipeline reads it into its exits_only latch.
+    bool exits_required_{false};
+    bool over_cap_{false};
+    bool over_exposure_{false};
     uint64_t kill_ts_{0};
     uint64_t last_reduce_ts_{0};
     // NES native Phase 0 state: activity/turnover trade ring (ts, notional proxy), activity aging clock and ∫u dt budget.

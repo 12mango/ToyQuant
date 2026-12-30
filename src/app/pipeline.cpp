@@ -517,6 +517,9 @@ void Pipeline::submit_strategy_actions(uint64_t ts, std::vector<StrategyOrder> o
         if (risk_pipeline_.kill_switch_triggered() && kill_switch_reduce_only_)
             strategy_.set_kill_mode(KillMode::ReduceOnly);
     }
+    // Phase 1 never-flip latch: the strategy's per-view state (ReduceOnly/WindDown/over-cap/over-exposure/kill) is
+    // the last line at the pipeline too; a strategy bug cannot add an order while this is set.
+    risk_pipeline_.set_exits_only(strategy_.exits_only_required());
 
     // What the rest of the account already holds, for the hard cap, which is the account's rather than this
     // book's. Read once a cycle instead of once an order: the number belongs to the other books, and this cycle's
@@ -820,7 +823,12 @@ WindDownSummary Pipeline::send_close_order(uint64_t ts, bool deliver_at_end)
     // `submit_order`, so an id noted afterwards would be too late to attribute the refusal to this exit.
     close_order_id_ = next_order_id();
     close_refused_ = false;
+    // The close-out/kill exit is itself the reducing order the latch exists to protect; a stale latch or a pending
+    // quantity in a replay must not refuse it. Bypass the latch for this one submission and restore it.
+    const bool exits_latch = risk_pipeline_.exits_only();
+    risk_pipeline_.set_exits_only(false);
     submit_order(order, ts, &quote);
+    risk_pipeline_.set_exits_only(exits_latch);
     if (submitted_orders_ == submitted_before)
     {
         // A pre-trade control refused it. The account is therefore still open and the caller has to be able to see

@@ -462,6 +462,38 @@ params:
     unit: bps
     evidence_ref: "ROADMAP 2026-11-30 close calibration"
     okx_status: active
+  engine.close_out_on_boundary:
+    name: engine.close_out_on_boundary
+    type: boolean
+    default: true  # app_config.h: close_out_on_boundary = true
+    range: {values: [true, false]}  # the flag's presence: it is a switch, not an argument
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--close-out-on-boundary"
+    cpp_field: close_out_on_boundary
+    quadrant: boundary
+    kind: independent
+    authority: OWNER_ONLY
+    unit: switch
+    evidence_ref: "owner decision 2026-12-30 (Phase 1 close_out_on_stop/boundary split; daily boundary close stays on, reload/apply=now never closes)"
+    okx_status: active
+  engine.close_out_on_stop:
+    name: engine.close_out_on_stop
+    type: boolean
+    default: false  # app_config.h: close_out_on_stop = false
+    range: {values: [true, false]}  # the flag's presence: it is a switch, not an argument
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--close-out-on-stop"
+    cpp_field: close_out_on_stop
+    quadrant: boundary
+    kind: independent
+    authority: OWNER_ONLY
+    unit: switch
+    evidence_ref: "owner decision 2026-12-30 (live SIGTERM stop test: close_out:true flattened 65 residual contracts; default false = cancel-only)"
+    okx_status: active
   engine.delta0_spread:
     name: engine.delta0_spread
     type: boolean

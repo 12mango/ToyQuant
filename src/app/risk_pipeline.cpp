@@ -68,6 +68,8 @@ const char* RiskPipeline::reason_name(Reason reason)
             return "exposure";
         case Reason::Position:
             return "position";
+        case Reason::ExitsOnly:
+            return "exits_only";
         case Reason::None:
             break;
     }
@@ -95,6 +97,25 @@ bool RiskPipeline::is_reducing(const StrategyOrder& order, const RiskContext& co
     return std::abs(projected_position(order, context)) < std::abs(current_position(context));
 }
 
+bool RiskPipeline::is_exits_only(const StrategyOrder& order, const RiskContext& context)
+{
+    // Narrower than is_reducing: a sell of nine against a long of five reduces the magnitude but flips to -4. The
+    // never-flip contract (and the kill latch) requires the projection to stay on the same side of zero or land
+    // exactly on it.
+    const int64_t current = current_position(context);
+    const int64_t projected = projected_position(order, context);
+    return current != 0 &&
+           (projected == 0 || (((current > 0) == (projected > 0)) && std::abs(projected) < std::abs(current)));
+}
+
+RiskPipeline::Decision RiskPipeline::check_exits_only(const StrategyOrder& order, const RiskContext& context)
+{
+    if (!exits_only_) return {};
+    if (is_exits_only(order, context)) return {};
+    ++exits_only_rejected_orders_;
+    return {false, Reason::ExitsOnly};
+}
+
 RiskPipeline::Decision RiskPipeline::check_kill_switch(const StrategyOrder& order,
                                                        const RiskContext& context)
 {
@@ -106,12 +127,7 @@ RiskPipeline::Decision RiskPipeline::check_kill_switch(const StrategyOrder& orde
     // What it allows is narrower than `is_reducing`, which compares magnitudes: a sell of nine against a long of five
     // is a *flip* to minus four, and this predicate calls that a reduction. A halt must not open a new short in the
     // other direction, so the order has to exit only -- towards zero, on the same side, or exactly to flat.
-    const int64_t current = current_position(context);
-    const int64_t projected = projected_position(order, context);
-    const bool exits_only =
-        current != 0 &&
-        (projected == 0 || (((current > 0) == (projected > 0)) && std::abs(projected) < std::abs(current)));
-    if (exits_only) return {};
+    if (is_exits_only(order, context)) return {};
     ++kill_switch_rejected_orders_;
     return {false, Reason::KillSwitch};
 }

@@ -867,7 +867,7 @@ int Application::run_l2_session_mode() const
 
     // The session's end, before the final mark: closing the position is what makes the [PNL] below a realized
     // result rather than a mark, and pricing the exit is the only way to say what the mark was optimistic by.
-    if (cfg_.close_out) close_out.close_out(true);
+    if (close_out_on_stop_requested(cfg_, live_driver.enabled())) close_out.close_out(true);
     close_out.final_mark(session.final_mid());
     const MarketDataValidationSummary& validation = session.validation_summary();
     logger.log("[L2 DATA] events=", validation.events, " trades=", validation.trades,
@@ -980,6 +980,7 @@ void Application::run_multi_book_mode() const
         portfolio.set_instrument(leg->instrument);
         leg->book = std::make_unique<L2OrderBook>(leg->instrument.tick_size);
         leg->strategy = make_strategy(cfg_.strategy_name, strategy_config(leg->instrument));
+        leg->strategy->set_max_exposure_usd(cfg_.max_exposure_usd);
         leg->venue = std::make_unique<MatchingEngine>(leg->instrument.tick_size,
                                                       fee_schedule_of(leg->instrument),
                                                       engine_config(leg->instrument));

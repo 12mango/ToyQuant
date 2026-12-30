@@ -272,5 +272,32 @@ int main()
                RiskPipeline::Reason::Position);
     }
 
+    {
+        // Phase 1 never-flip latch: while exits_only is set, a reducing order is allowed, an adding order and a
+        // flip (sell 6 against a long 5, or buy 6 against a short 5) are refused with their own reason. The latch
+        // is independent of the loss kill switch.
+        RiskPipeline risk;
+        risk.set_exits_only(true);
+        RiskContext long_ctx = fixture.context(5);
+        assert(risk.check(make_order(Side::Sell, 100.0, 2), long_ctx).allowed);
+        assert(risk.check(make_order(Side::Sell, 100.0, 5), long_ctx).allowed);
+        auto decision = risk.check(make_order(Side::Sell, 100.0, 6), long_ctx);
+        assert(!decision.allowed && decision.reason == RiskPipeline::Reason::ExitsOnly);
+        assert(risk.check(make_order(Side::Buy, 100.0, 1), long_ctx).reason ==
+               RiskPipeline::Reason::ExitsOnly);
+        RiskContext short_ctx = fixture.context(-5);
+        assert(risk.check(make_order(Side::Buy, 100.0, 5), short_ctx).allowed);
+        assert(risk.check(make_order(Side::Buy, 100.0, 6), short_ctx).reason ==
+               RiskPipeline::Reason::ExitsOnly);
+        assert(risk.check(make_order(Side::Sell, 100.0, 1), short_ctx).reason ==
+               RiskPipeline::Reason::ExitsOnly);
+        assert(risk.exits_only_rejected_orders() == 4);
+        assert(risk.check(make_order(Side::Buy, 100.0, 1), fixture.context(0)).reason ==
+               RiskPipeline::Reason::ExitsOnly);  // a flat book has nothing to exit
+        risk.set_exits_only(false);
+        assert(risk.check(make_order(Side::Buy, 100.0, 1), long_ctx).allowed);
+        assert(risk.check(make_order(Side::Buy, 100.0, 1), fixture.context(0)).allowed);
+    }
+
     return 0;
 }
