@@ -81,7 +81,7 @@ kept catching the log mid-rewrite on 2026-12-29 15:40Z and exhausted five retrie
 | the window's row | `bash tools/ops/dispatch_deploy.sh window --seat <seat>` | submissions, cancels, post-only declines, rate-limited, refresh and pause counts; a no-seat `window` on a templated host refuses and names the seats |
 | the venue's fills | `bash tools/ops/dispatch_deploy.sh run --ops fills --seat <seat> --since <ISO> --until <ISO>` | one CSV row a fill and a `net_contracts` summary, read from the venue because the order record is truncated at the next session start |
 | the day's record | `bash tools/ops/dispatch_deploy.sh record --since <ISO> --until <ISO>` | fills, fees, the post-only split, the round trip's p50/p90/p99 |
-| the report | `bash tools/ops/dispatch_deploy.sh run --ops report --at <ISO>` | the ledger row's `window_start_utc` names the window the record spans; a window that held more than one session (a mid-window restart) sums the sessions' `[PNL]`/`[PORTFOLIO]`/`[EXECUTION]` summaries, and the `sessions` column says how many. A printed summary whose session began before the window is excluded from the row (its end-state block with it) and named in the `mixed_session` column; the verdict still fails `session_started_before` for it, so the row is `INCOMPLETE` with the old session's numbers out (2026-12-30, after UP 12-29 booked a 61-hour session's 2,123 fills a second time). Starts are found once per window: an in-window `[START]` line answers its summary and the rest share one journal scan; each seat is bounded at 90 s inside the report unit's 300 s and prints a timing line. The `fills` floor follows the window's length (`max(3, ceil(20 x h / 24))`: 24 h -> 20, 15 h -> 13, 6 h -> 5, 3 h -> 3; a zero-trade window still fails) and the verdict prints the floor it used; a short scheduled night window (NES 00:01-06:00) is judged on 5 maker fills, not 20. A row PASSes only when its fills/net are the window's order-record rows or a printed session summary whose session began inside the window (`session_started_before`), and a synthesized tail needs the record slice covering it (`coverage`); attribution/coverage-only failures read `INCOMPLETE` (mail `[ALERT]`, subject `| INCOMPLETE (failed: ...)`), not PASS. The adapter's own `[VENUE] rate_limited` is a clause of its own: the latest real `[VENUE]` line is allowed `min(order_burst, max(0, max_orders_per_second + order_burst - venue_orders_per_second))` refusals in the window -- 4 at the live profiles (20/s, burst 4, adapter 20/s) = one two-sided re-quote -- and more fails `adapter_rate_limited`. A real `[VENUE]` line carrying the field is preferred; a scheduled ACTIVE->STANDBY close has no process-end line and is stamped from the boundary heartbeat's `venue_rate_limited_delta` window sum (the run's own `venue_orders_per_second`/`risk_orders_per_second`/`risk_order_burst` facts), and a pre-split line or an older heartbeat carrying no counter is an explicit `n/a` |
+| the report | `bash tools/ops/dispatch_deploy.sh run --ops report --at <ISO>` | the ledger row's `window_start_utc` names the window the record spans; a window that held more than one session (a mid-window restart) sums the sessions' `[PNL]`/`[PORTFOLIO]`/`[EXECUTION]` summaries, and the `sessions` column says how many. A printed summary whose session began before the window is excluded from the row (its end-state block with it) and named in the `mixed_session` column; the verdict still fails `session_started_before` for it, so the row is `INCOMPLETE` with the old session's numbers out (2026-12-30, after UP 12-29 booked a 61-hour session's 2,123 fills a second time). Starts are found once per window: an in-window `[START]` line answers its summary and the rest share one journal scan; each seat is bounded at 90 s inside the report unit's 300 s and prints a timing line. The `fills` floor follows the window's length (`max(3, ceil(20 x h / 24))`: 24 h -> 20, 15 h -> 13, 6 h -> 5, 3 h -> 3; a zero-trade window still fails) and the verdict prints the floor it used; a short scheduled night window (NES 00:01-06:00) is judged on 5 maker fills, not 20. A row PASSes only when its fills/net are the window's order-record rows or a printed session summary whose session began inside the window (`session_started_before`), and a synthesized tail needs the record slice covering it (`coverage`); attribution/coverage-only failures read `INCOMPLETE` (mail `[ALERT]`, subject `| INCOMPLETE (failed: ...)`), not PASS. The adapter's own `[VENUE] rate_limited` is a clause of its own: the latest real `[VENUE]` line is allowed `min(order_burst, max(0, max_orders_per_second + order_burst - venue_orders_per_second))` refusals in the window -- 4 at the live profiles (20/s, burst 4, adapter 20/s) = one two-sided re-quote -- and more fails `adapter_rate_limited`. A real `[VENUE]` line carrying the field is preferred; a scheduled ACTIVE->STANDBY close has no process-end line and is stamped from the boundary heartbeat's `venue_rate_limited_delta` window sum (the run's own `venue_orders_per_second`/`risk_orders_per_second`/`risk_order_burst` facts), and a pre-split line or an older heartbeat carrying no counter is an explicit `n/a`. **Phase 2/3 columns:** `config_reloads` counts `[CONFIG_RELOAD] status=applied` cut-overs in the window and `config_cutover` names each (`HH:MMZ old->new; changed=...`) -- a window with one is a mixed-config window and the mail says so; refused/nochange lines are not counted. An adopted window carries `starting_position=venue-adopted`, `adopted_position_units`, `opening_equity_usd`, `adoption_mark` and `adopted_at_utc` (empty on a flat window, and old rows read empty), and its mail notes that `net_pnl_usd` is the session PnL from adoption while `equity_usd` is absolute. `seat_close_out` reads the split switches and decides carry from the journal (`[WIND-DOWN]`; a stop with no later `[START]`; the boundary rule) rather than assuming a SIGTERM closes |
 
 A window whose record is empty is a finding, not a quiet day: `--ops orders
 --seat <seat>` prints the record's counts by kind and by reason. The engine
@@ -90,6 +90,98 @@ truncates its order record at every session start, so the unit's last
 (`/var/lib/toyquant/record-archive/`, the 30 newest sessions and a 2 GB cap a
 seat): a record read late is looked up there, and `--ops fills` reads the venue
 when the fills are older than the archive.
+
+## Changing a running seat without a restart (SIGHUP hot reload)
+
+The engine's SIGHUP handler reads **one complete sidecar** and applies it at the next safe point (the heartbeat tick,
+after the event's effects). `live_config.py --write-reload` writes it; the unit's `ExecReload` runs
+`deploy/reload_config.sh`, and the operator's `--ops reload-config` runs the same body with an approval token and an
+operator mode. A replay refuses a reload; a seat whose strategy does not support the hot set refuses too.
+
+| step | command | what it answers |
+|---|---|---|
+| change the tracked config | edit profile/manifest/risk, commit; `--ops seat --seat <s>` renders `/etc/toyquant/live-<s>.yaml` | the rendered yaml is the snapshot's source; non-hot keys are restart-required |
+| quote / refresh / skew / schedule change (no upsize) | `--ops reload-config --seat <s> --intent quote` (or `resize`, `mode`) | reader writes the v2 snapshot and HUPs; the seat journal shows `[CONFIG_RELOAD] status=applied` |
+| a size or risk-envelope increase | `--ops reload-config --seat <s> --intent resize --owner-go <token>` | an upsize is refused without a non-empty `--owner-go` and `source=operator`; a downsize needs neither |
+| operator drain / release | `--ops reload-config --seat <s> --mode drain` / `--mode active` (or `schedule`) | `drain` arms the reduce-only clamp; release restores the row; `standby` is boundary-only |
+| rollback | revert the tracked config, `--ops seat --seat <s>`, then `--ops reload-config --seat <s> --intent rollback` | the applied line records `rollback_of`; a restart stays the fallback for a restart-required field |
+
+**Hot set (complete snapshot):** `target_notional_usd` (N0), `usd_cap_k` (K), `usd_cap_stop_mult`,
+`usd_cap_exposure_mult`, `kill_switch_loss_usd`, `max_exposure_usd`, `inventory_limit` (K=0), `refresh_price_bps` xor
+`refresh_price_ticks`, `as_skew_bps`, `skew_limit`, `linear_skew_off`, `as_skew_steady`, `as_skew_vol_scale_ref_bps`,
+`as_skew_inward_round`, `mode` (`schedule|active|drain`) and the `schedule` table. Everything else -- `close_out`,
+`kill_switch_reduce_only`, adapter/venue caps, order-path flags, instruments, endpoints, schema keys, the binary -- is
+**restart-required**; the reader refuses a changed non-hot key by name (`restart-required:<key>`). A linked USD-cap
+change must keep `N0 > 0`, `stop = s*K*N0` and `exposure = e*K*N0`; turning an armed limit to 0 is refused.
+
+**The acceptance read** is the seat journal's cut-over line and the runtime JSON:
+
+- `[CONFIG_RELOAD] at=<ISO> status=applied source=operator intent=resize apply=now version=2 old=<hash12>
+  new=<hash12> old_sched=<hash12> new_sched=<hash12> rows=<n> changed=<field:old->new,...> q=<units>
+  l_max_ct=<n> wall_usd=<usd> drain=<0|1> drain_reason=<none|mode|over_l_max|over_exposure|no_mark> owner_go=<token|->
+  rollback_of=<hash12|->`.
+- **`runtime-<seat>.json` is atomically rewritten in the same transaction** (`target_notional_usd`, `usd_cap_k`,
+  `kill_switch_loss_usd`, `max_exposure_usd`, `refresh_price_bps`, `refresh_price_ticks`, the skew fields, `mode`,
+  `drain`, `drain_reason`, `config_hash`, `config_version`, `last_reload_utc`, `reload_refusals`), so `--ops verify`,
+  `health_schedule` and the report never read the old N0/stop/exposure/refresh. `health_schedule` cross-checks the
+  runtime `config_hash` and hot fields against the sidecar.
+- A refused, stale (`at` not newer than the last applied), hash-mismatched, malformed or upsize-without-GO sidecar
+  leaves the old config, orders and runtime fields in place and logs `status=refused reason=...`; `nochange` logs the
+  equal hashes and writes nothing. A refused reload increments `reload_refusals` in the runtime.
+
+**Properties a reload may not break.** It never closes or flattens: a standby row applied with `apply=now` swaps the
+regime and pulls quotes, no `[WIND-DOWN]`; `mode=standby` is refused; a reload never clears HALTED, the kill latch,
+the dirty lock or the adapter cap, and never re-arms an order budget. While draining, only the reducing side may quote
+and its total committed quantity stays at or below `|q|` (the same Phase 1 clamp and `exits_only` latch); a derived
+over-cap/over-exposure condition is re-evaluated every view and releases itself, while an explicit `mode=drain`
+persists until a newer snapshot says `active` or `schedule`. With `apply=boundary`, the hot scalars swap at the safe
+point but the row takes effect at its next boundary.
+
+**First reload after a deploy.** The reader's restart-required diff compares the new yaml with the rendered yaml saved
+beside the sidecar; the very first `--write-reload` has no baseline, so run a no-op `--ops reload-config --seat <s>`
+right after the deploy (it logs `status=nochange` and seeds `<sidecar>.yaml`). `--ops reload` (the unit's `ExecReload`)
+is the same v2 path without an owner token: a downsize, quote, skew, schedule or mode change is accepted and an upsize
+is refused. The control-plane patrol (`gate_patrol.py`) keeps writing the v1 schedule-only sidecar.
+
+## Starting a seat on a carried position (venue-adopted start)
+
+A seat whose live yaml sets `engine.starting_position: venue-adopted` (with `engine.starting_cash: venue` and a live
+order leg; the default is `flat`, and a replay refuses the key) starts by adopting the venue's own position instead of
+opening the ledger flat. `engine.adopt_over_cap: refuse` is the default; `drain` is an explicit owner key that adopts an
+over-bound position to work it down closing-side only.
+
+The engine, before any quote, and before the ledger opens: probes the new `PENDING_INST` frame read-only (an old relay
+that cannot answer refuses -- it never falls back to the account-wide `PENDING`); cancels **only this instrument's**
+pending ids in bounded rounds until the set is empty (two rounds without progress refuse); reads `POSITION_FULL`
+until two consecutive readings agree on units, convention and coin -- the mark is required to be positive, not compared
+-- re-checking pending after each (a late fill or a reappearing pending retries the sequence); reads the opening `EQUITY`; and checks the bound
+`|q| contracts <= L0_ct(mark)` and `|q|*mark*ctVal <= max_exposure_usd`. Anything unknown -- position, pending, mark,
+equity, unit convention, a non-integral contract -- refuses before a quote, with no adoption and no flatten. The
+position is then adopted at the opening venue equity and the adoption mark, `entry_fees = 0`, with the strategy's
+average entry, episode mid and aging/hold clocks seeded at the adoption moment. The logs are
+`[START] step=position-adopt q_units=... q_contracts=... mark=... avg_px=... equity=... l_max_ct=... exposure_usd=...
+cap_usd=... pending=0 mode=adopt|adopt-drain cancels=...` and
+`[RECON] baseline position_units=... source=venue-adopted at=start ...` (the at-start comparison is a tautology; the
+**at-end** recon is the accounting check). An over-bound position refuses by default; with `drain` it is adopted
+closing-side only and never flips.
+
+Operator chain for a carried start (a planned stop or a crash/watchdog stop, with the venue's position verified):
+
+1. The live yaml and manifest carry `starting_position: venue-adopted`; `--ops seat --seat <s>` renders it (a flat
+   seat is unchanged and prints no adopted line).
+2. If a dirty lock or today's HALTED lock is present, verify the venue and run `--ops unlock`; the adopted start
+   refuses both before touching a unit, and `--ops seat-start`'s precheck reports the read-only venue position/pending.
+3. `--ops seat-start --seat <s>` starts the pair in the deterministic order; `--ops verify --seat <s>` shows the
+   adoption markers (`--ops verify` reads `starting_position_mode`, `adopted_position_units`, `adoption_mark`,
+   `opening_equity_usd`, `adopted_at_utc`, `pending_at_start`, `adopted_drain`).
+4. `--ops restart` over an active/open seat is **not** the adopted path: the guard stays fail-closed and names
+   `--ops seat-start` for a `venue-adopted` seat. `--ops flatten` remains the emergency whole-position exit and is
+   never called by the adopted start.
+
+Nothing in this section changes a default seat: `starting_position` defaults to `flat` and the flat start runs the
+original path (same queries, same log lines, same refusal of a carried position). The new relay frames are pure
+additions; old `PENDING`/`POSITION` answers are unchanged. `daily_report`'s adoption markers and the report's
+`config_reloads` columns land with the report change after the 00:05Z timing row.
 
 ## Promoting a profile or a new instrument
 
@@ -100,6 +192,14 @@ when the fills are older than the archive.
 | sizing fill (profile + seat ceiling + seats_risk) | `--ops seat` -> `--ops restart` -> status, health, seats, tail-logs, orders, account (8 dispatches) | **`--ops seat --seat <s>` -> `--ops restart --seat <s>` -> `--ops verify --seat <s>`** (3; verify replaces 5-6 reads) |
 | new scheduled seat | `--ops seat` -> `--ops stop` -> `--ops set-env` x2 -> deploy -> `--ops seat-start` -> 5-6 reads (11-12 dispatches) | **`--ops seat --seat <s>`** (renders the two env facts from the manifest, writes the new-seat hold) -> **deploy** -> **`--ops seat-start --seat <s>`** -> **`--ops verify --seat <s>`** (4; 3 dispatches + the deploy that was already required) |
 | each dispatch's local predeploy | 145.6–183 s full self-tests (67–103 s on 12-15) | read 2 s idle / 13.4 s loaded; write ~27–37 s (only the scripts the action ships/runs) |
+
+**With the Phase 2/3 binary (after the combined deploy), a hot-field sizing change needs no restart:**
+`--ops seat --seat <s>` -> `--ops reload-config --seat <s> --intent resize --owner-go <token>` -> `--ops verify --seat <s>`.
+The hot set is the size/stop/exposure/refresh/skew/schedule set above; a changed restart-required field is refused by
+name and still needs `--ops restart --seat <s>` (or `--ops stop`/`--ops seat-start` if a position is carried). A card in
+the first row remains valid and is the path for a restart-required change or a rollback. A seat whose live yaml sets
+`starting_position: venue-adopted` starts by adopting the venue position (`--ops seat-start`); see the adopted-start
+section above.
 
 1. Put the profile in the tree (`profiles/<instrument>_v1.yaml`) and, for a new seat, its manifest
    (`config/seats/<seat>.yaml`). A new seat's manifest should name `order_inst_code: <OKX instIdCode>` and
@@ -223,6 +323,19 @@ not a script revert.
 > A halt is an action by a person. Do not restart the seat by hand to "see if it
 > works"; a restart inside a window starts a second session with its own
 > `[RECON]` and splits one day's record into two.
+
+**What a stop leaves.** On the current binary a clean stop/SIGTERM is **cancel-only by default**
+(`close_out_on_stop` defaults false): the engine cancels its resting orders, prints the position it left and exits; the
+scheduled STANDBY boundary still closes out (`close_out_on_boundary` defaults true behind the legacy `close_out`
+master). The binary deployed before Phase 1 still ran the end close-out on SIGTERM when `close_out: true` -- the
+2026-12-30 UP switch stopped that binary and it flattened 65 residual contracts -- so read the stop journal
+(`[SHUTDOWN] step=done`, `[WIND-DOWN]` absent/present, `[RECON] at=end position`) rather than assume either shape.
+`--ops flatten` is always the explicit next step when a position should be closed; the offline D7 drill
+(`tools/live/stop_position_drill.py`) pins both shapes on the new binary (position kept with `close_out_on_stop=false`,
+closed with `true`, the dirty lock kept whenever a position is carried -- a matching carried-position end recon is not a
+flat end -- and an `apply=now` standby reload never closing). Because a carried stop keeps the lock, the next start
+reads it: a flat start refuses at the at-start position break, and an adopted start refuses until the operator verifies
+the venue and runs `--ops unlock`.
 
 A venue maintenance window is a fourth state to read before acting: `triage`'s calendar block and `--ops verify` say
 `calendar: status=closed until=<UTC> reason=...`, the guard accepts a degraded standby seat (skew is a strategy fact,

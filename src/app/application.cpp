@@ -880,7 +880,15 @@ int Application::run_l2_session_mode() const
         // Preconditions, all fail-closed and all before the first cancel: no HALTED lock for today, no existing dirty
         // lock (never overwritten -- the operator unlocks after human verification), and the exclusive start lock so
         // neither a manual start nor the unit can interleave two cancel/adopt sequences. A refusal here leaves the
-        // venue untouched: no cancel, no adoption, no flatten.
+        // venue untouched: no cancel, no adoption, no flatten. The seat identity (`TOYQUANT_SEAT`) and the runtime
+        // path are what name the HALTED/dirty/start-lock files: an adopted start without them would skip every lock
+        // check, so it refuses instead of adopting unguarded.
+        if (live_seat.empty() || dirty_lock_path.empty())
+        {
+            logger.log("[GATE] refusing adopted start: TOYQUANT_SEAT and --runtime-json are required to name the "
+                       "HALTED/dirty/start-lock files; no cancel was issued");
+            throw std::runtime_error("at=start position-adopt refused: TOYQUANT_SEAT and --runtime-json are required");
+        }
         const int64_t now_ms = wall_clock_ms();
         if (!live_seat.empty())
         {
@@ -1073,7 +1081,13 @@ int Application::run_l2_session_mode() const
         }
         else
         {
-            logger.log("[GATE] dirty lock kept: the at=end position check is not clean");
+            const PortfolioPosition* end_held = session.portfolio().find_position(cfg_.symbol);
+            const bool carried = end_held != nullptr && end_held->quantity != 0;
+            if (carried)
+                logger.log("[GATE] dirty lock kept: the position is carried (", end_held->quantity,
+                           " units); verify the venue and run --ops unlock before the next start");
+            else
+                logger.log("[GATE] dirty lock kept: the at=end position check is not clean");
         }
     }
     recorder.flush_orders_and_log(logger);

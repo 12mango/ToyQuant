@@ -183,7 +183,10 @@ def journal_facts(tail):
         equity = first_number(r"(?:venue_equity_usd|equity_usd|equity)=([0-9.]+)", clean)
         if equity is not None:
             facts["equity"] = equity
-        if "[RECON] at=start" in clean:
+        # A flat start prints `[RECON] at=start ...`; a Phase 3 adopted start prints `[RECON] baseline ... at=start ...`
+        # (its at-start comparison is a tautology by construction). Either is the start's equity line; without this the
+        # started mail for an adopted start would always wait the full 15 s.
+        if "[RECON] at=start" in clean or ("[RECON] baseline" in clean and "at=start" in clean):
             facts["recon"] = clean
         position = None
         for pattern in (r"position=(-?\d+)", r"pos=(-?\d+)", r"position_units=(-?\d+)"):
@@ -569,6 +572,16 @@ def self_test():
     assert not any("min_commission_per_order" in line for line in kept), kept
 
     # Rule 2: the start mail carries the seat, the cell, the fee and the shield, in the subject and the body.
+    # A Phase 3 adopted start's baseline line is the start's equity line too (no 15 s wait in the started mail).
+    TAIL_ADOPTED = (
+        "Dec 31 00:00:02 toyquant-test bash[1]: [START] step=position-adopt q_units=-6960000000 q_contracts=-696 "
+        "mark=0.0128 avg_px=0.01271 equity=1964.07 l_max_ct=700 exposure_usd=89.08 cap_usd=600 pending=0 mode=adopt cancels=2\n"
+        "Dec 31 00:00:02 toyquant-test bash[1]: [RECON] baseline position_units=-6960000000 source=venue-adopted at=start "
+        "mark=0.0128 avg_px=0.01271 opening_equity_usd=1964.07 entry_fees_attributed=0 pre_adoption_pnl=in_opening_equity\n"
+        "Dec 31 00:00:02 toyquant-test bash[1]: [START] step=market-feed endpoint=127.0.0.1:8765 target=/\n")
+    adopted_facts = journal_facts(TAIL_ADOPTED)
+    assert "[RECON] baseline" in adopted_facts["recon"] and "at=start" in adopted_facts["recon"], adopted_facts
+    assert len(adopted_facts["started"]) == 2 and adopted_facts["position"] == -6960000000, adopted_facts
     subject, body = compose_started("toyquant-live@up", state, TAIL_STARTED, lines=5)
     assert subject.startswith("[ToyQuant ✅] UP 启动 | 12/35 | 冷却盾: OFF"), subject
     for needle in ("UP-USDT-SWAP", "486.84", "2 bps", "127.0.0.1:8765", "127.0.0.1:8766", "clip 12 / cap 35"):

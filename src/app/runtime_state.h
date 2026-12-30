@@ -63,7 +63,7 @@ struct RuntimeState
     // failure. `config_hash` is the canonical hash of the effective hot config (a v2 sidecar's `config_hash` when
     // one has been applied, the startup flags' hash before that); `last_reload_utc` is the last APPLIED sidecar's
     // `at` (empty before any); `reload_refusals` counts refused sidecars and `config_version` is the last applied
-    // sidecar's version (1 = startup flags). `drain` is the invariant's current state and `drain_reason` names why.
+    // sidecar's version (1 = startup flags or a v1 schedule-only reload; 2 = the first v2 snapshot, +1 per applied v2). `drain` is the invariant's current state and `drain_reason` names why.
     double target_notional_usd{0.0};
     double usd_cap_k{0.0};
     double kill_switch_loss_usd{0.0};

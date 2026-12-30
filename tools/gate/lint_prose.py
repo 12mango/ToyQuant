@@ -307,6 +307,11 @@ def main():
                         # `deploy/start_seat.sh`'s repair-only switch: it fixes the two files' identity and reports,
                         # and starts nothing -- the action's dry half, named in the tool's own inventory line.
                         "--no-start",
+                        # `deploy/reload_config.sh` and `tools/live/live_config.py`'s hot-reload writer: the v2
+                        # sidecar flags, the owner's upsize token and the operator mode. None is an engine flag; the
+                        # engine reads the sidecar the writer produces, and a document naming them describes the
+                        # reload sequence.
+                        "--write-reload", "--write-schedule", "--owner-go", "--intent", "--mode",
                         # `deploy/order_summary.py`'s three: which record, which instrument's rows, and how many rows to
                         # print last. The record is a file the tool reads, not a run the engine makes.
                         "--file", "--symbol", "--tail",

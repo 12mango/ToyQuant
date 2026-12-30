@@ -1764,8 +1764,13 @@ class RestPlacer:
             return None
         order_ids = []
         for row in answer.get("data") or []:
-            if inst_id and row.get("instId") != inst_id:
-                continue
+            if inst_id:
+                # A row that does not name its instrument cannot be attributed: treating it as "not this seat's"
+                # would read unknown working orders as pending 0 and let an adopted start begin over them. Fail closed.
+                if row.get("instId") in (None, ""):
+                    return None
+                if row.get("instId") != inst_id:
+                    continue
             try:
                 order_ids.append(int(row.get("ordId", "")))
             except (TypeError, ValueError):
@@ -1842,7 +1847,12 @@ class RestPlacer:
         avg = 0.0
         rows = list(answer.get("data") or [])
         for row in rows:
-            if row.get("instId") not in (None, instrument):
+            row_inst = row.get("instId")
+            # An instrument-scoped full-position read with a row that does not name its instrument is unknown, not
+            # this seat: fail closed rather than book a guess. A row naming another instrument is filtered out.
+            if row_inst in (None, ""):
+                return None
+            if row_inst != instrument:
                 continue
             try:
                 contracts += float(row.get("pos", "0") or 0)
@@ -2667,6 +2677,17 @@ def self_test():
     rest.get = lambda path: None
     assert rest.pending_orders(inst_id="BTC-USDT-SWAP") is None
     assert rest.position_full("BTC-USDT-SWAP") is None
+    # A row that names no instrument is unknown, not another seat's: PENDING_INST/POSITION_FULL answer unavailable
+    # rather than reading it as an empty pending set or a flat position.
+    class Nameless(Surface):
+        def get(self, path):
+            if path.startswith("/api/v5/trade/orders-pending"):
+                return {"code": "0", "data": [{"ordId": "41"}]}
+            return {"code": "0", "data": [{"pos": "2", "markPx": "101"}]}
+    nameless = RestPlacer.__new__(RestPlacer)
+    nameless.get = Nameless().get
+    assert nameless.pending_orders(inst_id="BTC-USDT-SWAP") is None
+    assert nameless.position_full("BTC-USDT-SWAP") is None
 
     # A line the channel does not understand is refused with a reason rather than guessed at.
     for bad in ("FILL 7 1 1", "ORDER 7 BTC-USDT-SWAP X 1 1 Gtc", "CANCEL", "ORDER 7 BTC-USDT-SWAP B 0 100000 Gtc",

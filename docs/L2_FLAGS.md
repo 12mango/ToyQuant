@@ -84,6 +84,8 @@ watch a position build names both: `--order-size=10 --inventory-limit=100`.
 | output | `--metrics`, `--trace-order`, `--record` | each adds a line or a file and changes no number |
 | the one that does change a number | `--close-out`, `--close-out-cross-bps` | flattens the carried position at the touch and prints `[WIND-DOWN]`, so `[PNL]` becomes realisable instead of a mark; the band puts the closing IOC through the midpoint for a live venue whose book is not the market leg's last snapshot |
 | live stop vs boundary close (2026-12-30) | `--close-out-on-stop`, `--close-out-on-boundary` | the live SIGTERM stop default is cancel-only (`--close-out-on-stop` default false; the 2026-12-30 stop with `close_out:true` flattened 65 residual contracts); `--close-out-on-boundary` (default true) keeps the scheduled STANDBY boundary close behind the legacy `--close-out` master; a reload or patrol `apply=now` never closes; `--close-out` still drives a replay's end-of-feed close |
+| hot reload (Phase 2, 2026-12-31) | `live_config.py --write-reload` v2 sidecar (SIGHUP) | a complete, versioned, hash-verified hot snapshot the engine validates whole-file and applies at the next safe point: N0/K/stop/exposure, refresh bps xor ticks, skew, operator `mode=active|drain|schedule` + `owner_go` (an upsize needs the token and `source=operator`), the schedule table; a reload never closes/flattens, never clears HALTED/kill/dirty/adapter-cap, arms drain before swapping, and atomically rewrites `runtime-<seat>.json` in the same transaction; non-hot fields are restart-required and refused by name. See `docs/LIVE_OPS.md` |
+| adopted start (Phase 3, 2026-12-31) | `--starting-position=venue-adopted`, `--adopt-over-cap=refuse|drain` | `ws` + `--live-orders` + `--starting-cash=venue` only; default `flat` (the flat path is unchanged). The engine probes `PENDING_INST` read-only, cancels only this instrument's pending to zero, reads `POSITION_FULL` until two readings agree (re-checking pending), reads opening equity and bounds `|q|` against `L0_ct(mark)` and `max_exposure_usd`; over-bound refuses by default, `drain` adopts closing-side only; unknown refuses before any quote; adoption basis is opening venue equity + adoption mark, `entry_fees=0`, aging seeded at adoption; at-start recon is a tautology, at-end is the check. See `docs/LIVE_OPS.md` |
 | the reduce-only exit | `--reduce-only-exit` | inside the wind-down the closing side becomes a taker at the touch, for what is carried and never more: it flattens instead of walking, never opens the other side and never flips, and `--close-out` stays the fallback for a partial fill. Off by default, so every recorded wind-down row stands. **Measured 2026-12-01** on the seat's 28 days at `01:30-04:30`, `(19,70)`, clip 1, 100 ms, the L4-open 26: the exit leaves a median position of **1 contract against 3** and costs **+3.07 bps on the settle line, -0.40 net bps and +0.0065 USD a day** against the passive wind-down -- cheaper than the recorded market close (10 contracts **-7.67 bps**, 50 **-11.55** at 04:30) but not free **D1 (2026-12-21):** requires the wind-down clock; inert without it (warning, no refusal) so NES's current profile is unchanged; explicit `--wind-down-end` + `--wind-down-skew-minutes` activates the existing taker path. |
 | the handover a replay cannot fill | `--settle-residual`, `--settle-taker-bps`, `--settle-slippage-ticks` | prices the leftover position against the far touch plus N ticks with a taker fee and prints `[SETTLE]` **beside** `[PNL]`; needs one book, and off by default leaves every recorded line where it was |
 | session | `--snapshot-out`, `--snapshot-in` | **`l2_replay` only**: a session is written and resumed against a replay's own clock, and `ws` refuses both -- a live session reconciles against the venue instead (`[RECON]`). See below: the account comes back, the strategy's own state does not |
@@ -383,6 +385,40 @@ without it.
 
 **The regime schedule.** `--schedule=` is the seat's regime table: `<start>-<stop>,<mode>,<clip>,<cap>,<spread>,<skew>` rows joined by `;`, a tiling of the UTC day from 00:00 to 24:00 with no gap or overlap, each row one of `active`, `reduce_only`, `wind_down` or `standby` and carrying the engine's own units for the size pair. `tools/live/live_config.py` serializes a seat's `schedule:` block into this one argument and validates the tiling where the file is read. A row's sixth field is the A-S skew: validation refuses a non-zero row skew without `--as-skew-steady` or a later finite clock (D2), and `live_config --check` refuses a live profile whose row skew has no `as_skew_steady: true` (the finite clock is replay-CLI only). **The runtime state file.** `--runtime-json=PATH` is where a live session writes its state for the health check: the regime and its parameters, the position, the schedule hash and row count, the next boundary, the last transition and the halted latch, plus the adapter cap latch and order-budget counters (`adapter_cap`, `orders_sent`, `max_orders`, `refused_by_adapter`, `refused_delta`, `risk_paused`, `kill_switch`), the adapter rate counter and allowance windows (`venue_rate_limited`, `venue_rate_limited_delta`, `venue_orders_per_second`, `risk_orders_per_second`, `risk_order_burst`) that the daily report's standby-close stamp reads, and the strategy counters (`jump_pauses`, `advance_skips`) that the guard and health read, atomically rewritten at the heartbeat and every transition. The unit names the path; the seat's trading configuration does not carry it.
 
+**The SIGHUP hot reload (Phase 2).** `live_config.py --write-reload` writes a v2 complete snapshot (`version=2`, an
+envelope of `at/source/intent/owner_go/apply`, `config_hash` over the canonical payload and `schedule_hash`, the hot
+key set and the `schedule` table); `deploy/reload_config.sh` writes it and sends `kill -HUP` to the seat's `MainPID`
+(the unit's `ExecReload` and `--ops reload-config` are the same body, the latter carrying `--owner-go`/`--mode`). The
+engine's handler validates the whole file without trusting the reader (structure, version, envelope, hashes, rows,
+`refresh_price_bps` xor `refresh_price_ticks`, USD-cap linkage, `K`/`inventory_limit`, stale `at`, cannot-disable an
+armed limit, upsize needs `owner_go` + `source=operator`, wall against the current mark), logs one
+`[CONFIG_RELOAD] at=... status=applied|refused|nochange ...` cut-over line, and applies at the heartbeat safe point:
+**arm the drain gate before swapping** the strategy/pipeline/schedule, then atomically rewrite `runtime-<seat>.json`
+with the effective `target_notional_usd`/`usd_cap_k`/`kill_switch_loss_usd`/`max_exposure_usd`/refresh/skew/`mode`/
+`drain`/`config_hash`/`config_version`/`last_reload_utc`/`reload_refusals` fields. A reload never closes out
+(`from_reload` reuses Phase 1's suppression; a standby row with `apply=now` swaps the regime and pulls quotes, no
+`[WIND-DOWN]`; `mode=standby` is refused), never clears HALTED, the kill latch, the dirty lock or the adapter cap, and
+never re-arms an order budget. `mode=drain` arms the same never-flip invariant as the Phase 1 clamp and
+`exits_only` latch -- reducing side only, total committed closing quantity at or below `|q|`, no sign flip; a derived
+over-cap/over-exposure condition is re-evaluated every view, while an explicit drain persists until a newer snapshot
+says `active` or `schedule`. The reader's restart-required diff compares the new yaml with the rendered yaml saved
+beside the sidecar; the first `--write-reload` after a deploy has no baseline, so run a no-op reload to seed it. A v1
+schedule-only sidecar (the control-plane patrol) keeps its old path.
+
+**The adopted start (Phase 3).** `--starting-position=venue-adopted` (with `--live-orders` and `--starting-cash=venue`)
+replaces the flat open: before any quote the engine probes `PENDING_INST` read-only, cancels only this instrument's
+pending ids in bounded rounds (a round with no progress refuses), confirms pending 0, reads `POSITION_FULL` until two
+readings agree on units, convention and coin (re-checking pending after each), reads the opening `EQUITY`, checks the
+bound (`|q| contracts <= L0_ct(mark)` under the USD cap, <= schedule-row/inventory cap otherwise; `exposure <=
+max_exposure_usd`), and adopts the position at the opening venue equity and the adoption mark with `entry_fees = 0`,
+seeding the strategy's average entry, episode mid and aging/hold clocks at the adoption moment. Unknown position, pending,
+mark, equity or unit convention refuses before a quote; an over-bound position refuses by default, and
+`--adopt-over-cap=drain` adopts it closing-side only through the same clamp/latch. `[START] step=position-adopt ...` and
+`[RECON] baseline position_units=... source=venue-adopted at=start ...` are logged (the at-start comparison is a
+tautology; the at-end recon is the accounting check), and the runtime JSON carries the adoption markers. The relay's
+`PENDING_INST`/`POSITION_FULL` frames are pure additions: the old `PENDING`/`EQUITY`/`POSITION` answers and the flat
+start path are unchanged.
+
 **The state machine that switches on the table is the Phase 5a engine increment**: the table parses and validates today, and a run refuses the flag by name rather than accepting a table it would quote the base parameters through.
 
 ## The Phase-0 iteration policy: I1/I2/I3 (default off)
@@ -537,6 +573,7 @@ The live schema's keys, their units and who may change them. `python3 tools/gate
 
 | key | unit | authority |
 |---|---|---|
+| engine.adopt_over_cap | mode | OWNER_ONLY |
 | engine.advance_debounce_ms | milliseconds | AGENT_TUNABLE |
 | engine.aging_activity_hi | ratio | AGENT_TUNABLE |
 | engine.aging_activity_lo | ratio | AGENT_TUNABLE |
@@ -563,6 +600,8 @@ The live schema's keys, their units and who may change them. `python3 tools/gate
 | engine.clip_taper_p | ratio | OWNER_ONLY |
 | engine.close_out | switch | OWNER_ONLY |
 | engine.close_out_cross_bps | bps | OWNER_ONLY |
+| engine.close_out_on_boundary | switch | OWNER_ONLY |
+| engine.close_out_on_stop | switch | OWNER_ONLY |
 | engine.delta0_spread | switch | OWNER_ONLY |
 | engine.depth_depletion_pct | percent | AGENT_TUNABLE |
 | engine.depth_depletion_ticks | ticks | AGENT_TUNABLE |
@@ -628,6 +667,7 @@ The live schema's keys, their units and who may change them. `python3 tools/gate
 | engine.signal_mode | switch | OWNER_ONLY |
 | engine.skew_limit | contracts | AGENT_TUNABLE |
 | engine.starting_cash | venue_or_usd | OWNER_ONLY |
+| engine.starting_position | mode | OWNER_ONLY |
 | engine.strategy | line | OWNER_ONLY |
 | engine.symbol | instrument_id | OWNER_ONLY |
 | engine.target_notional_usd | usd | OWNER_ONLY |

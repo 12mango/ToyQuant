@@ -289,8 +289,10 @@ bool parse_v2(const std::string& text, const std::string& origin, const std::set
     }
     hot.owner_go = need("owner_go");
     at = need("at");
-    if (!parse_utc_iso_ms(at, hot.at_ms))
+    if (!parse_utc_iso_ms(at, hot.at_ms) || hot.at_ms <= 0)
     {
+        // Epoch 0 is not a reload instant: it would make `has_last_reload` false and disable the monotonic staleness
+        // check, letting the same sidecar re-apply on every HUP. Refuse it like any other malformed `at`.
         error = "bad-at:" + at;
         return false;
     }

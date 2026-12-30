@@ -1251,6 +1251,31 @@ def _wall_check(values, snapshot: dict, *, mark=None, ct_val=None, now=None, res
                          f"(no mark to price the rounded clip; the target notional is its own floor)")
 
 
+def _runtime_engine_supports_v2(out: Path, runtime_json: Path | None) -> None:
+    """Refuse a v2 snapshot when the running engine's runtime JSON predates the v2 hot fields.
+
+    A pre-Phase-2 engine parses the same sidecar path as v1 (schedule only) and would silently ignore every hot key; the
+    engine's `config_version` is written by the Phase 2 binary at every runtime write. An existing runtime JSON without
+    it is therefore an old engine (or the old process's file before its first new heartbeat): refuse by name rather than
+    write a snapshot that would be read as schedule-only. No runtime file at all is an offline/development call and is
+    allowed; the host sequence (`reload_config.sh`) also requires the file and refuses when it is missing.
+    """
+    candidates = [runtime_json] if runtime_json is not None else []
+    derived = _runtime_path_for_out(out)
+    if derived is not None:
+        candidates.append(derived)
+    for candidate in candidates:
+        if candidate is None:
+            continue
+        try:
+            state = json.loads(Path(candidate).read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(state, dict) and "config_version" not in state:
+            raise ValueError(f"engine-predates-v2-reload: {candidate} has no config_version (the running engine predates "
+                             f"Phase 2; a v2 sidecar would be read as schedule-only) -- deploy the combined release first")
+
+
 def write_reload(config_path: str, out_path: str, *, owner_go: str = "", intent: str | None = None,
                  mode: str | None = None, source: str = "operator", apply: str = "now", at: str | None = None,
                  previous_config: str | None = None, runtime_json: str | None = None, ct_val: float | None = None,
@@ -1278,6 +1303,7 @@ def write_reload(config_path: str, out_path: str, *, owner_go: str = "", intent:
     except ValueError:
         raise ValueError(f"--at {at!r} is not a UTC `YYYY-MM-DDTHH:MM:SSZ` instant")
     runtime = Path(runtime_json) if runtime_json else None
+    _runtime_engine_supports_v2(out, runtime)
     baseline, baseline_source = _baseline_hot(values, out, runtime)
     if mode is None:
         mode = str(baseline.get("mode", "schedule")) if baseline else "schedule"
@@ -1361,16 +1387,19 @@ def write_reload(config_path: str, out_path: str, *, owner_go: str = "", intent:
     effective_ct = ct_val if ct_val is not None else _seat_ct_val(str(values.get(("engine", "symbol"), "")))
     _wall_check(values, snapshot, mark=effective_mark, ct_val=effective_ct, now=now, resolve=resolve)
 
-    # 5. render + atomic write. The baseline yaml copy is the next reload's restart-required diff.
+    # 5. render + atomic write. The baseline yaml copy is the next reload's restart-required diff. It is always the
+    # sibling `<out>.yaml`, never an explicit `--previous-config` (that is a read-only comparison source; overwriting it
+    # would rewrite a tracked profile).
     lines = ["# written by live_config.py --write-reload", "version=2", f"at={at}", f"source={source}",
              f"intent={intent}", f"owner_go={owner_go}", f"apply={apply}", f"config_hash={config_hash}",
              f"schedule_hash={schedule_hash}", hot_canonical_payload(snapshot).rstrip("\n")]
     staging = out.with_suffix(out.suffix + ".tmp")
     staging.write_text("\n".join(lines) + "\n")
     staging.replace(out)
-    yaml_staging = previous_yaml.with_suffix(previous_yaml.suffix + ".tmp")
+    baseline_yaml = out.with_suffix(".yaml")
+    yaml_staging = baseline_yaml.with_suffix(baseline_yaml.suffix + ".tmp")
     yaml_staging.write_text(Path(config_path).read_text())
-    yaml_staging.replace(previous_yaml)
+    yaml_staging.replace(baseline_yaml)
     changed_parts = []
     for field in HOT_PAYLOAD_ORDER:
         if baseline is None or field not in baseline:

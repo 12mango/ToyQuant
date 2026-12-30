@@ -386,6 +386,37 @@ def scenario_main(binary: Path, work: Path):
         sc.check(wait_orders(s, lambda state: sum(1 for o in state["orders_seen"] if o["contracts"] == 44) >= 4, 12.0),
                  "the rollback did not restore the 44-contract clip")
 
+        # 6b. apply=boundary with a changed in-force row: refused (the table cannot swap under health's current-row
+        #     comparison); the old config and runtime stay.
+        boundary_rows = ['boundary: "00:00-00:01 standby 0 0 3 0"',
+                         'day: "00:01-24:00 active 100000000 500000000 3 12"']
+        text_bd = config_text(s.market.port, s.venue.port, sc.prefix, rows=boundary_rows)
+        log_start = len(s.log_lines())
+        summary, at_bd = s.reload_text(text_bd, intent="mode", mode="schedule", apply="boundary")
+        boundary_refusal = s.wait_log("status=refused reason=boundary-would-change-in-force-row", 10.0, start=log_start)
+        sc.check(boundary_refusal is not None, "an apply=boundary row change was not refused as changing the in-force row")
+        after_boundary_refusal = s.wait_runtime(
+            lambda state: state.get("reload_refusals", 0) >= 3 and state.get("config_hash") == initial_hash, 8.0)
+        sc.check(after_boundary_refusal is not None, "a refused boundary row change moved the runtime config")
+        if boundary_refusal:
+            sc.note(f"boundary row change refused: {boundary_refusal}")
+
+        # 6c. apply=boundary with only a scalar (and the same table): applied now, schedule hash unchanged, current row
+        #     unchanged (so health's current-row comparison still matches); the row waits for the next boundary.
+        text_bs = config_text(s.market.port, s.venue.port, sc.prefix, n0=14.0)
+        log_start = len(s.log_lines())
+        summary, at_bs = s.reload_text(text_bs, owner_go="OWNER-DRILL-B", intent="resize", mode="schedule",
+                                       apply="boundary")
+        boundary_applied = s.wait_log("status=applied", 10.0, start=log_start)
+        sc.check(boundary_applied is not None and "apply=boundary" in boundary_applied and
+                 "target_notional_usd:10.75->14" in boundary_applied,
+                 f"a scalar-only apply=boundary reload was not applied: {boundary_applied}")
+        after_boundary = s.wait_runtime(lambda state: abs(state.get("target_notional_usd", 0.0) - 14.0) < 1e-9, 8.0)
+        sc.check(after_boundary is not None and after_boundary.get("schedule_hash") == initial.get("schedule_hash"),
+                 "the scalar-only boundary reload moved the schedule hash or did not sync N0=14")
+        if boundary_applied:
+            sc.note(f"boundary scalar applied: {boundary_applied}")
+
         # 7. apply=now to a standby row never closes out (no position here; the D7 drill also proves it with one).
         standby_rows = ['day: "00:00-24:00 standby 0 0 3 0"']
         text_s = config_text(s.market.port, s.venue.port, sc.prefix, rows=standby_rows)

@@ -50,12 +50,25 @@ SYSTEMCTL=${SYSTEMCTL:-systemctl}
 
 cfg="$ETC_DIR/live-$SEAT.yaml"
 out="$STATE_DIR/schedule-$SEAT.txt"
+runtime="$STATE_DIR/runtime-$SEAT.json"
 [ -f "$cfg" ] || { echo "reload_config: $cfg is missing" >&2; exit 2; }
 
-# The same pre-check the unit's ExecStartPre runs: a file that would not start is not a file to reload.
-"$PYTHON" "$LIVE_CONFIG" --check "$cfg" --resolve-window || exit 1
+# The v2 sidecar is only for the Phase 2 engine. A pre-Phase-2 engine reads the same file as v1 (schedule only) and
+# would silently ignore every hot key; the engine's runtime JSON carries `config_version` from the Phase 2 binary at
+# every write. Refuse before writing/HUP when the runtime is missing or predates the field -- this is also what
+# protects a seat still running the old binary (AEON) from an accidental reload in the activation window.
+if [ ! -f "$runtime" ] || ! grep -q '"config_version"' "$runtime"; then
+  echo "reload_config: $runtime is missing or has no config_version -- the running engine predates the v2 reload (or has not written its first runtime state); refusing to write a v2 sidecar it would read as schedule-only (deploy the combined release first)" >&2
+  exit 1
+fi
 
-args=(--check "$cfg" --write-reload "$out" --resolve-window --apply "$APPLY")
+# The same pre-check the unit's ExecStartPre runs: a file that would not start is not a file to reload. `--now` is the
+# UTC clock the engine applies at, so the window overrides and the opening-clip wall both use the row in force rather
+# than minute 0.
+now_hm=$(date -u +%H:%M)
+"$PYTHON" "$LIVE_CONFIG" --check "$cfg" --resolve-window --now "$now_hm" || exit 1
+
+args=(--check "$cfg" --write-reload "$out" --resolve-window --now "$now_hm" --apply "$APPLY")
 [ -n "$OWNER_GO" ] && args+=(--owner-go "$OWNER_GO")
 [ -n "$INTENT" ] && args+=(--intent "$INTENT")
 [ -n "$MODE" ] && args+=(--mode "$MODE")

@@ -23,6 +23,9 @@ Each scenario is a claim the plan names:
   flat-parity                             flat (omitted) vs flat (written) report the same start/recon lines and first
                                           orders; no adopted lines/frames; the replay gates pin full bit-identity
   flat-carried-refusal                    flat over a carried venue position still refuses at start
+  halted-lock                             today's HALTED lock refuses the adopted start before any PENDING_INST/cancel
+  dirty-lock                              a present dirty lock refuses before any PENDING_INST/cancel and is not overwritten
+  start-flock                             a held <seat>.start flock refuses before any PENDING_INST/cancel
 
     python3 tools/live/adopt_smoke.py --binary out/build/linux-debug/toy_quant
     python3 tools/live/adopt_smoke.py --scenario adopt-long --scenario over-cap-refuse
@@ -32,6 +35,7 @@ Exit 0 only when every requested scenario passes; the verdict line is the last t
 """
 
 import argparse
+import fcntl
 import os
 import re
 import shutil
@@ -62,6 +66,7 @@ ALL_SCENARIOS = (
     "pending-not-draining", "unstable-q", "unknown-position", "unknown-mark", "unknown-equity",
     "old-relay", "two-seat-isolation", "pending-reappears", "late-fill", "late-fill-after", "retry",
     "relay-down", "flat-parity", "flat-carried-refusal",
+    "halted-lock", "dirty-lock", "start-flock",
 )
 
 
@@ -472,8 +477,24 @@ def check_adopted_start(binary, work, *, contracts, pending=(), relay_kwargs=Non
             _problem(problems, f"at=end position did not break after the late fill: {end_lines}")
         if "[GATE] dirty lock kept" not in text:
             _problem(problems, "the dirty lock was not kept after the broken end recon")
-    elif run.dirty_lock().exists():
-        _problem(problems, "the dirty lock survived a clean end recon")
+    else:
+        # The dirty lock's rule (2026-12-11 P1; 2026-12-31 flat-only clarification): only a clean end recon with a
+        # **flat** position removes it. A carried adopted position -- a matching venue==ledger recon is not a flat end
+        # -- keeps the lock for the operator to verify and `--ops unlock` before the next start. A flat adoption
+        # (q=0) and a flat end clear it.
+        last_end = end_lines[-1] if end_lines else ""
+        match = re.search(r"ledger_units=(-?\d+)", last_end)
+        carried_end = bool(match) and int(match.group(1)) != 0
+        if carried_end:
+            if "[GATE] dirty lock kept" not in text:
+                _problem(problems, "a carried adopted end did not log the dirty lock kept")
+            if not run.dirty_lock().exists():
+                _problem(problems, "the dirty lock is absent after a carried adopted end")
+        else:
+            if "[GATE] dirty lock cleared" not in text:
+                _problem(problems, "a flat adopted end did not log the dirty lock cleared")
+            if run.dirty_lock().exists():
+                _problem(problems, "the dirty lock survived a flat clean end recon")
     return problems
 
 
@@ -538,8 +559,12 @@ def scenario_two_seat_isolation(binary, work):
         _problem(problems, f"the two-seat adopted start exited {run.exit_code}")
     if _adopt_line(text) is None:
         _problem(problems, "the two-seat adopted start did not log its adoption")
-    if run.dirty_lock().exists():
-        _problem(problems, "the dirty lock survived a clean end recon")
+    # The adopted position (2 contracts) is still carried at the end: a matching carried recon is not a flat end, so
+    # the dirty lock is kept for the operator to verify and unlock before the next start.
+    if "[GATE] dirty lock kept" not in text:
+        _problem(problems, "the carried two-seat adopted end did not log the dirty lock kept")
+    if not run.dirty_lock().exists():
+        _problem(problems, "the dirty lock is absent after the carried two-seat adopted end")
     return problems
 
 
@@ -621,6 +646,78 @@ def scenario_over_cap_refuse(binary, work):
         _problem(problems, "over-cap refuse did not write the dirty lock with its reason")
     if "[GATE] refusing to quote" not in text:
         _problem(problems, "over-cap refuse did not log [GATE] refusing to quote")
+    return problems
+
+
+def scenario_halted_lock(binary, work):
+    """Today's HALTED lock refuses an adopted start before any venue query/cancel; the lock is untouched."""
+    problems = []
+    state = {"pending": [11, 12], "contracts": 2, "equity": 1000.0, "next_id": 90}
+    run = Run(binary, work, state, adopted=True, relay_kwargs={"position_reads": [2, 2]})
+    halted = run.state_dir / f"halted-testseat-{time.strftime('%Y%m%d', time.gmtime())}.lock"
+    halted.write_text("kill switch: test\n", encoding="utf-8")
+    run.start()
+    text = run.finish(signal_on_order=False, exit_wait=20.0)
+    if run.exit_code == 0:
+        _problem(problems, "an adopted start over a HALTED lock exited 0")
+    if "HALTED lock" not in text or "no cancel was issued" not in text:
+        _problem(problems, "the HALTED refusal was not named before any cancel")
+    frames = run.frames()
+    if any(f.startswith(("PENDING_INST", "CANCEL ", "ORDER ", "CLOSE ")) for f in frames):
+        _problem(problems, f"a HALTED-locked start touched the venue: {frames}")
+    if halted.read_text(encoding="utf-8") != "kill switch: test\n":
+        _problem(problems, "the HALTED lock was overwritten")
+    if run.dirty_lock().exists():
+        _problem(problems, "a HALTED refusal wrote a dirty lock")
+    return problems
+
+
+def scenario_dirty_lock(binary, work):
+    """A present dirty lock refuses before any venue query/cancel and is never overwritten."""
+    problems = []
+    state = {"pending": [11, 12], "contracts": 2, "equity": 1000.0, "next_id": 90}
+    run = Run(binary, work, state, adopted=True, relay_kwargs={"position_reads": [2, 2]})
+    lock = run.dirty_lock()
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("previous run: end recon not clean\n", encoding="utf-8")
+    run.start()
+    text = run.finish(signal_on_order=False, exit_wait=20.0)
+    if run.exit_code == 0:
+        _problem(problems, "an adopted start over a dirty lock exited 0")
+    if "dirty lock" not in text or "no cancel was issued" not in text:
+        _problem(problems, "the dirty-lock refusal was not named before any cancel")
+    frames = run.frames()
+    if any(f.startswith(("PENDING_INST", "CANCEL ", "ORDER ", "CLOSE ")) for f in frames):
+        _problem(problems, f"a dirty-locked start touched the venue: {frames}")
+    if lock.read_text(encoding="utf-8") != "previous run: end recon not clean\n":
+        _problem(problems, "the existing dirty lock was overwritten")
+    return problems
+
+
+def scenario_start_flock(binary, work):
+    """A held <seat>.start flock refuses a concurrent adopted start before any venue query/cancel."""
+    problems = []
+    state = {"pending": [11, 12], "contracts": 2, "equity": 1000.0, "next_id": 90}
+    run = Run(binary, work, state, adopted=True, relay_kwargs={"position_reads": [2, 2]})
+    start_lock = run.state_dir / "locks" / "testseat.start"
+    start_lock.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(start_lock, "w", encoding="utf-8")
+    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        run.start()
+        text = run.finish(signal_on_order=False, exit_wait=20.0)
+    finally:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+    if run.exit_code == 0:
+        _problem(problems, "an adopted start under a held start flock exited 0")
+    if "another start holds" not in text:
+        _problem(problems, "the start-flock refusal was not named")
+    frames = run.frames()
+    if any(f.startswith(("PENDING_INST", "CANCEL ", "ORDER ", "CLOSE ")) for f in frames):
+        _problem(problems, f"a flock-refused start touched the venue: {frames}")
+    if run.dirty_lock().exists():
+        _problem(problems, "a flock refusal wrote a dirty lock")
     return problems
 
 
@@ -764,6 +861,12 @@ def run_scenario(name, binary, root):
         problems += scenario_retry(binary, work)
     elif name == "over-cap-refuse":
         problems += scenario_over_cap_refuse(binary, work)
+    elif name == "halted-lock":
+        problems += scenario_halted_lock(binary, work)
+    elif name == "dirty-lock":
+        problems += scenario_dirty_lock(binary, work)
+    elif name == "start-flock":
+        problems += scenario_start_flock(binary, work)
     elif name == "flat-parity":
         problems += scenario_flat_parity(binary, work)
     elif name == "flat-carried-refusal":

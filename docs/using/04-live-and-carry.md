@@ -935,6 +935,27 @@ resting order alive at the venue. Both halves of the live path answer it in the 
    bounded by a deadline; the session then leaves with a `[SHUTDOWN] step=timeout` line rather than pretending, and the
    restart reconciles through the snapshot.
 
+**A stop no longer implies a close-out by default.** Since 2026-12-30 the engine has two close-out switches:
+`close_out_on_stop` (default **false** -- a live clean stop/SIGTERM cancels and leaves the position) and
+`close_out_on_boundary` (default **true**, still behind the legacy `close_out` master -- a scheduled STANDBY boundary
+keeps closing out). A reload or the patrol's `apply=now` never closes. The binary deployed before that split still ran
+the end close-out on SIGTERM when `close_out: true`: the 2026-12-30 UP switch stopped it and it flattened 65 residual
+contracts (`[WIND-DOWN] closed=650000000 residual=0`). Read the stop journal -- `[SHUTDOWN] step=done`, whether a
+`[WIND-DOWN]` line is present, and `[RECON] at=end position` -- instead of assuming either shape; `close_out` remains
+the legacy master for the boundary close and the replay's end-of-feed close. `--ops flatten` is the explicit way to
+close a carried position after a stop.
+
+**A carried position can be adopted at the next start.** For a seat whose live yaml sets
+`starting_position: venue-adopted` (with `starting_cash: venue`), the engine cancels only its own instrument's pending
+orders, confirms pending 0, reads two agreeing `POSITION_FULL` answers (units, convention and coin; the mark is only
+required positive), reads opening
+equity, bounds `|q|` against `L0_ct(mark)` and `max_exposure_usd`, and adopts the venue's position at the opening
+equity and adoption mark (strategy aging seeded at adoption). Unknown values or an over-bound position refuse before a
+quote; `adopt_over_cap: refuse` is the default and `drain` is an explicit owner key that adopts closing-side only. The
+flat start (`starting_position: flat`, the default) is unchanged and still refuses a carried position. See the live
+operations page for the operator chain and the `[START] step=position-adopt` / `[RECON] baseline source=venue-adopted`
+lines.
+
 The engine's sequence runs on its own 50 ms clock once the signal is seen, not one step per market tick: the first tick
 arms the machine and the loop then drives it to `done` or `timeout`. That arming is the fix for the measured hang -- on
 2026-12-01, twice (04:32 and 07:58), the stop printed `step=record` and no step after it, because the sequence was
@@ -1254,7 +1275,8 @@ menu; every action runs one SSH session and prints its result into the run's log
 | `triage` | one-command alert triage (`--since`/`--until`, `--lines`): the alert archive, failed units, package-driven restarts and upgraded packages, unit state, the needrestart exemption and the journal tails of the units that alerted, with deterministic diagnosis bullets; `dispatch_deploy.sh triage` saves the report under `out/runtime/` | nothing |
 | `journal` | a time slice (`--since`/`--until`, `--lines`) over the alert path, seat pairs, control plane, sudo/sshd/logind rows, apt/unattended/packagekit units, needrestart policy and upgrade logs | nothing |
 | `restart` | restart the relay, wait for its two ports, `preflight.sh`, restart the engine, `check_health.sh` | a session restart |
-| `stop` | graceful stop: the engine cancels what it holds and confirms zero; then prints what is left open | stops trading, does not flatten |
+| `reload-config` | the Phase 2 hot reload: the tracked `deploy/reload_config.sh` runs `live_config --write-reload` (v2 complete snapshot) and HUPs the seat; inputs `owner-go` (required for any upsize), `intent`, `mode` (`active|drain|schedule`) and `apply` (`now|boundary`); the reader refuses a changed restart-required field, an upsize without a token, a stale sidecar or an opening clip over the wall (when the mark is known; otherwise the target-notional floor) before any signal | the next quotes/limits without a restart; never closes |
+| `stop` | graceful stop: the engine cancels what it holds and confirms zero, then prints what is left open. On the current binary the default is cancel-only (`close_out_on_stop` false); the old binary could flatten a residual, so read the stop journal | stops trading, does not flatten by default; `flatten` closes |
 | `flatten` | `okx_probe.py flatten`: one market order with `reduceOnly`, then prints position and pending | closes the position |
 | `preflight` | the deploy's six checks on their own (binary, config, `[Mode]` as the service user, credentials, file modes, both sockets), starting the relay for the socket check and **not** the engine | starts the relay |
 | `diagnose` | what systemd knows about both units (load state, file path, unit-file state, stop timeout), what is on disk, the unit search path, the three timers' next fires, the host's clock, the flags the session will run with, and whether the manager can be written to | nothing |

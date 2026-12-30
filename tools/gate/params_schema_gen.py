@@ -457,9 +457,10 @@ HELP_PARAGRAPHS = {
         ),
     ),
     'limits': (
-        ('engine.max_exposure_usd', 'engine.kill_switch_loss_usd', 'engine.starting_cash'),
+        ('engine.max_exposure_usd', 'engine.kill_switch_loss_usd', 'engine.starting_cash',
+         'engine.starting_position', 'engine.adopt_over_cap'),
         (
-            '   limits: --max-exposure-usd=N is the exposure ceiling the summary measures the run against, enforced rather than reported once it is named, and --kill-switch-loss-usd=N latches when the loss reaches N dollars, closes the position it was holding at the touch and refuses every order after that. --starting-cash=USD is the cash the account starts with (default 1000), which is also that ceiling and the baseline the live venue-equity [RECON] compares against; --starting-cash=venue reads that cash from the account at start, so a balance the tests have moved needs no edit in a file\n'
+            '   limits: --max-exposure-usd=N is the exposure ceiling the summary measures the run against, enforced rather than reported once it is named, and --kill-switch-loss-usd=N latches when the loss reaches N dollars, closes the position it was holding at the touch and refuses every order after that. --starting-cash=USD is the cash the account starts with (default 1000), which is also that ceiling and the baseline the live venue-equity [RECON] compares against; --starting-cash=venue reads that cash from the account at start, so a balance the tests have moved needs no edit in a file. --starting-position=flat|venue-adopted (ws with --live-orders and --starting-cash=venue only; default flat) adopts the venue position at start after an instrument-scoped cancel loop, two agreeing position reads and the L_max/exposure bound, at the opening equity and adoption mark; --adopt-over-cap=refuse|drain decides whether an over-bound adopted position is refused (default) or adopted closing-side only, never flipped, never flattened\n'
         ),
     ),
     'risk': (

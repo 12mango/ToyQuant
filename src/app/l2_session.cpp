@@ -709,6 +709,32 @@ void L2Session::maybe_reload_config()
         refresh_runtime_state();
         return;
     }
+    // `--apply=boundary` keeps the row in force until the next boundary, but the handler swaps `schedule_` and
+    // `schedule_hash_` now: if the new table changes the row in force at this minute, `health_schedule` would compare
+    // the new table's current row against the old runtime regime and report a mismatch (and a guard alarm) for the
+    // whole wait. A boundary reload may therefore only carry a table whose in-force row is identical in both (a
+    // future-row change, or a scalar-only change with the table unchanged); a reload that changes the current row must
+    // be `apply=now` (the default). The refusal keeps the old table and runtime.
+    if (!sidecar.apply_now && !schedule_.empty())
+    {
+        const RegimeSchedule incoming(parsed);
+        const RegimeState incoming_row = incoming.at(minute);
+        const RegimeState current_row = schedule_.at(minute);
+        const bool same_row = incoming_row.mode == current_row.mode && incoming_row.order_size == current_row.order_size &&
+                              incoming_row.inventory_limit == current_row.inventory_limit &&
+                              incoming_row.spread_ticks == current_row.spread_ticks &&
+                              incoming_row.skew_bps == current_row.skew_bps;
+        if (!same_row)
+        {
+            ++reload_refusals_;
+            logger_.log("[CONFIG_RELOAD] at=", next.at,
+                        " status=refused reason=boundary-would-change-in-force-row:use-apply-now source=", next.source,
+                        " intent=", next.intent, " old=", short_hash_text(old_config_hash), " new=",
+                        short_hash_text(next.config_hash));
+            refresh_runtime_state();
+            return;
+        }
+    }
 
     // Compute the drain the new config requires at the current view, then arm it BEFORE anything is swapped.
     const EffectiveHotConfig old_cfg = hot_config_;
