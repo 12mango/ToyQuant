@@ -17,14 +17,22 @@ The design here is project-wide and conservative:
     non-protected windows; old closed-line `cuts/scan` files; stale linked-worktree build directories; partial/tmp
     files.  Tables, reports, arms JSON, fills, manifest/index, live records, `out/runtime`, current lines' cuts, the
     protected windows and all `data/v2` are protected by policy;
-  * **whole-run reclaim**: when C: free is below `reclaim_below` (80 GB), delete whole old closed `out/windows/<name>`
-    directories -- and, if named, well-scoped old P1 heavy replay dirs from `research_heavy_globs` -- oldest first,
-    until C: free reaches `reclaim_target_gb` (100 GB) or no candidate is left.  The never-delete windows (`p3-*`,
-    `poly-*`, `okx-iteration-screening`), the protected roots (`data/**`, `out/runtime/**`, `out/jobs/**`,
-    `out/build/**`, `cuts/up-live-full/**`, `cuts/poly/**`), a live process/open file and a 2-day age threshold are
-    honored.  `protect_windows` and windows holding protected paths (`lat250`) are immune in the normal tier; when
-    C: free is below `emergency_reclaim_below_gb` (35 GB, the emergency tier), old protected windows older than
-    `emergency_protected_age_days` (7 days) may be reclaimed too, except the never-delete list;
+  * **whole-run reclaim**: when C: free is below `whole_window_reclaim_below_gb` (50 GB, a separate floor from the
+    80 GB log/prune `reclaim_below`), delete whole old closed `out/windows/<name>` directories -- and, if named,
+    well-scoped old P1 heavy replay dirs from `research_heavy_globs` -- oldest first, until C: free reaches
+    `reclaim_target_gb` (100 GB) or no candidate is left.  The never-delete windows (`p3-*`, `poly-*`,
+    `okx-iteration-screening`, and the active research windows `aeon-*`, `up-*`, `nes-*`, `pi-*`), the protected roots
+    (`data/**`, `out/runtime/**`, `out/jobs/**`, `out/build/**`, `cuts/up-live-full/**`, `cuts/poly/**`), a live
+    process/open file and a 7-day age floor are honored.  `pinned_windows` (policy list + `{out}/runtime/pinned_windows.txt`,
+    written by a release/research run) are never reclaimed in any tier.  `protect_windows` and windows holding
+    protected paths (`lat250`) are immune in the normal tier; when C: free is below `emergency_reclaim_below_gb`
+    (35 GB, the emergency tier), old protected windows older than `emergency_protected_age_days` (7 days) may be
+    reclaimed too, except the never-delete list;
+  * **the 2026-12-30 08:10:21Z incident**: C: free was 75.0 GB (69.8 GiB), below the old 80 GB `reclaim_below` and
+    2-day floor, and the guard deleted `out/windows/aeon-2026-12-28` (767,885,312 B) while the Round-2/3 recent6
+    cuts were in use; C: free did not move (WSL VHDX).  This version separates the whole-window floor (50 GB), raises
+    the age floor to 7 days and makes the active research windows never-delete; the timer also passes `--protect`
+    for them as a belt-and-braces when an older policy file is in place;
   * keep the Polymarket reclaim working by calling its existing script;
   * enforce the C: floor before heavy runs via `run_guarded.sh` (`ensure`): OK >= 80 GB, WARN 60-80, STOP HEAVY < 60
     (hard stop at < 40), EMERGENCY < 25; reclaim runs first when below 80;
@@ -145,6 +153,31 @@ def protected_window(name: str, policy: dict) -> bool:
 def never_delete_window(name: str, policy: dict) -> bool:
     """Current/active lines whose whole window directory is never reclaimed, not even in the emergency tier."""
     return any(fnmatch.fnmatch(name, pattern) for pattern in policy.get("never_delete_windows", []))
+
+
+def pinned_window_patterns(out_root: Path, policy: dict) -> list[str]:
+    """Patterns that hold a window against whole-tree reclaim.
+
+    Two sources: `pinned_windows` in the policy, and the untracked hold file `{out}/runtime/pinned_windows.txt` (one
+    glob per line, `#` comments) that a release/research run writes while it still needs a cut. Measured 2026-12-30:
+    `space_guard` deleted `out/windows/aeon-2026-12-28` (733 MiB) at 08:10:21Z while the Round-2 recent6 cuts were in
+    use; a name list in a tracked file cannot be owned by the run that needs the tree, so the hold file is the
+    prevention half (raise the window high-watermark and the age floor are the other half).
+    """
+    patterns = list(policy.get("pinned_windows", []) or [])
+    path = out_root / "runtime" / "pinned_windows.txt"
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.split("#", 1)[0].strip()
+            if line:
+                patterns.append(line)
+    except OSError:
+        pass
+    return patterns
+
+
+def pinned_window(name: str, out_root: Path, policy: dict) -> bool:
+    return any(fnmatch.fnmatch(name, pattern) for pattern in pinned_window_patterns(out_root, policy))
 
 
 def is_whole_tree_kind(kind: str) -> bool:
@@ -462,11 +495,19 @@ def _whole_reclaim_candidates(repo: Path, out_root: Path, c_free_gb: float | Non
         plan.skipped.append("whole-tree reclaim skipped: C: free unreadable")
         return []
     thresholds = policy["thresholds_gb"]
-    if c_free_gb >= float(thresholds.get("reclaim_below", 80)):
+    # Whole-tree reclaim has its own high-watermark: the 80 GB `reclaim_below` also lets ordinary logs/cuts be
+    # pruned, but deleting a research window is irreversible evidence loss while the machine still has tens of GB
+    # free. 2026-12-30 08:10:21Z: C_free 75.0 GB (69.8 GiB) was below 80 GB and `aeon-2026-12-28` was deleted; the
+    # owner's 10:20 HKT rule (no 70G disk gate; disk must not veto or delete research evidence) puts whole-tree
+    # reclaim below a separate floor. Set whole_window_reclaim_below_gb in the policy; default keeps reclaim_below.
+    window_below = float(policy.get("whole_window_reclaim_below_gb", thresholds.get("reclaim_below", 80)))
+    if c_free_gb >= window_below:
+        plan.skipped.append(
+            f"whole-tree reclaim skipped: C_free {c_free_gb}GB >= {window_below:g}GB whole-window high-watermark")
         return []
     emergency_below = float(policy.get("emergency_reclaim_below_gb", 35))
     emergency = c_free_gb < emergency_below
-    normal_age = float(policy.get("whole_window_age_days", 2.0)) * 86400
+    normal_age = float(policy.get("whole_window_age_days", 7.0)) * 86400
     emergency_age = float(policy.get("emergency_protected_age_days", 7.0)) * 86400
     now = time.time()
     candidates: list[WholeCandidate] = []
@@ -504,6 +545,9 @@ def _whole_reclaim_candidates(repo: Path, out_root: Path, c_free_gb: float | Non
             name = window.name
             if never_delete_window(name, policy):
                 plan.skipped.append(f"never-delete window {name}")
+                continue
+            if pinned_window(name, out_root, policy):
+                plan.skipped.append(f"pinned window {name}")
                 continue
             protected_tree = protected_window(name, policy) or protected(window, policy)
             if protected_tree and not emergency:
@@ -709,6 +753,10 @@ def apply_plan(plan: Plan, out_root: Path, policy: dict, log) -> dict:
         # because the plan may have been built before a policy edit or a symlinked rename.
         if whole_window and never_delete_window(path.name, policy):
             failed.append({"path": str(path), "error": "never-delete window at delete time"})
+            continue
+        # A pin written while the plan was being built (or a policy edit) holds the window at delete time too.
+        if whole_window and pinned_window(path.name, out_root, policy):
+            failed.append({"path": str(path), "error": "pinned window at delete time"})
             continue
         if action.kind == "window" and protected_window(path.name, policy):
             failed.append({"path": str(path), "error": "protected window at delete time"})
@@ -1151,14 +1199,20 @@ def self_test() -> int:
         assert (thresholds["ok"], thresholds["warn"], thresholds["stop_heavy"], thresholds["emergency"],
                 thresholds["reclaim_below"]) == (80, 60, 40, 25, 80), thresholds
         assert tracked.get("reclaim_target_gb") == 100, tracked.get("reclaim_target_gb")
-        assert tracked.get("whole_window_age_days") == 2.0
+        # 2026-12-30 (R3 draft): whole-tree reclaim has its own 50 GB high-watermark and a 7-day age floor, and a
+        # policy or runtime pin holds a window; the 80 GB log threshold must not delete a research window at ~70 GiB.
+        assert tracked.get("whole_window_age_days") == 7.0
+        assert tracked.get("whole_window_reclaim_below_gb") == 50
+        assert "aeon-2026-12-28" in tracked.get("pinned_windows", [])
         assert tracked.get("emergency_reclaim_below_gb") == 35
         assert tracked.get("emergency_protected_age_days") == 7.0
         assert tracked.get("alerts_enabled") is False
         assert tracked.get("windows_desktop_glob") == ""
-        for pattern in ("p3-*", "poly-*", "okx-iteration-screening"):
+        for pattern in ("p3-*", "poly-*", "okx-iteration-screening",
+                        "aeon-*", "up-*", "nes-*", "pi-*"):
             assert pattern in tracked["protect_windows"], pattern
             assert pattern in tracked["never_delete_windows"], pattern
+        assert "aeon-2026-12-28" in tracked.get("pinned_windows", []), tracked.get("pinned_windows")
         for protected_root in ("{out}/runtime/**", "{out}/jobs/**", "{out}/cuts/up-live-full/**",
                                "{out}/cuts/poly/**", "{data}/**"):
             assert protected_root in tracked["protect"], protected_root
@@ -1349,6 +1403,105 @@ def self_test() -> int:
         for child in children:
             child.terminate()
 
+        # ---- Scenario B2 (2026-12-30): the tracked whole-window watermark, 7-day age floor, policy/runtime pins ----
+        repo, out_root, data_root, tmp_root = (tmp / "b2_repo", tmp / "b2_out", tmp / "b2_data", tmp / "b2_tmp")
+        for path in (repo, out_root, data_root, tmp_root, out_root / "runtime"):
+            path.mkdir(parents=True, exist_ok=True)
+        policy_b2 = dict(base_policy(["okx-archetypes", "p3-*", "poly-*", "okx-iteration-screening"]))
+        policy_b2["whole_window_age_days"] = 7.0
+        policy_b2["whole_window_reclaim_below_gb"] = 50
+        policy_b2["pinned_windows"] = ["aeon-2026-12-28"]
+        pol_b2 = load_pol("b2", repo, out_root, data_root, tmp_root, policy_b2)
+
+        def make_b2(name: str, age_hours: float) -> Path:
+            window = out_root / "windows" / name
+            _write_file(window / "data.bin", "x" * (1024 * 1024), old_hours=age_hours)
+            return window
+
+        aeon = make_b2("aeon-2026-12-28", 120)        # pinned by policy; 5 d old
+        old_8d = make_b2("old-8d", 192)               # unpinned, 8 d old -> eligible below 50 GB
+        other_5d = make_b2("other-5d", 120)           # unpinned, 5 d old -> under the 7-day floor
+        pinned_other = make_b2("pinned-other", 192)   # pinned by the runtime hold file
+        (out_root / "runtime" / "pinned_windows.txt").write_text("# release hold\npinned-other\n", encoding="utf-8")
+        # C: 75.0 GB (69.8 GiB) -- the 2026-12-30 08:10:21Z state: the 80 GB log threshold is crossed, but the new
+        # 50 GB whole-window watermark is not, so NO window is selected.
+        plan_b2_75 = collect_plan(repo, out_root, data_root, tmp_root, pol_b2, c_free_gb=75.0)
+        assert not any(is_whole_tree_kind(a.kind) for a in plan_b2_75.actions), [a.path for a in plan_b2_75.actions]
+        assert any("whole-window high-watermark" in note for note in plan_b2_75.skipped), plan_b2_75.skipped
+        # C: 49.0 GB: only the unpinned 8-day-old window; the pinned ones and the 5-day-old one stay.
+        plan_b2_49 = collect_plan(repo, out_root, data_root, tmp_root, pol_b2, c_free_gb=49.0)
+        whole_b2 = [(a.kind, Path(a.path).name) for a in plan_b2_49.actions if is_whole_tree_kind(a.kind)]
+        assert whole_b2 == [("window", "old-8d")], whole_b2
+        assert any("pinned window aeon-2026-12-28" in note for note in plan_b2_49.skipped), plan_b2_49.skipped
+        assert any("pinned window pinned-other" in note for note in plan_b2_49.skipped), plan_b2_49.skipped
+        assert any("recent whole-tree candidate" in note and "other-5d" in note for note in plan_b2_49.skipped), \
+            plan_b2_49.skipped
+        # A pin written between plan and delete holds the tree at delete time too.
+        (out_root / "runtime" / "pinned_windows.txt").write_text("pinned-other\nold-8d\n", encoding="utf-8")
+        applied = apply_plan(plan_b2_49, out_root, pol_b2, lambda text: None)
+        assert applied["removed"] == 0, applied
+        assert any(row.get("error") == "pinned window at delete time" for row in applied["failed"]), applied
+        assert aeon.exists() and pinned_other.exists() and other_5d.exists() and old_8d.exists()
+
+
+        # ---- Scenario B3 (2026-12-30 08:10:21Z exact): the TRACKED policy at C_free 75.0 GB, active research windows ----
+        repo, out_root, data_root, tmp_root = (tmp / "b3_repo", tmp / "b3_out", tmp / "b3_data", tmp / "b3_tmp")
+        for path in (repo, out_root, data_root, tmp_root, out_root / "runtime"):
+            path.mkdir(parents=True, exist_ok=True)
+        pol_b3 = load_policy(POLICY_FILE, None, repo, out_root, data_root, tmp_root)
+
+        def b3_window(name: str, age_hours: float, lat: bool = False) -> Path:
+            window = out_root / "windows" / name
+            _write_file(window / "data.bin", "x" * (1024 * 1024), old_hours=age_hours)
+            if lat:
+                _write_file(window / "runs" / "x" / "lat250" / "heavy.bin", "x" * 1024, old_hours=age_hours)
+            return window
+
+        b3_aeon = b3_window("aeon-2026-12-28", 120)      # 5 d old, active research window
+        b3_up = b3_window("up-2026-12-28", 120)
+        b3_nes = b3_window("nes-2026-12-28", 120)
+        b3_pi = b3_window("pi-2026-12-28", 120)
+        b3_old = b3_window("old-8d", 192)                 # 8 d old, unpinned, non-research -> eligible below 50 GB
+        b3_hold = b3_window("release-hold-2026-12-28", 192)  # runtime-pinned
+        b3_recent = b3_window("recent-1d", 24)
+        b3_p3 = b3_window("p3-2026-12-28", 240)
+        b3_arch = b3_window("okx-archetypes", 240, lat=True)
+        (out_root / "runtime" / "pinned_windows.txt").write_text("# release hold\nrelease-hold-*\n", encoding="utf-8")
+        # At 75.0 GB (69.8 GiB) -- the exact 08:10:21Z C_free -- the old 80 GB reclaim runs, the tracked 50 GB
+        # whole-window floor does not: NO whole-tree is selected and aeon-2026-12-28 survives.
+        plan_b3_75 = collect_plan(repo, out_root, data_root, tmp_root, pol_b3, c_free_gb=75.0)
+        assert not any(is_whole_tree_kind(a.kind) for a in plan_b3_75.actions), [a.path for a in plan_b3_75.actions]
+        assert any("whole-window high-watermark" in note for note in plan_b3_75.skipped), plan_b3_75.skipped
+        # At 49.0 GB only the unpinned 8-day-old non-research window is eligible; active research windows, the pinned
+        # window, the 1-day window and the protected/never-delete windows survive.
+        plan_b3_49 = collect_plan(repo, out_root, data_root, tmp_root, pol_b3, c_free_gb=49.0)
+        whole_b3 = [(a.kind, Path(a.path).name) for a in plan_b3_49.actions if is_whole_tree_kind(a.kind)]
+        assert whole_b3 == [("window", "old-8d")], whole_b3
+        for name in ("aeon-2026-12-28", "up-2026-12-28", "nes-2026-12-28", "pi-2026-12-28"):
+            assert any(f"never-delete window {name}" in note for note in plan_b3_49.skipped), plan_b3_49.skipped
+        assert any("pinned window release-hold-2026-12-28" in note for note in plan_b3_49.skipped), plan_b3_49.skipped
+        assert any("recent whole-tree candidate" in note and "recent-1d" in note for note in plan_b3_49.skipped), \
+            plan_b3_49.skipped
+        # Emergency tier (34.9 GB, below 35 GB): old protected okx-archetypes (10 d) becomes eligible, the active
+        # research windows stay immune (never-delete), the 1-day window stays young.
+        plan_b3_35 = collect_plan(repo, out_root, data_root, tmp_root, pol_b3, c_free_gb=34.9)
+        whole_b3_35 = sorted(Path(a.path).name for a in plan_b3_35.actions if is_whole_tree_kind(a.kind))
+        assert whole_b3_35 == ["okx-archetypes", "old-8d"], whole_b3_35
+        for name in ("aeon-2026-12-28", "up-2026-12-28", "nes-2026-12-28", "pi-2026-12-28", "p3-2026-12-28",
+                     "recent-1d", "release-hold-2026-12-28"):
+            assert name not in whole_b3_35, (name, whole_b3_35)
+        # Apply at 49.0 GB deletes only old-8d; aeon-2026-12-28 and the active research windows stay on disk.
+        assert cmd_reclaim(argparse.Namespace(apply=True, alert=False, c_free_override_gb=49.0, no_poly=True),
+                           pol_b3, out_root, repo, data_root, tmp_root) == 0
+        assert not b3_old.exists(), "old-8d should be reclaimed at 49 GB"
+        for kept in (b3_aeon, b3_up, b3_nes, b3_pi, b3_hold, b3_recent, b3_p3, b3_arch):
+            assert kept.exists(), f"49 GB reclaim deleted {kept}"
+        log_b3 = (out_root / "runtime" / "space_guard.log").read_text(encoding="utf-8")
+        deleted_b3 = [ln.split("/")[-1] for ln in log_b3.splitlines() if "deleted window" in ln]
+        assert "aeon-2026-12-28" not in deleted_b3 and any("old-8d" in x for x in deleted_b3), log_b3
+        for child in children:
+            child.terminate()
+
         # ---- Scenario C: emergency tier and the silent `ensure` reclaim path ----
         repo, out_root, data_root, tmp_root = (tmp / "c_repo", tmp / "c_out", tmp / "c_data", tmp / "c_tmp")
         for path in (repo, out_root, data_root, tmp_root, out_root / "runtime"):
@@ -1430,7 +1583,7 @@ def self_test() -> int:
             log.write_bytes(b"small")
             assert not rotate_log(log) and log.exists(), "a small log was rotated"
             assert round(72.5 * 1e9 / (1024 ** 3), 1) == 67.5, "the GB/GiB pair moved"
-        print("space_guard self-test OK (policy thresholds 80/60/40/25 & target 100 pinned; heavy-file pruning and "
+        print("space_guard self-test OK (policy thresholds 80/60/40/25 & target 100 pinned; whole-window 50 GB/7 d/pins; heavy-file pruning and "
               "protected roots; whole-window oldest-first to target with research-heavy, never-delete/protected/"
               "lat250/active skipped; emergency tier >7d with never-delete/active/young kept; ensure codes 0/10/20/30; "
               "silent automatic paths, manual test alert delivered; manifest and space_guard.log written; logs rotated, "

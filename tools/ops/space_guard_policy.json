@@ -1,5 +1,5 @@
 {
-  "_comment": "Project-wide disk-space policy for tools/ops/space_guard.py. Paths use {repo}, {out}, {data} and {tmp}; edit this file to protect or release a tree, then run `tools/ops/space_guard.py reclaim --dry-run` first. 2026-12-28: raised thresholds (80/60/40/25), added whole-window reclaim (target 100 GB) and made automatic space management silent (alerts_enabled false).",
+  "_comment": "Project-wide disk-space policy for tools/ops/space_guard.py. Paths use {repo}, {out}, {data} and {tmp}; edit this file to protect or release a tree, then run `tools/ops/space_guard.py reclaim --dry-run` first. 2026-12-28: raised thresholds (80/60/40/25), added whole-window reclaim (target 100 GB) and made automatic space management silent (alerts_enabled false). 2026-12-30 (R4 Track 0): whole-window reclaim gets its own 50 GB high-watermark, a 7-day age floor, runtime pin support, and active research windows (aeon-*, up-*, nes-*, pi-*) are in protect_windows and never_delete_windows; the 80 GB reclaim_below no longer deletes research windows at ~70 GiB free (08:10:21Z aeon-2026-12-28 incident).",
   "thresholds_gb": {
     "ok": 80,
     "warn": 60,
@@ -7,9 +7,9 @@
     "emergency": 25,
     "reclaim_below": 80
   },
-  "_whole_window_note": "When C: free is below reclaim_below (80 GB), whole old closed out/windows/<name> dirs and research_heavy_globs dirs are reclaimed oldest-first until C: free reaches reclaim_target_gb (100 GB) or no candidate remains. whole_window_age_days (2 d) is the normal age floor. protect_windows and trees holding protected paths (lat250) are immune in the normal tier; below emergency_reclaim_below_gb (35 GB) they become eligible once older than emergency_protected_age_days (7 d). never_delete_windows (p3-*, poly-*, okx-iteration-screening) are never reclaimed in any tier. A live process/open file always wins.",
+  "_whole_window_note": "When C: free is below whole_window_reclaim_below_gb (50 GB), whole old closed out/windows/<name> dirs and research_heavy_globs dirs are reclaimed oldest-first until C: free reaches reclaim_target_gb (100 GB) or no candidate remains. whole_window_age_days (7 d) is the normal age floor. protect_windows and trees holding protected paths (lat250) are immune in the normal tier; below emergency_reclaim_below_gb (35 GB) they become eligible once older than emergency_protected_age_days (7 d). never_delete_windows (p3-*, poly-*, okx-iteration-screening, aeon-*, up-*, nes-*, pi-*) and pinned_windows (policy list + {out}/runtime/pinned_windows.txt, written by a release/research run) are never reclaimed in any tier. A live process/open file always wins. 2026-12-30: 08:10:21Z deleted out/windows/aeon-2026-12-28 (733 MiB) at C_free 75.0 GB (69.8 GiB) under the old 80 GB trigger / 2 d floor while Round-2/3 recent6 cuts were in use.",
   "reclaim_target_gb": 100,
-  "whole_window_age_days": 2.0,
+  "whole_window_age_days": 7.0,
   "emergency_reclaim_below_gb": 35,
   "emergency_protected_age_days": 7.0,
   "age_hours": 3.0,
@@ -17,6 +17,10 @@
   "min_heavy_mb": 5,
   "scan_cut_age_days": 3,
   "protect_windows": [
+    "aeon-*",
+    "up-*",
+    "nes-*",
+    "pi-*",
     "okx-archetypes",
     "okx-p1-reanchor",
     "okx-highprice-ev-fu2",
@@ -27,6 +31,10 @@
     "okx-iteration-screening"
   ],
   "never_delete_windows": [
+    "aeon-*",
+    "up-*",
+    "nes-*",
+    "pi-*",
     "p3-*",
     "poly-*",
     "okx-iteration-screening"
@@ -91,5 +99,9 @@
   "_silent_note": "Owner requirement 2026-12-28: space management is silent -- no mail, no Desktop document, no balloon. `alerts_enabled: false` makes send_alert a no-op for every automatic caller even if --alert is passed; the timer unit also runs `--no-alert` and `cmd_ensure` passes alert=False. `--test-alert` is the explicit manual delivery test. Logs are in {out}/runtime/space_guard.log and the actions manifest is {out}/runtime/space_guard_actions-<UTC>.json.",
   "alerts_enabled": false,
   "windows_desktop_glob": "",
-  "vhdx_glob": "/mnt/c/Users/*/AppData/Local/Packages/CanonicalGroupLimited.Ubuntu*/LocalState/ext4.vhdx"
+  "vhdx_glob": "/mnt/c/Users/*/AppData/Local/Packages/CanonicalGroupLimited.Ubuntu*/LocalState/ext4.vhdx",
+  "whole_window_reclaim_below_gb": 50,
+  "pinned_windows": [
+    "aeon-2026-12-28"
+  ]
 }

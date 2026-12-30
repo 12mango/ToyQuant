@@ -204,6 +204,10 @@ UNIT
 # C: floor, no mail/Desktop/balloon; the Polymarket reclaim is invoked inside it, so the pilot's reclaim still runs.
 # `--apply` is explicit so a hand-run without it is a dry run; `--no-alert` keeps the automatic path silent (policy
 # `alerts_enabled: false` is the backstop). `--test-alert` is the explicit manual delivery test.
+# 2026-12-30 08:10:21Z: the 80 GB `reclaim_below` deleted `out/windows/aeon-2026-12-28` (733 MiB) while Round-2/3
+# recent6 cuts were in use.  The guard policy now gives whole-window reclaim its own 50 GB floor, a 7-day age floor
+# and puts the active research windows (aeon-*, up-*, nes-*, pi-*) in protect_windows + never_delete_windows; the
+# ExecStart below also passes `--protect` for them so an older policy file in place still holds them in the normal tier.
 render_space_guard_service() {
   cat <<UNIT
 [Unit]
@@ -216,7 +220,7 @@ Type=oneshot
 WorkingDirectory=$ROOT
 Environment=HOME=$HOME
 Environment=PATH=$PYTHON_DIR:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-ExecStart=$PYTHON $ROOT/tools/ops/space_guard.py reclaim --apply --no-alert
+ExecStart=$PYTHON $ROOT/tools/ops/space_guard.py reclaim --apply --no-alert --protect $OUT_ROOT/windows/aeon-* --protect $OUT_ROOT/windows/up-* --protect $OUT_ROOT/windows/nes-* --protect $OUT_ROOT/windows/pi-*
 TimeoutStartSec=900
 StandardOutput=append:$OUT_ROOT/runtime/space_guard.timer.log
 StandardError=append:$OUT_ROOT/runtime/space_guard.timer.log
@@ -265,12 +269,15 @@ self_test() {
   printf '%s\n' "$sg_timer" | grep -q '^OnCalendar=\*:0/5$' || { echo "self-test: the space guard timer is not every 5 min" >&2; failed=1; }
   printf '%s\n' "$sg_timer" | grep -q '^Unit=toyquant-space-guard.service$' || { echo "self-test: the space guard timer names the wrong unit" >&2; failed=1; }
   printf '%s\n' "$sg_service" | grep -q 'tools/ops/space_guard.py reclaim --apply --no-alert' || { echo "self-test: the space guard service does not run the project-wide guard silently" >&2; failed=1; }
+  for pat in 'aeon-*' 'up-*' 'nes-*' 'pi-*'; do
+    printf '%s\n' "$sg_service" | grep -Fq -- "--protect $OUT_ROOT/windows/$pat" || { echo "self-test: the space guard service does not protect $OUT_ROOT/windows/$pat (2026-12-30 08:10Z window deletion)" >&2; failed=1; }
+  done
   if printf '%s\n' "$sg_service" | grep -q -- '--alert'; then
     echo "self-test: the space guard service re-enables an alert channel (owner requirement 2026-12-28: silent)" >&2; failed=1
   fi
   [ -f "$ROOT/tools/ops/space_guard.py" ] || { echo "self-test: tools/ops/space_guard.py is absent" >&2; failed=1; }
   [ "$failed" = 0 ] || return 1
-  echo "install_workspace_timers self-test OK (UP $UP_MAX_SECONDS s < $UP_TIMEOUT_SECONDS s; DNA $DNA_MAX_SECONDS s < $DNA_TIMEOUT_SECONDS s; silent project-wide space guard every 5 min, parsed from the rendered units)"
+  echo "install_workspace_timers self-test OK (UP $UP_MAX_SECONDS s < $UP_TIMEOUT_SECONDS s; DNA $DNA_MAX_SECONDS s < $DNA_TIMEOUT_SECONDS s; silent project-wide space guard every 5 min, active research windows aeon-*/up-*/nes-*/pi-* protected in the rendered unit)"
   return 0
 }
 
