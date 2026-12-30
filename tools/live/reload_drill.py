@@ -251,6 +251,20 @@ class Scenario:
         self.session.start()
 
 
+def wait_order_count(session: Session, count: int, timeout=6.0) -> int:
+    """Wait until the venue has seen at least `count` ORDER frames; returns the count seen.
+
+    The adapter-cap scenario used to read the count once right after the runtime showed `adapter_cap`, which can win the
+    race against the venue thread recording the second order (one flake in two full runs). Poll the count instead.
+    """
+    deadline = time.monotonic() + timeout
+    seen = len(session.venue.snapshot()["orders_seen"])
+    while time.monotonic() < deadline and seen < count:
+        time.sleep(0.05)
+        seen = len(session.venue.snapshot()["orders_seen"])
+    return seen
+
+
 def wait_orders(session: Session, predicate, timeout=12.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -452,7 +466,10 @@ def scenario_adapter(binary: Path, work: Path):
         sc.check(s.wait_log("[ADAPTER_CAP]", 12.0) is not None, "the adapter's session order cap never latched")
         capped = s.wait_runtime(lambda state: state.get("adapter_cap") is True, 12.0)
         sc.check(capped is not None and capped.get("adapter_cap") is True, "runtime adapter_cap is not true")
-        sc.check(len(s.venue.snapshot()["orders_seen"]) == 2, "the cap of 2 did not stop the order stream")
+        seen_at_cap = wait_order_count(s, 2)
+        time.sleep(0.2)
+        sc.check(seen_at_cap == 2 and len(s.venue.snapshot()["orders_seen"]) == 2,
+                 f"the cap of 2 did not stop the order stream (seen={seen_at_cap})")
         before = offline_harness.read_json(s.runtime) or {}
         text_b = config_text(s.market.port, s.venue.port, sc.prefix, n0=13.0, venue_max_orders=2)
         s.reload_text(text_b, owner_go="OWNER-DRILL-ADAPTER", intent="resize", mode="schedule")
