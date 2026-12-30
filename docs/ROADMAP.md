@@ -227,6 +227,25 @@ session-attributed), not PASS and not a bar FAIL. Measured 2026-12-19 re-derivin
 INCOMPLETE (921-fill session started 12-15T06:25); the earlier PASSes on 12-13, 12-15 and 12-18 are superseded as
 session-attribution artefacts, and 12-19 onward is record-sliced and clean.
 
+**Amended 2026-12-30 (old-session summaries excluded from the window row; one shared start scan; report timeout).**
+A window can hold several printed summaries and one of them can belong to a session that began before the window. UP's
+12-29 row summed four printed summaries and the synthesized tail: the 01:29:42 summary was the session that began
+12-26T12:24:15 (2,116 maker / 7 taker fills, fees 1.72765, net -$2.50985), so the row booked 2,956 fills, fees 3.0813,
+net -$5.173251, gross -$2.09195 against the venue's 944 fills (924 maker + 20 taker), $1.454134 fees and ~-$1.28 -- 12-26
+late (475 fills), 12-27 (739) and 12-28 (~799) counted again in the 12-29 row. The 12-26 V1 row had the same shape
+(12-25's 62 maker / 4 taker fills and +$1.29782 beside its 475-fill tail: 536 / 5 as written). `standby_snapshot` now
+drops the end-state block of any printed summary whose session began before the window (start read from an in-window
+`[START]` line, else one shared 14-day journal scan), keeps the in-window printed sessions, and `standby_snapshot` /
+`ledger_row` name the excluded summary in `excluded_old` / `mixed_session`; the verdict still fails
+`session_started_before` for it, so the row is INCOMPLETE and the old numbers are out. Re-deriving the 12-29 row with
+the fix books P1 (154) + P2 (401) + P3 (59) + tail (219) = 833 fills (820 maker + 13 taker), fees 1.35365, net
+-$2.663401, and names the excluded 2,123-fill session. **No backfill:** the 12-26 and 12-29 rows already written keep
+their numbers. The same 12-30 fire exposed the report service's cost: five serial `journalctl` start scans on the 12-29
+window took ~115 s and `TimeoutStartSec=120` killed `toyquant-report.service` at 00:11:47Z before NES and AEON.
+`summary_session_starts` now reads starts already in the window text and shares one scan across the rest; the unit's
+`TimeoutStartSec` is 300, `report_seats.sh` bounds each seat at 90 s (3 x 90 < 300) and prints a per-seat timing line,
+and `daily_report.py` prints `daily_report: timing ...` on stderr. AEON's 12-29 row remains absent.
+
 **Read on 2026-11-28, and its one failing clause was an instrument defect.** The window answered the card: refusals 0.0%,
 **34 fills** against 12, capture +2.662 ticks, markout +1.221, residual 0 with `[RECON] at=end ok` -- four of the five
 clauses met -- while `rate_limited` read 11,086. That last number was not the strategy's: the risk bucket's clock divided a

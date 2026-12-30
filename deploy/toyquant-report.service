@@ -21,7 +21,12 @@ WorkingDirectory=/opt/toyquant
 # Every seat, one clock: the wrapper runs seat 1's report, then one per line of `/etc/toyquant/seats` (each with its own
 # journal and its own ledger file). A per-seat timer would be N units to keep in step with the window pair; this is one.
 ExecStart=/bin/bash /opt/toyquant/deploy/report_seats.sh
-TimeoutStartSec=120
+# 120 -> 300 (2026-12-30, Round 4): the 2026-12-30 00:09:47Z fire spent 116 s on UP alone because each printed summary
+# ran its own 14-day journal scan (five on the 12-29 UP window); the unit was killed at 00:11:47Z before NES and AEON.
+# The shared start scan (deploy/daily_report.py `summary_session_starts`) and a 90 s per-seat timeout in
+# `report_seats.sh` bring the normal fire to ~35 s; 300 s leaves room for three seats at the per-seat bound
+# (3 x 90 = 270) plus the equity sample and the mail, without a second kill mid-loop. No backfill of the lost rows.
+TimeoutStartSec=300
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true

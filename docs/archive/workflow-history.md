@@ -675,3 +675,46 @@ the lead's 12; the counts it reported later were 2-4). A rule lands with the con
 it to running agents and counts their validation errors in the same ledger; the 12 above is the lead's count before the
 rule, not the session total. The 06:21 error came after this addendum was written, so its ledger line was corrected in
 the next tracked change.
+
+## 2026-12-30 -- the 12-29 report row summed a 61-hour session into the day, and the report unit timed out on per-summary journal scans
+
+**The tell.** The UP 12-29 ledger row read `sessions=5`, 2,936 maker / 20 taker fills, fees 3.0813, net -$5.173251,
+gross -$2.09195, 44,156 submitted, 41,532 cancels, against the venue's 944 fills (924 maker + 20 taker), $1.454134 fees
+and ~-$1.28; its `source` was `mixed` with the note "old_session=post_only_cancels,quote_count,price_refresh_count,
+risk_pause_count,equity_usd; unreconciled=capture_ticks(record_tail=5.80098); submitted_orders/cancel_requests=old+
+record_tail". The row stayed INCOMPLETE (failed: session_started_before, coverage) and no alarm fired: the numbers were
+wrong in the sums, not in the clauses that were read.
+
+**Numbers and sequence.** From the read-only 12-29 journal slice and the order record: the window printed four
+`[PNL]`/`[PORTFOLIO]` summaries and `standby_snapshot` synthesized the tail. 01:29:42 was the 12-26T12:24:15 session
+ending (2,116 maker + 7 taker fills, fees 1.72765, net -$2.50985; 12-26 late 475 + 12-27 739 + 12-28 ~799 + 12-29
+00:00-01:29 111); 07:09:02 was 153 + 1; 19:29:03 was 399 + 2; 20:03:17 was 51 + 8; the record tail (20:35:49-24:00) was
+217 + 2. Summing all five = 2,956 fills / 2,936 maker / 20 taker / fees 3.0813 / net -$5.173251; the old session alone
+was 2,123 of them. After excluding it the row is 833 fills (820 maker + 13 taker), fees 1.35365, net -$2.663401; the
+venue's 12-29 day is 944 fills (111 of them the old session's 12-29 00:00-01:29 part; the remaining 833 match the
+in-window sessions in aggregate, with a +5 maker / -7 taker role split at the P2/P3 close-outs). The 12-26 V1 row had
+the same shape: 12-25's old summary (62 maker / 4 taker, +$1.29782) stood beside its 475-fill tail and made the row
+536 / 5 / net +$1.32715 where the tail alone is 474 / 1 / +$0.029326. The same fire started at 00:09:47Z, reached NES
+at 00:11:43Z (UP alone ~115 s) and was killed by `TimeoutStartSec=120` at 00:11:47Z before AEON: each printed summary
+ran its own 14-day `journalctl` start scan (five on the UP 12-29 window, each bounded at 25 s).
+
+**Root cause.** `standby_snapshot` kept every printed summary beside the synthesized tail (`mixed`) unless the *last*
+summary's session began before the window; `ledger_row` then summed all `[PORTFOLIO]`/`[PNL]`/`[EXECUTION]` lines in
+`kept + synthesized` with no per-summary session-start filter. The old-session flag only relabelled counters and
+blanked `capture_ticks`; the fills, fees and net stayed in the sums. `summary_session_starts` called the journal once per
+summary, so a five-summary window paid five serial 14-day scans.
+
+**What changed.** `standby_snapshot` drops the end-state block of any printed summary whose session began before the
+window (`excluded_old`), keeps the in-window printed sessions, and `ledger_row` names the excluded summary in
+`mixed_session`; `verdict_of` fails `session_started_before` with "excluded from this row", and `capture_ticks` is the
+tail's own (reconciled) instead of blank. `summary_session_starts` reads starts from the window's `[START]` lines and
+shares one scan across the uncovered ones; `report_seats.sh` bounds each seat at 90 s (`timeout --kill-after=5`),
+continues to the next seat, prints per-seat timing, and its `--self-test` pins timeout/failure/clean runs;
+`toyquant-report.service` `TimeoutStartSec=120 -> 300`; `daily_report.py` prints `daily_report: timing ...` on stderr.
+Self-test: a 12-29-shaped fixture (old 2,116-fill session + in-window summary + tail) and the clean multi-session
+fixture; 5 uncovered summaries -> 1 scan and an in-window `[START]` -> 0 scans. No backfill: the 12-26 and 12-29 rows
+keep their numbers and are named here.
+
+**Rule.** A row sums only sessions that began in its window; a printed summary from a session that began earlier is
+excluded from the sums and named (never relabelled and kept), and the start evidence is discovered once per window,
+not once per summary. A report unit's timeout is a backstop above a per-seat bound, not the budget of the first seat.

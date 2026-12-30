@@ -152,6 +152,7 @@ check "check_deploy self-test"       python3 tools/gate/check_deploy.py --self-t
 # table so the plan (--plan), the self-test and the dispatch cannot disagree.
 full_self_tests() {
   check "daily_report self-test"       python3 deploy/daily_report.py --self-test
+  check "report_seats self-test"       bash deploy/report_seats.sh --self-test
   check "seat_ready self-test"         python3 deploy/seat_ready.py --self-test
   check "notify self-test"             python3 deploy/notify.py --self-test
   check "relay self-test"              python3 tools/live/venue_relay.py --self-test

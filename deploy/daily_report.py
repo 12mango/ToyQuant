@@ -44,6 +44,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 
@@ -304,9 +305,11 @@ def ledger_row(start_utc, end_utc, lines, groups, environment=None, source="jour
     """One row per window, for the long series the mail cannot show.
 
     The columns are the numbers the window's own journal carries, so the ledger cannot say anything the journal did not:
-    the window, how many runs it held, the runs' trades and money **summed over the summaries printed in the window** (a
-    mid-window restart is one window with two sessions, and the row describes the window), the residual its close left,
-    and the account at report time. A column the journal did not carry is empty.
+    the window, how many sessions it books, the runs' trades and money **summed over the summaries printed in the
+    window** (a mid-window restart is one window with two sessions, and the row describes the window), the residual its
+    close left, and the account at report time. A printed summary whose session began before the window is not booked
+    (2026-12-30): its block is excluded by `standby_snapshot`, `sessions` counts the booked ones, and `mixed_session`
+    names the excluded summary. A column the journal did not carry is empty.
 
     **The order-path counters ride the row for a reason that cost a session.** The first live windows were read by pasting
     `[EXECUTION]` and `[STRATEGY_METRICS]` out of the host's journal into a conversation, because the row carried neither
@@ -358,21 +361,24 @@ def ledger_row(start_utc, end_utc, lines, groups, environment=None, source="jour
             continue
     account_equity = (account.get("equity", "").replace(" USDT", "").replace(",", "")
                       if account.get("equity", "").endswith(" USDT") else "")
-    # A mixed session = an old printed session summary kept beside a record-sliced tail (not a whole-window replace).
-    # The old session's counters/equity are flagged and the tail's capture ticks are left unreconciled (2026-12-27, the
-    # 12-26 V1 row: 4 / 27,410 / 15,659 / 332 and equity 1972.83 were the old session's, capture 5.57868 matched
-    # neither session, and the tail's 54 post-only cancels / 6,177 orders were omitted from the old counters).
-    # Old session kept = a printed `[PNL]` still in the lines beside the synthesized tail; a `replace_printed` window
-    # (record rows for the whole window) has no old printed summary and is not flagged, even though its source is
-    # `mixed` (printed end-state lines beside the record block).
-    has_printed_pnl = any("[PNL]" in line and "source=synthesized-standby" not in line for line in lines)
-    mixed_old = bool(source == "mixed" and has_printed_pnl and not (synthesis or {}).get("replace_printed"))
+    # A mixed-session row whose printed summary was a session that began before the window (2026-12-30). The old
+    # summary is EXCLUDED from the sums by `standby_snapshot` (it was summed into the row before: UP 12-29 booked
+    # 12-26..12-28 a second time; the 12-26 V1 row booked 12-25's 62 fills / $1.29782 beside its own tail). The row
+    # now reads only the in-window printed sessions + the record tail; `mixed_session` names what was left out, and
+    # the verdict fails `session_started_before` for the same reason. `capture_ticks` is the tail's own (last
+    # `[EXECUTION]`), so it is reconciled; the old-session counters/equity are no longer in the row at all.
+    excluded_old = list((synthesis or {}).get("excluded_old") or [])
+    mixed_old = bool(source == "mixed" and excluded_old and not (synthesis or {}).get("replace_printed"))
     raw_capture = field_of(last_execution, "captured_edge_per_unit_ticks")
     mixed_note = ""
     if mixed_old:
-        mixed_note = ("old_session=post_only_cancels,quote_count,price_refresh_count,risk_pause_count,equity_usd; "
-                      f"unreconciled=capture_ticks(record_tail={raw_capture or 'n/a'}); "
-                      "submitted_orders/cancel_requests=old+record_tail")
+        parts = []
+        for item in excluded_old:
+            parts.append(f"{item['summary']:%Y-%m-%dT%H:%MZ}(start {item['start']:%Y-%m-%dT%H:%MZ}, "
+                         f"{item.get('maker') if item.get('maker') is not None else '?'} maker fills)")
+        mixed_note = (f"excluded_old_sessions={len(excluded_old)}: " + "; ".join(parts)
+                      + "; counters=in-window printed sessions+record tail; "
+                      f"capture_ticks=tail({raw_capture or 'n/a'})")
     return {
         "window_start_utc": f"{start_utc:%Y-%m-%dT%H:%MZ}",
         "window_end_utc": f"{end_utc:%H:%MZ}",
@@ -394,7 +400,7 @@ def ledger_row(start_utc, end_utc, lines, groups, environment=None, source="jour
         "quote_count": sum_field(strategies, "quote_count", integer=True),
         "price_refresh_count": sum_field(strategies, "price_refresh_count", integer=True),
         "risk_pause_count": sum_field(strategies, "risk_pause_count", integer=True),
-        "capture_ticks": ("" if mixed_old else raw_capture),
+        "capture_ticks": raw_capture,
         # The instrument's own context, before the window: three public columns, empty when the venue did not answer.
         "turnover_24h_usd": (environment or {}).get("turnover_24h_usd", ""),
         "oi_change_24h_pct": (environment or {}).get("oi_change_24h_pct", ""),
@@ -639,8 +645,9 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
     zero-trade or genuinely dry window still fails.
 
     **Attribution and coverage (2026-12-19).** Two clauses decide whether a PASS describes the UTC day at all:
-    `session_started_before` fails when the row's fills/net include a printed session summary whose session began
-    before the window (the summary was booked where it printed, not where its trades happened; `session_starts` is the
+    `session_started_before` fails when the window printed a session summary whose session began before it: since
+    2026-12-30 that summary is excluded from the row's sums (the row books in-window sessions + the record tail only),
+    and the clause names the excluded summary and its start; `session_starts` is the
     journal's start-time evidence, and a summary with no findable start also fails), unless the row's facts are the
     order record's rows for the window (`synthesis` is whole/replace_printed with record facts); and `coverage` fails
     when a synthesized tail has no order-record slice covering it (the record rotated past the window, so fills/net
@@ -1010,7 +1017,7 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
                 fills = f"{item['maker']:.0f} maker fills" if item.get("maker") is not None else "fills"
                 parts.append(f"session started {item['start']:%Y-%m-%dT%H:%M:%SZ}, before the window "
                              f"{window_start:%Y-%m-%dT%H:%MZ} (the {item['summary']:%Y-%m-%dT%H:%M:%SZ} summary's "
-                             f"{fills} are session-attributed; numbers kept)")
+                             f"{fills} are session-attributed; excluded from this row)")
             for item in unknown:
                 parts.append(f"session start for the {item['summary']:%Y-%m-%dT%H:%M:%SZ} summary not found in the "
                              "journal; cannot certify the session began inside the window")
@@ -1027,11 +1034,13 @@ def verdict_of(lines, units_per_contract=None, carry=False, upl_usd=None, contin
     # A synthesized-standby window says so in its verdict, and names the clauses it could not stamp: a PASS here is not
     # a full-journal PASS, and a reader of the mail or the ledger row has to be able to see which is which.
     suffix = ""
-    mixed_old = bool(tail_synth and synth.get("source") == "mixed" and not synth.get("replace_printed"))
+    excluded_old = list(synth.get("excluded_old") or []) if tail_synth else []
+    mixed_old = bool(tail_synth and synth.get("source") == "mixed" and not synth.get("replace_printed")
+                     and excluded_old)
     if tail_synth:
         na = [name for name, flag in (("rate_limited", rate_na), ("capture", capture_na),
                                       ("adapter_rate_limited", adapter_rate_na)) if flag]
-        mixed_note = "; old-session counters/equity flagged; capture_ticks unreconciled" if mixed_old else ""
+        mixed_note = (f"; old session(s) excluded from the row: {len(excluded_old)}" if mixed_old else "")
         suffix = f" [source={synth.get('source', 'synthesized-standby')}" + (
             f"; n/a: {', '.join(na)}" if na else "") + mixed_note + "]"
     if failed == ["residual"] and residual_settled:
@@ -1463,7 +1472,39 @@ def synthesized_trade_lines(facts):
     ]
 
 
-def standby_snapshot(seat, start_utc, end_utc, lines, tick=None):
+# The tags a session prints when its process ends. A block whose session began before the window is not the
+# window's row: it is dropped whole, so its fills/fees/net/counters/equity cannot be summed into a later day.
+SUMMARY_BLOCK_TAGS = ("[WIND-DOWN]", "[EXECUTION]", "[STRATEGY_METRICS]", "[RISK]", "[VENUE]", "[PORTFOLIO]",
+                      "[PNL]", "[BOOK]", "[EXPOSURE]", "[SETTLE]", "[SHUTDOWN]", "[RECON]")
+SUMMARY_BLOCK_LEAD_S = 10     # how far before its [PNL] a session's end-state lines may print
+
+
+def drop_summary_blocks(lines, anchor, summary_stamps, lead_s=SUMMARY_BLOCK_LEAD_S):
+    """Drop the end-state blocks printed by the sessions whose summaries are at `summary_stamps` (2026-12-30).
+
+    UP's 12-29 window is the case: four printed summaries stood beside the synthesized tail, and the first was the
+    01:29:42 summary of the session that began 12-26 12:24:15 (2,116 maker fills / 7 taker / fees 1.72765 / net
+    -$2.50985 -- 12-26..12-28 plus 12-29 00:00-01:29). Summing every printed summary booked 12-26..12-28 a second
+    time in 12-29 (row 2,956 fills / fees 3.0813 / net -$5.1733 against the venue's 944 fills / $1.454 / ~-$1.28).
+    `[START]` and `[REGIME_TRANSITION]`/`[HEARTBEAT]` stay: the start lines are the next window's evidence and the
+    boundary transitions are the close's. A line is attributed to the nearest summary stamp within `lead_s`.
+    """
+    stamps = sorted(summary_stamps or [])
+    if not stamps:
+        return list(lines)
+    out = []
+    for line in lines:
+        if any(tag in line for tag in SUMMARY_BLOCK_TAGS):
+            stamp = journal_stamp(line, anchor)
+            if stamp is not None:
+                nearest = min(stamps, key=lambda summary: abs((summary - stamp).total_seconds()))
+                if abs((nearest - stamp).total_seconds()) <= lead_s:
+                    continue
+        out.append(line)
+    return out
+
+
+def standby_snapshot(seat, start_utc, end_utc, lines, tick=None, session_starts=None):
     """The synthesized end-of-window snapshot for a close that prints no session summary, or None.
 
     Two shapes have no summary at the window's close, and both are the process staying alive:
@@ -1553,6 +1594,24 @@ def standby_snapshot(seat, start_utc, end_utc, lines, tick=None):
     if replace_printed:
         kept = [line for line in lines if not any(tag in line for tag in
                                                    ("[PORTFOLIO]", "[PNL]", "[EXECUTION]", "[STRATEGY_METRICS]"))]
+    # **Old printed summaries are excluded, not summed (2026-12-30, the UP 12-29 row).** A window can hold several
+    # printed summaries: a mid-day restart prints one per run, and a summary printed here can belong to a session that
+    # began before the window (the 12-29 UP window's 01:29:42 summary was the 12-26 12:24 -> 12-29 01:29 session's
+    # 2,123 fills / -$2.51). `replace_printed` covers the single-summary shape (the LAST summary began before the
+    # window: the whole row is the record's); with several summaries the in-window ones are booked and any summary
+    # whose session began before the window is dropped from `kept` (its end-state block with it) and named in
+    # `excluded_old`. `session_starts` is injectable for the self-test; None discovers them from the window text
+    # plus one journal scan for the uncovered starts (in-window `[START]` lines cost none).
+    summary_starts = []
+    excluded_old = []
+    if last_pnl is not None and not replace_printed:
+        summary_starts = (list(session_starts) if session_starts is not None
+                          else summary_session_starts(lines, end_utc))
+        excluded_old = [item for item in summary_starts
+                        if item.get("start") is not None
+                        and item["start"] < start_utc - timedelta(seconds=SESSION_BEFORE_TOL_S)]
+        if excluded_old:
+            kept = drop_summary_blocks(kept, end_utc, [item["summary"] for item in excluded_old])
     synthesized = []
     if facts is not None:
         synthesized += synthesized_trade_lines(facts)
@@ -1661,52 +1720,86 @@ def standby_snapshot(seat, start_utc, end_utc, lines, tick=None):
         "coverage_note": coverage_note,
         "tail_from": last_pnl,
         "record_starts": record_starts,
+        # Multi-session attribution (2026-12-30): every printed summary's start, and the summaries dropped because
+        # their session began before the window (they are excluded from the row's sums and named in `mixed_session`).
+        "session_starts": summary_starts,
+        "excluded_old": excluded_old,
     }
 
 
-def session_start_of(summary_stamp, lookback_days=SESSION_LOOKBACK_DAYS):
-    """The instant the session that printed `summary_stamp` began, from the unit's own journal, or None.
-
-    Evidence: the engine's `[START] step=venue-transport` line (the process start), else the unit's `Started
-    toyquant-live...` line, nearest before the summary. The scan goes `lookback_days` back, because a session can run
-    for days before a mid-day restart prints its summary (UP 12-13T06:25 -> 12-15T06:25 was 2.0 days). None when the
-    journal holds no start before the summary: the report then cannot certify that the session began inside the window
-    and fails `session_started_before` rather than assuming it.
-    """
-    since = summary_stamp - timedelta(days=lookback_days)
-    text = run(["journalctl", "-u", UNIT, "--since", f"@{int(since.timestamp())}",
-                "--until", f"@{int(summary_stamp.timestamp())}", "--utc", "--no-pager", "-q"])
-    if not text:
-        return None
+def start_stamps(lines, anchor):
+    """The session starts a text already carries: `[START] step=venue-transport`, else `Started toyquant-live...`."""
     engine, units = [], []
-    for line in text.splitlines():
-        stamp = journal_stamp(line, summary_stamp)
-        if stamp is None or stamp > summary_stamp:
+    for line in lines:
+        stamp = journal_stamp(line, anchor)
+        if stamp is None:
             continue
         if "[START] step=venue-transport" in line:
             engine.append(stamp)
         elif "Started toyquant-live" in line:
             units.append(stamp)
-    stamps = engine or units
+    return engine or units
+
+
+def session_start_stamps(summary_stamp, lookback_days=SESSION_LOOKBACK_DAYS):
+    """Every session start the journal holds in `[summary_stamp - lookback_days, summary_stamp]`, oldest first.
+
+    Evidence: the engine's `[START] step=venue-transport` line (the process start), else the unit's `Started
+    toyquant-live...` line, nearest before the summary. The scan goes `lookback_days` back, because a session can run
+    for days before a mid-day restart prints its summary (UP 12-13T06:25 -> 12-15T06:25 was 2.0 days). The read is
+    bounded by `run()`'s 25 s timeout: on a 500 MB journal a 14-day scan can time out, and the caller then cannot
+    certify the session and says so (the clause fails conservatively rather than assuming a start).
+    """
+    since = summary_stamp - timedelta(days=lookback_days)
+    text = run(["journalctl", "-u", UNIT, "--since", f"@{int(since.timestamp())}",
+                "--until", f"@{int(summary_stamp.timestamp())}", "--utc", "--no-pager", "-q"])
+    if not text:
+        return []
+    return sorted(start_stamps(text.splitlines(), summary_stamp))
+
+
+def session_start_of(summary_stamp, lookback_days=SESSION_LOOKBACK_DAYS):
+    """The nearest session start at or before `summary_stamp`, or None (the single-summary form)."""
+    stamps = session_start_stamps(summary_stamp, lookback_days)
     return max(stamps) if stamps else None
 
 
 def summary_session_starts(lines, end_utc, start_of=None):
     """For each printed session summary in the window: when its session began, and how many maker fills it carries.
 
-    A summary printed inside the window is booked in this window's row even when its session began days earlier; the
-    caller needs the start to decide whether the row's fills and net are the UTC day's. A summary is a `[PNL]` or
-    `[PORTFOLIO]` line (legacy runs without `[PNL]` still carry the portfolio); the maker count is the last
-    `[PORTFOLIO]` at or before its stamp, so the verdict can name the fills that are session-attributed. `start_of` is
-    injectable for the self-test; the default reads the unit's journal.
+    A summary is a `[PNL]` or `[PORTFOLIO]` line (legacy runs without `[PNL]` still carry the portfolio); the maker
+    count is the last `[PORTFOLIO]` at or before its stamp. `start_of` is injectable for the self-test.
+
+    **One scan, not one per summary (2026-12-30).** The previous version called `session_start_of` once for every
+    distinct summary stamp, and each call ran a 14-day `journalctl` scan: the 12-29 UP window held five sessions
+    (the 03:26-04:28 HKT incident restarts), so five serial scans cost ~115 s wall / 51 s CPU and
+    `TimeoutStartSec=120` killed `toyquant-report.service` before NES and AEON were reached. Now a session start
+    already in the window's own text is read from it; only summaries whose start is not there fall back to the
+    journal, and all such summaries share one scan ending at the latest uncovered summary (the summaries are in one
+    window, so its 14-day lookback covers the earliest too). `start_of` stays injectable for the self-test.
     """
-    start_of = start_of or session_start_of
     stamps = set()
     for line in lines:
         if "[PNL]" in line or "[PORTFOLIO]" in line:
             stamp = journal_stamp(line, end_utc)
             if stamp is not None:
                 stamps.add(stamp)
+    in_window = start_stamps(lines, end_utc)
+    uncovered = []
+    starts = {}
+    for summary in sorted(stamps):
+        candidates = [stamp for stamp in in_window if stamp <= summary]
+        if candidates:
+            starts[summary] = max(candidates)
+        elif start_of is not None:
+            starts[summary] = start_of(summary)
+        else:
+            uncovered.append(summary)
+    if uncovered:
+        scanned = session_start_stamps(uncovered[-1])
+        for summary in uncovered:
+            before = [stamp for stamp in scanned if stamp <= summary]
+            starts[summary] = max(before) if before else None
     out = []
     for summary in sorted(stamps):
         maker = None
@@ -1723,7 +1816,7 @@ def summary_session_starts(lines, end_utc, start_of=None):
                 maker = float(count)
             except ValueError:
                 continue
-        out.append({"summary": summary, "start": start_of(summary), "maker": maker})
+        out.append({"summary": summary, "start": starts.get(summary), "maker": maker})
     return out
 
 
@@ -2094,8 +2187,10 @@ def main():
         print(f"daily_report: {seat_label()} skipped (its last close {end_utc:%Y-%m-%dT%H:%MZ} is older than "
               f"{REPORT_FRESH_S // 60} min; this fire is another seat's window)", file=sys.stderr)
         return 0
+    started = time.monotonic()
     text = journal_text(start_utc, end_utc)
     lines = (text or "").splitlines()
+    t_journal = time.monotonic() - started
     # A scheduled seat's window ends at an ACTIVE->STANDBY boundary (or an ACTIVE->ACTIVE schedule boundary), not at a
     # process end, so the journal carries no `[PORTFOLIO]`/`[PNL]` summary for the session that closed there. The order
     # record, the last heartbeat and the `[WIND-DOWN]`/flat evidence are the window's own facts then; the synthesized
@@ -2103,29 +2198,45 @@ def main():
     # 18:00-21:00 close; 2026-12-18, NES 09:00-24:00 and UP's un-summarised tail session). A window whose session
     # summarized itself returns None and is reported from the journal exactly as before.
     synthesis = None
+    started = time.monotonic()
     if args.seat and window_ran(lines):
         synthesis = standby_snapshot(args.seat, start_utc, end_utc, lines)
+    t_snapshot = time.monotonic() - started
     # The session-start evidence for the printed summaries (read from the unit's journal before the synthesized lines
     # join the text): a summary printed mid-window can belong to a session that began before the window, which is not
-    # the UTC day's row. Record-sliced rows (whole or replace_printed) do not need it.
+    # the UTC day's row. A standby snapshot has already discovered the starts it needed (and dropped the old summaries
+    # from `kept`); a whole/replace_printed row needs none. A plain journal row discovers them here, once for every
+    # summary that has no in-window [START] line (2026-12-30: one scan for the five-summary 12-29 UP window).
     session_starts = []
-    if synthesis is None or not (synthesis.get("whole") or synthesis.get("replace_printed")):
+    started = time.monotonic()
+    if synthesis is None:
         session_starts = summary_session_starts(lines, end_utc)
+    elif not (synthesis.get("whole") or synthesis.get("replace_printed")):
+        session_starts = synthesis.get("session_starts", [])
+    t_starts = time.monotonic() - started
     if synthesis is not None:
         lines = list(synthesis["kept"]) + list(synthesis["lines"])
         text = "\n".join(lines)
     source = synthesis["source"] if synthesis is not None else "journalctl"
     # The instrument's own context, read once: the ledger row and the mail's group are the same three numbers.
+    started = time.monotonic()
     environment = context_facts(start_utc)
+    t_context = time.monotonic() - started
+    started = time.monotonic()
+    account_read = account_facts(start_utc, end_utc)
+    t_account = time.monotonic() - started
     groups = {
         "window": {"utc": f"{start_utc:%Y-%m-%dT%H:%MZ} .. {end_utc:%H:%MZ}",
                    "clocks": zone_range(start_utc, end_utc),
                    "note": window_note(now, window_start, window_end)},
         "session": session_facts(start_utc, end_utc, text),
-        "account": account_facts(start_utc, end_utc),
+        "account": account_read,
         "environment": environment_group(environment),
         "host": host_facts(),
     }
+    print(f"daily_report: timing seat={seat_label()} window={start_utc:%Y-%m-%dT%H:%MZ}..{end_utc:%H:%MZ} "
+          f"journal={t_journal:.1f}s snapshot={t_snapshot:.1f}s starts={t_starts:.1f}s "
+          f"context={t_context:.1f}s account={t_account:.1f}s summaries={len(session_starts)}", file=sys.stderr)
     # The account/contracts half (and the verdict that reads the reconciled units against them) is computed after the
     # groups exist: this file builds `groups` here and `account = groups["account"]` used to sit above it, which made
     # every report run die with `UnboundLocalError: groups` (measured 2026-12-09, `toyquant-report.service` exit 1 and
@@ -2520,17 +2631,28 @@ def self_test():
         tail_rec.append(f"6,order,10,UP-USDT-SWAP,B,0.05,10000000,{_ms(2026, 12, 18, 9, 41)},,,,,")
         Path(up_tmp, "live-up_orders.csv").write_text("\n".join(tail_rec) + "\n")
         RECORD_DIR = Path(up_tmp)
-        snap_up = standby_snapshot("up", up_start, up_end, up_lines, tick=0.0001)
+        up_starts = [{"summary": datetime(2026, 12, 18, 9, 0, 15, tzinfo=timezone.utc),
+                      "start": datetime(2026, 12, 18, 9, 0, 12, tzinfo=timezone.utc), "maker": 8.0},
+                     {"summary": datetime(2026, 12, 18, 9, 40, 41, tzinfo=timezone.utc),
+                      "start": datetime(2026, 12, 18, 9, 40, 20, tzinfo=timezone.utc), "maker": 7.0}]
+        snap_up = standby_snapshot("up", up_start, up_end, up_lines, tick=0.0001, session_starts=up_starts)
         assert snap_up is not None and snap_up["source"] == "mixed", snap_up
+        assert snap_up["excluded_old"] == [] and len(snap_up["session_starts"]) == 2, snap_up
         up_report = snap_up["kept"] + snap_up["lines"]
-        said_up = verdict_of(up_report, continuous=True, shared_account=True, synthesis=snap_up)
+        said_up = verdict_of(up_report, continuous=True, shared_account=True, synthesis=snap_up,
+                             window_start=up_start, window_end=up_end, session_starts=up_starts)
         # 8 + 7 printed plus 5 record maker fills = 20: the window sum passes where the last session's 7 failed.
         assert said_up.startswith("verdict PASS"), said_up
         assert "fills: 20 >= 20" in said_up and "source=mixed" in said_up, said_up
         assert "n/a: rate_limited" in said_up and "n/a: capture" not in said_up, said_up
-        up_row = ledger_row(up_start, up_end, up_report, {"account": {"equity": "966.34 USDT"}}, source=snap_up["source"])
+        assert "every printed session started inside the window" in said_up, said_up
+        up_row = ledger_row(up_start, up_end, up_report, {"account": {"equity": "966.34 USDT"}},
+                            source=snap_up["source"], synthesis=snap_up)
         assert up_row["maker_trades"] == "20" and up_row["sessions"] == "3" and up_row["source"] == "mixed", up_row
         assert up_row["submitted_orders"] == "121", up_row  # 100 + 20 + 1
+        # Clean multi-session: two in-window printed sessions + tail, nothing excluded, capture reconciled to the tail.
+        assert up_row["mixed_session"] == "" and up_row["capture_ticks"] != "", up_row
+        assert "excluded_old_sessions" not in said_up, said_up
         RECORD_DIR = Path("/var/lib/toyquant")
 
     # --- a session that began in an earlier window and ended here: the window's slice is the record's, the printed
@@ -2574,34 +2696,62 @@ def self_test():
         assert slice_row["mixed_session"] == "", slice_row
         RECORD_DIR = Path("/var/lib/toyquant")
 
-    # --- attribution and coverage (2026-12-19): a session that began before the window, and a tail with no record ---
-    # The 12-18-like fixture above: the 09:00:15 summary is the 12-15T06:25 session's 8 fills (session-attributed);
-    # the 09:40:41 summary started inside the window. The numbers stay, the row is INCOMPLETE, the clause names the start.
-    second = {"summary": datetime(2026, 12, 18, 9, 40, 41, tzinfo=timezone.utc),
-              "start": datetime(2026, 12, 18, 9, 40, 20, tzinfo=timezone.utc), "maker": 7.0}
-    first = {"summary": datetime(2026, 12, 18, 9, 0, 15, tzinfo=timezone.utc),
-             "start": datetime(2026, 12, 15, 6, 25, 33, tzinfo=timezone.utc), "maker": 8.0}
-    said_pre = verdict_of(up_report, continuous=True, shared_account=True, synthesis=snap_up,
-                          window_start=up_start, window_end=up_end, session_starts=[first, second])
-    assert said_pre.startswith("verdict INCOMPLETE (failed: session_started_before)"), said_pre
-    assert "session started 2026-12-15T06:25:33Z, before the window 2026-12-18T00:01Z" in said_pre, said_pre
-    assert "8 maker fills are session-attributed; numbers kept" in said_pre, said_pre
-    assert "fills: 20 >= 20" in said_pre and "coverage: the order record covers the synthesized tail" in said_pre, said_pre
-    in_first = dict(first, start=datetime(2026, 12, 18, 9, 0, 12, tzinfo=timezone.utc))
-    said_in = verdict_of(up_report, continuous=True, shared_account=True, synthesis=snap_up,
-                         window_start=up_start, window_end=up_end, session_starts=[in_first, second])
-    assert said_in.startswith("verdict PASS"), said_in
-    assert "every printed session started inside the window" in said_in, said_in
-    # A session that opened within the tolerance of the window belongs to it; ten seconds before does not.
-    near = [dict(first, start=datetime(2026, 12, 18, 0, 0, 58, tzinfo=timezone.utc)), second]
-    assert verdict_of(up_report, continuous=True, shared_account=True, synthesis=snap_up,
-                      window_start=up_start, window_end=up_end, session_starts=near).startswith("verdict PASS")
-    early = [dict(first, start=datetime(2026, 12, 18, 0, 0, 50, tzinfo=timezone.utc)), second]
-    assert verdict_of(up_report, continuous=True, shared_account=True, synthesis=snap_up,
-                      window_start=up_start, window_end=up_end,
-                      session_starts=early).startswith("verdict INCOMPLETE (failed: session_started_before)")
+    with tempfile.TemporaryDirectory() as old_tmp:
+        # The same tail record as the 12-18 fixture above (5 maker buys @0.05, 1 taker sell @0.049, 1 order).
+        old_rec = ["seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,liquidity_role,fee,mid"]
+        for i in range(5):
+            old_rec.append(f"{i},report,{i + 1},UP-USDT-SWAP,B,0.05,10000000,{_ms(2026, 12, 18, 9, 41 + i)},trade,none,maker,0.001,0.0501")
+        old_rec.append(f"5,report,9,UP-USDT-SWAP,S,0.049,10000000,{_ms(2026, 12, 19, 0, 0, 1)},trade,none,taker,0.001,0.0491")
+        old_rec.append(f"6,order,10,UP-USDT-SWAP,B,0.05,10000000,{_ms(2026, 12, 18, 9, 41)},,,,,")
+        Path(old_tmp, "live-up_orders.csv").write_text("\n".join(old_rec) + "\n")
+        RECORD_DIR = Path(old_tmp)
+        # --- attribution and coverage (2026-12-19; old summaries EXCLUDED 2026-12-30): a session that began before the
+        # window is dropped from the row's sums and named; the clause fails, and the fills floor is judged on what is left.
+        second = {"summary": datetime(2026, 12, 18, 9, 40, 41, tzinfo=timezone.utc),
+                  "start": datetime(2026, 12, 18, 9, 40, 20, tzinfo=timezone.utc), "maker": 7.0}
+        first = {"summary": datetime(2026, 12, 18, 9, 0, 15, tzinfo=timezone.utc),
+                 "start": datetime(2026, 12, 15, 6, 25, 33, tzinfo=timezone.utc), "maker": 8.0}
+        snap_old = standby_snapshot("up", up_start, up_end, up_lines, tick=0.0001, session_starts=[first, second])
+        assert snap_old is not None and snap_old["source"] == "mixed", snap_old
+        assert len(snap_old["excluded_old"]) == 1 and snap_old["excluded_old"][0]["summary"] == first["summary"], snap_old
+        assert not any("[PNL]" in line and "net_pnl_usd=0.50" in line for line in snap_old["kept"]), snap_old["kept"]
+        assert any("[PNL]" in line and "net_pnl_usd=0.20" in line for line in snap_old["kept"]), snap_old["kept"]
+        up_report_old = snap_old["kept"] + snap_old["lines"]
+        said_pre = verdict_of(up_report_old, continuous=True, shared_account=True, synthesis=snap_old,
+                              window_start=up_start, window_end=up_end, session_starts=[first, second])
+        assert said_pre.startswith("verdict FAIL (failed: fills, session_started_before)"), said_pre
+        assert "session started 2026-12-15T06:25:33Z, before the window 2026-12-18T00:01Z" in said_pre, said_pre
+        assert "8 maker fills are session-attributed; excluded from this row" in said_pre, said_pre
+        assert "fills: 12 >= 20" in said_pre and "old session(s) excluded from the row: 1" in said_pre, said_pre
+        old_row = ledger_row(up_start, up_end, up_report_old, {"account": {"equity": "966.34 USDT"}},
+                             source=snap_old["source"], synthesis=snap_old)
+        # The 8 maker / 1 taker fills and $0.50 of the 12-15 session are not in the row: 7 + 5 maker, 1 + 1 taker remain.
+        assert old_row["maker_trades"] == "12" and old_row["taker_trades"] == "2" and old_row["sessions"] == "2", old_row
+        assert old_row["submitted_orders"] == "21" and old_row["cancel_requests"] == "15", old_row
+        assert old_row["quote_count"] == "" and old_row["post_only_cancels"] == "", old_row  # in-window printed+tail only
+        assert old_row["mixed_session"].startswith("excluded_old_sessions=1: 2026-12-18T09:00Z(start 2026-12-15T06:25Z, 8.0 maker fills)"), old_row
+        assert float(old_row["capture_ticks"]) > 0, old_row
+        in_first = dict(first, start=datetime(2026, 12, 18, 9, 0, 12, tzinfo=timezone.utc))
+        said_in = verdict_of(up_report, continuous=True, shared_account=True, synthesis=snap_up,
+                             window_start=up_start, window_end=up_end, session_starts=[in_first, second])
+        assert said_in.startswith("verdict PASS"), said_in
+        assert "every printed session started inside the window" in said_in, said_in
+        # A session that opened within the tolerance of the window belongs to it; ten seconds before does not.
+        near = [dict(first, start=datetime(2026, 12, 18, 0, 0, 58, tzinfo=timezone.utc)), second]
+        snap_near = standby_snapshot("up", up_start, up_end, up_lines, tick=0.0001, session_starts=near)
+        assert snap_near["excluded_old"] == [], snap_near
+        assert verdict_of(snap_near["kept"] + snap_near["lines"], continuous=True, shared_account=True,
+                          synthesis=snap_near, window_start=up_start, window_end=up_end,
+                          session_starts=near).startswith("verdict PASS")
+        early = [dict(first, start=datetime(2026, 12, 18, 0, 0, 50, tzinfo=timezone.utc)), second]
+        snap_early = standby_snapshot("up", up_start, up_end, up_lines, tick=0.0001, session_starts=early)
+        assert len(snap_early["excluded_old"]) == 1, snap_early
+        assert verdict_of(snap_early["kept"] + snap_early["lines"], continuous=True, shared_account=True,
+                          synthesis=snap_early, window_start=up_start, window_end=up_end,
+                          session_starts=early).startswith("verdict FAIL (failed: fills, session_started_before)")
+        RECORD_DIR = Path("/var/lib/toyquant")
     # The INCOMPLETE mail: an alert with the failed clauses in the subject and the reason in the audit, not a clean LIVE.
-    inc_row = dict(up_row, verdict="INCOMPLETE", verdict_detail=said_pre.split(" -- ")[0])
+    inc_row = dict(up_row, verdict="INCOMPLETE", verdict_detail="verdict INCOMPLETE (failed: session_started_before)")
     inc_subject, inc_body = compose({"session": {"trades": "[PORTFOLIO] maker_trade_count=8",
                                                   "pnl": "[PNL] net_pnl_usd=0.50"},
                                      "window": {"clocks": "UTC 00:01-00:00"}, "account": {}, "host": {"commit": "abc1234"}},
@@ -3331,49 +3481,55 @@ def self_test():
             "Dec 27 00:00:41 toyquant-test bash[1903007]: [HEARTBEAT] state=standby quote_age_ms=40934 risk_pause=321 position=0 fills=475 regime=standby refused_by_adapter=0 refused_delta=0 risk_paused=0 kill_switch=0 orders_sent=6177 max_orders=200000 venue_rate_limited=0 venue_rate_limited_delta=0 venue_orders_per_second=20 risk_orders_per_second=20 risk_order_burst=4",
             "Dec 27 00:01:00 toyquant-test bash[1903007]: [REGIME_TRANSITION] ts=1798329660000 from=standby to=active clip=100000000 cap=500000000 spread_ticks=3 skew_bps=10 position_units=0 mid=0.035905 mtm_usd=-0 basis_usd=0",
         ]
-        snap_mix = standby_snapshot("up", mix_start, mix_end, mix_lines, tick=tick)
+        old_start = {"summary": datetime(2026, 12, 26, 12, 24, 7, tzinfo=timezone.utc),
+                     "start": datetime(2026, 12, 25, 12, 24, 0, tzinfo=timezone.utc), "maker": 62.0}
+        snap_mix = standby_snapshot("up", mix_start, mix_end, mix_lines, tick=tick, session_starts=[old_start])
         assert snap_mix is not None and snap_mix["source"] == "mixed" and not snap_mix["replace_printed"], snap_mix
+        # 2026-12-30: the 12-25 session's summary (62 maker / 4 taker, net +1.29782) is excluded from the row; the
+        # window books only its own V1 tail (475 fills, 1 taker) + the 12-27 00:00 close-out inside the 10 s grace.
+        assert len(snap_mix["excluded_old"]) == 1 and snap_mix["excluded_old"][0]["summary"] == old_start["summary"], snap_mix
+        assert not any("[PNL]" in line and "net_pnl_usd=1.29782" in line for line in snap_mix["kept"]), snap_mix["kept"]
         mix_report = snap_mix["kept"] + snap_mix["lines"]
-        assert any("[PNL] gross_pnl_usd=1.3527 net_pnl_usd=1.29782" in line for line in snap_mix["kept"]), snap_mix["kept"]
         tail_pnl = next(line for line in snap_mix["lines"] if "[PNL]" in line)
         # V1 tail: gross 0.4214, fees 0.39207444, net 0.02932556 (before the fix: gross 0.813474, net 0.421400).
         assert "gross_pnl_usd=0.42140000 net_pnl_usd=0.02932556" in tail_pnl, tail_pnl
         assert "gross_closed_pnl_usd=0.42140000 closed_pnl_usd=0.02932556" in tail_pnl, tail_pnl
-        old_start = {"summary": datetime(2026, 12, 26, 12, 24, 7, tzinfo=timezone.utc),
-                     "start": datetime(2026, 12, 25, 12, 24, 0, tzinfo=timezone.utc), "maker": 62.0}
         said_mix = verdict_of(mix_report, units_per_contract=1e7, continuous=True, shared_account=True,
                               synthesis=snap_mix, window_hours=24.0, window_start=mix_start, window_end=mix_end,
                               session_starts=[old_start], funding_usd=0.000614)
         assert said_mix.startswith("verdict INCOMPLETE (failed: session_started_before)"), said_mix
-        assert "old-session counters/equity flagged; capture_ticks unreconciled" in said_mix, said_mix
+        assert "62 maker fills are session-attributed; excluded from this row" in said_mix, said_mix
+        assert "old session(s) excluded from the row: 1" in said_mix, said_mix
+        assert "fills: 474 >= 20" in said_mix and "capture: +5.579 > 0" in said_mix, said_mix
         mix_account = {"equity": "1972.83 USDT", "funding_usd": 0.000614, "funding_count": 5,
                        "funding_source": "venue-bills type=8 n=5", "read_at": "2026-12-27T00:09Z"}
         mix_row = ledger_row(mix_start, mix_end, mix_report, {"account": mix_account}, source=snap_mix["source"],
                              synthesis=snap_mix)
-        assert mix_row["sessions"] == "2" and mix_row["maker_trades"] == "536" and mix_row["taker_trades"] == "5", mix_row
-        # The 12-26 corrected whole-day row: gross +1.77410, fees 0.44695, net +1.32715, funding 0.000614, all-in +1.32776.
-        assert abs(float(mix_row["gross_pnl_usd"]) - 1.77410) < 1e-9, mix_row
-        # Cells round to 5-6 decimals: fees 0.44695 (0.44695004), net 1.327146 (1.32714556 -> 1.32715),
-        # all-in 1.32776 (1.32775956).
-        assert abs(float(mix_row["fees_paid"]) - 0.44695) < 1e-9, mix_row
-        assert abs(float(mix_row["net_pnl_usd"]) - 1.327146) < 1e-6 and round(float(mix_row["net_pnl_usd"]), 5) == 1.32715, mix_row
-        assert abs(float(mix_row["net_pnl_all_in_usd"]) - 1.32776) < 1e-9, mix_row
-        # Old-session counters/equity flagged; capture_ticks unreconciled and left empty (was 5.57868).
-        assert mix_row["submitted_orders"] == "33587" and mix_row["cancel_requests"] == "33106", mix_row
-        assert mix_row["post_only_cancels"] == "4" and mix_row["quote_count"] == "27410", mix_row
-        assert mix_row["price_refresh_count"] == "15659" and mix_row["risk_pause_count"] == "332", mix_row
-        assert mix_row["equity_usd"] == "1972.83" and mix_row["capture_ticks"] == "", mix_row
+        # The 12-26 row now books the V1 tail only: 475 fills (474 maker + 1 taker), gross 0.4214, fees 0.39207444,
+        # net 0.02932556, funding 0.000614, all-in 0.02993956; the old session's 62/4 fills and $1.29782 are out.
+        assert mix_row["sessions"] == "1" and mix_row["maker_trades"] == "474" and mix_row["taker_trades"] == "1", mix_row
+        assert abs(float(mix_row["gross_pnl_usd"]) - 0.4214) < 1e-9, mix_row
+        # Cells round to the ledger's 6 decimals: fees 0.392074 (0.39207444), net 0.029326 (0.02932556),
+        # all-in 0.02994 (0.02993956).
+        assert abs(float(mix_row["fees_paid"]) - 0.39207444) < 1e-6, mix_row
+        assert abs(float(mix_row["net_pnl_usd"]) - 0.02932556) < 1e-6, mix_row
+        assert abs(float(mix_row["net_pnl_all_in_usd"]) - (0.02932556 + 0.000614)) < 1e-5, mix_row
+        # Only the tail's own counters: 6,177 orders / 5,745 cancels; the old printed counters (4 / 27,410 / 15,659 /
+        # 332 and equity 1972.83) are gone; capture_ticks is the tail's own 5.57868 (reconciled, not blank).
+        assert mix_row["submitted_orders"] == "6177" and mix_row["cancel_requests"] == "5745", mix_row
+        assert mix_row["post_only_cancels"] == "" and mix_row["quote_count"] == "", mix_row
+        assert mix_row["price_refresh_count"] == "" and mix_row["risk_pause_count"] == "", mix_row
+        assert mix_row["equity_usd"] == "1972.83" and mix_row["capture_ticks"] == "5.57868", mix_row
         assert mix_row["source"] == "mixed" and mix_row["markout_ticks"] == "", mix_row
-        assert mix_row["mixed_session"] == ("old_session=post_only_cancels,quote_count,price_refresh_count,risk_pause_count,"
-                                            "equity_usd; unreconciled=capture_ticks(record_tail=5.57868); "
-                                            "submitted_orders/cancel_requests=old+record_tail"), mix_row
+        assert mix_row["mixed_session"].startswith("excluded_old_sessions=1: 2026-12-26T12:24Z(start 2026-12-25T12:24Z, 62.0 maker fills)"), mix_row
+        assert "capture_ticks=tail(5.57868)" in mix_row["mixed_session"], mix_row
         mix_verdict_row = dict(mix_row, verdict="INCOMPLETE", verdict_detail=said_mix.split(" -- ")[0])
-        mix_subject, mix_body = compose({"session": {"trades": "[PORTFOLIO] maker_trade_count=536",
-                                                     "pnl": "[PNL] net_pnl_usd=1.32715"},
+        mix_subject, mix_body = compose({"session": {"trades": "[PORTFOLIO] maker_trade_count=474",
+                                                     "pnl": "[PNL] net_pnl_usd=0.029326"},
                                           "window": {"clocks": "UTC 00:01-00:00"}, "account": {}, "host": {"commit": "abc1234"}},
                                          host="toyquant-test", row=mix_verdict_row)
         assert mix_subject.startswith("[ALERT][UP] 2026-12-26") and "INCOMPLETE (failed: session_started_before)" in mix_subject, mix_subject
-        assert "混合会话" in mix_body and "unreconciled=capture_ticks(record_tail=5.57868)" in mix_body, mix_body
+        assert "混合会话" in mix_body and "excluded_old_sessions=1" in mix_body, mix_body
         RECORD_DIR = Path("/var/lib/toyquant")
 
     # A pure single-session printed window is unchanged (no synthesis, no mixed flags): gross/net/fees/capture are the
@@ -3392,6 +3548,113 @@ def self_test():
     assert single_row["gross_pnl_usd"] == "0.5" and single_row["net_pnl_usd"] == "0.4" and single_row["fees_paid"] == "0.1", single_row
     assert single_row["capture_ticks"] == "2.5" and single_row["mixed_session"] == "", single_row
     assert single_row["post_only_cancels"] == "1" and single_row["submitted_orders"] == "10", single_row
+    # --- the 12-29 UP class (2026-12-30): a 61-hour old session's summary is excluded from the window row ---
+    # The real window (from the host journal, evidence/journal_up_1229_full.log) printed four summaries: 01:29:42 of
+    # the session that began 12-26 12:24:15 (2,116 maker / 7 taker fills, fees 1.72765, net -2.50985), 07:09:02 (153
+    # maker / 1 taker), 19:29:03 (399 / 2), 20:03:17 (51 / 8); standby_snapshot synthesized the 20:35:49-24:00 tail
+    # (217 maker / 2 taker, the 2 taker x 00:00:00 close-out). Summing all five booked 2,956 fills / fees 3.0813 / net
+    # -5.1733; the old session is the double count (12-26 late 475 + 12-27 739 + 12-28 799 are in those days' rows).
+    # This minimal fixture keeps that shape: one old multi-day summary (2,116 maker / 7 taker), one in-window printed
+    # summary (153 / 1), one tail (10 / 1), old 0.0 / in-window 2.5 bps capture.
+    bug_start, bug_end = datetime(2026, 12, 29, 0, 1, tzinfo=timezone.utc), datetime(2026, 12, 30, 0, 0, tzinfo=timezone.utc)
+    bug_lines = [
+        "Dec 29 01:29:42 toyquant-test bash[1903007]: [WIND-DOWN] symbol=UP-USDT-SWAP position=880000000 closed=880000000 residual=0",
+        "Dec 29 01:29:42 toyquant-test bash[1903007]: [EXECUTION] submitted_orders=32998 cancel_requests=31090 post_only_cancels=213 trade_reports=2123 captured_edge_per_unit_ticks=2.0",
+        "Dec 29 01:29:42 toyquant-test bash[1903007]: [PORTFOLIO] maker_trade_count=2116 taker_trade_count=7 fees_paid=1.72765",
+        "Dec 29 01:29:42 toyquant-test bash[1903007]: [PNL] gross_pnl_usd=-0.7822 net_pnl_usd=-2.50985",
+        "Dec 29 01:29:42 toyquant-test bash[1903007]: [STRATEGY_METRICS] quote_count=32998 price_refresh_count=24512 risk_pause_count=1580",
+        "Dec 29 01:29:42 toyquant-test bash[1903007]: [RISK] rate_limited_orders=0",
+        "Dec 29 01:29:42 toyquant-test bash[1903007]: [RECON] at=end position venue_units=0 ledger_units=0 position_break=0 status=ok",
+        "Dec 29 01:29:49 toyquant-test bash[2170079]: [START] step=venue-transport endpoint=127.0.0.1:8766",
+        "Dec 29 07:09:02 toyquant-test bash[2170079]: [WIND-DOWN] symbol=UP-USDT-SWAP position=0 closed=0 residual=0",
+        "Dec 29 07:09:02 toyquant-test bash[2170079]: [EXECUTION] submitted_orders=2757 cancel_requests=2623 post_only_cancels=12 trade_reports=154 captured_edge_per_unit_ticks=2.5",
+        "Dec 29 07:09:02 toyquant-test bash[2170079]: [PORTFOLIO] maker_trade_count=153 taker_trade_count=1 fees_paid=0.126273",
+        "Dec 29 07:09:02 toyquant-test bash[2170079]: [PNL] gross_pnl_usd=0.2871 net_pnl_usd=0.160827",
+        "Dec 29 07:09:02 toyquant-test bash[2170079]: [STRATEGY_METRICS] quote_count=2757 price_refresh_count=2256 risk_pause_count=197",
+        "Dec 29 07:09:02 toyquant-test bash[2170079]: [RISK] rate_limited_orders=0",
+        "Dec 29 07:09:02 toyquant-test bash[2170079]: [RECON] at=end position venue_units=0 ledger_units=0 position_break=0 status=ok",
+        "Dec 30 00:00:00 toyquant-test bash[2285676]: [REGIME_TRANSITION] ts=1798588800000 from=active to=standby clip=0 cap=0 spread_ticks=3 skew_bps=0 position_units=-40000000 mid=0.026",
+        "Dec 30 00:00:00 toyquant-test bash[2285676]: [WIND-DOWN] symbol=UP-USDT-SWAP position=-40000000 closed=40000000 residual=0",
+        "Dec 29 23:59:58 toyquant-test bash[2285676]: [HEARTBEAT] state=standby quote_age_ms=1000 risk_pause=1 position=0 fills=163 regime=standby refused_by_adapter=0 refused_delta=0 risk_paused=0 kill_switch=0 orders_sent=2800 max_orders=200000",
+    ]
+    with tempfile.TemporaryDirectory() as bug_tmp:
+        bug_rec = ["seq,kind,order_id,symbol,side,price,qty,ts,exec_type,cancel_reason,liquidity_role,fee,mid"]
+        # 10 maker buys @0.05 + 1 taker sell @0.049 at 00:00:01 (the close-out), one order row; record starts 07:09:05.
+        seq = 0
+        for i in range(10):
+            seq += 1
+            bug_rec.append(f"{seq},report,{i + 1},UP-USDT-SWAP,B,0.05,10000000,{_ms(2026, 12, 29, 7, 9, 5 + i)},trade,none,maker,0.001,0.0501")
+        bug_rec.append(f"{seq + 1},report,99,UP-USDT-SWAP,S,0.049,10000000,{_ms(2026, 12, 30, 0, 0, 1)},trade,none,taker,0.001,0.0491")
+        bug_rec.append(f"{seq + 2},order,100,UP-USDT-SWAP,B,0.05,10000000,{_ms(2026, 12, 29, 7, 9, 5)},,,,,")
+        Path(bug_tmp, "live-up_orders.csv").write_text("\n".join(bug_rec) + "\n")
+        RECORD_DIR = Path(bug_tmp)
+        bug_old = {"summary": datetime(2026, 12, 29, 1, 29, 42, tzinfo=timezone.utc),
+                   "start": datetime(2026, 12, 26, 12, 24, 15, tzinfo=timezone.utc), "maker": 2116.0}
+        bug_in = {"summary": datetime(2026, 12, 29, 7, 9, 2, tzinfo=timezone.utc),
+                  "start": datetime(2026, 12, 29, 1, 29, 49, tzinfo=timezone.utc), "maker": 153.0}
+        # The in-window [START] line answers the 07:09 summary, so only the old summary would need a journal scan;
+        # `session_starts` is injected here to keep the test off the host journal.
+        snap_bug = standby_snapshot("up", bug_start, bug_end, bug_lines, tick=0.0001,
+                                    session_starts=[bug_old, bug_in])
+        assert snap_bug is not None and snap_bug["source"] == "mixed" and not snap_bug["replace_printed"], snap_bug
+        assert len(snap_bug["excluded_old"]) == 1 and snap_bug["excluded_old"][0]["summary"] == bug_old["summary"], snap_bug
+        assert not any("maker_trade_count=2116" in line or "net_pnl_usd=-2.50985" in line for line in snap_bug["kept"]), snap_bug["kept"]
+        assert any("maker_trade_count=153" in line for line in snap_bug["kept"]), snap_bug["kept"]
+        bug_report = snap_bug["kept"] + snap_bug["lines"]
+        # Before this fix the same lines summed to 2,116+153+10 = 2,279 maker fills, fees 1.72765+0.126273+0.006 =
+        # 1.859923 and net -2.50985+0.160827-0.056 = -2.405023; the row now books only the in-window summary + tail.
+        said_bug = verdict_of(bug_report, continuous=True, shared_account=True, synthesis=snap_bug,
+                              window_start=bug_start, window_end=bug_end, session_starts=[bug_old, bug_in])
+        assert said_bug.startswith("verdict INCOMPLETE (failed: session_started_before)"), said_bug
+        assert "2116 maker fills are session-attributed; excluded from this row" in said_bug, said_bug
+        assert "old session(s) excluded from the row: 1" in said_bug and "fills: 163 >= 20" in said_bug, said_bug
+        bug_row = ledger_row(bug_start, bug_end, bug_report, {"account": {"equity": "1967.99 USDT"}},
+                             source=snap_bug["source"], synthesis=snap_bug)
+        assert bug_row["sessions"] == "2" and bug_row["maker_trades"] == "163" and bug_row["taker_trades"] == "2", bug_row
+        # In-window summary (fees 0.126273, net +0.160827) + tail (10 buys @0.05, 1 taker sell @0.049 at 00:00:01:
+        # gross -0.10, fees 0.011, net -0.111) -> fees 0.137273, net 0.049827, gross 0.1871.
+        assert abs(float(bug_row["fees_paid"]) - 0.137273) < 1e-6, bug_row
+        assert abs(float(bug_row["gross_pnl_usd"]) - 0.1871) < 1e-6, bug_row
+        assert abs(float(bug_row["net_pnl_usd"]) - 0.049827) < 1e-6, bug_row
+        assert bug_row["submitted_orders"] == "2758" and bug_row["cancel_requests"] == "2623", bug_row
+        assert bug_row["post_only_cancels"] == "12" and bug_row["quote_count"] == "2757", bug_row
+        assert bug_row["price_refresh_count"] == "2256" and bug_row["risk_pause_count"] == "197", bug_row
+        assert bug_row["mixed_session"].startswith("excluded_old_sessions=1: 2026-12-29T01:29Z(start 2026-12-26T12:24Z, 2116.0 maker fills)"), bug_row
+        assert "capture_ticks=tail(" in bug_row["mixed_session"] and bug_row["capture_ticks"] != "", bug_row
+        RECORD_DIR = Path("/var/lib/toyquant")
+
+    # --- one shared start scan (2026-12-30): five uncovered summaries cost ONE journal scan; [START] lines cost none ---
+    scan_calls = []
+    real_run = globals()["run"]
+
+    def fake_journal_run(command, timeout=25):
+        scan_calls.append(list(command))
+        return "\n".join(f"Dec {day} 12:00:00 toyquant-test bash[{day}]: [START] step=venue-transport endpoint=127.0.0.1:8766"
+                         for day in range(22, 27))
+
+    globals()["run"] = fake_journal_run
+    try:
+        five = []
+        for day in range(22, 27):
+            five += [f"Dec {day} 23:00:00 toyquant-test bash[{day}]: [PORTFOLIO] maker_trade_count={day} taker_trade_count=0 fees_paid=0.1",
+                     f"Dec {day} 23:00:00 toyquant-test bash[{day}]: [PNL] gross_pnl_usd=0.2 net_pnl_usd=0.1"]
+        scan_calls.clear()
+        starts = summary_session_starts(five, datetime(2026, 12, 27, 0, 0, tzinfo=timezone.utc))
+        assert len(scan_calls) == 1, scan_calls
+        assert [item["start"].day for item in starts] == [22, 23, 24, 25, 26], starts
+        # An in-window [START] line answers its summary with no scan at all (the 12-29 07:09 / 12:31 / 19:29 runs).
+        with_start = [
+            "Dec 27 00:00:00 toyquant-test bash[77]: [START] step=venue-transport endpoint=127.0.0.1:8766",
+            "Dec 27 00:30:00 toyquant-test bash[77]: [PORTFOLIO] maker_trade_count=9 taker_trade_count=0 fees_paid=0.1",
+            "Dec 27 00:30:00 toyquant-test bash[77]: [PNL] gross_pnl_usd=0.2 net_pnl_usd=0.1",
+        ]
+        scan_calls.clear()
+        starts = summary_session_starts(with_start, datetime(2026, 12, 28, 0, 0, tzinfo=timezone.utc))
+        assert scan_calls == [], scan_calls
+        assert starts[0]["start"] == datetime(2026, 12, 27, 0, 0, tzinfo=timezone.utc), starts
+    finally:
+        globals()["run"] = real_run
+
     print("daily_report self-test OK")
     return 0
 

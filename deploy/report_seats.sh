@@ -15,6 +15,90 @@ status=0
 python3="/usr/bin/python3"
 ETC_DIR=${ETC_DIR:-/etc/toyquant}
 SYSTEMCTL=${SYSTEMCTL:-systemctl}
+# How long one seat's `daily_report.py` may run before the wrapper stops it and moves to the next seat (2026-12-30).
+# Measured 2026-12-30 00:09:47Z: the fire spent 116 s on UP alone (five serial 14-day start scans) and the unit's
+# TimeoutStartSec=120 killed the whole wrapper at 00:11:47Z before NES and AEON were reached. The shared start scan
+# makes a seat ~10 s; this bound keeps a stuck seat (a slow journal or a hung venue query) from starving the others,
+# and three seats at 90 s (270 s) still fit inside the unit's 300 s. Set `REPORT_SEAT_TIMEOUT_S` for a harness run.
+REPORT_SEAT_TIMEOUT_S=${REPORT_SEAT_TIMEOUT_S:-90}
+if [ "${1:-}" = "--self-test" ]; then
+  # Harness (2026-12-30): a fake daily_report (one slow seat, one failing seat, one clean seat), a fake systemctl and
+  # dynamic one-hour windows. It pins the four behaviours the 12-30 timeout fix rests on: a stuck seat is killed at
+  # the per-seat bound and reported as rc 124, the next seat still runs, a non-zero seat also does not stop the loop,
+  # and an all-clean fire exits 0; every seat leaves a timing line and the default bound is 90 s (3 x 90 < 300).
+  self_test() {
+    local tmp rc out fails=0
+    tmp=$(mktemp -d) || { echo "report_seats self-test: mktemp failed" >&2; return 1; }
+    mkdir -p "$tmp/bin" "$tmp/etc"
+    cp "$0" "$tmp/report_seats.sh" || { echo "report_seats self-test: copy failed" >&2; rm -rf "$tmp"; return 1; }
+    cat > "$tmp/daily_report.py" <<'PY'
+import sys, time
+args = sys.argv[1:]
+if "--equity-sample" in args:
+    sys.exit(0)
+seat = args[args.index("--seat") + 1] if "--seat" in args else "1"
+if seat == "slow":
+    time.sleep(30)
+if seat == "bad":
+    print(f"fake: seat {seat} fails", file=sys.stderr)
+    sys.exit(3)
+print(f"fake: seat {seat} ok", flush=True)
+PY
+    cat > "$tmp/bin/systemctl" <<'SH'
+#!/usr/bin/env bash
+case "${5:-}" in toyquant-live.service) echo not-found ;; *) echo loaded ;; esac
+SH
+    chmod +x "$tmp/bin/systemctl"
+    local stop start
+    stop=$(date -u -d '-1 min' +%H:%M)
+    start=$(date -u -d '-61 min' +%H:%M)
+    for seat in slow bad fast; do
+      printf 'WINDOW_START=%s\nWINDOW_STOP=%s\nRELAY_INSTRUMENT=FAKE-USDT-SWAP\n' "$start" "$stop" > "$tmp/etc/live-$seat.env"
+    done
+    run_harness() {  # seats-file lines, expected rc, extra pattern that must appear
+      printf '%s\n' "$1" > "$tmp/etc/seats"
+      out=$(ETC_DIR="$tmp/etc" SYSTEMCTL="$tmp/bin/systemctl" REPORT_SEAT_TIMEOUT_S=1 \
+            bash "$tmp/report_seats.sh" 2>&1); rc=$?
+      if [ "$rc" -ne "$2" ]; then
+        echo "report_seats self-test: seats [$1] rc=$rc (want $2): $out" >&2; fails=$((fails + 1)); return
+      fi
+      if [ -n "${3:-}" ] && ! grep -q "$3" <<< "$out"; then
+        echo "report_seats self-test: seats [$1] lacks '$3': $out" >&2; fails=$((fails + 1)); return
+      fi
+    }
+    # (1) slow first, fast second: the timeout is rc 124, the slow seat is named, and fast still runs and is timed.
+    run_harness $'slow\nfast' 124 "fake: seat fast ok"
+    if ! grep -q "report: seat slow daily_report timed out after 1s" <<< "$out"; then
+      echo "report_seats self-test: the timed-out seat was not named: $out" >&2; fails=$((fails + 1))
+    fi
+    for pat in "report: timing seat=slow rc=124 elapsed=" "report: timing seat=fast rc=0 elapsed="; do
+      grep -q "$pat" <<< "$out" || { echo "report_seats self-test: no timing line '$pat': $out" >&2; fails=$((fails + 1)); }
+    done
+    # (2) a failing seat (rc 3) is reported and does not stop the next seat; the wrapper exits with the failure.
+    run_harness $'bad\nfast' 3 "fake: seat fast ok"
+    if ! grep -q "report: timing seat=bad rc=3 elapsed=" <<< "$out"; then
+      echo "report_seats self-test: no failing-seat timing line: $out" >&2; fails=$((fails + 1))
+    fi
+    # (3) a clean fire exits 0 and carries the timing line.
+    run_harness "fast" 0 "report: timing seat=fast rc=0 elapsed="
+    # (4) the default bound is 90 s and three seats fit inside the unit's TimeoutStartSec=300.
+    grep -q 'REPORT_SEAT_TIMEOUT_S=${REPORT_SEAT_TIMEOUT_S:-90}' "$0" \
+      || { echo "report_seats self-test: default per-seat timeout is not 90 s" >&2; fails=$((fails + 1)); }
+    if [ -f "$(dirname "$0")/toyquant-report.service" ]; then
+      grep -q '^TimeoutStartSec=300$' "$(dirname "$0")/toyquant-report.service" \
+        || { echo "report_seats self-test: toyquant-report.service TimeoutStartSec is not 300" >&2; fails=$((fails + 1)); }
+    fi
+    rm -rf "$tmp"
+    if [ "$fails" -ne 0 ]; then
+      echo "report_seats self-test FAILED ($fails)" >&2
+      return 1
+    fi
+    echo "report_seats self-test OK (per-seat 90 s bound: slow seat killed rc 124 and next seat runs; failing seat rc 3 and next seat runs; clean fire rc 0; timing lines; 3 x 90 < TimeoutStartSec=300)"
+    return 0
+  }
+  self_test
+  exit $?
+fi
 # How long after a close a window is still "the window that just closed". The timer fires 5 minutes after each possible
 # close and systemd adds up to a 300 s randomized delay, so a just-closed window is minutes old; a window older than
 # this was reported by an earlier firing and is skipped, which is what keeps one seat's two windows and three timer
@@ -52,15 +136,31 @@ plain_retired() {
   [ -f "$ETC_DIR/seats" ] || return 1
   sed -e 's/#.*//' -e 's/[[:space:]]//g' "$ETC_DIR/seats" | grep -v '^$' | grep -qx 'up'
 }
+# Run one seat's daily_report under the per-seat timeout and print its wall time. A timeout is reported by the seat's
+# name and is a red unit (rc 124), but the loop continues: one stuck seat must not cost the others their mail.
+run_report() {
+  local seat=$1 instrument=$2
+  shift 2
+  local t0 rc=0 elapsed
+  t0=$(date -u +%s)
+  if [ -n "$instrument" ]; then
+    timeout --kill-after=5 "${REPORT_SEAT_TIMEOUT_S}s" env INST_ID= RELAY_INSTRUMENT="$instrument" \
+      "$python3" "$here/daily_report.py" "$@" || rc=$?
+  else
+    timeout --kill-after=5 "${REPORT_SEAT_TIMEOUT_S}s" "$python3" "$here/daily_report.py" "$@" || rc=$?
+  fi
+  elapsed=$(( $(date -u +%s) - t0 ))
+  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+    echo "report: seat ${seat:-1} daily_report timed out after ${REPORT_SEAT_TIMEOUT_S}s (next seat still runs)" >&2
+  fi
+  echo "report: timing seat=${seat:-1} rc=$rc elapsed=${elapsed}s"
+  return "$rc"
+}
 if plain_retired; then
   echo "report: seat 1's plain unit is retired (folded into @up); the seats loop reports UP"
 elif unit_loaded toyquant-live.service; then
   seat1=$(seat_instrument "")
-  if [ -n "$seat1" ]; then
-    env INST_ID= RELAY_INSTRUMENT="$seat1" "$python3" "$here/daily_report.py" "$@" || status=$?
-  else
-    "$python3" "$here/daily_report.py" "$@" || status=$?
-  fi
+  run_report "" "$seat1" "$@" || status=$?
 else
   echo "report: seat 1's plain unit is not deployed; skipped (no journal to read)"
 fi
@@ -134,12 +234,7 @@ PY
       at=$(date -u -d "@$((end + 180))" +%Y-%m-%dT%H:%M:%SZ)
       echo "report: seat $seat window ${start}-${stop} UTC (closed ${age}s ago, at=$at)"
       inst=$(seat_instrument "$seat")
-      if [ -n "$inst" ]; then
-        env INST_ID= RELAY_INSTRUMENT="$inst" "$python3" "$here/daily_report.py" --seat "$seat" \
-          --window-start "$start" --window-end "$stop" --at "$at" "$@" || status=$?
-      else
-        "$python3" "$here/daily_report.py" --seat "$seat" --window-start "$start" --window-end "$stop" --at "$at" "$@" || status=$?
-      fi
+      run_report "$seat" "$inst" --seat "$seat" --window-start "$start" --window-end "$stop" --at "$at" "$@" || status=$?
       reported=$((reported + 1))
     done
     if [ "$reported" -eq 0 ]; then
