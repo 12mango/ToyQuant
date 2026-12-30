@@ -140,28 +140,75 @@ def rule_ordering(texts):
 
 
 def rule_stop_window(texts):
-    """`TimeoutStopSec` has to outlast the engine's cancel sweep **and** the close-out that can run after it.
+    """`TimeoutStopSec` has to outlast the engine's cancel sweep, and the close-out when a seat still arms one.
 
-    On SIGTERM the session cancels its working orders (bounded by `deadline_ms`) and then a close-out runs on the same
-    signal only when the seat asks for one: `--close-out-on-stop` (default false, owner 2026-12-30: stop is cancel-only;
-    the measured `close_out:true` stop flattened 65 residual contracts) or a replay's end-of-feed `--close-out`. The unit
-    must still wait for the worst case -- sweep plus the 10 s close (`send_close_order` cancels what is left, drains the
-    cancels and waits up to a second for the exit's own fill report) -- while the default path is the sweep alone. A unit
-    that stops waiting at the engine's own deadline therefore SIGKILLs a session between the cancels and the close --
-    measured class, and the reason the shipped value moved from 12 to 25. The split itself is pinned by the Phase 3
-    rule: the application asks `close_out_on_stop_requested` rather than the legacy `close_out` master.
+    On SIGTERM the session cancels its working orders (bounded by `deadline_ms`). Since the Phase 1 split
+    (`close_out_on_stop` defaults **false**, 9b6e378) a clean stop is cancel-only and does not market-close, so the
+    allowance below covers the close only for a profile that still sets `close_out_on_stop=true`: `send_close_order`
+    cancels what is left, drains the cancels and waits up to a second for the exit's own fill report. A unit that stops
+    waiting at the engine's own deadline therefore SIGKILLs a session between the cancels and a close configured to run
+    after them -- measured class, and the reason the shipped value moved from 12 to 25. The rule no longer assumes
+    SIGTERM necessarily closes; `rule_stop_close_out` pins the split defaults and call sites.
     """
     stop = re.search(r"^TimeoutStopSec=(\d+)", texts["live_unit_at"], re.MULTILINE)
     deadline = re.search(r"deadline_ms\{(\d+)", texts["shutdown_h"].replace("'", ""))
     if not stop or not deadline:
         return ["neither TimeoutStopSec nor deadline_ms was found to compare"]
     seconds, engine = int(stop.group(1)), int(deadline.group(1)) // 1000
-    allowance = 10  # the close-out: its cancel drain and its fill wait are each bounded by a second, plus the venue's
+    allowance = 10  # the optional close-out: its cancel drain and its fill wait are each bounded by a second, plus the venue's
     if seconds < engine + allowance:
         return [f"TimeoutStopSec={seconds}s does not outlast the engine's {engine}s cancel sweep plus a {allowance}s "
-                f"close-out (`--close-out-on-stop`, when set, and a replay `--close-out` run after the sweep on the same "
-                f"signal)"]
+                f"close-out when close_out_on_stop is armed (the default stop is cancel-only)"]
     return []
+
+
+def rule_stop_close_out(texts):
+    """D8 (owner 2026-12-30, Phase 1 split 9b6e378): a clean SIGTERM stop is cancel-only by default, and a reload never
+    flattens.
+
+    Phase 1 split the legacy `close_out` master into `close_out_on_stop` (default false: cancels and leaves the position;
+    the operator flattens explicitly) and `close_out_on_boundary` (default true: the scheduled STANDBY boundary keeps the
+    close). The live end-of-session path reads the stop helper, the scheduled boundary reads the boundary helper and the
+    reload/patrol `apply=now` call suppresses it through `from_reload`. This rule pins the defaults and call sites, and
+    that `--ops stop` reports the position and pending it left instead of assuming the stop closed them. The report's
+    `seat_close_out` reader (deploy/daily_report.py) is deliberately updated after the 00:05Z report-timing row; this
+    rule does not pin its old shape, so the deferred change lands without a gate edit.
+    """
+    problems = []
+    cfg = texts["app_config"]
+    if not re.search(r"\bbool close_out_on_stop = false;", cfg):
+        problems.append("src/app/app_config.h no longer defaults close_out_on_stop to false: a clean stop would flatten "
+                        "again instead of being cancel-only")
+    if not re.search(r"\bbool close_out_on_boundary = true;", cfg):
+        problems.append("src/app/app_config.h no longer defaults close_out_on_boundary to true: the scheduled boundary "
+                        "close-out would be off")
+    if "close_out_on_stop_requested" not in texts["application"]:
+        problems.append("src/app/application.cpp's end-of-session close does not use close_out_on_stop_requested: "
+                        "SIGTERM would follow the legacy close_out master")
+    if "close_out_on_boundary_requested(cfg_, from_reload)" not in texts["l2_session"]:
+        problems.append("src/app/l2_session.cpp's boundary close is not gated by close_out_on_boundary_requested(cfg_, "
+                        "from_reload): a config reload or patrol apply=now could flatten")
+    ctrl = texts["close_out_ctrl"]
+    for helper in ("close_out_on_stop_requested", "close_out_on_boundary_requested"):
+        if helper not in ctrl:
+            problems.append(f"src/app/close_out_controller.cpp does not define {helper}: the split switches are unread")
+    ops = texts["ops_remote"]
+    stop_start = ops.find("\n  stop)")
+    stop_end = ops.find("\n  flatten)", stop_start) if stop_start >= 0 else -1
+    if stop_start < 0 or stop_end < 0:
+        problems.append("deploy/ops_remote.sh has no stop) branch before flatten)")
+    else:
+        body = ops[stop_start:stop_end]
+        if "probe position" not in body or "probe pending" not in body:
+            problems.append("deploy/ops_remote.sh's stop branch does not print the position and pending after the stop: "
+                            "a stop is cancel-only by default, so it must report what remains")
+        # The word "flatten" in a comment explains why the operator's decision is theirs; a flatten *command* in the
+        # stop branch is the stop doing it, which the split forbids.
+        calls = "\n".join(line.split("#", 1)[0] for line in body.splitlines())
+        if "flatten" in calls:
+            problems.append("deploy/ops_remote.sh's stop branch flattens: a stop is cancel-only (the legacy close_out "
+                            "master no longer runs on SIGTERM); flatten is its own action")
+    return problems
 
 
 def rule_restart_and_hold(texts):
@@ -230,7 +277,7 @@ def rule_bundled(texts):
                    "toyquant-window-stop@.service", "toyquant-window-stop@.timer", "wait_for_seat_ports.sh",
                    "live-seat.env.example", "seat_files.py", "report_seats.sh", "calendar.yaml",
                    "seat_inventory.sh", "seat_ready.py", "start_seat.sh", "calendar_gate.py", "venue_context.py",
-                   "health_schedule.py",
+                   "health_schedule.py", "reload_config.sh",
                    "sync_venue_calendar.py", "toyquant-calendar.service", "toyquant-calendar.timer",
                    "config/liquidity_floors.json", "config/params_schema.yaml", "config/account_policy.yaml"):
         name = script.rsplit("/", 1)[-1]
@@ -344,6 +391,7 @@ def rule_ops_actions(texts):
                            ("orders", "order_summary.py"), ("record", "record_window.sh"),
                            ("cancel", "okx_probe.py"), ("fills", "okx_probe.py"),
                            ("verify", "verify_seat.sh"),
+                           ("reload-config", "reload_config.sh"),
                            ("triage", "alert_triage.py")):
         names = (script, "toyquant-" + script.replace("_", "-"))
         if f"- {action}" not in ops:
@@ -553,28 +601,53 @@ def rule_gate_patrol(texts):
 
 
 def rule_schedule_sidecar(texts):
-    """The S6 hot reload's three names must agree: the unit names the seat the engine reads, and the sidecar it writes
-    lives in the unit's own `StateDirectory` -- a sidecar outside it is a write the `ExecReload` (running as the unit's
-    user) cannot make, and a reload that silently never happens is worse than one that fails."""
+    """Phase 2 (lane B, V2 §3.1): the hot-reload names must agree.
+
+    The unit's `ExecReload` runs the tracked `deploy/reload_config.sh`; that script runs the reader's `--write-reload`
+    (the v2 complete hot snapshot) into the unit's own `StateDirectory` and SIGHUPs the unit's `MainPID`; the operator's
+    `--ops reload-config` runs the same script with `--owner-go` and `--mode`; and the patrol keeps writing the v1
+    schedule-only sidecar (`apply=now`). A sidecar outside StateDirectory is a write the unit's user cannot make, a
+    script still writing v1 is a resize the engine would ignore, and a script that never signals is a reload that
+    silently does nothing."""
     unit = texts["live_unit_at"]
+    reload = texts["reload_config"]
     problems = []
     if "Environment=TOYQUANT_SEAT=%i" not in unit:
         problems.append("deploy/toyquant-live@.service does not set `Environment=TOYQUANT_SEAT=%i`: the engine's HALTED "
                         "lock and the SIGHUP sidecar have no seat to name")
-    if not re.search(r"^ExecReload=.*--write-schedule", unit, re.MULTILINE):
-        problems.append("deploy/toyquant-live@.service has no ExecReload writing the SIGHUP sidecar")
-        return problems
+    if not re.search(r"^ExecReload=.*reload_config\.sh", unit, re.MULTILINE):
+        problems.append("deploy/toyquant-live@.service's ExecReload does not run deploy/reload_config.sh: the v2 snapshot "
+                        "and its argument handling would be an inline copy that drifts from the operator's path")
+    if "--write-reload" not in reload:
+        problems.append("deploy/reload_config.sh never runs live_config.py --write-reload: the v2 complete hot snapshot "
+                        "is never written")
+    if "write-schedule" in reload:
+        problems.append("deploy/reload_config.sh still writes the v1 schedule-only sidecar: a size/open-policy reload "
+                        "would be ignored by the v2 engine path")
+    if "kill -HUP" not in reload:
+        problems.append("deploy/reload_config.sh never signals the engine (`kill -HUP`): the snapshot would wait for a "
+                        "restart")
+    if "MainPID" not in reload:
+        problems.append("deploy/reload_config.sh does not read the unit's MainPID: a HUP sent to a guess is a signal "
+                        "nobody receives")
+    for flag in ("--owner-go", "--intent", "--mode"):
+        if flag not in reload:
+            problems.append(f"deploy/reload_config.sh does not accept {flag}: the operator's approval gate or mode "
+                            f"could not be passed through")
     state = re.search(r"^StateDirectory=(\S+)", unit, re.MULTILINE)
-    out = re.search(r"out=(\S+);", unit)
+    expected = "/var/lib/" + state.group(1) if state else ""
     if not state:
         problems.append("deploy/toyquant-live@.service names no StateDirectory for the sidecar")
-    elif not out:
-        problems.append("deploy/toyquant-live@.service's ExecReload names no `out=` sidecar path")
     else:
-        expected = "/var/lib/" + state.group(1)
-        if not out.group(1).startswith(expected + "/"):
-            problems.append(f"the ExecReload writes the sidecar to {out.group(1)}, outside the unit's StateDirectory "
-                            f"({expected}): the unit's user cannot write it")
+        default = re.search(r"STATE_DIR=\$\{STATE_DIR:-([^}]+)\}", reload)
+        if not default:
+            problems.append("deploy/reload_config.sh's STATE_DIR default is not written as ${STATE_DIR:-...}")
+        elif not (default.group(1).rstrip("/") == expected or default.group(1).startswith(expected + "/")):
+            problems.append(f"deploy/reload_config.sh writes the sidecar under {default.group(1)}, outside the unit's "
+                            f"StateDirectory ({expected}): the unit's user cannot write it")
+        if 'out="$STATE_DIR/schedule-$SEAT.txt"' not in reload:
+            problems.append("deploy/reload_config.sh does not write $STATE_DIR/schedule-$SEAT.txt: the engine reads "
+                            "schedule-<seat>.txt from the same StateDirectory")
     # The runtime state JSON (S5) is the health check's input, and it has the same two properties as the sidecar: the
     # unit names it (the seat's trading configuration must not), and it lives inside the unit's StateDirectory, because
     # a write outside it is a file the unit's user cannot create. The tool's own convention is the third name: the seat
@@ -589,6 +662,29 @@ def rule_schedule_sidecar(texts):
     health = (TOOLS_LIVE / "health_schedule.py").read_text()
     if "runtime-" not in health:
         problems.append("tools/live/health_schedule.py no longer derives the seat from the runtime-<seat>.json name")
+    if "config_hash" not in health or "drain" not in health:
+        problems.append("tools/live/health_schedule.py does not cross-check the runtime hot config/drain against the "
+                        "v2 sidecar: a reload that changed memory but not the runtime JSON would pass health")
+    # The operator's reload-config action runs the same tracked script with the approval token and operator mode, and the
+    # workflow offers and ships it. The patrol stays on the v1 table.
+    ops = texts["ops_workflow"]
+    remote = texts["ops_remote"]
+    if "- reload-config" not in ops:
+        problems.append("ops.yml does not offer the reload-config action (the operator's approved hot reload)")
+    if "reload-config)" not in remote or "toyquant-reload-config.sh" not in remote:
+        problems.append("ops_remote.sh's reload-config action does not run the tracked reload_config.sh")
+    else:
+        start = remote.find("reload-config)")
+        branch = remote[start:remote.find("\n  ;;", start)] if "reload-config)" in remote else ""
+        if "--owner-go" not in branch or "--mode" not in branch:
+            problems.append("ops_remote.sh's reload-config branch does not pass --owner-go/--mode to reload_config.sh: "
+                            "the reader's upsize gate and the operator mode could not be reached")
+    if "deploy/reload_config.sh" not in ops:
+        problems.append("ops.yml never sends deploy/reload_config.sh: the reload-config action would run a file the "
+                        "host does not have")
+    if "version=2" in texts["patrol_script"]:
+        problems.append("deploy/gate_patrol.py writes the v2 sidecar: the patrol stays on the v1 schedule-only table "
+                        "(apply=now to the row in force)")
     return problems
 
 
@@ -1083,7 +1179,8 @@ def rule_phase3_adopt(texts):
 
 
 RULES = (("env_names", rule_env_names), ("template_keys", rule_template_keys), ("endpoints", rule_endpoints),
-         ("ordering", rule_ordering), ("stop_window", rule_stop_window), ("restart_and_hold", rule_restart_and_hold),
+         ("ordering", rule_ordering), ("stop_window", rule_stop_window), ("stop_close_out", rule_stop_close_out),
+         ("restart_and_hold", rule_restart_and_hold),
          ("bundled", rule_bundled),
          ("coupling", rule_coupling), ("notify_refs", rule_notify_refs), ("deploy_order", rule_deploy_order),
          ("unit_reload", rule_unit_reload), ("ssh_quoting", rule_ssh_quoting),
@@ -1137,11 +1234,17 @@ FILES = {"env": ".env.example",
          "dispatcher": "tools/ops/dispatch_deploy.sh",
          "predeploy": "tools/ops/predeploy.sh",
          "shutdown_h": "src/lines/session_shutdown.h",
+         # Phase 2 (lane B) / D8: the reload body the unit's ExecReload runs, and the engine's close-out split defaults
+         # and call sites the stop-assumption rule reads.
+         "reload_config": "deploy/reload_config.sh",
+         "app_config": "src/app/app_config.h",
+         "application": "src/app/application.cpp",
+         "l2_session": "src/app/l2_session.cpp",
+         "close_out_ctrl": "src/app/close_out_controller.cpp",
          # Phase 3 (stateless Exchange-SSOT start) and the D8 stop/close split: the files the adopted-start and stop
          # rules read beyond those above.
          "close_out_h": "src/app/close_out_controller.h",
          "app_config_h": "src/app/app_config.h",
-         "application": "src/app/application.cpp",
          "live_venue_cpp": "src/lines/live_venue.cpp",
          "live_venue_driver_cpp": "src/app/live_venue_driver.cpp",
          "params_schema": "config/params_schema.yaml",
@@ -1186,9 +1289,7 @@ CLEAN = {
                     "EnvironmentFile=-/etc/toyquant/live.env\nEnvironmentFile=-/etc/toyquant/live-%i.env\n"
                     "Environment=TOYQUANT_SEAT=%i\n"
                     "TimeoutStopSec=25\nKillSignal=SIGTERM\nRestart=on-failure\nStateDirectory=toyquant\n"
-                    "ExecReload=/bin/bash -c 'out=/var/lib/toyquant/schedule-%i.txt;"
-                    " python3 /opt/toyquant/tools/live/live_config.py --check /etc/toyquant/live-%i.yaml"
-                    " --write-schedule \"$out\" || exit 1; kill -HUP \"$MAINPID\"'\n"
+                    "ExecReload=/bin/bash /opt/toyquant/deploy/reload_config.sh %i\n"
                     "ExecCondition=/usr/bin/python3 /opt/toyquant/tools/live/liquidity_gate.py"
                     " --config /etc/toyquant/live-%i.yaml --floor-usd 5000000\n"
                     "ExecStartPre=/bin/bash -c 'python3 /opt/toyquant/tools/live/live_config.py --check"
@@ -1213,6 +1314,7 @@ CLEAN = {
                 " install tools/live/calendar_gate.py tools/live/venue_context.py tools/live/health_schedule.py;"
                 " install deploy/calendar.yaml;"
                 " install deploy/seat_inventory.sh; install deploy/seat_ready.py; install deploy/seat_files.py; install deploy/start_seat.sh;"
+                " install deploy/reload_config.sh;"
                 " install deploy/window_timers.sh;"
                 " install tools/live/sync_venue_calendar.py deploy/toyquant-calendar.service deploy/toyquant-calendar.timer;"
                 " install config/liquidity_floors.json; install config/params_schema.yaml; install config/account_policy.yaml;"
@@ -1232,12 +1334,18 @@ CLEAN = {
                 "sudo bash /opt/toyquant/deploy/preflight.sh\n"
                 "if systemctl is-active --quiet toyquant-live; then sudo bash /opt/toyquant/deploy/check_health.sh; fi\n"
                 "ssh host '\nset -euo pipefail\necho hello\n'\n",
-    "ops_workflow": "- seats\n- seat-start\n- retire-seat\n- orders\n- record\n- fills\n- profile\n- unlock\n- cancel\n- verify\n- triage\n"
+    "ops_workflow": "- seats\n- seat-start\n- retire-seat\n- orders\n- record\n- fills\n- profile\n- unlock\n- cancel\n- verify\n- reload-config\n- triage\n"
                     "      - name: Send\n        run: |\n          scp deploy/ops_remote.sh host:/tmp/toyquant-ops-remote.sh\n"
                     "          scp deploy/alert_triage.py host:/tmp/toyquant-alert-triage.py\n"
+                    "          scp deploy/reload_config.sh host:/tmp/toyquant-reload-config.sh\n"
                     "      - name: Run the action\n        run: |\n"
                     "          ssh host 'bash /tmp/toyquant-ops-remote.sh'\n",
     "ops_remote": "case \"$ACTION\" in\n"
+                  "  stop)\n  sudo systemctl stop toyquant-live@$SEAT toyquant-relay@$SEAT\n"
+                  "  echo hold\n  probe pending; probe position\n  ;;\n"
+                  "  flatten)\n  sudo env INST_ID=x python3 /tmp/toyquant-okx-probe.py flatten\n  ;;\n"
+                  "  reload-config)\n  sudo -u toyquant env bash /tmp/toyquant-reload-config.sh --seat \"$SEAT\""
+                  " --apply \"$APPLY\" --owner-go \"$OWNER_GO\" --mode \"$MODE\" --intent \"$INTENT\"\n  ;;\n"
                   "  restart)\n"
                   "  sudo systemctl restart toyquant-relay\n"
                   "  sudo bash /opt/toyquant/deploy/wait_for_ports.sh 127.0.0.1:8765 127.0.0.1:8766\n"
@@ -1321,6 +1429,19 @@ CLEAN = {
     "calendar": "tokens:\n  - instrument: BTC-USDT-SWAP\n    date: 2026-12-24\n"
                 "macro:\n  - name: CPI\n    date: 2026-12-10\n    time: \"08:30\"\n    verified: true\n",
     "shutdown_h": "std::uint64_t deadline_ms{10'000};\n",
+    # Phase 2 (lane B) / D8: the tracked reload body and the close-out split defaults/call sites.
+    "reload_config": "#!/usr/bin/env bash\nSEAT=\"\"\nSTATE_DIR=${STATE_DIR:-/var/lib/toyquant}\n"
+                     "out=\"$STATE_DIR/schedule-$SEAT.txt\"\n"
+                     "args=(--check \"$cfg\" --write-reload \"$out\" --resolve-window)\n"
+                     "[ -n \"$OWNER_GO\" ] && args+=(--owner-go \"$OWNER_GO\")\n"
+                     "[ -n \"$INTENT\" ] && args+=(--intent \"$INTENT\")\n"
+                     "[ -n \"$MODE\" ] && args+=(--mode \"$MODE\")\n"
+                     "mainpid=$(\"$SYSTEMCTL\" show -p MainPID --value \"toyquant-live@$SEAT\")\n"
+                     "kill -HUP \"$mainpid\"\n",
+    "app_config": "  bool close_out_on_stop = false;\n  bool close_out_on_boundary = true;\n",
+    "l2_session": "if (boundary.close_out && close_out_ != nullptr && close_out_on_boundary_requested(cfg_, from_reload)) {}\n",
+    "close_out_ctrl": "bool close_out_on_stop_requested(const AppConfig& cfg, bool live) { return live && cfg.close_out_on_stop; }\n"
+                      "bool close_out_on_boundary_requested(const AppConfig& cfg, bool from_reload) { return !from_reload && cfg.close_out_on_boundary; }\n",
     "needrestart_conf": "# keep the trading units out of needrestart's automatic set\n"
                         "$nrconf{override_rc}->{qr(^toyquant-)} = 0;\n",
     "notify_py": "STATE_DIR = '/var/lib/toyquant/notify'\nALERT_FILE = 'alerts.jsonl'\n",
@@ -1512,11 +1633,11 @@ def self_test():
     # The SIGHUP sidecar's three names: the seat the engine reads and the directory the unit's own user can write.
     check("schedule_sidecar", lambda t: t.update(live_unit_at=t["live_unit_at"].replace(
         "Environment=TOYQUANT_SEAT=%i", "")), "does not set `Environment=TOYQUANT_SEAT=%i`")
-    check("schedule_sidecar", lambda t: t.update(live_unit_at=t["live_unit_at"].replace(
-        "out=/var/lib/toyquant/schedule-%i.txt", "out=/tmp/schedule-%i.txt")),
+    check("schedule_sidecar", lambda t: t.update(reload_config=t["reload_config"].replace(
+        "STATE_DIR=${STATE_DIR:-/var/lib/toyquant}", "STATE_DIR=${STATE_DIR:-/tmp}")),
         "outside the unit's StateDirectory")
     check("schedule_sidecar", lambda t: t.update(live_unit_at=t["live_unit_at"].replace(
-        "ExecReload=", "XExecReload=")), "no ExecReload")
+        "ExecReload=", "XExecReload=")), "does not run deploy/reload_config.sh")
     # The health check's input: a unit that names no runtime state has nothing to compare a schedule against, and one
     # that writes it outside its StateDirectory cannot write it at all.
     check("schedule_sidecar", lambda t: t.update(live_unit_at=t["live_unit_at"].replace(
@@ -1586,6 +1707,43 @@ def self_test():
     check("ops_step_ceiling", lambda t: t.update(ops_workflow=t["ops_workflow"].replace(
         "          ssh host 'bash /tmp/toyquant-ops-remote.sh'\n",
         "          ssh host '" + "x" * 22000 + "'\n")), "expression limit")
+    # Phase 2 (lane B): the v2 reload path and the D8 stop assumptions. Each defect is caught by its own rule.
+    check("schedule_sidecar", lambda t: t.update(reload_config=t["reload_config"].replace(
+        "--write-reload", "--write-schedule")), "write-reload")
+    check("schedule_sidecar", lambda t: t.update(reload_config=t["reload_config"].replace(
+        "kill -HUP", "true")), "never signals the engine")
+    check("schedule_sidecar", lambda t: t.update(reload_config=t["reload_config"].replace("--owner-go", "")),
+          "--owner-go")
+    check("schedule_sidecar", lambda t: t.update(reload_config=t["reload_config"].replace(
+        "MainPID", "PidGuess")), "MainPID")
+    check("schedule_sidecar", lambda t: t.update(ops_workflow=t["ops_workflow"].replace(
+        "- reload-config\n", "")), "reload-config action")
+    check("schedule_sidecar", lambda t: t.update(ops_remote=t["ops_remote"].replace(
+        "toyquant-reload-config.sh", "nothing.sh")), "does not run the tracked reload_config.sh")
+    check("schedule_sidecar", lambda t: t.update(ops_remote=t["ops_remote"].replace(
+        "--owner-go \"$OWNER_GO\" --mode \"$MODE\"", "")), "--owner-go/--mode")
+    check("bundled", lambda t: t.update(workflow=t["workflow"].replace(
+        " install deploy/reload_config.sh;", "")), "reload_config.sh")
+    check("schedule_sidecar", lambda t: t.update(patrol_script=t["patrol_script"] + "# version=2\n"),
+          "v2 sidecar")
+    check("ops_actions", lambda t: t.update(ops_remote=t["ops_remote"].replace(
+        "  reload-config)", "  reload-x)")), "reload-config")
+    # D8: a clean stop is cancel-only by default; only the split switches decide, and a reload never flattens.
+    check("stop_close_out", lambda t: t.update(app_config=t["app_config"].replace(
+        "close_out_on_stop = false", "close_out_on_stop = true")), "close_out_on_stop")
+    check("stop_close_out", lambda t: t.update(app_config=t["app_config"].replace(
+        "close_out_on_boundary = true", "close_out_on_boundary = false")), "close_out_on_boundary")
+    check("stop_close_out", lambda t: t.update(application=t["application"].replace(
+        "close_out_on_stop_requested", "close_out")), "close_out_on_stop_requested")
+    check("stop_close_out", lambda t: t.update(l2_session=t["l2_session"].replace(
+        "close_out_on_boundary_requested(cfg_, from_reload)", "close_out_on_boundary_requested(cfg_, false)")),
+          "from_reload")
+    check("stop_close_out", lambda t: t.update(ops_remote=t["ops_remote"].replace(
+        "  echo hold\n  probe pending; probe position\n", "  echo hold\n  probe pending\n")),
+          "does not print the position and pending")
+    check("stop_close_out", lambda t: t.update(ops_remote=t["ops_remote"].replace(
+        "  echo hold\n  probe pending; probe position\n", "  echo hold\n  flatten now\n  probe pending; probe position\n")),
+          "stop branch flattens")
     # Phase 3 (stateless Exchange-SSOT start): each link of the adopted-start chain has a defect the others cannot see.
     check("phase3_adopt", lambda t: t.update(relay_py=t["relay_py"].replace("PENDING_INST", "PENDING")),
           "does not answer both PENDING_INST and POSITION_FULL")

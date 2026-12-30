@@ -259,6 +259,9 @@ jobs:
           install -m 0755 deploy/seat_inventory.sh "$staging/deploy/"
           install -m 0755 deploy/seat_ready.py "$staging/deploy/"
           install -m 0755 deploy/start_seat.sh "$staging/deploy/"
+          # Phase 2 (lane B): the hot-reload body the live unit's ExecReload runs and `--ops reload-config` ships to
+          # /tmp; a unit naming a script the bundle omits is a reload that fails on the host.
+          install -m 0755 deploy/reload_config.sh "$staging/deploy/"
           install -m 0755 deploy/rotate_order_record.sh "$staging/deploy/"
           install -m 0755 deploy/install_profile.sh "$staging/deploy/"
           install -m 0755 deploy/reject_guard.py "$staging/deploy/"

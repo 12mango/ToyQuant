@@ -1307,6 +1307,184 @@ int main()
         }
     }
 
+    // Phase 2 (lane B): the hot-config setters and the drain latch. An explicit `mode=drain` keeps only the reducing
+    // side, clamped to the carried position; a release rebuilds both sides. A hot N0 swap changes the next quote's
+    // size, a hot refresh ruler changes the next refresh decision, and a hot cap below |q| raises the per-view latch.
+    {
+        L2MarketMakerBase drain(L2MarketMakerBaseConfig{
+            .risk = {.inventory_limit = 100},
+            .quote = {.order_size = 10, .base_spread = 1.0, .tick_size = 0.5},
+            .signal = {.signal_mode = L2SignalMode::Baseline},
+        });
+        drain.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.0, 3, 301});
+        drain.on_order_update(ExecutionReport{.order_id = 301,
+                                              .side = exchange::Side::Buy,
+                                              .exec_type = ExecType::Trade,
+                                              .symbol = view.symbol.str(),
+                                              .price = 6421.0,
+                                              .quantity = 3,
+                                              .owner = "MarketMaker"});
+        assert(drain.net_position() == 3);
+        drain.set_drain(true);
+        assert(drain.drain_latched());
+        assert(drain.exits_only_required());
+        const auto drained = drain.on_l2_market_view(view);
+        assert(!drained.empty());
+        for (const auto& order : drained)
+        {
+            assert(order.side == Side::Sell);
+            assert(order.quantity <= 3);
+            assert(!order.reduce_only && order.post_only);
+        }
+        // Release: the adding side returns at the next view, and the latch is off.
+        drain.set_drain(false);
+        assert(!drain.drain_latched());
+        bool saw_buy = false, saw_sell = false;
+        for (int i = 0; i < 4 && !(saw_buy && saw_sell); ++i)
+        {
+            for (const auto& order : drain.on_l2_market_view(view))
+            {
+                if (order.side == Side::Buy) saw_buy = true;
+                if (order.side == Side::Sell) saw_sell = true;
+            }
+        }
+        assert(saw_buy && saw_sell);
+    }
+    {
+        // A flat position in drain: nothing is emitted and the resting quotes are pulled (the mirror of the kill
+        // mode's flat branch), so the seat stays silent rather than opening a side to "drain" a zero position.
+        L2MarketMakerBase flat_drain(L2MarketMakerBaseConfig{
+            .risk = {.inventory_limit = 100},
+            .quote = {.order_size = 10, .base_spread = 1.0, .tick_size = 0.5},
+            .signal = {.signal_mode = L2SignalMode::Baseline},
+        });
+        flat_drain.set_drain(true);
+        assert(flat_drain.exits_only_required());
+        assert(flat_drain.on_l2_market_view(view).empty());
+    }
+    {
+        // Hot N0: the target-notional clip takes effect at the next view without a restart. units_per_contract and
+        // contract_size 1 make one contract one engine unit at the view's 6421.25 mid.
+        L2MarketMakerBase scaled(L2MarketMakerBaseConfig{
+            .risk = {.inventory_limit = 100},
+            .quote = {.order_size = 10, .base_spread = 1.0, .tick_size = 0.5, .units_per_contract = 1.0,
+                      .contract_size = 1.0},
+            .signal = {.signal_mode = L2SignalMode::Baseline},
+        });
+        const auto before = scaled.on_l2_market_view(view);
+        assert(before.size() == 2);
+        for (const auto& order : before) assert(order.quantity == 10);
+        StrategyHotConfig hot;
+        hot.target_notional_usd = 6421.25 * 100.0;  // 100 contracts at the view's mid
+        hot.usd_cap_k = 2.0;                        // L_max = 200 contracts, so the clip fits
+        hot.refresh_price_ticks = 2;
+        scaled.set_hot_config(hot);
+        const auto after = scaled.on_l2_market_view(view);
+        assert(after.size() == 2);
+        for (const auto& order : after) assert(order.quantity == 100);
+        assert(!scaled.over_cap());
+        // The hot A-S skew is read back by the runtime state through the strategy's accessor.
+        hot.as_skew_bps = 10.0;
+        hot.as_skew_steady = true;
+        scaled.set_hot_config(hot);
+        assert(std::abs(scaled.as_skew_bps() - 10.0) < 1e-12);
+    }
+    {
+        // A hot cap that resolves below the carried position arms the per-view never-flip latch without a reload
+        // handler: 0.006 * 6421.25 = 38.5 USD -> L0_ct = 1 contract against a carried 3, so only the sell side leaves.
+        L2MarketMakerBase tightened(L2MarketMakerBaseConfig{
+            .risk = {.inventory_limit = 100},
+            .quote = {.order_size = 10, .base_spread = 1.0, .tick_size = 0.5, .units_per_contract = 1.0,
+                      .contract_size = 1.0},
+            .signal = {.signal_mode = L2SignalMode::Baseline},
+        });
+        tightened.on_order_submitted(StrategyOrder{Side::Buy, view.symbol.str(), 6421.0, 3, 311});
+        tightened.on_order_update(ExecutionReport{.order_id = 311,
+                                                  .side = exchange::Side::Buy,
+                                                  .exec_type = ExecType::Trade,
+                                                  .symbol = view.symbol.str(),
+                                                  .price = 6421.0,
+                                                  .quantity = 3,
+                                                  .owner = "MarketMaker"});
+        StrategyHotConfig small;
+        small.target_notional_usd = 6421.25;
+        small.usd_cap_k = 0.006;  // L_max,USD = 38.53 -> one contract at the mid
+        small.refresh_price_ticks = 2;
+        tightened.set_hot_config(small);
+        const auto orders = tightened.on_l2_market_view(view);
+        assert(tightened.over_cap());
+        assert(tightened.exits_only_required());
+        assert(!orders.empty());
+        for (const auto& order : orders)
+        {
+            assert(order.side == Side::Sell);
+            assert(order.quantity <= 3);
+            assert(!order.reduce_only && order.post_only);
+        }
+    }
+    {
+        // Hot refresh ruler: with a 4-tick threshold a one-tick move (0.78 bps) does not refresh; a hot 0.5 bps ruler
+        // makes that same move refresh at the next view. The counters and the cancel request are the observable: the
+        // new quotes go out on the view after the cancels are acknowledged.
+        const auto make = [&]()
+        {
+            return L2MarketMakerBase(L2MarketMakerBaseConfig{
+                .risk = {.inventory_limit = 100},
+                .quote = {.order_size = 10, .base_spread = 1.0, .tick_size = 0.5, .refresh_price_ticks = 4},
+                .signal = {.signal_mode = L2SignalMode::Baseline},
+            });
+        };
+        L2MarketMakerBase control = make();
+        L2MarketMakerBase hotctl = make();
+        uint64_t next_id = 4000;
+        auto submit = [&](L2MarketMakerBase& strategy, const std::vector<StrategyOrder>& orders)
+        {
+            for (auto order : orders)
+            {
+                order.order_id = next_id++;
+                strategy.on_order_submitted(order);
+            }
+        };
+        auto cancel_working = [&](L2MarketMakerBase& strategy)
+        {
+            const std::vector<uint64_t> ids = strategy.cancel_requests();
+            for (const uint64_t id : ids)
+                strategy.on_order_update(ExecutionReport{.order_id = id, .exec_type = ExecType::Cancelled});
+            return ids;
+        };
+        L2MarketView m0 = view;
+        m0.ts = 1000;
+        const auto o0_control = control.on_l2_market_view(m0);
+        assert(o0_control.size() == 2);
+        submit(control, o0_control);
+        const auto o0_hot = hotctl.on_l2_market_view(m0);
+        assert(o0_hot.size() == 2);
+        submit(hotctl, o0_hot);
+        L2MarketView m1 = m0;
+        m1.ts = 1100;
+        m1.top.bid_price += 0.5;
+        m1.top.ask_price += 0.5;
+        // The 4-tick ruler: 0.78 bps < 2.0 -> no refresh, no cancel, no new orders.
+        assert(control.on_l2_market_view(m1).empty());
+        assert(control.cancel_requests().empty());
+        assert(control.metrics().price_refresh_count == 0);
+        // The hot 0.5 bps ruler: first consume the forced requote at the same price, relist, then the one-tick move
+        // refreshes (0.78 bps >= 0.5 bps).
+        StrategyHotConfig refresh;
+        refresh.refresh_price_bps = 0.5;
+        refresh.refresh_price_ticks = 0;
+        hotctl.set_hot_config(refresh);
+        assert(hotctl.on_l2_market_view(m0).empty());  // the forced requote pulls the resting quotes
+        assert(!cancel_working(hotctl).empty());
+        const auto relisted = hotctl.on_l2_market_view(m0);
+        assert(relisted.size() == 2);
+        submit(hotctl, relisted);
+        const uint64_t refreshes_before = hotctl.metrics().price_refresh_count;
+        assert(hotctl.on_l2_market_view(m1).empty());
+        assert(hotctl.metrics().price_refresh_count == refreshes_before + 1);
+        assert(!cancel_working(hotctl).empty());
+    }
+
     // The depth-depletion pre-warning (#4): a 500 ms top-five collapse on the bid retreats the bid only, and only the
     // armed side's price moves -- the ask stays where the flag-off strategy puts it.
     {

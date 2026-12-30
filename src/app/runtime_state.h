@@ -58,6 +58,31 @@ struct RuntimeState
     uint64_t venue_orders_per_second{0};
     double risk_orders_per_second{0.0};
     uint64_t risk_order_burst{0};
+    // Phase 2 (lane B, V2 §2.2): the effective hot config and the reload audit, so verify/health/report never read a
+    // stale N0/stop/exposure/refresh after a SIGHUP and a reload that changed memory but not this file is a visible
+    // failure. `config_hash` is the canonical hash of the effective hot config (a v2 sidecar's `config_hash` when
+    // one has been applied, the startup flags' hash before that); `last_reload_utc` is the last APPLIED sidecar's
+    // `at` (empty before any); `reload_refusals` counts refused sidecars and `config_version` is the last applied
+    // sidecar's version (1 = startup flags). `drain` is the invariant's current state and `drain_reason` names why.
+    double target_notional_usd{0.0};
+    double usd_cap_k{0.0};
+    double kill_switch_loss_usd{0.0};
+    double max_exposure_usd{0.0};
+    double refresh_price_bps{0.0};
+    uint64_t refresh_price_ticks{0};
+    double as_skew_bps{0.0};
+    int64_t skew_limit{0};
+    bool linear_skew_off{false};
+    bool as_skew_steady{false};
+    double as_skew_vol_scale_ref_bps{0.0};
+    bool as_skew_inward_round{false};
+    std::string mode;
+    bool drain{false};
+    std::string drain_reason;
+    std::string config_hash;
+    int config_version{1};
+    std::string last_reload_utc;
+    uint64_t reload_refusals{0};
     // Phase 3 (stateless Exchange-SSOT start): the adoption markers. `starting_position_mode` is `flat` (the default,
     // and every run that did not adopt) or `venue-adopted`; the rest are the adopted position, its accounting basis and
     // the three start facts verify/health/report read: `adopted_position_units` is the venue net q at adoption,

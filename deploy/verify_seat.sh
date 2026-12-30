@@ -76,11 +76,16 @@ try:
     data = json.load(open(sys.argv[1]))
 except Exception as error:
     print(f"  runtime unreadable: {error}"); raise SystemExit(0)
-for key in ("pid", "regime", "order_size", "inventory_limit", "spread_ticks", "skew_bps", "position_units",
-            "halted", "schedule_hash", "schedule_rows", "target_notional_usd", "last_event_utc_ms",
+for key in ("pid", "regime", "mode", "drain", "drain_reason", "order_size", "inventory_limit", "spread_ticks",
+            "skew_bps", "position_units", "halted", "adapter_cap", "kill_switch",
+            "target_notional_usd", "usd_cap_k", "kill_switch_loss_usd", "max_exposure_usd",
+            "refresh_price_bps", "refresh_price_ticks", "as_skew_bps", "skew_limit", "linear_skew_off",
+            "as_skew_steady", "as_skew_vol_scale_ref_bps", "as_skew_inward_round",
+            "config_hash", "config_version", "last_reload_utc", "reload_refusals",
             # Phase 3 adoption markers: a carried window must show its basis, and a flat one shows mode=flat/zeros.
             "starting_position_mode", "adopted_position_units", "adoption_mark", "opening_equity_usd",
-            "adopted_at_utc", "pending_at_start", "adopted_drain"):
+            "adopted_at_utc", "pending_at_start", "adopted_drain",
+            "schedule_hash", "schedule_rows", "last_event_utc_ms"):
     if key in data:
         print(f"  {key}={data[key]}")
 if data.get("starting_position_mode") == "venue-adopted":
@@ -121,7 +126,7 @@ self_test() {
   scratch=$(mktemp -d)
   mkdir -p "$scratch/etc" "$scratch/runtime"
   printf 'engine:\n  symbol: UP-USDT-SWAP\n' > "$scratch/etc/live-testseat.yaml"
-  printf '{"pid": 123, "regime": "active", "order_size": 100000000, "inventory_limit": 500000000, "spread_ticks": 3.0, "skew_bps": 10.0, "position_units": 0, "halted": false, "schedule_hash": "abc", "last_event_utc_ms": 0, "starting_position_mode": "flat", "adopted_position_units": 0, "adoption_mark": 0.0, "opening_equity_usd": 0.0, "adopted_at_utc": "", "pending_at_start": 0, "adopted_drain": false}\n' > "$scratch/runtime/runtime-testseat.json"
+  printf '{"pid": 123, "regime": "active", "mode": "schedule", "drain": false, "drain_reason": "none", "order_size": 100000000, "inventory_limit": 500000000, "spread_ticks": 3.0, "skew_bps": 10.0, "position_units": 0, "halted": false, "target_notional_usd": 34.4, "usd_cap_k": 12, "kill_switch_loss_usd": 88.5, "max_exposure_usd": 619.2, "refresh_price_bps": 7, "refresh_price_ticks": 0, "as_skew_bps": 0, "skew_limit": 0, "linear_skew_off": true, "as_skew_steady": true, "as_skew_vol_scale_ref_bps": 32, "as_skew_inward_round": false, "config_hash": "abcdef1234567890", "config_version": 2, "last_reload_utc": "2026-12-31T01:05:00Z", "reload_refusals": 0, "starting_position_mode": "flat", "adopted_position_units": 0, "adoption_mark": 0.0, "opening_equity_usd": 0.0, "adopted_at_utc": "", "pending_at_start": 0, "adopted_drain": false, "schedule_hash": "abc", "last_event_utc_ms": 0}\n' > "$scratch/runtime/runtime-testseat.json"
   printf '#!/bin/sh\ncase "$1" in is-active) echo active ;; show) echo 0 ;; *) exit 0 ;; esac\n' > "$scratch/systemctl-ok.sh"
   printf '#!/bin/sh\necho "verify stub: check_health OK"; exit 0\n' > "$scratch/health-ok.sh"
   printf '#!/bin/sh\necho "sum: exposure 221.80 USD across 5 seat(s)"; echo "account: equity 1970.76"; exit 0\n' > "$scratch/inventory-ok.sh"
@@ -147,6 +152,13 @@ PY
   [ "$status" -eq 0 ] || { echo "self-test: the healthy read exited $status" >&2; printf '%s\n' "$out" >&2; rm -rf "$scratch"; return 1; }
   grep -q '^VERIFY: seat=testseat OK units=ok health=ok schedule=ok calendar=open inventory=ok runtime=ok$' <<< "$out" \
     || { echo "self-test: the healthy VERIFY line is wrong" >&2; printf '%s\n' "$out" >&2; rm -rf "$scratch"; return 1; }
+  # Phase 2 (V2 §2.2): the runtime block prints the effective hot config and the reload audit, so a reload that
+  # changed memory but not the runtime JSON is visible in one read.
+  for field in 'target_notional_usd=34.4' 'config_hash=abcdef1234567890' 'config_version=2' \
+               'last_reload_utc=2026-12-31T01:05:00Z' 'reload_refusals=0' 'mode=schedule' 'drain=False' \
+               'drain_reason=none' 'refresh_price_bps=7' 'refresh_price_ticks=0' 'linear_skew_off=True'; do
+    grep -qF "$field" <<< "$out" || { echo "self-test: the runtime block is missing $field" >&2; printf '%s\n' "$out" >&2; rm -rf "$scratch"; return 1; }
+  done
   grep -q 'starting_position_mode=flat' <<< "$out" \
     || { echo "self-test: the runtime state did not print the starting_position_mode field" >&2; printf '%s\n' "$out" >&2; rm -rf "$scratch"; return 1; }
   if grep -q '^  adoption=' <<< "$out"; then

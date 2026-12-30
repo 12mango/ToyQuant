@@ -35,6 +35,17 @@ std::string utc_iso(int64_t ms)
                   parted.tm_mon + 1, parted.tm_mday, parted.tm_hour, parted.tm_min, parted.tm_sec);
     return buffer;
 }
+
+// The hot-config doubles are compared against the sidecar and the tracked profile, so they travel with the same
+// %.15g canonical form the config hash uses rather than the stream's default six significant digits.
+std::string decimal(double value)
+{
+    if (value == 0.0)
+        return "0";
+    char buffer[64];
+    std::snprintf(buffer, sizeof(buffer), "%.15g", value);
+    return buffer;
+}
 }  // namespace
 
 std::string runtime_utc_iso(int64_t ms) { return utc_iso(ms); }
@@ -73,6 +84,27 @@ std::string runtime_state_json(const RuntimeState& state)
         << ",\"venue_orders_per_second\":" << state.venue_orders_per_second
         << ",\"risk_orders_per_second\":" << state.risk_orders_per_second
         << ",\"risk_order_burst\":" << state.risk_order_burst
+        // Phase 2 (V2 §2.2): the effective hot config and the reload audit. Appended after the older keys so a
+        // reader of the pre-reload file finds every key it knew in the same place.
+        << ",\"target_notional_usd\":" << decimal(state.target_notional_usd)
+        << ",\"usd_cap_k\":" << decimal(state.usd_cap_k)
+        << ",\"kill_switch_loss_usd\":" << decimal(state.kill_switch_loss_usd)
+        << ",\"max_exposure_usd\":" << decimal(state.max_exposure_usd)
+        << ",\"refresh_price_bps\":" << decimal(state.refresh_price_bps)
+        << ",\"refresh_price_ticks\":" << state.refresh_price_ticks
+        << ",\"as_skew_bps\":" << decimal(state.as_skew_bps)
+        << ",\"skew_limit\":" << state.skew_limit
+        << ",\"linear_skew_off\":" << (state.linear_skew_off ? "true" : "false")
+        << ",\"as_skew_steady\":" << (state.as_skew_steady ? "true" : "false")
+        << ",\"as_skew_vol_scale_ref_bps\":" << decimal(state.as_skew_vol_scale_ref_bps)
+        << ",\"as_skew_inward_round\":" << (state.as_skew_inward_round ? "true" : "false")
+        << ",\"mode\":\"" << escape(state.mode) << "\""
+        << ",\"drain\":" << (state.drain ? "true" : "false")
+        << ",\"drain_reason\":\"" << escape(state.drain_reason) << "\""
+        << ",\"config_hash\":\"" << escape(state.config_hash) << "\""
+        << ",\"config_version\":" << state.config_version
+        << ",\"last_reload_utc\":\"" << escape(state.last_reload_utc) << "\""
+        << ",\"reload_refusals\":" << state.reload_refusals
         << ",\"starting_position_mode\":\"" << escape(state.starting_position_mode) << "\""
         << ",\"adopted_position_units\":" << state.adopted_position_units
         << ",\"adoption_mark\":" << state.adoption_mark

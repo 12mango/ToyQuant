@@ -1,6 +1,7 @@
 #include "app/l2_session.h"
 
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 
 #include "app/halt_lock.h"
@@ -116,6 +117,14 @@ L2Session::L2Session(const AppConfig& cfg, const InstrumentSpec& instrument, Log
         // the one case the health line will name (and it is not the seat-render path).
         schedule_hash_ = venue_auth::sha256_hex(schedule_text_);
     }
+    // Phase 2 (lane B): the effective hot config the startup flags gave the strategy. Its canonical hash is what a
+    // `--write-reload` of the same yaml matches (a no-op reload logs `status=nochange`), and what a v2 sidecar is
+    // compared against for the changed-field diff.
+    hot_config_ = effective_hot_config_from_app_config(cfg_);
+    hot_config_.schedule = schedule_text_;
+    hot_config_.schedule_rows = schedule_.empty() ? 0 : static_cast<int>(schedule_.rows().size());
+    hot_config_.schedule_hash = schedule_hash_;
+    hot_config_.config_hash = hot_config_hash(hot_config_);
 }
 
 L2Session::~L2Session() = default;
@@ -470,6 +479,27 @@ void L2Session::refresh_runtime_state()
     state.risk_order_burst = cfg_.order_burst;
     state.risk_paused = strategy_.quote_state().risk_paused;
     state.kill_switch = pipeline_ != nullptr && pipeline_->kill_switch_triggered();
+    // Phase 2 (V2 §2.2): the effective hot config and the reload audit travel with every runtime write, so a reload
+    // that changed memory but not this file is a visible failure and verify/health never read a stale N0/stop.
+    state.target_notional_usd = hot_config_.target_notional_usd;
+    state.usd_cap_k = hot_config_.usd_cap_k;
+    state.kill_switch_loss_usd = hot_config_.kill_switch_loss_usd;
+    state.max_exposure_usd = hot_config_.max_exposure_usd;
+    state.refresh_price_bps = hot_config_.refresh_price_bps;
+    state.refresh_price_ticks = hot_config_.refresh_price_ticks;
+    state.as_skew_bps = hot_config_.as_skew_bps;
+    state.skew_limit = hot_config_.skew_limit;
+    state.linear_skew_off = hot_config_.linear_skew_off;
+    state.as_skew_steady = hot_config_.as_skew_steady;
+    state.as_skew_vol_scale_ref_bps = hot_config_.as_skew_vol_scale_ref_bps;
+    state.as_skew_inward_round = hot_config_.as_skew_inward_round;
+    state.mode = hot_config_.mode;
+    state.drain = drain_armed_;
+    state.drain_reason = drain_reason_;
+    state.config_hash = hot_config_.config_hash;
+    state.config_version = config_version_;
+    state.last_reload_utc = hot_config_.at;
+    state.reload_refusals = reload_refusals_;
     // Phase 3 adoption markers: `flat`/zero on every run that did not adopt, else the adopted position, its accounting
     // basis and the start facts verify/health/report read.
     state.starting_position_mode = starting_position_mode_;
@@ -494,45 +524,311 @@ int64_t wall_clock_ms()
 }
 }  // namespace
 
-void L2Session::maybe_reload_schedule()
+namespace
+{
+std::string short_hash_text(const std::string& hash)
+{
+    return hash.empty() ? "-" : hash.substr(0, 12);
+}
+}  // namespace
+
+double L2Session::instrument_ct_val() const
+{
+    const double contract_size = instrument_.contract_size > 0.0 ? instrument_.contract_size : 1.0;
+    const double multiplier = instrument_.multiplier > 0.0 ? instrument_.multiplier : 1.0;
+    return contract_size * multiplier;
+}
+
+double L2Session::instrument_units_per_contract() const
+{
+    const double contract_size = instrument_.contract_size > 0.0 ? instrument_.contract_size : 1.0;
+    const double scale = instrument_.quantity_scale > 0 ? static_cast<double>(instrument_.quantity_scale) : 1.0;
+    return contract_size * scale;
+}
+
+void L2Session::log_drain_armed(const std::string& reason)
+{
+    const int minute = static_cast<int>((wall_clock_ms() / 60'000) % 1440);
+    const int l_max_ct = static_cast<int>(
+        hot_config_l_max_ct(hot_config_, minute, last_view_mid_, instrument_ct_val(), instrument_units_per_contract()));
+    logger_.log("[DRAIN] armed reason=", reason, " q=", strategy_.net_position(), " l_max_ct=", l_max_ct,
+                " mode=", hot_config_.mode);
+}
+
+void L2Session::apply_drain_state(bool armed, const std::string& reason)
+{
+    const bool changed = armed != drain_armed_ || reason != drain_reason_;
+    const std::string previous_reason = drain_reason_;
+    drain_armed_ = armed;
+    drain_reason_ = reason;
+    if (!changed) return;
+    // The strategy's latch is the source of the clamp and the pipeline's exits-only gate; keep the two in step.
+    strategy_.set_drain(armed);
+    if (armed)
+        log_drain_armed(reason);
+    else
+        logger_.log("[DRAIN] cleared reason=", previous_reason);
+}
+
+void L2Session::update_drain_state()
+{
+    // A reload that lowered a cap or raised size armed drain at the safe point, before the strategy had seen a view
+    // under the new config; hold that arm until one view has been processed, or a stale per-view state from the old
+    // caps would immediately release it.
+    if (drain_reload_pending_)
+    {
+        if (view_seq_ == drain_reload_view_seq_) return;
+        drain_reload_pending_ = false;
+    }
+    const bool derived_over_cap = strategy_.over_cap();
+    const bool derived_over_exposure = strategy_.over_exposure();
+    const bool armed = explicit_drain_ || derived_over_cap || derived_over_exposure;
+    std::string reason = "none";
+    if (explicit_drain_)
+        reason = "mode";
+    else if (derived_over_exposure)
+        reason = "over_exposure";
+    else if (derived_over_cap)
+        reason = "over_l_max";
+    if (armed != drain_armed_ || reason != drain_reason_ || strategy_.drain_latched() != armed)
+        apply_drain_state(armed, reason);
+}
+
+void L2Session::maybe_reload_config()
 {
     if (!reload_requested())
         return;
     clear_reload_request();
+    const std::string at_now = runtime_utc_iso(wall_clock_ms());
     if (seat_.empty())
     {
-        logger_.log("[CONFIG_RELOAD] refused: no seat identity (a replay carries no sidecar)");
+        logger_.log("[CONFIG_RELOAD] at=", at_now,
+                    " status=refused reason=no-seat-identity (a replay carries no sidecar)");
         return;
     }
     const std::string path = (std::filesystem::path(state_dir_) / ("schedule-" + seat_ + ".txt")).string();
-    std::string serialized;
-    std::string hash;
+    ReloadSidecar sidecar;
     std::string error;
-    int rows = 0;
-    bool apply_now = false;
-    if (!read_schedule_sidecar(path, serialized, hash, rows, apply_now, error))
+    if (!read_reload_sidecar(path, sidecar, error))
     {
-        logger_.log("[CONFIG_RELOAD] refused: ", error);
+        ++reload_refusals_;
+        logger_.log("[CONFIG_RELOAD] at=", at_now, " status=refused reason=", error, " old=",
+                    short_hash_text(hot_config_.config_hash), " new=-");
+        refresh_runtime_state();
         return;
     }
+    if (sidecar.version == 1)
+    {
+        // Legacy v1 schedule-only sidecar (the patrol and the legacy operator `--write-schedule` keep writing v1): the
+        // pre-Phase-2 path and its log line, unchanged. The hot scalars do not move; the schedule identity in the
+        // runtime JSON does, so health still reads the table the engine took.
+        std::vector<ScheduleRow> parsed;
+        if (!parse_schedule(sidecar.serialized, parsed, error))
+        {
+            ++reload_refusals_;
+            logger_.log("[CONFIG_RELOAD] refused: ", error);
+            refresh_runtime_state();
+            return;
+        }
+        const std::string old_hash = schedule_hash_.empty() ? "-" : schedule_hash_;
+        schedule_ = RegimeSchedule(std::move(parsed));
+        schedule_text_ = sidecar.serialized;
+        schedule_hash_ = sidecar.hash;
+        hot_config_.schedule = schedule_text_;
+        hot_config_.schedule_rows = static_cast<int>(schedule_.rows().size());
+        hot_config_.schedule_hash = schedule_hash_;
+        hot_config_.config_hash = hot_config_hash(hot_config_);
+        config_version_ = 1;
+        drain_reload_pending_ = true;
+        drain_reload_view_seq_ = view_seq_;
+        logger_.log("[CONFIG_RELOAD] old=", old_hash, " new=", sidecar.hash, " rows=", sidecar.rows);
+        // `apply=now` is the control-plane patrol's degrade: the row in force must change at this tick, not at the next
+        // boundary. The operator's sidecar has no `apply=` line, so a planned reload still waits for the boundary.
+        if (sidecar.apply_now && !schedule_.empty() && last_view_valid_)
+            apply_regime(static_cast<int64_t>(wall_clock_ms()), last_view_mid_, /*from_reload=*/true);
+        refresh_runtime_state();
+        return;
+    }
+
+    // --- v2 complete hot snapshot ---
+    const EffectiveHotConfig& next = sidecar.hot;
+    const std::string old_config_hash = hot_config_.config_hash;
+    const std::string old_schedule_hash = schedule_hash_;
+    // A strategy that cannot read the hot scalars must not be told a resize took effect: refuse rather than accept a
+    // snapshot that would silently leave the old size quoting.
+    if (!strategy_.supports_hot_config())
+    {
+        ++reload_refusals_;
+        logger_.log("[CONFIG_RELOAD] at=", next.at, " status=refused reason=strategy-not-hot-reloadable source=",
+                    next.source, " intent=", next.intent, " old=", short_hash_text(old_config_hash), " new=",
+                    short_hash_text(next.config_hash));
+        refresh_runtime_state();
+        return;
+    }
+    const double ct_val = instrument_ct_val();
+    const double upc = instrument_units_per_contract();
+    const int minute = static_cast<int>((wall_clock_ms() / 60'000) % 1440);
+    ReloadTransitionContext context;
+    context.current = hot_config_;
+    context.has_last_reload = last_reload_at_ms_ > 0;
+    context.last_reload_at_ms = last_reload_at_ms_;
+    context.mark = last_view_mid_;
+    context.ct_val = ct_val;
+    context.upc = upc;
+    context.wall_usd = cfg_.venue_max_notional_usd;
+    context.fallback_clip_units = cfg_.order_size_override;
+    context.minute_of_day = minute;
+    if (!validate_hot_transition(sidecar, context, error))
+    {
+        ++reload_refusals_;
+        logger_.log("[CONFIG_RELOAD] at=", next.at, " status=refused reason=", error, " source=", next.source,
+                    " intent=", next.intent, " old=", short_hash_text(old_config_hash), " new=",
+                    short_hash_text(next.config_hash));
+        refresh_runtime_state();
+        return;
+    }
+    if (next.config_hash == hot_config_.config_hash)
+    {
+        // No effective change: advance the monotonic clock so a later stale sidecar cannot re-apply, log the nochange
+        // form, and leave the runtime JSON as it was.
+        last_reload_at_ms_ = next.at_ms;
+        logger_.log("[CONFIG_RELOAD] at=", next.at, " status=nochange old=", short_hash_text(old_config_hash),
+                    " new=", short_hash_text(next.config_hash), " rows=", next.schedule_rows, " owner_go=",
+                    next.owner_go.empty() ? "-" : next.owner_go);
+        return;
+    }
+    // Parse the new table before touching any state so a refusal never leaves a half-swapped config (the parser
+    // already validated the tiling; this is the defensive second gate).
     std::vector<ScheduleRow> parsed;
-    if (!parse_schedule(serialized, parsed, error))
+    if (!parse_schedule(next.schedule, parsed, error))
     {
-        logger_.log("[CONFIG_RELOAD] refused: ", error);
+        ++reload_refusals_;
+        logger_.log("[CONFIG_RELOAD] at=", next.at, " status=refused reason=bad-schedule source=", next.source,
+                    " intent=", next.intent, " old=", short_hash_text(old_config_hash), " new=",
+                    short_hash_text(next.config_hash));
+        refresh_runtime_state();
         return;
     }
-    const std::string old_hash = schedule_hash_.empty() ? "-" : schedule_hash_;
-    schedule_ = RegimeSchedule(std::move(parsed));
-    schedule_text_ = serialized;
-    schedule_hash_ = hash;
-    logger_.log("[CONFIG_RELOAD] old=", old_hash, " new=", hash, " rows=", rows);
-    // `apply=now` is the control-plane patrol's degrade: the row in force must change at this tick (a black-swan at the
-    // window's open is exactly the case), not at the next boundary. The operator's sidecar has no `apply=` line, so a
-    // planned reload still waits for the boundary -- the safe default that a live seat has always had.
-    if (apply_now && !schedule_.empty() && last_view_valid_)
+
+    // Compute the drain the new config requires at the current view, then arm it BEFORE anything is swapped.
+    const EffectiveHotConfig old_cfg = hot_config_;
+    const int64_t q = strategy_.net_position();
+    const double mark = last_view_valid_ ? last_view_mid_ : 0.0;
+    bool over_cap = false;
+    bool over_exposure = false;
+    bool no_mark_arm = false;
+    if (mark > 0.0)
     {
-        apply_regime(static_cast<int64_t>(wall_clock_ms()), last_view_mid_, /*from_reload=*/true);
+        const int l_max_ct = static_cast<int>(hot_config_l_max_ct(next, minute, mark, ct_val, upc));
+        if (l_max_ct > 0)
+            over_cap = std::abs(q) > static_cast<int64_t>(std::llround(static_cast<double>(l_max_ct) * upc));
+        if (next.max_exposure_usd > 0.0 && q != 0 && upc > 0.0)
+            over_exposure = (static_cast<double>(std::abs(q)) / upc) * mark * ct_val > next.max_exposure_usd;
     }
+    else
+    {
+        // No valid mark yet: a change that lowers a cap or raises size is armed conservatively until the first view
+        // computes L0_ct(P), so no pre-cap quote is emitted against the new config (V2 edge 19).
+        auto l_max_usd_of = [](const EffectiveHotConfig& c)
+        {
+            return c.usd_cap_k > 0.0 && c.target_notional_usd > 0.0 ? c.usd_cap_k * c.target_notional_usd : 0.0;
+        };
+        const double old_l_max = l_max_usd_of(old_cfg);
+        const double new_l_max = l_max_usd_of(next);
+        const bool lowers_cap =
+            (next.max_exposure_usd > 0.0 &&
+             (old_cfg.max_exposure_usd <= 0.0 || next.max_exposure_usd < old_cfg.max_exposure_usd)) ||
+            (old_l_max > 0.0 && new_l_max > 0.0 && new_l_max < old_l_max) ||
+            (next.kill_switch_loss_usd > 0.0 &&
+             (old_cfg.kill_switch_loss_usd <= 0.0 || next.kill_switch_loss_usd < old_cfg.kill_switch_loss_usd));
+        if (lowers_cap || hot_config_is_upsize(old_cfg, next))
+        {
+            over_cap = true;
+            no_mark_arm = true;
+        }
+    }
+    const bool explicit_drain = next.mode == "drain";
+    const bool derived_armed = over_cap || over_exposure;
+    const bool armed = explicit_drain || derived_armed;
+    std::string reason = "none";
+    if (explicit_drain)
+        reason = "mode";
+    else if (over_exposure)
+        reason = "over_exposure";
+    else if (no_mark_arm)
+        reason = "no_mark";
+    else if (over_cap)
+        reason = "over_l_max";
+    const bool was_armed = drain_armed_;
+    const std::string previous_reason = drain_reason_;
+
+    // 1. arm the stricter gate first: from here to the next quote the adding side is shut, even though the strategy's
+    //    per-view state still belongs to the old caps (arm-before-swap; one transaction).
+    explicit_drain_ = explicit_drain;
+    strategy_.set_drain(armed);
+    drain_armed_ = armed;
+    drain_reason_ = reason;
+    drain_reload_pending_ = true;
+    drain_reload_view_seq_ = view_seq_;
+
+    // 2. swap the effective fields. The strategy's base skew is the snapshot's, except when the row in force names a
+    //    non-zero skew: that row value is what the strategy has been quoting with, and the early-return in
+    //    `apply_regime` would otherwise leave the base (0) in force on a resize. `apply_regime` re-applies the row
+    //    when it changed (a row skew reset to 0 then clears the old skew).
+    double effective_skew = next.as_skew_bps;
+    if (regime_applied_)
+    {
+        double row_skew = regime_.skew_bps;
+        if (sidecar.apply_now && !parsed.empty() && last_view_valid_)
+        {
+            const RegimeSchedule incoming(parsed);
+            row_skew = incoming.at(minute).skew_bps;
+        }
+        if (row_skew > 0.0) effective_skew = row_skew;
+    }
+    StrategyHotConfig strategy_hot;
+    strategy_hot.target_notional_usd = next.target_notional_usd;
+    strategy_hot.usd_cap_k = next.usd_cap_k;
+    strategy_hot.refresh_price_bps = next.refresh_price_bps;
+    strategy_hot.refresh_price_ticks = next.refresh_price_ticks;
+    strategy_hot.as_skew_bps = effective_skew;
+    strategy_hot.skew_limit = next.skew_limit;
+    strategy_hot.linear_skew_off = next.linear_skew_off;
+    strategy_hot.as_skew_steady = next.as_skew_steady;
+    strategy_hot.as_skew_vol_scale_ref_bps = next.as_skew_vol_scale_ref_bps;
+    strategy_hot.as_skew_inward_round = next.as_skew_inward_round;
+    strategy_hot.max_exposure_usd = next.max_exposure_usd;
+    strategy_.set_hot_config(strategy_hot);
+    pipeline_->set_hard_exposure_limit_usd(next.max_exposure_usd);
+    pipeline_->set_kill_switch_loss_usd(next.kill_switch_loss_usd);
+    schedule_ = RegimeSchedule(std::move(parsed));
+    schedule_text_ = next.schedule;
+    schedule_hash_ = next.schedule_hash;
+    hot_config_ = next;
+    config_version_ = 2;
+    last_reload_at_ms_ = next.at_ms;
+
+    // 3. apply the row in force at once when asked; a reload never closes out or settles (`from_reload=true`).
+    if (sidecar.apply_now && !schedule_.empty() && last_view_valid_)
+        apply_regime(static_cast<int64_t>(wall_clock_ms()), last_view_mid_, /*from_reload=*/true);
+
+    // 4. the cut-over line, then the drain transition line, then the runtime JSON in the same transaction.
+    const std::string changed = hot_config_changed_fields(old_cfg, next);
+    const int l_max_for_log =
+        mark > 0.0 ? static_cast<int>(hot_config_l_max_ct(next, minute, mark, ct_val, upc)) : 0;
+    logger_.log("[CONFIG_RELOAD] at=", next.at, " status=applied source=", next.source, " intent=", next.intent,
+                " apply=", sidecar.apply_now ? "now" : "boundary", " version=2 old=", short_hash_text(old_config_hash),
+                " new=", short_hash_text(next.config_hash), " old_sched=", short_hash_text(old_schedule_hash),
+                " new_sched=", short_hash_text(next.schedule_hash), " rows=", next.schedule_rows, " changed=",
+                changed.empty() ? "-" : changed, " q=", strategy_.net_position(), " l_max_ct=", l_max_for_log,
+                " wall_usd=", hot_canonical_decimal(cfg_.venue_max_notional_usd), " drain=", drain_armed_ ? "1" : "0",
+                " drain_reason=", drain_reason_, " owner_go=", next.owner_go.empty() ? "-" : next.owner_go,
+                " rollback_of=", next.intent == "rollback" ? short_hash_text(old_config_hash) : "-");
+    if (armed && (!was_armed || reason != previous_reason))
+        log_drain_armed(reason);
+    else if (!armed && was_armed)
+        logger_.log("[DRAIN] cleared reason=", previous_reason);
+    refresh_runtime_state();
 }
 
 void L2Session::check_halted_lock()
@@ -825,6 +1121,7 @@ void L2Session::run(ReplayDriver& replay, ReplayPacing pacing)
                     flush_regime_boundary(view.ts);
                     last_view_ = view;
                     last_view_valid_ = true;
+                    ++view_seq_;
                     apply_regime(view.ts, last_view_mid_);
                     pipeline_->process_l2_market_view(view);
                 }
@@ -862,6 +1159,7 @@ void L2Session::run(ReplayDriver& replay, ReplayPacing pacing)
                         flush_regime_boundary(value.ts);
                         last_view_ = view;
                         last_view_valid_ = true;
+                        ++view_seq_;
                         apply_regime(value.ts, last_view_mid_);
                     }
                     pipeline_->process_l2_market_view(view);
@@ -990,8 +1288,19 @@ void L2Session::heartbeat_tick(bool market_event)
     // defined by the event timeline and a wall-clock flush would move every number.
     if (cfg_.mode == AppMode::WebSocket && !schedule_.empty() && last_view_valid_)
         flush_regime_boundary(static_cast<uint64_t>(wall_clock_ms()));
-    // A finished session gets no more lines: the stop's own `[SHUTDOWN]` line is the end of the log.
-    if (!heartbeat_ || !heartbeat_->enabled() || close_out_->finished()) return;
+    // A finished session gets no more lines: the stop's own `[SHUTDOWN]` line is the end of the log, and the reload
+    // must never run inside the shutdown machine.
+    if (close_out_ == nullptr || close_out_->finished()) return;
+    // Phase 2 (lane B): the SIGHUP reload runs at this safe point -- after the event's effects (or on the idle tick)
+    // and before the heartbeat-enabled early return, so a seat with the heartbeat off still takes a reload. The drain
+    // state is then re-evaluated from the strategy's per-view state (held until a view under the new caps when the
+    // reload armed it). A replay never reaches this line: its heartbeat is disabled and `seat_` is empty.
+    const int64_t wall_now = wall_clock_ms();
+    if (!seat_.empty() || reload_requested()) maybe_reload_config();
+    // A replay has no seat and keeps Phase 1's per-view `exits_only` behaviour exactly (no [DRAIN] lines, P1 parity);
+    // the session-level drain state, like the reload itself, is a seat fact.
+    if (!seat_.empty()) update_drain_state();
+    if (!heartbeat_ || !heartbeat_->enabled()) return;
     if (market_event) market_event_seen_ = true;
     const uint64_t now = steady_ms();
     // The quote's age is the last order that actually reached the wire: the adapter refuses a cap-exhausted order
@@ -1005,8 +1314,6 @@ void L2Session::heartbeat_tick(bool market_event)
     // inside the beat lost it, 2026-12-11 audit), and the expiry compares *wall-clock* days -- the old `now` was
     // `steady_ms`, uptime days, against a wall-clock day, so it could never expire. The adapter cap latch runs on the
     // same tick so the next view cannot build a quote against a spent budget.
-    maybe_reload_schedule();
-    const int64_t wall_now = wall_clock_ms();
     if (halted_ && halted_day_ >= 0 && static_cast<int>(wall_now / 86'400'000LL) > halted_day_)
     {
         // The lock's own expiry, for a seat with no schedule: the UTC midnight after the lock's day clears it.

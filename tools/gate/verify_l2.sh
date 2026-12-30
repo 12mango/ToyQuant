@@ -109,6 +109,7 @@ RISK_CHECK_LOG="$(mktemp)"
 LEAK_CHECK_LOG="$(mktemp)"
 LIVE_CFG_LOG="$(mktemp)"
 STOP_SMOKE_LOG="$(mktemp)"
+ADOPT_SMOKE_LOG="$(mktemp)"
 TRADES="$TQ_DATA_DIR/v2/crypto/deribit_trades_2020-04-01_BTC-PERPETUAL.csv.gz"
 L1_TRADES="$TQ_DATA_DIR/v2/fixtures/test_aggTrades_5k.csv"
 L1_BBO="$TQ_DATA_DIR/v2/fixtures/test_bookTicker_5k.csv"
@@ -271,7 +272,7 @@ tier1() {
   # block would have declared: the summary asks about every one of them whichever half was run.
   local fields_check=0 prose_check=0 verdict_check=0 risk_check=0 rec_ok=0 thr_ok=0 broker_ok=0 multi_ok=0 \
         session_ok=0 close_ok=0 fairref_ok=0 continuous_ok=0 halt_ok=0 halted_ok=0 runtime_ok=0 depth_guard_ok=0 \
-        doc_check=0 tool_check=0 leak_check=0 live_cfg_ok=0 stop_ok=0
+        doc_check=0 tool_check=0 leak_check=0 live_cfg_ok=0 stop_ok=0 adopt_ok=0
   # Every metric field a summary prints has to be written somewhere. A field that is read but never
   # written looks exactly like a field whose value is zero, and this project shipped four of those in
   # one line before. Source-level, so it costs nothing and runs on every edit.
@@ -1027,6 +1028,12 @@ assert -1.0 <= i <= 1.0 and abs(i) > 0.1, i' "$fair_line" || fairref_ok=1
   # session's own failure: with the arming removed the smoke reads 20,115 ms and no `step=done`, so it is a bar rather
   # than a ceremony.
   python3 tools/live/stop_smoke.py --binary "$BIN" > "$STOP_SMOKE_LOG" 2>&1 || stop_ok=1
+  # Phase 3, the adopted start: the real binary against the scripted order relay -- pending 2 -> 0 and an adopted
+  # long, an over-bound refusal (no order, no close, dirty lock), and flat omitted vs flat written producing the same
+  # start/recon lines and first order. The full 19-scenario matrix is `tools/live/adopt_smoke.py --all`; this default
+  # trio is the code-tier cut and runs in ~5 s. It is here for the same reason the stop smoke is: only a run of the
+  # binary proves the start path reached quoting, adopted the venue's q and refused where it must.
+  python3 tools/live/adopt_smoke.py --binary "$BIN" > "$ADOPT_SMOKE_LOG" 2>&1 || adopt_ok=1
   fi
   local label=tier1
   [ "$mode" = code ] && label=code
@@ -1044,6 +1051,7 @@ assert -1.0 <= i <= 1.0 and abs(i) > 0.1, i' "$fair_line" || fairref_ok=1
      [ $doc_check -eq 0 ] &&
      [ $fields_check -eq 0 ] && [ $prose_check -eq 0 ] && [ $tool_check -eq 0 ] &&
      [ $stop_ok -eq 0 ] &&
+     [ $adopt_ok -eq 0 ] &&
      [ $leak_check -eq 0 ] &&
      [ $live_cfg_ok -eq 0 ] &&
      [ $verdict_check -eq 0 ]; then
@@ -1078,6 +1086,7 @@ assert -1.0 <= i <= 1.0 and abs(i) > 0.1, i' "$fair_line" || fairref_ok=1
   [ $prose_check -eq 0 ] || sed 's/^/  prose: /' "$PROSE_CHECK_LOG"
   [ $tool_check -eq 0 ] || sed 's/^/  tool: /' "$TOOL_CHECK_LOG"
   [ $stop_ok -eq 0 ] || sed 's/^/  stop: /' "$STOP_SMOKE_LOG"
+  [ $adopt_ok -eq 0 ] || sed 's/^/  adopt: /' "$ADOPT_SMOKE_LOG"
   [ $verdict_check -eq 0 ] || grep -v '^     also:' "$VERDICT_CHECK_LOG" | sed 's/^/  verdict: /'
   [ $risk_check -eq 0 ] || sed 's/^/  risk: /' "$RISK_CHECK_LOG"
   [ "$l2" = "$L2_WANT" ] || { echo "  L2 want: $L2_WANT"; echo "  L2 got : $l2"; }

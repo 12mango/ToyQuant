@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include "app/hot_config.h"
 #include "app/regime_schedule.h"
 #include "orderbook/l2_market_view.h"
 #include "app/runtime_state.h"
@@ -119,8 +120,19 @@ class L2Session
     // orders while the schedule's own STANDBY close-out stays unchanged, holds the position, and never exits.
     void check_adapter_cap();
     void trip_adapter_cap();
-    // Phase 5a S6: the SIGHUP hot reload -- the reader's sidecar, validated and swapped from the heartbeat.
-    void maybe_reload_schedule();
+    // Phase 5a S6 + Phase 2 (lane B): the SIGHUP hot reload -- the reader's sidecar, validated whole-file and applied
+    // at this safe point. A v1 file keeps the legacy schedule-only path; a v2 file is the complete hot snapshot
+    // (N0/K/stop/exposure, refresh, skew, mode/drain), armed before the swap and mirrored into the runtime JSON in
+    // the same transaction.
+    void maybe_reload_config();
+    // The invariant's drain state: explicit `mode=drain` or the derived over-cap/over-exposure condition. `update`
+    // re-evaluates from the strategy's per-view state; both arm and release log once.
+    void update_drain_state();
+    void apply_drain_state(bool armed, const std::string& reason);
+    void log_drain_armed(const std::string& reason);
+    // The instrument constants both the cap arithmetic and the hot validation read.
+    [[nodiscard]] double instrument_ct_val() const;
+    [[nodiscard]] double instrument_units_per_contract() const;
 
     void heartbeat_tick(bool market_event);
 
@@ -149,6 +161,21 @@ class L2Session
     bool adopted_drain_{false};
     std::string schedule_text_;
     std::string schedule_hash_;
+    // Phase 2 (lane B): the effective hot config, its reload audit and the drain state. `hot_config_` is the single
+    // copy the strategy/pipeline setters are applied from, the runtime JSON mirrors, and a v2 sidecar's hash is
+    // compared against; `config_version_` is the last applied sidecar's version (1 = the startup flags).
+    EffectiveHotConfig hot_config_;
+    int config_version_{1};
+    bool explicit_drain_{false};
+    bool drain_armed_{false};
+    std::string drain_reason_{"none"};
+    // A reload that lowered a cap armed drain at the safe point; the strategy's per-view state is still the old
+    // config's until the next view, so the arm is held until a view has been processed under the new config.
+    bool drain_reload_pending_{false};
+    uint64_t drain_reload_view_seq_{0};
+    uint64_t view_seq_{0};
+    int64_t last_reload_at_ms_{0};
+    uint64_t reload_refusals_{0};
     int last_utc_day_{-1};
     int halted_day_{-1};
     // The adapter refusal count at the previous heartbeat, for the storm test.

@@ -2013,10 +2013,48 @@ class L2MarketMakerBase : public Strategy
 
     RegimeMode regime() const { return regime_; }
 
+    bool supports_hot_config() const override { return true; }
+
+    // Phase 2 (lane B, V2 §3.2): the hot scalars swap in place; every one is read per view, so no order-path structure
+    // changes. The session arms `set_drain` before calling this, so no quote can be built against the new cap without
+    // the latch in place; `request_full_refresh` makes the next view pull and rebuild under the new size/refresh.
+    void set_hot_config(const StrategyHotConfig& hot) override
+    {
+        config_.policy.target_notional_usd = hot.target_notional_usd;
+        config_.policy.usd_cap_k = hot.usd_cap_k;
+        config_.quote.refresh_price_bps = hot.refresh_price_bps;
+        config_.quote.refresh_price_ticks = hot.refresh_price_ticks;
+        config_.risk.as_skew_bps = hot.as_skew_bps;
+        config_.risk.skew_limit = hot.skew_limit;
+        config_.risk.linear_skew_off = hot.linear_skew_off;
+        config_.risk.as_skew_steady = hot.as_skew_steady;
+        config_.risk.as_skew_vol_scale_ref_bps = hot.as_skew_vol_scale_ref_bps;
+        config_.risk.as_skew_inward_round = hot.as_skew_inward_round;
+        config_.risk.max_exposure_usd = hot.max_exposure_usd;
+        request_full_refresh();
+    }
+
+    // The explicit operator drain latch (mode=drain, or the derived over-cap state the session arms at a reload that
+    // lowers the cap below the carried position). While held, the per-view clamp keeps only the reducing side; a
+    // release rebuilds the adding side at the next view. Never clears a kill/HALTED/adapter-cap latch: those are the
+    // session's and stay on their own rules.
+    void set_drain(bool on) override
+    {
+        if (drain_latched_ == on) return;
+        drain_latched_ = on;
+        request_full_refresh();
+    }
+
+    bool drain_latched() const override { return drain_latched_; }
+    bool over_cap() const override { return over_cap_; }
+    bool over_exposure() const override { return over_exposure_; }
+
+    void request_hot_requote() override { request_full_refresh(); }
+
     bool exits_only_required() const override
     {
-        return exits_required_ || kill_mode_ == KillMode::ReduceOnly || regime_ == RegimeMode::ReduceOnly ||
-               regime_ == RegimeMode::WindDown || over_cap_ || over_exposure_;
+        return exits_required_ || drain_latched_ || kill_mode_ == KillMode::ReduceOnly ||
+               regime_ == RegimeMode::ReduceOnly || regime_ == RegimeMode::WindDown || over_cap_ || over_exposure_;
     }
 
     void set_max_exposure_usd(double limit) override { config_.risk.max_exposure_usd = limit; }
@@ -2177,7 +2215,7 @@ class L2MarketMakerBase : public Strategy
         over_exposure_ = config_.risk.max_exposure_usd > 0.0 && position_ != 0 && mid > 0.0 &&
                          (static_cast<double>(std::abs(position_)) / upc) * mid * ct_val >
                              config_.risk.max_exposure_usd;
-        exits_required_ = kill_mode_ == KillMode::ReduceOnly || regime_ == RegimeMode::ReduceOnly ||
+        exits_required_ = drain_latched_ || kill_mode_ == KillMode::ReduceOnly || regime_ == RegimeMode::ReduceOnly ||
                           regime_ == RegimeMode::WindDown || over_cap_ || over_exposure_;
     }
 
@@ -3763,6 +3801,10 @@ class L2MarketMakerBase : public Strategy
     bool exits_required_{false};
     bool over_cap_{false};
     bool over_exposure_{false};
+    // Phase 2 (lane B): the explicit operator/drain latch (`mode=drain` or a reload that lowered the cap below |q|).
+    // It is a config latch, not view state, so `reset_view_state` leaves it alone; `set_drain(false)` releases it and
+    // the per-view over-cap/over-exposure conditions release the derived part on their own.
+    bool drain_latched_{false};
     uint64_t kill_ts_{0};
     uint64_t last_reduce_ts_{0};
     // NES native Phase 0 state: activity/turnover trade ring (ts, notional proxy), activity aging clock and ∫u dt budget.
