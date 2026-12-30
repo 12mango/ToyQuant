@@ -586,11 +586,17 @@ def self_test():
         assert carried["tick"] == "0.0001" and carried["contract_size"] == "10", carried
         assert carried["window_start"] == "01:00", carried
     # Phase 1 Stage 2: render a seat from its manifest -- the config is the profile (record prefix overlaid), the env the
-    # manifest's facts. The real config/seats/nes.yaml and profiles/nes_v1.yaml are the fixture, so the proof is the
-    # byte-level agreement between the manifest, the profile and the rendered files.
+    # manifest's facts. NES was retired on 2026-12-30 and its manifest removed from config/seats; the kept
+    # profiles/nes_v1.yaml is still the fixture, with a temporary manifest built here so the proof does not depend on a
+    # retired seat's tracked manifest. The proof is the byte-level agreement between manifest, profile and rendered files.
     with tempfile.TemporaryDirectory() as etc3:
-        install_from_manifest(etc3, str(repo), "nes", str(repo / "config" / "seats" / "nes.yaml"),
-                              str(repo / "profiles" / "nes_v1.yaml"))
+        manifest_nes = Path(etc3) / "manifest-nes.yaml"
+        manifest_nes.write_text(yaml.safe_dump({
+            "instrument": "NES-USDT-SWAP", "profile": "profiles/nes_v1.yaml", "ceiling": 53.80, "floor": 50000,
+            "ports": {"market": 8767, "order": 8768}, "contract_size": 10, "tick_size": 0.0001, "lot_size": 1,
+            "window": {"start": "00:01", "stop": "24:00"}, "venue": "inherit", "bar": "self-test"},
+            sort_keys=False))
+        install_from_manifest(etc3, str(repo), "nes", str(manifest_nes), str(repo / "profiles" / "nes_v1.yaml"))
         rendered = (Path(etc3) / "live-nes.yaml").read_text()
         profile = (repo / "profiles" / "nes_v1.yaml").read_text()
         assert "symbol: NES-USDT-SWAP" in rendered, rendered
@@ -608,7 +614,7 @@ def self_test():
         assert "RELAY_MARKET_LISTEN=127.0.0.1:8767" in env and "RELAY_ORDER_LISTEN=127.0.0.1:8768" in env, env
         # The window likewise comes from the manifest, not from a literal: the 2026-12-09 reporting-clock alignment moved
         # the NES window to the all-day 00:01-24:00, and a hardcoded pair would have pinned the old sessions forever.
-        manifest = yaml.safe_load((repo / "config" / "seats" / "nes.yaml").read_text())
+        manifest = yaml.safe_load(manifest_nes.read_text())
         assert f"WINDOW_START={manifest['window']['start']}" in env, env
         assert f"WINDOW_STOP={manifest['window']['stop']}" in env, env
         # The manifest is the one author: the rendered config is the profile byte-for-byte, modulo the record prefix.
@@ -622,7 +628,7 @@ def self_test():
         assert "cleared by --ops seat-start" in hold_path.read_text(), hold_path.read_text()
         hold_path.write_text("2026-12-29T03:00:00Z operator stop\
 ")
-        install_from_manifest(etc3, str(repo), "nes", str(repo / "config" / "seats" / "nes.yaml"),
+        install_from_manifest(etc3, str(repo), "nes", str(manifest_nes),
                               str(repo / "profiles" / "nes_v1.yaml"))
         assert hold_path.read_text() == "2026-12-29T03:00:00Z operator stop\
 ", "a re-render rewrote an existing seat's hold"
