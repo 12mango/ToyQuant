@@ -4,6 +4,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -19,6 +20,90 @@ class Pipeline;
 class Portfolio;
 class TcpVenueTransport;
 class WebSocketFeed;
+
+// Phase 3 (stateless Exchange-SSOT start): the inputs and the arithmetic of the adopted position's safety bound. Plain
+// values rather than an AppConfig so a unit test can pin every boundary (USD-cap seat, row/inventory cap, exact
+// equality, off-grid, units mismatch, unbounded) without building a process.
+struct AdoptBoundInputs
+{
+    double usd_cap_k{0.0};
+    double target_notional_usd{0.0};
+    // The effective contract cap in engine units (override, else the schedule row in force, else --inventory-limit).
+    int64_t inventory_limit_units{0};
+    double max_exposure_usd{0.0};
+    uint64_t quantity_scale{1};
+    double contract_size{1.0};
+    double multiplier{1.0};
+    std::string symbol;
+    std::string coin;
+    // `refuse` (default) or `drain` (owner-only, explicit): what an over-bound adopted position does.
+    std::string adopt_over_cap{"refuse"};
+};
+
+struct AdoptBoundResult
+{
+    bool evaluated{false};
+    bool refused{false};
+    std::string reason;
+    int64_t q_units{0};
+    int64_t q_contracts{0};
+    int64_t units_per_contract{0};
+    // L_max_ct = L0_ct(P) for a USD-cap seat (K>0, N0>0), else the row/inventory cap in contracts; 0 = no contract cap.
+    int64_t l_max_ct{0};
+    double exposure_usd{0.0};
+    double cap_usd{0.0};
+    bool over_cap{false};
+    bool over_exposure{false};
+    bool over_bound{false};
+    bool drain{false};
+};
+
+// The bound arithmetic, pure: `|q|` on the contract grid, units agree, `|q_ct| <= L_max_ct` and
+// `|q_ct| * P * ctVal <= max_exposure_usd` (when configured). At least one bound must be configured (a position with no
+// bound at all is refused as unbounded); exact equality passes. Over-bound is reported, not decided here.
+AdoptBoundResult evaluate_adopt_bound(int64_t q_units, int64_t venue_units_per_coin, const std::string& venue_coin,
+                                      double mark_px, const AdoptBoundInputs& inputs);
+
+// The adopted-start timings. Defaults bound a start at roughly ten seconds on a healthy relay (the unit's own start
+// budget is far larger); a unit test drives the same sequence with zeros so no test waits on a clock.
+struct AdoptTiming
+{
+    int cancel_rounds{5};
+    int cancel_settle_ms{400};
+    int no_progress_limit{2};
+    int sequence_attempts{3};
+    int q_settle_ms{400};
+    int equity_attempts{5};
+    int equity_retry_ms{500};
+};
+
+struct AdoptStartResult
+{
+    bool refused{false};
+    std::string reason;
+    int64_t q_units{0};
+    int64_t q_contracts{0};
+    double mark_px{0.0};
+    double avg_px{0.0};
+    double opening_equity_usd{0.0};
+    int64_t l_max_ct{0};
+    double exposure_usd{0.0};
+    double cap_usd{0.0};
+    bool drain{false};
+    int pending_at_start{0};
+    int cancels_sent{0};
+    std::vector<uint64_t> remaining_ids;
+};
+
+// The adopted-start sequence, on a connected `LiveVenue` whose query pump is installed (the application's pump):
+//   capability probe (read-only PENDING_INST, before any cancel) -> instrument-scoped cancel loop with required
+//   progress -> pending 0 -> two stable POSITION_FULL q reads, each followed by a pending re-check -> opening EQUITY
+//   -> bound -> adoption values.
+// It never sends account-wide `PENDING` or `/cancel-all-orders`, never flattens, and refuses on any unknown answer.
+// `run_adopt_start` is the sequence proper (unit-testable); `LiveVenueDriver::adopt_start` wraps it with the run's
+// config, logs and the refusal throw.
+AdoptStartResult run_adopt_start(LiveVenue& venue, const AdoptBoundInputs& bound, const AdoptTiming& timing = {},
+                                 const std::function<void(const std::string&)>& log = {});
 
 // The live session's venue leg and its socket. It owns the transport, the adapter, the line queue the
 // receive thread fills and the consumer drains, and the websocket feed. The order path above the adapter
@@ -56,6 +141,12 @@ class LiveVenueDriver
 
     // The venue's account against the ledger's opening balance, before anything is quoted.
     void log_start_recon(Portfolio& portfolio, double starting_cash_usd);
+
+    // Phase 3: the adopted exchange-SSOT start (`--starting-position=venue-adopted`). Runs `run_adopt_start` with this
+    // run's bound inputs and timings, logs `[START] step=position-adopt`, and throws on any refusal -- before a quote
+    // and without flattening. The caller seeds the ledger and strategy from the returned values and writes the dirty
+    // lock. Not called at all on the flat path (which stays bit-identical).
+    AdoptStartResult adopt_start();
 
     // A live venue's answers carry no timestamp, and a recorded order leg is released on one: the report
     // clock is the run's own market clock, one microsecond before the event this run is about to apply it at.

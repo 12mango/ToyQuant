@@ -140,12 +140,16 @@ def rule_ordering(texts):
 
 
 def rule_stop_window(texts):
-    """`TimeoutStopSec` has to outlast the engine's cancel sweep **and** the close-out that runs after it.
+    """`TimeoutStopSec` has to outlast the engine's cancel sweep **and** the close-out that can run after it.
 
-    On SIGTERM the session cancels its working orders (bounded by `deadline_ms`) and then `--close-out` runs on the same
-    signal: `send_close_order` cancels what is left, drains the cancels and waits up to a second for the exit's own fill
-    report. A unit that stops waiting at the engine's own deadline therefore SIGKILLs a session between the cancels and
-    the close -- measured class, and the reason the shipped value moved from 12 to 25.
+    On SIGTERM the session cancels its working orders (bounded by `deadline_ms`) and then a close-out runs on the same
+    signal only when the seat asks for one: `--close-out-on-stop` (default false, owner 2026-12-30: stop is cancel-only;
+    the measured `close_out:true` stop flattened 65 residual contracts) or a replay's end-of-feed `--close-out`. The unit
+    must still wait for the worst case -- sweep plus the 10 s close (`send_close_order` cancels what is left, drains the
+    cancels and waits up to a second for the exit's own fill report) -- while the default path is the sweep alone. A unit
+    that stops waiting at the engine's own deadline therefore SIGKILLs a session between the cancels and the close --
+    measured class, and the reason the shipped value moved from 12 to 25. The split itself is pinned by the Phase 3
+    rule: the application asks `close_out_on_stop_requested` rather than the legacy `close_out` master.
     """
     stop = re.search(r"^TimeoutStopSec=(\d+)", texts["live_unit_at"], re.MULTILINE)
     deadline = re.search(r"deadline_ms\{(\d+)", texts["shutdown_h"].replace("'", ""))
@@ -155,7 +159,8 @@ def rule_stop_window(texts):
     allowance = 10  # the close-out: its cancel drain and its fill wait are each bounded by a second, plus the venue's
     if seconds < engine + allowance:
         return [f"TimeoutStopSec={seconds}s does not outlast the engine's {engine}s cancel sweep plus a {allowance}s "
-                f"close-out (`--close-out` runs after the sweep, on the same signal)"]
+                f"close-out (`--close-out-on-stop`, when set, and a replay `--close-out` run after the sweep on the same "
+                f"signal)"]
     return []
 
 
@@ -982,6 +987,101 @@ def rule_alert_triage(texts):
     return problems
 
 
+def rule_phase3_adopt(texts):
+    """Phase 3 (stateless Exchange-SSOT start): the adopted start is one chain, and each link has a defect the others
+    cannot see.
+
+    The relay answers an instrument-scoped `PENDING_INST` and a mark-carrying `POSITION_FULL` while the old
+    `PENDING`/`POSITION` answers keep their exact meaning; the engine's adapter keeps the two new answers in their own
+    state; the start sequence probes the relay read-only before any cancel, cancels only this instrument's ids, requires
+    pending 0 and two stable q reads, reads the opening equity, bounds the position and adopts; the application branches
+    adopted vs flat with the HALTED/dirty/flock preconditions and leaves the flat path otherwise unchanged; the config
+    keys default to flat/refuse and are refused on a replay; the ops guard reads the seat's `starting_position` and names
+    `--ops seat-start` as the adopted route while staying fail-closed on any open/unknown venue state; `start_seat`
+    refuses an adopted start over a dirty/HALTED lock before touching a unit and prints a read-only venue report;
+    `verify_seat` and `health_schedule` read the adoption markers. A key added to one side and not the other is the
+    drift this rule exists to catch.
+    """
+    problems = []
+    relay = texts["relay_py"]
+    if "PENDING_INST" not in relay or "POSITION_FULL" not in relay:
+        problems.append("tools/live/venue_relay.py does not answer both PENDING_INST and POSITION_FULL: the adopted "
+                        "start's relay protocol is missing")
+    if 'row.get("instId") != inst_id' not in relay:
+        problems.append("tools/live/venue_relay.py's instrument-scoped pending read does not filter rows by instId: a "
+                        "venue that ignored the query parameter would hand this seat another seat's orders to cancel")
+    if "cancel-all" in relay:
+        problems.append("tools/live/venue_relay.py names a cancel-all: the adopted start never cancels account-wide")
+    venue = texts["live_venue_cpp"]
+    if "PENDING_INST" not in venue or "POSITION_FULL" not in venue:
+        problems.append("src/lines/live_venue.cpp does not parse both PENDING_INST and POSITION_FULL: the adapter would "
+                        "drop the adopted start's answers")
+    if "pending_inst_" not in venue or "position_full_" not in venue:
+        problems.append("src/lines/live_venue.cpp keeps the new answers in no separate state: the account-wide PENDING "
+                        "and the instrument-scoped PENDING_INST must not share a set")
+    driver = texts["live_venue_driver_cpp"]
+    for needle, why in (
+        ("relay-lacks-pending-inst", "does not refuse an old/unanswering relay before any cancel"),
+        ("position-over-bound", "does not refuse an over-bound adopted position (default refuse)"),
+        ("refresh_pending_inst", "does not probe/confirm instrument-scoped pending"),
+        ("cancel_order", "does not cancel the instrument's pending ids"),
+        ("refresh_position_full", "does not read POSITION_FULL"),
+        ("refresh_equity", "does not read the opening equity at adoption"),
+        ("step=position-adopt", "does not log the [START] step=position-adopt line"),
+    ):
+        if needle not in driver:
+            problems.append(f"src/app/live_venue_driver.cpp {why} (`{needle}` missing)")
+    if "/cancel-all-orders" in driver:
+        problems.append("src/app/live_venue_driver.cpp names /cancel-all-orders: the adopted start cancels only this "
+                        "instrument's ids")
+    app = texts["application"]
+    for needle, why in (
+        ('starting_position == "venue-adopted"', "does not branch on the adopted key"),
+        ("halted_lock_present", "does not refuse an adopted start on a present HALTED lock before any cancel"),
+        ("StartFlock", "does not hold an exclusive start lock against a concurrent adopted start"),
+        ("adopt_start_position", "does not seed the session from the adoption"),
+    ):
+        if needle not in app:
+            problems.append(f"src/app/application.cpp {why} (`{needle}` missing)")
+    if "close_out_on_stop_requested(cfg_" not in app:
+        problems.append("src/app/application.cpp does not ask `close_out_on_stop_requested`: the D8 split (stop is "
+                        "cancel-only by default; a boundary close keeps the legacy master) would regress")
+    config = texts["app_config_h"]
+    if 'starting_position = "flat"' not in config or 'adopt_over_cap = "refuse"' not in config:
+        problems.append("src/app/app_config.h does not default starting_position=flat / adopt_over_cap=refuse: the "
+                        "adopted start must be opt-in and a flat run bit-identical")
+    schema = texts["params_schema"]
+    if "engine.starting_position:" not in schema or "engine.adopt_over_cap:" not in schema:
+        problems.append("config/params_schema.yaml does not declare engine.starting_position and engine.adopt_over_cap: "
+                        "a live file could not carry the adopted start")
+    if "venue-adopted" not in schema or "[refuse, drain]" not in schema:
+        problems.append("config/params_schema.yaml does not restrict the two adopted keys to flat|venue-adopted and "
+                        "refuse|drain")
+    reader = texts["live_config"]
+    if "engine.starting_position=venue-adopted" not in reader or "engine.adopt_over_cap=drain" not in reader:
+        problems.append("tools/live/live_config.py does not refuse the adopted-start couplings (venue-adopted needs "
+                        "live orders and starting_cash=venue; drain needs venue-adopted)")
+    ops = texts["ops_remote"]
+    if "rg_starting_position" not in ops or "starting_position=venue-adopted" not in ops:
+        problems.append("deploy/ops_remote.sh does not read the seat's starting_position or name the adopted route: the "
+                        "restart guard's refusal would not tell an adopted seat to use --ops seat-start")
+    if "restart_open_guard" not in ops:
+        problems.append("deploy/ops_remote.sh lost the fail-closed restart guard")
+    start = texts["start_seat"]
+    if "adopted_precheck" not in start or "starting_position_of" not in start:
+        problems.append("deploy/start_seat.sh has no adopted-start precheck: a dirty/HALTED lock or the venue state would "
+                        "only be discovered in the engine's journal")
+    if "HALTED lock" not in start or "dirty lock" not in start:
+        problems.append("deploy/start_seat.sh's adopted precheck does not name the HALTED/dirty locks it refuses on")
+    verify = texts["verify_seat"]
+    if "starting_position_mode" not in verify or "adoption=venue-adopted" not in verify:
+        problems.append("deploy/verify_seat.sh does not print the adoption markers: a carried window would read as flat")
+    health = texts["health_schedule"]
+    if "starting_position_mode" not in health or "adopted_drain" not in health:
+        problems.append("tools/live/health_schedule.py does not read the adoption markers or the adopted-drain hold")
+    return problems
+
+
 RULES = (("env_names", rule_env_names), ("template_keys", rule_template_keys), ("endpoints", rule_endpoints),
          ("ordering", rule_ordering), ("stop_window", rule_stop_window), ("restart_and_hold", rule_restart_and_hold),
          ("bundled", rule_bundled),
@@ -1001,7 +1101,7 @@ RULES = (("env_names", rule_env_names), ("template_keys", rule_template_keys), (
          ("alert_triage", rule_alert_triage),
          ("rollback_latch", rule_rollback_latch), ("light_path", rule_light_path),
          ("state_dir", rule_state_dir), ("schedule_sidecar", rule_schedule_sidecar),
-         ("gate_patrol", rule_gate_patrol))
+         ("gate_patrol", rule_gate_patrol), ("phase3_adopt", rule_phase3_adopt))
 
 FILES = {"env": ".env.example",
          "live_yaml": "config/live.example.yaml",
@@ -1036,7 +1136,18 @@ FILES = {"env": ".env.example",
          "alert_triage": "deploy/alert_triage.py",
          "dispatcher": "tools/ops/dispatch_deploy.sh",
          "predeploy": "tools/ops/predeploy.sh",
-         "shutdown_h": "src/lines/session_shutdown.h"}
+         "shutdown_h": "src/lines/session_shutdown.h",
+         # Phase 3 (stateless Exchange-SSOT start) and the D8 stop/close split: the files the adopted-start and stop
+         # rules read beyond those above.
+         "close_out_h": "src/app/close_out_controller.h",
+         "app_config_h": "src/app/app_config.h",
+         "application": "src/app/application.cpp",
+         "live_venue_cpp": "src/lines/live_venue.cpp",
+         "live_venue_driver_cpp": "src/app/live_venue_driver.cpp",
+         "params_schema": "config/params_schema.yaml",
+         "live_config": "tools/live/live_config.py",
+         "verify_seat": "deploy/verify_seat.sh",
+         "health_schedule": "tools/live/health_schedule.py"}
 
 
 def read_tree(root):
@@ -1067,7 +1178,9 @@ CLEAN = {
                  "  venue_max_orders: 20\n  venue_max_notional: 500\n  venue_orders_per_second: 5\n",
     "relay_py": "\n".join(f'os.environ["{name}"]' for name in (
         "TOYQUANT_API_KEY", "TOYQUANT_API_SECRET", "TOYQUANT_PASSPHRASE", "RELAY_INSTRUMENT",
-        "RELAY_MARKET_LISTEN", "RELAY_ORDER_LISTEN", "RELAY_ORDER_VENUE", "RELAY_ORDER_LIVE")) + "\n",
+        "RELAY_MARKET_LISTEN", "RELAY_ORDER_LISTEN", "RELAY_ORDER_VENUE", "RELAY_ORDER_LIVE")) + "\n"
+        "# PENDING_INST POSITION_FULL (Phase 3)\n"
+        'if inst_id and row.get("instId") != inst_id: continue\n',
     "live_unit_at": "[Unit]\nAfter=toyquant-relay@%i.service\nRequires=toyquant-relay@%i.service\n"
                     "OnFailure=toyquant-notify@%n.service\n[Service]\n"
                     "EnvironmentFile=-/etc/toyquant/live.env\nEnvironmentFile=-/etc/toyquant/live-%i.env\n"
@@ -1145,7 +1258,9 @@ CLEAN = {
                   "  fills)\n  sudo env INST_ID=x python3 /tmp/toyquant-okx-probe.py fills a b\n  ;;\n"
                   "  seat)\n  sudo bash /tmp/toyquant-window-timers.sh \"$SEAT\"\n  ;;\n"
                   "  triage)\n  sudo python3 /tmp/toyquant-alert-triage.py --lines 25\n  ;;\n"
-                  "  unlock)\n  sudo bash /tmp/toyquant-unlock-seat.sh \"$SEAT\"\n  ;;\n",
+                  "  unlock)\n  sudo bash /tmp/toyquant-unlock-seat.sh \"$SEAT\"\n  ;;\n"
+                  "# rg_starting_position restart_open_guard\n"
+                  "# starting_position=venue-adopted -> --ops seat-start\n",
     "patrol_unit": "[Service]\nExecStart=/usr/bin/python3 /opt/toyquant/deploy/gate_patrol.py\n",
     "patrol_timer": "[Timer]\nOnCalendar=*-*-* *:*:00 UTC\nUnit=toyquant-gate-patrol.service\n",
     "patrol_script": "#!/usr/bin/env python3\n# reads the unit's ExecCondition= / ExecStartPre= gate lines (GATE_TOOLS)\n"
@@ -1174,7 +1289,10 @@ CLEAN = {
                   '  "$SYSTEMCTL" start "$RELAY_PREFIX@$seat" || true\n'
                   '  wait_relay_ready "$seat" "$envfile" || relay_ready=0\n'
                   '  if [ "$relay_ready" = 1 ]; then "$SYSTEMCTL" start "$UNIT_PREFIX@$seat" || true; fi\n}\n'
-                  'wait_relay_ready() { wait_ports_bin() { [ -n "${WAIT_PORTS_BIN:-}" ] && printf "%s" "$WAIT_PORTS_BIN" || printf "%s" /opt/toyquant/deploy/wait_for_ports.sh; }; }\n',
+                  'wait_relay_ready() { wait_ports_bin() { [ -n "${WAIT_PORTS_BIN:-}" ] && printf "%s" "$WAIT_PORTS_BIN" || printf "%s" /opt/toyquant/deploy/wait_for_ports.sh; }; }\n'
+                  'starting_position_of() { :; }\nadopted_precheck() { :; }\n'
+                  'adopted_precheck "$seat" "$yaml" "$envfile" || return $?\n'
+                  '# dirty lock / HALTED lock refusal before any unit is touched\n',
     "check_health": 'seat_held_inactive() {\n  [ -f "$ETC_DIR/stopped-$seat" ] || return 1\n'
                     '  [ "$(systemctl is-active "toyquant-live@$seat")" != active ] || return 1\n'
                     '  [ "$(systemctl is-active "toyquant-relay@$seat")" != active ] || return 1\n}\n'
@@ -1209,6 +1327,27 @@ CLEAN = {
     "alert_triage": "ALERT_LOG = Path('/var/lib/toyquant/notify/alerts.jsonl')\n",
     "dispatcher": "cmd_triage() { :; }\n# triage saves the report\n",
     "predeploy": "check alert_triage.py --self-test\n# read-only dispatch skips host self-tests\n",
+    # Phase 3 (stateless Exchange-SSOT start) and the D8 stop/close split (see rule_phase3_adopt).
+    "close_out_h": "bool close_out_on_stop_requested(const AppConfig& cfg, bool live_enabled);\n"
+                   "bool close_out_on_boundary_requested(const AppConfig& cfg, bool live_enabled);\n",
+    "app_config_h": '    std::string starting_position = "flat";\n    std::string adopt_over_cap = "refuse";\n',
+    "application": 'const bool adopted_start = cfg_.starting_position == "venue-adopted";\n'
+                   'if (halted_lock_present(halted_lock)) { /* refuse */ }\nStartFlock start_lock;\n'
+                   'if (!start_lock.acquire(path, error)) { /* refuse */ }\n'
+                   'if (close_out_on_stop_requested(cfg_, live)) close_out.close_out(true);\n'
+                   'session.adopt_start_position(adopted.q_units, adopted.mark_px, adopted.avg_px, ts, adopted.drain);\n',
+    "live_venue_cpp": '// PENDING_INST POSITION_FULL\nstd::unordered_set<uint64_t> pending_inst_;\n'
+                      'std::int64_t position_full_units_{0};\n',
+    "live_venue_driver_cpp": '// relay-lacks-pending-inst position-over-bound\n'
+                             '// refresh_pending_inst cancel_order refresh_position_full refresh_equity\n'
+                             '// [START] step=position-adopt\n',
+    "params_schema": "  engine.starting_position:\n    range: {values: [flat, venue-adopted]}\n"
+                     "  engine.adopt_over_cap:\n    range: {values: [refuse, drain]}\n",
+    "live_config": "engine.starting_position=venue-adopted\nengine.adopt_over_cap=drain\n",
+    "verify_seat": 'for key in ("starting_position_mode",): print(key)\n'
+                   'print("  adoption=venue-adopted")\n',
+    "health_schedule": 'starting_position_mode = state.get("starting_position_mode", "flat")\n'
+                       'adopted_drain = state.get("adopted_drain")\n',
 }
 
 
@@ -1447,6 +1586,29 @@ def self_test():
     check("ops_step_ceiling", lambda t: t.update(ops_workflow=t["ops_workflow"].replace(
         "          ssh host 'bash /tmp/toyquant-ops-remote.sh'\n",
         "          ssh host '" + "x" * 22000 + "'\n")), "expression limit")
+    # Phase 3 (stateless Exchange-SSOT start): each link of the adopted-start chain has a defect the others cannot see.
+    check("phase3_adopt", lambda t: t.update(relay_py=t["relay_py"].replace("PENDING_INST", "PENDING")),
+          "does not answer both PENDING_INST and POSITION_FULL")
+    check("phase3_adopt", lambda t: t.update(relay_py=t["relay_py"].replace('row.get("instId") != inst_id', "False")),
+          "does not filter rows by instId")
+    check("phase3_adopt", lambda t: t.update(live_venue_driver_cpp=t["live_venue_driver_cpp"].replace(
+        "position-over-bound", "x")), "over-bound")
+    check("phase3_adopt", lambda t: t.update(live_venue_driver_cpp=t["live_venue_driver_cpp"].replace(
+        "refresh_pending_inst", "x")), "instrument-scoped pending")
+    check("phase3_adopt", lambda t: t.update(application=t["application"].replace("halted_lock_present", "x")),
+          "HALTED lock")
+    check("phase3_adopt", lambda t: t.update(app_config_h=t["app_config_h"].replace('"refuse"', '"drain"')),
+          "starting_position=flat / adopt_over_cap=refuse")
+    check("phase3_adopt", lambda t: t.update(live_config=t["live_config"].replace(
+        "engine.adopt_over_cap=drain", "x")), "adopted-start couplings")
+    check("phase3_adopt", lambda t: t.update(ops_remote=t["ops_remote"].replace("rg_starting_position", "x")),
+          "adopted route")
+    check("phase3_adopt", lambda t: t.update(start_seat=t["start_seat"].replace("adopted_precheck", "x")),
+          "no adopted-start precheck")
+    check("phase3_adopt", lambda t: t.update(verify_seat=t["verify_seat"].replace("starting_position_mode", "x")),
+          "adoption markers")
+    check("phase3_adopt", lambda t: t.update(health_schedule=t["health_schedule"].replace("adopted_drain", "x")),
+          "adopted-drain")
     del defects
     print(f"check_deploy self-test OK ({len(RULES)} rule(s), each on a defect and on the clean copy)")
     return 0

@@ -53,6 +53,57 @@ void Portfolio::restore(const State& state)
     equity_ = cash_;
 }
 
+void Portfolio::adopt_position(const std::string& symbol, int64_t quantity, double average_price,
+                               double opening_cash_usd, uint64_t entry_ts)
+{
+    // The adoption basis (ROUND4 STATELESS_SSOT_START.md §4.5): the ledger's equity at adoption equals the venue equity
+    // read at adoption, the position is booked at the adoption mark with entry_fees = 0, and pre-adoption PnL/funding
+    // is embedded in that opening equity (session PnL is the change from here; the at-end recon compares venue against
+    // this ledger). This ledger values equity as `cash + the marked value of every open position`, so the opening
+    // CASH is the venue equity MINUS the carried position's value at the adoption mark -- not the venue equity itself.
+    // Setting cash = venue equity here would count the position's value twice on the first close: equity would become
+    // E + P2*q instead of E + (P2-P)*q. With cash = E - P*q, equity at adoption is E (unrealized 0), and a close at P2
+    // leaves cash = E - P*q + P2*q - fees, i.e. the venue equity plus the session's PnL. A flat adoption keeps
+    // cash = E. `entry_fees = 0`: the carried entry's fees are not recoverable from the venue row and are never charged
+    // again.
+    positions_.clear();
+    closed_trades_.clear();
+    realized_by_symbol_.clear();
+    fees_by_symbol_.clear();
+    last_positive_marks_.clear();
+    unmarked_declared_ = false;
+    double cash = opening_cash_usd;
+    if (quantity != 0)
+    {
+        const Valuation valuation = valuation_of(symbol);
+        const double amount = units(valuation, static_cast<uint64_t>(std::llabs(quantity)));
+        // A long's marked value is +value_now, a short's is -value_now (the asset side of the balance sheet).
+        const double marked_value =
+            value_of(valuation, amount, average_price, average_price) * (quantity > 0 ? 1.0 : -1.0);
+        cash = opening_cash_usd - marked_value;
+        positions_[symbol] = PortfolioPosition{.quantity = quantity,
+                                               .average_price = average_price,
+                                               .entry_ts = entry_ts,
+                                               .entry_fees = 0.0,
+                                               .traded_quantity = 0};
+    }
+    cash_ = cash;
+    realized_pnl_ = 0.0;
+    unrealized_pnl_ = 0.0;
+    fees_paid_ = 0.0;
+    maker_fees_ = 0.0;
+    taker_fees_ = 0.0;
+    maker_trade_count_ = 0;
+    taker_trade_count_ = 0;
+    equity_ = opening_cash_usd;
+    if (quantity != 0)
+    {
+        // Mark at the adoption price: unrealized 0, equity = opening cash + marked value = the venue equity, and every
+        // metric is complete on the first view.
+        mark_to_market({{symbol, average_price}});
+    }
+}
+
 void Portfolio::set_instrument(const InstrumentSpec& instrument)
 {
     // The three numbers the valuation needs, and deliberately not the symbol: the position map is already keyed

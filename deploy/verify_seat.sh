@@ -77,9 +77,17 @@ try:
 except Exception as error:
     print(f"  runtime unreadable: {error}"); raise SystemExit(0)
 for key in ("pid", "regime", "order_size", "inventory_limit", "spread_ticks", "skew_bps", "position_units",
-            "halted", "schedule_hash", "schedule_rows", "target_notional_usd", "last_event_utc_ms"):
+            "halted", "schedule_hash", "schedule_rows", "target_notional_usd", "last_event_utc_ms",
+            # Phase 3 adoption markers: a carried window must show its basis, and a flat one shows mode=flat/zeros.
+            "starting_position_mode", "adopted_position_units", "adoption_mark", "opening_equity_usd",
+            "adopted_at_utc", "pending_at_start", "adopted_drain"):
     if key in data:
         print(f"  {key}={data[key]}")
+if data.get("starting_position_mode") == "venue-adopted":
+    mode = "mode=adopt-drain" if data.get("adopted_drain") else "mode=adopt"
+    print(f"  adoption=venue-adopted {mode} adopted_position_units={data.get('adopted_position_units')} "
+          f"adoption_mark={data.get('adoption_mark')} opening_equity_usd={data.get('opening_equity_usd')} "
+          f"adopted_at_utc={data.get('adopted_at_utc')} pending_at_start={data.get('pending_at_start')}")
 PY
   else
     echo "  runtime or live yaml missing: $runtime / $yaml"; runtime_ok=0; schedule_ok=0; overall=1
@@ -113,7 +121,7 @@ self_test() {
   scratch=$(mktemp -d)
   mkdir -p "$scratch/etc" "$scratch/runtime"
   printf 'engine:\n  symbol: UP-USDT-SWAP\n' > "$scratch/etc/live-testseat.yaml"
-  printf '{"pid": 123, "regime": "active", "order_size": 100000000, "inventory_limit": 500000000, "spread_ticks": 3.0, "skew_bps": 10.0, "position_units": 0, "halted": false, "schedule_hash": "abc", "last_event_utc_ms": 0}\n' > "$scratch/runtime/runtime-testseat.json"
+  printf '{"pid": 123, "regime": "active", "order_size": 100000000, "inventory_limit": 500000000, "spread_ticks": 3.0, "skew_bps": 10.0, "position_units": 0, "halted": false, "schedule_hash": "abc", "last_event_utc_ms": 0, "starting_position_mode": "flat", "adopted_position_units": 0, "adoption_mark": 0.0, "opening_equity_usd": 0.0, "adopted_at_utc": "", "pending_at_start": 0, "adopted_drain": false}\n' > "$scratch/runtime/runtime-testseat.json"
   printf '#!/bin/sh\ncase "$1" in is-active) echo active ;; show) echo 0 ;; *) exit 0 ;; esac\n' > "$scratch/systemctl-ok.sh"
   printf '#!/bin/sh\necho "verify stub: check_health OK"; exit 0\n' > "$scratch/health-ok.sh"
   printf '#!/bin/sh\necho "sum: exposure 221.80 USD across 5 seat(s)"; echo "account: equity 1970.76"; exit 0\n' > "$scratch/inventory-ok.sh"
@@ -139,6 +147,19 @@ PY
   [ "$status" -eq 0 ] || { echo "self-test: the healthy read exited $status" >&2; printf '%s\n' "$out" >&2; rm -rf "$scratch"; return 1; }
   grep -q '^VERIFY: seat=testseat OK units=ok health=ok schedule=ok calendar=open inventory=ok runtime=ok$' <<< "$out" \
     || { echo "self-test: the healthy VERIFY line is wrong" >&2; printf '%s\n' "$out" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'starting_position_mode=flat' <<< "$out" \
+    || { echo "self-test: the runtime state did not print the starting_position_mode field" >&2; printf '%s\n' "$out" >&2; rm -rf "$scratch"; return 1; }
+  if grep -q '^  adoption=' <<< "$out"; then
+    echo "self-test: a flat runtime printed an adoption line" >&2; printf '%s\n' "$out" >&2; rm -rf "$scratch"; return 1
+  fi
+  # Phase 3: an adopted window prints its basis and mode; the adopted-drain hold is named as adopt-drain.
+  cp "$scratch/runtime/runtime-testseat.json" "$scratch/runtime/runtime-flat.json"
+  printf '{"pid": 123, "regime": "reduce_only", "order_size": 100000000, "inventory_limit": 500000000, "spread_ticks": 3.0, "skew_bps": 10.0, "position_units": 20000000, "halted": false, "schedule_hash": "abc", "last_event_utc_ms": 0, "starting_position_mode": "venue-adopted", "adopted_position_units": 20000000, "adoption_mark": 0.0413, "opening_equity_usd": 1970.76, "adopted_at_utc": "2026-12-31T00:00:05Z", "pending_at_start": 0, "adopted_drain": true}\n' > "$scratch/runtime/runtime-testseat.json"
+  out=$(run "$scratch/systemctl-ok.sh" "$scratch/calendar-open.py" "$scratch/schedule-ok.py"); status=$?
+  [ "$status" -eq 0 ] || { echo "self-test: the adopted read exited $status" >&2; printf '%s\n' "$out" >&2; rm -rf "$scratch"; return 1; }
+  grep -q '^  adoption=venue-adopted mode=adopt-drain adopted_position_units=20000000 adoption_mark=0.0413 opening_equity_usd=1970.76 adopted_at_utc=2026-12-31T00:00:05Z pending_at_start=0$' <<< "$out" \
+    || { echo "self-test: the adopted runtime adoption line is wrong" >&2; printf '%s\n' "$out" >&2; rm -rf "$scratch"; return 1; }
+  cp "$scratch/runtime/runtime-flat.json" "$scratch/runtime/runtime-testseat.json"
   # 2026-12-29: the venue calendar closes the seat -> FAIL, the reopen hour is on the line, and the calendar is named.
   out=$(run "$scratch/systemctl-ok.sh" "$scratch/calendar-closed.py" "$scratch/schedule-ok.py"); status=$?
   [ "$status" -eq 1 ] || { echo "self-test: a calendar-closed read exited $status" >&2; printf '%s\n' "$out" >&2; rm -rf "$scratch"; return 1; }

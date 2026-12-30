@@ -332,6 +332,13 @@ class Pipeline
         multiplier_ = multiplier;
     }
 
+    // Phase 3 (stateless Exchange-SSOT start): seed the fill accounting with the adopted venue position and its
+    // adoption mark, after `set_collateral` and before the first event. The pipeline's gates, its peak-exposure
+    // report and the close-out read the fill accounting's position rather than the strategy's, so a carried position
+    // must be seeded there too or the never-flip latch refuses its closing side and the close-out sees flat. A flat
+    // start never calls it, leaving the accounting flat and every existing run bit-identical.
+    void adopt_position(int64_t position_units, double mark_px);
+
     // Optional per-stage timing. The profiler is owned by the caller and has to outlive
     // the pipeline. Passing nullptr, which is the default, keeps the hot path unchanged.
     void set_profiler(StageProfiler* profiler)

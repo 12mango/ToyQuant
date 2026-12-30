@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <limits>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -17,6 +20,7 @@
 #include "lines/tcp_venue_transport.h"
 #include "market/market_data_adapter.h"
 #include "market/ws_feed.h"
+#include "strategy/decouple/seat_envelope.h"
 #include "utils/logger.h"
 
 LiveVenueDriver::LiveVenueDriver(const AppConfig& cfg, const InstrumentSpec& instrument,
@@ -369,4 +373,336 @@ std::pair<PositionUnits, PositionUnits> LiveVenueDriver::position_units() const
     return std::pair<PositionUnits, PositionUnits>(
         PositionUnits{live_venue_->venue_units_per_coin(), live_venue_->venue_coin()},
         PositionUnits{static_cast<std::int64_t>(instrument_.quantity_scale), base_coin_of(instrument_.symbol)});
+}
+
+namespace
+{
+// The contract cap the adopted bound reads for a seat without the USD-cap rule: an explicit --inventory-limit
+// override, else the schedule row in force at the current UTC minute, else 0 (no contract cap -- the USD-cap and
+// max-exposure rules still bound, and a seat with neither is refused as unbounded). A USD-cap seat (K>0, N0>0) does
+// not use this: its cap is L0_ct(P) at the adoption mark. `--inventory-limit` is parsed into `inventory_limit_override`.
+int64_t effective_inventory_limit_units(const AppConfig& cfg)
+{
+    if (cfg.inventory_limit_override > 0) return cfg.inventory_limit_override;
+    if (!cfg.schedule.empty())
+    {
+        std::vector<ScheduleRow> rows;
+        std::string schedule_error;
+        if (parse_schedule(cfg.schedule, rows, schedule_error))
+        {
+            const auto epoch_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                      std::chrono::system_clock::now().time_since_epoch())
+                                      .count();
+            const int minute = static_cast<int>((epoch_ms / 60'000) % 1'440);
+            for (const ScheduleRow& row : rows)
+            {
+                if (row.start_minute <= minute && minute < row.stop_minute)
+                {
+                    if (row.inventory_limit > 0) return static_cast<int64_t>(row.inventory_limit);
+                    break;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+std::string number_text(double value)
+{
+    std::ostringstream stream;
+    stream << value;
+    return stream.str();
+}
+
+std::string ids_text(const std::vector<uint64_t>& ids)
+{
+    std::ostringstream stream;
+    for (std::size_t index = 0; index < ids.size(); ++index)
+    {
+        if (index != 0) stream << ',';
+        stream << ids[index];
+    }
+    return stream.str();
+}
+}  // namespace
+
+AdoptBoundResult evaluate_adopt_bound(int64_t q_units, int64_t venue_units_per_coin, const std::string& venue_coin,
+                                      double mark_px, const AdoptBoundInputs& inputs)
+{
+    AdoptBoundResult out;
+    out.q_units = q_units;
+    // One contract in engine units: contract_size (coin per contract) x quantity_scale (units per coin), the same
+    // conversion the instrument spec and the strategy's L0 arithmetic use.
+    out.units_per_contract = static_cast<int64_t>(
+        std::llround((inputs.contract_size > 0.0 ? inputs.contract_size : 1.0) *
+                     static_cast<double>(inputs.quantity_scale == 0 ? 1 : inputs.quantity_scale)));
+    if (inputs.quantity_scale == 0 || out.units_per_contract <= 0)
+    {
+        out.refused = true;
+        out.reason = "units-per-contract-invalid";
+        return out;
+    }
+    // The venue's convention has to be this engine's: a quantity counted differently is not a quantity to adopt (the
+    // `reconcile_position` rule). A missing convention, a different units-per-coin or another coin is refused.
+    const std::string expected_coin = inputs.coin.empty() ? base_coin_of(inputs.symbol) : inputs.coin;
+    if (venue_units_per_coin != static_cast<int64_t>(inputs.quantity_scale) || venue_coin.empty() ||
+        venue_coin != expected_coin)
+    {
+        out.refused = true;
+        out.reason = "position-units-mismatch";
+        return out;
+    }
+    if (!(mark_px > 0.0) || !std::isfinite(mark_px))
+    {
+        out.refused = true;
+        out.reason = "position-mark-unknown";
+        return out;
+    }
+    // The venue's net position is whole contracts; a fraction of one is not a position this engine can book or cap.
+    if (q_units % out.units_per_contract != 0)
+    {
+        out.refused = true;
+        out.reason = "position-off-grid";
+        return out;
+    }
+    out.q_contracts = q_units / out.units_per_contract;
+    out.cap_usd = inputs.max_exposure_usd > 0.0 ? inputs.max_exposure_usd : 0.0;
+    const double ct_val = (inputs.contract_size > 0.0 ? inputs.contract_size : 1.0) *
+                          (inputs.multiplier > 0.0 ? inputs.multiplier : 1.0);
+    // Exposure = |q_ct| * P * ctVal, with P the venue's own mark (not the book's last mid: there is no book yet).
+    out.exposure_usd = static_cast<double>(std::llabs(out.q_contracts)) * mark_px * ct_val;
+    // L_max_ct: the same effective-cap rule the strategy quotes under -- L0_ct(P) = max(1, floor(K*N0/(P*ctVal))) for
+    // a USD-cap seat, else the schedule-row/--inventory-limit contract cap. A non-integral inventory cap is refused
+    // rather than silently floored: a cap is a bound, and a bound nobody can restate is not one.
+    if (inputs.usd_cap_k > 0.0 && inputs.target_notional_usd > 0.0)
+    {
+        out.l_max_ct = decouple::seat::contracts(inputs.usd_cap_k, inputs.target_notional_usd, mark_px, ct_val);
+    }
+    else if (inputs.inventory_limit_units > 0)
+    {
+        if (inputs.inventory_limit_units % out.units_per_contract != 0)
+        {
+            out.refused = true;
+            out.reason = "inventory-cap-off-grid";
+            return out;
+        }
+        out.l_max_ct = inputs.inventory_limit_units / out.units_per_contract;
+    }
+    // Fail closed on a position with no configured bound at all: an adopted position that no cap can see is the
+    // hazard the whole gate exists for. A zero max_exposure_usd is "off" and leaves only L_max; a 0 L_max is only
+    // allowed when the USD cap bounds the seat.
+    if (out.l_max_ct <= 0 && out.cap_usd <= 0.0)
+    {
+        out.refused = true;
+        out.reason = "position-unbounded";
+        return out;
+    }
+    const int64_t abs_contracts = std::llabs(out.q_contracts);
+    out.over_cap = out.l_max_ct > 0 && abs_contracts > out.l_max_ct;
+    out.over_exposure = out.cap_usd > 0.0 && out.exposure_usd > out.cap_usd + 1e-9;
+    out.over_bound = out.over_cap || out.over_exposure;
+    out.drain = out.over_bound && inputs.adopt_over_cap == "drain";
+    out.evaluated = true;
+    return out;
+}
+
+AdoptStartResult run_adopt_start(LiveVenue& venue, const AdoptBoundInputs& bound, const AdoptTiming& timing,
+                                 const std::function<void(const std::string&)>& log)
+{
+    AdoptStartResult result;
+    auto refuse = [&result](const std::string& reason, std::vector<uint64_t> remaining = {})
+    {
+        result.refused = true;
+        result.reason = reason;
+        result.remaining_ids = std::move(remaining);
+        return result;
+    };
+    auto settle = [](int milliseconds)
+    {
+        if (milliseconds > 0) std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
+    };
+    const int cancel_rounds = std::max(1, timing.cancel_rounds);
+    const int no_progress_limit = std::max(1, timing.no_progress_limit);
+    const int sequence_attempts = std::max(1, timing.sequence_attempts);
+    const int equity_attempts = std::max(1, timing.equity_attempts);
+
+    // 1. Capability probe: a read-only instrument-scoped pending query, before any cancel is issued. An old relay
+    // that does not know `PENDING_INST` answers nothing (or a REJECT for an order id it does not hold), so the wait
+    // ends without a list and the start refuses -- no cancel leaves this process on a relay it cannot trust.
+    if (!venue.refresh_pending_inst() || !venue.pending_inst_ids().has_value())
+        return refuse("relay-lacks-pending-inst");
+
+    // 2. Cancel-to-zero and stable-q, bounded. A late fill, a pending reappearance or an unstable q repeats the whole
+    // sequence (the next pass cancels whatever reappeared and re-reads q); after the last pass it refuses.
+    for (int attempt = 1; attempt <= sequence_attempts; ++attempt)
+    {
+        // 2a. Instrument-scoped cancel loop: only ids this instrument's `PENDING_INST` listed, one CANCEL each, and
+        // every round must make progress (a shrinking or emptying pending set) or the loop refuses. Never the old
+        // account-wide `PENDING`, never a cancel-all, never another seat's ids.
+        int no_progress = 0;
+        std::size_t previous = std::numeric_limits<std::size_t>::max();
+        bool drained = false;
+        for (int round = 1; round <= cancel_rounds; ++round)
+        {
+            if (!venue.refresh_pending_inst() || !venue.pending_inst_ids().has_value())
+                return refuse("pending-inst-unavailable");
+            const std::vector<uint64_t> ids = *venue.pending_inst_ids();
+            if (ids.empty())
+            {
+                drained = true;
+                break;
+            }
+            if (previous != std::numeric_limits<std::size_t>::max() && ids.size() >= previous)
+                ++no_progress;
+            else
+                no_progress = 0;
+            if (no_progress >= no_progress_limit) return refuse("pending-not-draining", ids);
+            previous = ids.size();
+            if (log)
+                log("[START] step=position-adopt cancel_round=" + std::to_string(round) + " pending=" +
+                    std::to_string(ids.size()) + " cancels_sent=" + std::to_string(result.cancels_sent));
+            for (const uint64_t id : ids)
+            {
+                venue.cancel_order(id);
+                ++result.cancels_sent;
+            }
+            settle(timing.cancel_settle_ms);
+        }
+        if (!drained)
+        {
+            // One last read names what is still working; an empty list here is a drained set, not a failure.
+            if (!venue.refresh_pending_inst() || !venue.pending_inst_ids().has_value())
+                return refuse("pending-inst-unavailable");
+            const std::vector<uint64_t> ids = *venue.pending_inst_ids();
+            if (!ids.empty()) return refuse("pending-not-draining", ids);
+        }
+        result.pending_at_start = 0;
+
+        // 2b. Position settle: two equal `POSITION_FULL` reads with a pending re-check after each. A pending order
+        // reappearing after a q read, or a q that moved between the two reads, is a late fill / new order racing the
+        // start: the sequence retries from the cancel loop rather than adopting a number that was already stale.
+        bool stable = false;
+        LiveVenue::VenuePositionFull first;
+        LiveVenue::VenuePositionFull second;
+        for (int read = 0; read < 2 && !stable; ++read)
+        {
+            if (!venue.refresh_position_full() || !venue.venue_position_full().has_value())
+                return refuse("position-unknown");
+            const LiveVenue::VenuePositionFull answer = *venue.venue_position_full();
+            if (!venue.refresh_pending_inst() || !venue.pending_inst_ids().has_value())
+                return refuse("pending-inst-unavailable");
+            if (!venue.pending_inst_ids()->empty()) break;  // pending reappeared: retry the cancel loop
+            if (read == 0)
+            {
+                first = answer;
+                settle(timing.q_settle_ms);
+                continue;
+            }
+            second = answer;
+            stable = first.units == answer.units && first.units_per_coin == answer.units_per_coin &&
+                     first.coin == answer.coin;
+        }
+        if (!stable) continue;
+
+        // 2c. Shape checks before the equity read: convention, mark, contract grid. Any unknown is a refusal (never a
+        // zero); any invalid shape refuses before a quote and before any adoption.
+        if (!(second.mark_px > 0.0) || !std::isfinite(second.mark_px)) return refuse("position-mark-unknown");
+        if (second.units_per_coin <= 0) return refuse("position-units-mismatch");
+        const int64_t units_per_contract = static_cast<int64_t>(
+            std::llround((bound.contract_size > 0.0 ? bound.contract_size : 1.0) *
+                         static_cast<double>(bound.quantity_scale == 0 ? 1 : bound.quantity_scale)));
+        if (units_per_contract <= 0) return refuse("units-per-contract-invalid");
+        if (second.units % units_per_contract != 0) return refuse("position-off-grid");
+        const std::string expected_coin = bound.coin.empty() ? base_coin_of(bound.symbol) : bound.coin;
+        if (second.units_per_coin != static_cast<int64_t>(bound.quantity_scale) || second.coin != expected_coin)
+            return refuse("position-units-mismatch");
+
+        // 2d. Opening equity read after the settle, at the same moment as adoption: the basis for both the bound and
+        // the ledger's opening cash. Bounded retries; a positive finite answer is required, and pending is re-checked
+        // once more after the equity read (a quoting order arriving during it is a race, not an adoption).
+        bool equity_answered = false;
+        for (int retry = 0; retry < equity_attempts && !equity_answered; ++retry)
+        {
+            equity_answered = venue.refresh_equity() && venue.venue_equity_usd().has_value();
+            if (!equity_answered && retry + 1 < equity_attempts) settle(timing.equity_retry_ms);
+        }
+        if (!equity_answered || !venue.venue_equity_usd().has_value()) return refuse("equity-unknown");
+        const double opening_equity = *venue.venue_equity_usd();
+        if (!(opening_equity > 0.0) || !std::isfinite(opening_equity)) return refuse("equity-unknown");
+        if (!venue.refresh_pending_inst() || !venue.pending_inst_ids().has_value())
+            return refuse("pending-inst-unavailable");
+        if (!venue.pending_inst_ids()->empty()) continue;
+
+        // 2e. The safety bound. Over-bound refuses by default; `drain` (explicit owner key) adopts it to be worked
+        // down closing-side-only through the per-view clamp -- no flatten, no flip, never automatic.
+        const AdoptBoundResult bounded =
+            evaluate_adopt_bound(second.units, second.units_per_coin, second.coin, second.mark_px, bound);
+        if (bounded.refused) return refuse(bounded.reason);
+        if (bounded.over_bound && bound.adopt_over_cap != "drain")
+        {
+            std::ostringstream reason;
+            reason << "position-over-bound q=" << second.units << " q_ct=" << bounded.q_contracts
+                   << " l_max_ct=" << bounded.l_max_ct << " exposure_usd=" << bounded.exposure_usd
+                   << " cap_usd=" << bounded.cap_usd;
+            return refuse(reason.str());
+        }
+        const bool drain = bounded.over_bound;
+        const std::string mode = drain ? "adopt-drain" : "adopt";
+        if (log)
+            log("[START] step=position-adopt q_units=" + std::to_string(second.units) + " q_contracts=" +
+                std::to_string(bounded.q_contracts) + " mark=" + number_text(second.mark_px) + " avg_px=" +
+                number_text(second.avg_px) + " equity=" + number_text(opening_equity) + " l_max_ct=" +
+                std::to_string(bounded.l_max_ct) + " exposure_usd=" + number_text(bounded.exposure_usd) +
+                " cap_usd=" + number_text(bounded.cap_usd) + " pending=0 mode=" + mode + " cancels=" +
+                std::to_string(result.cancels_sent));
+
+        result.q_units = second.units;
+        result.q_contracts = bounded.q_contracts;
+        result.mark_px = second.mark_px;
+        result.avg_px = second.avg_px;
+        result.opening_equity_usd = opening_equity;
+        result.l_max_ct = bounded.l_max_ct;
+        result.exposure_usd = bounded.exposure_usd;
+        result.cap_usd = bounded.cap_usd;
+        result.drain = drain;
+        result.pending_at_start = 0;
+        return result;
+    }
+    return refuse("position-unstable");
+}
+
+AdoptStartResult LiveVenueDriver::adopt_start()
+{
+    if (!live_venue_)
+        throw std::invalid_argument("adopt_start needs a live venue: --starting-position=venue-adopted is a live order "
+                                    "leg's key");
+    AdoptBoundInputs bound;
+    bound.usd_cap_k = cfg_.usd_cap_k;
+    bound.target_notional_usd = cfg_.target_notional_usd;
+    bound.inventory_limit_units = effective_inventory_limit_units(cfg_);
+    bound.max_exposure_usd = cfg_.max_exposure_usd;
+    bound.quantity_scale = instrument_.quantity_scale;
+    bound.contract_size = instrument_.contract_size;
+    bound.multiplier = instrument_.multiplier;
+    bound.symbol = cfg_.symbol;
+    bound.coin = base_coin_of(cfg_.symbol);
+    bound.adopt_over_cap = cfg_.adopt_over_cap;
+    // Named before the first query: a start that hangs here must say which step held it (the unit has its own start
+    // budget, and a journal reading `[START] step=position-adopt` is the difference between "the relay never answered
+    // PENDING_INST" and "the market feed never opened").
+    logger_.log("[START] step=position-adopt (probe -> instrument-scoped cancel -> pending 0 -> two stable q reads -> "
+                "opening equity -> bound -> adopt) symbol=", cfg_.symbol, " adopt_over_cap=", cfg_.adopt_over_cap);
+    const AdoptStartResult result = run_adopt_start(
+        *live_venue_, bound, AdoptTiming{},
+        [this](const std::string& line) { logger_.log(line); });
+    if (result.refused)
+    {
+        std::string detail = result.reason;
+        if (!result.remaining_ids.empty()) detail += " remaining=" + ids_text(result.remaining_ids);
+        logger_.log("[START] step=position-adopt status=refused reason=", detail);
+        logger_.log("[GATE] refusing to quote: adopted start refused (", detail,
+                    "); no position was adopted, nothing was flattened");
+        throw std::runtime_error("at=start position-adopt refused: " + detail);
+    }
+    return result;
 }

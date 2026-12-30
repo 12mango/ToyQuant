@@ -2901,6 +2901,44 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     "reaches nothing is worse than no flag";
             return false;
         }
+        // Phase 3 (stateless Exchange-SSOT start): `venue-adopted` adopts the venue's position at this start instead
+        // of refusing a carried one. It is a live order leg's key and only on `ws`: a replay has no account to adopt
+        // from, and its recorded numbers must not move. It also needs `--starting-cash=venue`, because the ledger
+        // opens on the venue equity read at adoption -- a copied balance would be an accounting basis nobody measured
+        // at that moment. The default `flat` keeps every existing run bit-identical (no new start lines, no new
+        // queries), and `adopt_over_cap=drain` only exists for an adopted position to drain.
+        if (cfg.starting_position != "flat" && cfg.starting_position != "venue-adopted")
+        {
+            error = "--starting-position must be flat or venue-adopted";
+            return false;
+        }
+        if (cfg.adopt_over_cap != "refuse" && cfg.adopt_over_cap != "drain")
+        {
+            error = "--adopt-over-cap must be refuse or drain";
+            return false;
+        }
+        if (cfg.starting_position == "venue-adopted")
+        {
+            if (cfg.mode != AppMode::WebSocket || !cfg.live_orders)
+            {
+                error = "--starting-position=venue-adopted is ws-only with --live-orders: a replay (or an in-process "
+                        "venue) has no account to adopt a position from, and every recorded run stays on starting_position "
+                        "flat";
+                return false;
+            }
+            if (!cfg.starting_cash_from_venue)
+            {
+                error = "--starting-position=venue-adopted needs --starting-cash=venue: the ledger opens on the venue "
+                        "equity read at adoption, and a copied number is an accounting basis nobody measured";
+                return false;
+            }
+        }
+        if (cfg.adopt_over_cap == "drain" && cfg.starting_position != "venue-adopted")
+        {
+            error = "--adopt-over-cap=drain only applies to --starting-position=venue-adopted: a flat start never "
+                    "adopts a position to drain";
+            return false;
+        }
         if (!cfg.ml_flat_model_path.empty())
         {
             if (cfg.mode != AppMode::L2Replay)

@@ -763,6 +763,121 @@ int main()
         assert(venue.counters().reports_decoded == 0);
     }
 
+    // Phase 3 (stateless Exchange-SSOT start): `PENDING_INST` and `POSITION_FULL` are pure additions. The old
+    // `PENDING`/`POSITION` answers keep their exact old state and counters; the new frames never overwrite them, and
+    // the new state starts unavailable so an adopted start cannot read "nobody said" as "none working".
+    {
+        RecordingTransport wire;
+        LiveVenue venue(wire, LiveVenueConfig{.query_timeout_ms = 0});
+        assert(!venue.pending_inst_ids().has_value());
+        assert(!venue.venue_position_full().has_value());
+        // The old account-wide list and the new instrument-scoped list are separate questions with separate answers.
+        assert(venue.on_frame("PENDING 2 7 9"));
+        assert(!venue.pending_inst_ids().has_value());
+        assert(venue.on_frame("PENDING_INST 1 9"));
+        assert(venue.pending_inst_ids().has_value());
+        assert((*venue.pending_inst_ids() == std::vector<uint64_t>{9}));
+        assert(venue.pending_inst_ids()->size() == 1);
+        assert(venue.query_order(7) == OrderQuery::Working);  // the old list is untouched by the new answer
+        assert(venue.on_frame("PENDING 0"));
+        assert(venue.query_order(7) == OrderQuery::Unknown);
+        assert((*venue.pending_inst_ids() == std::vector<uint64_t>{9}));  // and the new list by the old answer
+        assert(venue.counters().pending_inst_answers == 1);
+        assert(venue.counters().pending_answers == 2);
+        // The ids come back sorted so a cancel loop is deterministic whatever order the venue listed them.
+        assert(venue.on_frame("PENDING_INST 3 12 7 9"));
+        assert((*venue.pending_inst_ids() == std::vector<uint64_t>{7, 9, 12}));
+        assert(venue.counters().pending_inst_answers == 2);
+        // A malformed list is dropped, never read as empty or partial.
+        assert(!venue.on_frame("PENDING_INST 2 7"));
+        assert(!venue.on_frame("PENDING_INST 1 not-a-number"));
+        assert(!venue.on_frame("PENDING_INST"));
+        assert(venue.counters().frames_dropped == 3);
+        assert((*venue.pending_inst_ids() == std::vector<uint64_t>{7, 9, 12}));
+        // `unavailable` marks the instrument list stale and clears no old-answer state: `pending_inst_ids` is nullopt
+        // and the generation moved, so a wait stops and a caller cannot read the previous list as this instrument's.
+        assert(venue.on_frame("PENDING_INST unavailable"));
+        assert(!venue.pending_inst_ids().has_value());
+        assert(venue.counters().pending_inst_answers == 2);  // an unavailable answer is not a list answer
+    }
+    {
+        RecordingTransport wire;
+        LiveVenue venue(wire, LiveVenueConfig{.query_timeout_ms = 0});
+        // `POSITION_FULL` carries the old number+convention plus the venue's mark and average entry. Five fields when
+        // the venue reports no average; the mark is required and must be positive.
+        assert(venue.on_frame("POSITION_FULL -900 1000000 BTC 6421.5 6400"));
+        auto full = venue.venue_position_full();
+        assert(full.has_value());
+        assert(full->units == -900 && full->units_per_coin == 1000000 && full->coin == "BTC");
+        assert(full->mark_px == 6421.5 && full->avg_px == 6400.0);
+        assert(venue.counters().position_full_answers == 1);
+        // The old position snapshot is a separate question: the new answer does not touch `venue_position`.
+        assert(!venue.venue_position().has_value());
+        assert(venue.on_frame("POSITION 10000 1000000 BTC"));
+        assert(venue.venue_position().has_value() && *venue.venue_position() == 10000);
+        assert(venue.venue_position_full()->units == -900);  // and the old answer does not touch the full snapshot
+        // Five fields: no average entry; the audit average reads 0.
+        assert(venue.on_frame("POSITION_FULL 0 1000000 BTC 101.25"));
+        full = venue.venue_position_full();
+        assert(full.has_value() && full->units == 0 && full->mark_px == 101.25 && full->avg_px == 0.0);
+        assert(venue.counters().position_full_answers == 2);
+        // Missing/zero mark, zero units-per-coin, no coin, wrong arity and non-numeric fields are dropped -- never
+        // read as a mark of zero, which would make an adopted bound meaningless.
+        assert(!venue.on_frame("POSITION_FULL 10 1000000 BTC 0 6400"));
+        assert(!venue.on_frame("POSITION_FULL 10 1000000 BTC"));
+        assert(!venue.on_frame("POSITION_FULL 10 0 BTC 100 99"));
+        assert(!venue.on_frame("POSITION_FULL 10 1000000  100 99"));
+        assert(!venue.on_frame("POSITION_FULL 10 1000000 BTC 100 99 extra"));
+        assert(!venue.on_frame("POSITION_FULL x 1000000 BTC 100 99"));
+        assert(!venue.on_frame("POSITION_FULL 10 1000000 BTC nan 99"));
+        assert(!venue.on_frame("POSITION_FULL 10 1000000 BTC 100 -1"));
+        assert(venue.counters().frames_dropped == 8);
+        // The last valid answer stands until a newer one or an `unavailable`.
+        assert(venue.venue_position_full()->units == 0);
+        assert(venue.on_frame("POSITION_FULL unavailable"));
+        assert(!venue.venue_position_full().has_value());
+        // `POSITION_FULL unavailable` does not clear the old `POSITION` snapshot; the frames are independent.
+        assert(venue.venue_position().has_value() && *venue.venue_position() == 10000);
+        assert(venue.counters().position_full_answers == 2);
+    }
+    // The two new queries on the wire: each sends its own frame and waits for its own answer. A lost `PENDING_INST`
+    // or `POSITION_FULL` request is retried inside the budget like the old reads; an `unavailable` answer is not.
+    {
+        RecordingTransport wire;
+        LiveVenue venue(wire, LiveVenueConfig{.query_timeout_ms = 40});
+        bool answer_unavailable = false;
+        venue.set_query_pump([&venue, &wire, &answer_unavailable]
+        {
+            if (answer_unavailable)
+            {
+                if (wire.frames.back() == "PENDING_INST") venue.on_frame("PENDING_INST unavailable");
+                if (wire.frames.back() == "POSITION_FULL") venue.on_frame("POSITION_FULL unavailable");
+                return;
+            }
+            if (!venue.pending_inst_ids().has_value() && wire.frames.back() == "PENDING_INST")
+                venue.on_frame("PENDING_INST 2 7 9");
+            if (!venue.venue_position_full().has_value() && wire.frames.back() == "POSITION_FULL")
+                venue.on_frame("POSITION_FULL 25000 1000000 BTC 100.5 99.25");
+        });
+        assert(venue.refresh_pending_inst());
+        assert(wire.frames.back() == "PENDING_INST");
+        assert((*venue.pending_inst_ids() == std::vector<uint64_t>{7, 9}));
+        assert(venue.refresh_position_full());
+        assert(wire.frames.back() == "POSITION_FULL");
+        assert(venue.venue_position_full()->units == 25000 &&
+               venue.venue_position_full()->mark_px == 100.5 &&
+               venue.venue_position_full()->avg_px == 99.25);
+        assert(venue.counters().pending_inst_queries == 1 && venue.counters().pending_inst_failures == 0);
+        assert(venue.counters().position_full_queries == 1 && venue.counters().position_full_failures == 0);
+        // An `unavailable` answer is the venue's word: the call fails at once and the wait does not become a timeout.
+        answer_unavailable = true;
+        assert(!venue.refresh_pending_inst());
+        assert(!venue.pending_inst_ids().has_value());
+        assert(!venue.refresh_position_full());
+        assert(!venue.venue_position_full().has_value());
+        assert(venue.counters().pending_inst_failures == 1 && venue.counters().position_full_failures == 1);
+    }
+
     // A lost equity request is retried inside the budget: a run asks at the start and at the end, and the end's one
     // answer is the whole comparison, so a single send is not enough evidence that the venue cannot answer. An answer
     // that says `unavailable` is not retried -- that one is the venue's word, not a lost frame.

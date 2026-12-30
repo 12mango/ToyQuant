@@ -58,6 +58,23 @@ struct RuntimeState
     uint64_t venue_orders_per_second{0};
     double risk_orders_per_second{0.0};
     uint64_t risk_order_burst{0};
+    // Phase 3 (stateless Exchange-SSOT start): the adoption markers. `starting_position_mode` is `flat` (the default,
+    // and every run that did not adopt) or `venue-adopted`; the rest are the adopted position, its accounting basis and
+    // the three start facts verify/health/report read: `adopted_position_units` is the venue net q at adoption,
+    // `adoption_mark` the venue mark at adoption, `opening_equity_usd` the venue equity at adoption (the ledger's
+    // opening cash), `adopted_at_utc` the adoption moment, and `pending_at_start` the instrument pending count
+    // confirmed 0 before adoption. All zero/empty on a flat start. Appended after the older keys so a reader of the
+    // older file finds every key it knew in the same place.
+    std::string starting_position_mode{"flat"};
+    int64_t adopted_position_units{0};
+    double adoption_mark{0.0};
+    double opening_equity_usd{0.0};
+    std::string adopted_at_utc;
+    uint64_t pending_at_start{0};
+    // True while an adopted over-bound position is held closing-side-only (`adopt_over_cap: drain`) across every
+    // schedule row: the runtime regime is then `reduce_only` whatever the row says, and health_schedule compares the
+    // row's clip/cap/spread against that hold instead of reading the regime as a mismatch.
+    bool adopted_drain{false};
 };
 
 // The JSON, one line: stable keys, no whitespace beyond the separators, so a shell check can read it and a diff reads.

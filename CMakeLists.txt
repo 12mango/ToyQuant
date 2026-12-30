@@ -325,6 +325,9 @@ add_toy_test(order_state_test)
 add_toy_test(paper_broker_test)
 add_toy_test(order_gateway_test)
 add_toy_test(live_venue_test)
+# Phase 3 (stateless Exchange-SSOT start): the adopted-start sequence, bound arithmetic, ledger/strategy seeding and
+# the adopted-drain clamp, against a scripted in-process venue (no socket, no market data).
+add_toy_test(adopt_start_test)
 add_toy_test(tcp_venue_transport_test)
 add_toy_test(relay_order_channel_test)
 add_toy_test(order_recorder_test)

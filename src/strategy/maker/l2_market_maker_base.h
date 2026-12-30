@@ -2103,6 +2103,29 @@ class L2MarketMakerBase : public Strategy
         }
     }
 
+    // Phase 3 (stateless Exchange-SSOT start): adopt a carried venue position at start. `sync_position` alone leaves
+    // `average_entry_` at 0, so aging/hold/wind-down and the open-PnL mark all read zero on a carried position (the
+    // B8 gap the audit found). Here the adoption mark is the average entry and the episode mid, the adoption's wall
+    // clock is the open moment, and `last_reduce_ts_` is cleared so the aging clock starts at adoption. A pre-existing
+    // position therefore gets a fresh full aging window -- never an accidental immediate exit -- and `open_pnl_bps` /
+    // `episode_adverse_ticks` are measured from the adoption mark. A flat adoption clears the carried entry the same
+    // way `sync_position(0)` does.
+    void adopt_position(int64_t position, double average_price, uint64_t ts) override
+    {
+        position_ = position;
+        last_reduce_ts_ = 0;
+        if (position_ == 0)
+        {
+            average_entry_ = 0.0;
+            position_opened_ts_ = 0;
+            episode_start_mid_ = 0.0;
+            return;
+        }
+        average_entry_ = average_price;
+        episode_start_mid_ = average_price;
+        position_opened_ts_ = ts;
+    }
+
     // The public entry: the regime gate around the active quoting. Standby pulls every quote (the pipeline cancels the
     // resting ones and no new order leaves); the reduce-only and the wind-down keep only the side that closes the
     // carried position -- a flat position has nothing to reduce and quotes nothing.

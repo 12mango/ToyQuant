@@ -34,6 +34,14 @@ class FillAccounting
     // Applies one of our Trade reports. The caller has already checked owner and exec type.
     void apply(const ExecutionReport& report, const FillContext& context);
 
+    // Phase 3 (stateless Exchange-SSOT start): seed the accounting with a position adopted from the venue. The
+    // pipeline's gates (exits_only, exposure, position, the close-out) read THIS position, not the strategy's; an
+    // adopted position that was not seeded here read as flat to them -- an adopted drain's every closing order was
+    // refused as not-reducing, and a close-out or kill exit would not have closed the carried position. Pending
+    // reservations start at zero (an adopted start confirmed the instrument's pending is 0), and the peak inventory
+    // and exposure start at the adopted position's own values.
+    void adopt_position(int64_t position, double exposure_usd);
+
     // The position gate reserves what it lets through; a terminal report or a refusal releases it.
     void reserve(Side side, uint64_t quantity);
     void release(Side side, uint64_t quantity, bool sell_on_unknown);

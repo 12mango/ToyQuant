@@ -184,6 +184,42 @@ const Portfolio& L2Session::portfolio() const
     return *portfolio_;
 }
 
+void L2Session::adopt_start_position(int64_t q_units, double mark_px, double avg_px, uint64_t entry_ts, bool drain)
+{
+    if (!portfolio_)
+        throw std::logic_error("adopt_start_position needs an open portfolio: open_portfolio(opening_equity) first");
+    const std::string adopted_utc = runtime_utc_iso(static_cast<int64_t>(entry_ts));
+    // The accounting basis (ROUND4 STATELESS_SSOT_START.md §4.5): the ledger opens on the venue equity read at
+    // adoption, the carried position is booked at the adoption mark with entry_fees = 0 (its pre-adoption PnL and
+    // funding are inside opening cash), and the strategy's entry basis is seeded at adoption. From here every fill
+    // moves the account normally and the at-end recon is the accounting check.
+    portfolio_->adopt_position(cfg_.symbol, q_units, mark_px, starting_cash_usd_, entry_ts);
+    strategy_.adopt_position(q_units, mark_px, entry_ts);
+    starting_position_mode_ = "venue-adopted";
+    adopted_position_units_ = q_units;
+    adoption_mark_ = mark_px;
+    opening_equity_usd_ = starting_cash_usd_;
+    adopted_at_utc_ = adopted_utc;
+    pending_at_start_ = 0;
+    adopted_drain_ = drain;
+    if (drain)
+    {
+        // Over-bound under `adopt_over_cap: drain`: closing side only through the Phase 1 per-view clamp and pipeline
+        // exits_only latch, held across every schedule row by apply_regime; never a market close, never a flip.
+        strategy_.set_regime(RegimeMode::ReduceOnly, 0, 0, 0.0, 0.0);
+        logger_.log("[DRAIN] source=position-adopt mode=drain q_units=", q_units,
+                    " (closing side only, clamped, never flip; silent at flat until the operator clears the drain by "
+                    "restarting)");
+    }
+    // Said out loud, exactly as `starting_cash=venue` says it: the at-start position comparison below is a tautology
+    // by construction, and a reader who did not know that would read `ok` as a measurement it is not.
+    logger_.log("[RECON] baseline position_units=", q_units, " source=venue-adopted at=start mark=", mark_px,
+                " avg_px=", avg_px, " opening_equity_usd=", starting_cash_usd_,
+                " entry_fees_attributed=0 pre_adoption_pnl=in_opening_equity (the at=start position comparison is "
+                "therefore a tautology; at=end is the accounting check)");
+    refresh_runtime_state();
+}
+
 void L2Session::resume_from_snapshot()
 {
     // A resumed session puts the account back where the previous process left it and resolves every order that
@@ -287,6 +323,11 @@ void L2Session::configure(const std::function<void(Pipeline&)>& apply_limits)
     // number the ledger opened with, so `--starting-cash=venue` moves the ceiling with the account.
     pipeline_->set_collateral(starting_cash_usd_, instrument_.unit_notional_usd, instrument_.quantity_scale,
                               instrument_.multiplier);
+    // Phase 3 (stateless Exchange-SSOT start): seed the pipeline's fill accounting with the adopted position now that
+    // the scale/collateral are set, so the never-flip latch, the exposure/position gates, the peak-exposure report and
+    // the close-out see the carried position rather than flat. A flat start leaves the accounting flat, unchanged.
+    if (starting_position_mode_ == "venue-adopted")
+        pipeline_->adopt_position(adopted_position_units_, adoption_mark_);
     pipeline_->set_close_out_cross_bps(cfg_.close_out_cross_bps);
     pipeline_->set_flatten_reduce_only(cfg_.flatten_reduce_only);
     pipeline_->set_inv_above_limit(cfg_.inventory_limit_override, cfg_.inv_above_frac);
@@ -363,7 +404,11 @@ void L2Session::refresh_runtime_state()
         return;
     RuntimeState state;
     const bool scheduled = !schedule_.empty();
-    state.regime = scheduled && regime_applied_ ? regime_name(regime_.mode) : "active";
+    // An adopted drain is a ReduceOnly hold even before the first scheduled apply (or with no schedule at all): the
+    // runtime must say reduce_only so a health read sees the hold rather than an `active` seat that is not adding.
+    state.regime = scheduled && regime_applied_ ? regime_name(regime_.mode)
+                   : adopted_drain_                ? "reduce_only"
+                                                   : "active";
     state.order_size = scheduled && regime_applied_ ? regime_.order_size : cfg_.order_size_override;
     state.inventory_limit = scheduled && regime_applied_
                                 ? regime_.inventory_limit
@@ -425,6 +470,15 @@ void L2Session::refresh_runtime_state()
     state.risk_order_burst = cfg_.order_burst;
     state.risk_paused = strategy_.quote_state().risk_paused;
     state.kill_switch = pipeline_ != nullptr && pipeline_->kill_switch_triggered();
+    // Phase 3 adoption markers: `flat`/zero on every run that did not adopt, else the adopted position, its accounting
+    // basis and the start facts verify/health/report read.
+    state.starting_position_mode = starting_position_mode_;
+    state.adopted_position_units = adopted_position_units_;
+    state.adoption_mark = adoption_mark_;
+    state.opening_equity_usd = opening_equity_usd_;
+    state.adopted_at_utc = adopted_at_utc_;
+    state.pending_at_start = pending_at_start_;
+    state.adopted_drain = adopted_drain_;
     std::string error;
     if (!write_runtime_state(cfg_.runtime_json_path, state, error))
         logger_.log("[RUNTIME] ", error);
@@ -602,6 +656,19 @@ void L2Session::apply_regime(int64_t ts_ms, double mid, bool from_reload)
     }
     const int minute = static_cast<int>((ts_ms / 60'000) % 1440);
     const RegimeState row = schedule_.at(minute);
+    // Phase 3 adopted drain: a position adopted over its bound under `adopt_over_cap: drain` is worked down closing-side
+    // only, clamped, never flipped -- the Phase 1 per-view clamp and pipeline exits_only latch, held as a ReduceOnly
+    // regime across every schedule row (STANDBY included), so the seat never resumes adding and never market-flattens on
+    // a boundary; at flat it is silent until the operator clears the drain by restarting without it. Set only at an
+    // adopted start whose bound failed under `drain`, cleared only by a restart. The true row still drives the HALTED
+    // expiry above; `effective_row` is what the strategy and the boundary rules see.
+    const RegimeState effective_row = adopted_drain_
+                                          ? RegimeState{.mode = RegimeMode::ReduceOnly,
+                                                        .order_size = row.order_size,
+                                                        .inventory_limit = row.inventory_limit,
+                                                        .spread_ticks = row.spread_ticks,
+                                                        .skew_bps = row.skew_bps}
+                                          : row;
     const int utc_day = static_cast<int>(ts_ms / 86'400'000LL);
     if (utc_day != last_utc_day_)
     {
@@ -625,9 +692,9 @@ void L2Session::apply_regime(int64_t ts_ms, double mid, bool from_reload)
         }
         return;
     }
-    if (regime_applied_ && row.mode == regime_.mode && row.order_size == regime_.order_size &&
-        row.inventory_limit == regime_.inventory_limit && row.spread_ticks == regime_.spread_ticks &&
-        row.skew_bps == regime_.skew_bps)
+    if (regime_applied_ && effective_row.mode == regime_.mode && effective_row.order_size == regime_.order_size &&
+        effective_row.inventory_limit == regime_.inventory_limit && effective_row.spread_ticks == regime_.spread_ticks &&
+        effective_row.skew_bps == regime_.skew_bps)
     {
         return;
     }
@@ -642,8 +709,8 @@ void L2Session::apply_regime(int64_t ts_ms, double mid, bool from_reload)
         instrument_.multiplier;
     const double mtm = regime_applied_ ? position * (mid - segment_open_mid_) * position_scale : 0.0;
     logger_.log("[REGIME_TRANSITION] ts=", ts_ms, " from=", regime_name(regime_.mode), " to=",
-                regime_name(row.mode), " clip=", row.order_size, " cap=", row.inventory_limit,
-                " spread_ticks=", row.spread_ticks, " skew_bps=", row.skew_bps, " position_units=", position,
+                regime_name(effective_row.mode), " clip=", effective_row.order_size, " cap=", effective_row.inventory_limit,
+                " spread_ticks=", effective_row.spread_ticks, " skew_bps=", effective_row.skew_bps, " position_units=", position,
                 " mid=", mid, " mtm_usd=", mtm,
                 " basis_usd=", fair > 0.0 ? position * (fair - mid) * position_scale : 0.0);
     // The old window mode starts each window in a fresh process, which is what the equality test defines. A regime
@@ -653,8 +720,8 @@ void L2Session::apply_regime(int64_t ts_ms, double mid, bool from_reload)
     // internal boundary a pause instead: the first active window is still the cold session start, every later
     // standby<->active boundary carries the state, and only the feed-end close-out flattens. `regime_boundary_action`
     // is the one place that rule is written; the unit test pins it.
-    const bool entering_standby = row.mode == RegimeMode::Standby && regime_.mode != RegimeMode::Standby;
-    const bool entering_active = row.mode != RegimeMode::Standby && regime_.mode == RegimeMode::Standby;
+    const bool entering_standby = effective_row.mode == RegimeMode::Standby && regime_.mode != RegimeMode::Standby;
+    const bool entering_active = effective_row.mode != RegimeMode::Standby && regime_.mode == RegimeMode::Standby;
     const RegimeBoundaryAction boundary = regime_boundary_action(
         cfg_.continuous_replay, !regime_applied_, entering_standby, entering_active, active_seen_);
     if (boundary.reset_view)
@@ -664,8 +731,8 @@ void L2Session::apply_regime(int64_t ts_ms, double mid, bool from_reload)
     // The adapter cap latch silences opening orders without altering the schedule: while latched, every row is handed
     // to the strategy as STANDBY (the maker pulls its resting quotes and builds no new one), while the STANDBY
     // close-out below still runs on its own boundary because reduce-only closes remain exempt from the session cap.
-    const RegimeMode strategy_mode = adapter_cap_latched_ ? RegimeMode::Standby : row.mode;
-    strategy_.set_regime(strategy_mode, row.order_size, row.inventory_limit, row.spread_ticks, row.skew_bps);
+    const RegimeMode strategy_mode = adapter_cap_latched_ ? RegimeMode::Standby : effective_row.mode;
+    strategy_.set_regime(strategy_mode, effective_row.order_size, effective_row.inventory_limit, effective_row.spread_ticks, effective_row.skew_bps);
     if (boundary.close_out && close_out_ != nullptr && close_out_on_boundary_requested(cfg_, from_reload))
     {
         // A window run's STANDBY boundary ends the session with the live unit's graceful stop: the close-out cancels
@@ -683,13 +750,13 @@ void L2Session::apply_regime(int64_t ts_ms, double mid, bool from_reload)
         const PortfolioPosition* carried = portfolio_->find_position(cfg_.symbol);
         strategy_.sync_position(carried != nullptr ? carried->quantity : 0);
     }
-    if (row.mode != RegimeMode::Standby)
+    if (effective_row.mode != RegimeMode::Standby)
     {
         // A continuous run's later active windows resume the carried state; this flag is what tells the first active
         // window apart from them (and is set on the initial application too, so an active 00:00 start is a start).
         active_seen_ = true;
     }
-    regime_ = row;
+    regime_ = effective_row;
     segment_open_mid_ = mid;
     last_transition_ts_ = ts_ms;
     regime_applied_ = true;

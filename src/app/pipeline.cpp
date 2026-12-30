@@ -53,6 +53,15 @@ Pipeline::~Pipeline()
     engine_.set_report_callback(IMatchingEngine::ReportCallback{});
 }
 
+void Pipeline::adopt_position(int64_t position_units, double mark_px)
+{
+    // One USD value of the carried position at the adoption mark, from the same collateral figures the report and the
+    // gates use. The fill accounting's position is what the never-flip latch and the close-out read.
+    const double units = static_cast<double>(position_units) / static_cast<double>(std::max<uint64_t>(1, quantity_scale_));
+    const double exposure = std::abs(units) * unit_notional_at(unit_notional_usd_, multiplier_, mark_px);
+    fill_accounting_.adopt_position(position_units, exposure);
+}
+
 void Pipeline::handle_report(const ExecutionReport& report)
 {
     ledger_.trace_report(report, current_ts_, engine_);

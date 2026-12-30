@@ -46,6 +46,14 @@ int main()
     state.venue_orders_per_second = 20;
     state.risk_orders_per_second = 20.0;
     state.risk_order_burst = 4;
+    // Phase 3 adoption markers, appended after the older keys: flat is the default and a carried window fills them.
+    state.starting_position_mode = "venue-adopted";
+    state.adopted_position_units = 20000000;
+    state.adoption_mark = 0.0413;
+    state.opening_equity_usd = 1970.76;
+    state.adopted_at_utc = "2026-12-31T00:00:05Z";
+    state.pending_at_start = 0;
+    state.adopted_drain = true;
     const std::string json = runtime_state_json(state);
     assert(json.find("\"regime\":\"standby\"") != std::string::npos);
     assert(json.find("\"order_size\":10000000") != std::string::npos);
@@ -71,9 +79,29 @@ int main()
     assert(json.find("\"venue_orders_per_second\":20") != std::string::npos);
     assert(json.find("\"risk_orders_per_second\":20") != std::string::npos);
     assert(json.find("\"risk_order_burst\":4") != std::string::npos);
+    assert(json.find("\"starting_position_mode\":\"venue-adopted\"") != std::string::npos);
+    assert(json.find("\"adopted_position_units\":20000000") != std::string::npos);
+    assert(json.find("\"adoption_mark\":0.0413") != std::string::npos);
+    assert(json.find("\"opening_equity_usd\":1970.76") != std::string::npos);
+    assert(json.find("\"adopted_at_utc\":\"2026-12-31T00:00:05Z\"") != std::string::npos);
+    assert(json.find("\"pending_at_start\":0") != std::string::npos);
+    assert(json.find("\"adopted_drain\":true") != std::string::npos);
     assert(json.find("\"kill_switch\":false,\"jump_pauses\":4,\"advance_skips\":9,"
                     "\"venue_rate_limited\":6,\"venue_rate_limited_delta\":2,\"venue_orders_per_second\":20,"
-                    "\"risk_orders_per_second\":20,\"risk_order_burst\":4}") != std::string::npos);
+                    "\"risk_orders_per_second\":20,\"risk_order_burst\":4,"
+                    "\"starting_position_mode\":\"venue-adopted\",\"adopted_position_units\":20000000,"
+                    "\"adoption_mark\":0.0413,\"opening_equity_usd\":1970.76,"
+                    "\"adopted_at_utc\":\"2026-12-31T00:00:05Z\",\"pending_at_start\":0,"
+                    "\"adopted_drain\":true}") != std::string::npos);
+    // The default construction is flat/zero, so a runtime written by a run that never adopted does not claim otherwise.
+    {
+        const RuntimeState flat;
+        const std::string flat_json = runtime_state_json(flat);
+        assert(flat_json.find("\"starting_position_mode\":\"flat\"") != std::string::npos);
+        assert(flat_json.find("\"adopted_position_units\":0") != std::string::npos);
+        assert(flat_json.find("\"adopted_at_utc\":\"\"") != std::string::npos);
+        assert(flat_json.find("\"adopted_drain\":false") != std::string::npos);
+    }
     // The old keys keep their order and values: a reader of the pre-2026-12-18 file still finds them where it did.
     assert(json.find("\"halted\":true,\"depth_depletion_triggers_bid\":3") != std::string::npos);
     // The escape: a mode string can never break the one-line JSON.

@@ -209,6 +209,17 @@ class Portfolio
     // equity only after its first mark, which is the same rule a fresh run follows.
     void restore(const State& state);
 
+    // Phase 3 (stateless Exchange-SSOT start): open the ledger on an adopted venue position. `opening_equity_usd` is the
+    // venue equity read at adoption and becomes the ledger's equity; the position carries `quantity` at `average_price`
+    // (the adoption mark), and the carried entry's fees are 0 -- they are not recoverable from the venue's position row
+    // and are embedded in opening equity, never charged again. Because this ledger values equity as cash + the marked
+    // value of open positions, opening cash is `opening_equity_usd` minus the position's marked value (a flat adoption
+    // keeps cash = the equity); equity at adoption is then exactly the venue equity, unrealized PnL is 0 and `metrics()`
+    // is complete from the first view. A zero quantity adopts flat (no position leg). The at-start reconciliation is a
+    // tautology by construction; the at-end reconciliation is the check. `entry_ts` is the adoption moment (wall clock).
+    void adopt_position(const std::string& symbol, int64_t quantity, double average_price, double opening_equity_usd,
+                        uint64_t entry_ts);
+
     // One instrument's units, for an account that holds more than one. A position is already keyed by symbol;
     // what was still account-wide was how a unit of that symbol is worth anything, and two instruments need not
     // agree: a BTC perpetual has a ten dollar face value and an ETH perpetual a one dollar face value, so an

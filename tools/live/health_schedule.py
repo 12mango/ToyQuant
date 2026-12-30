@@ -203,10 +203,16 @@ def main() -> int:
             except Exception as error:  # noqa: BLE001 -- a sidecar the reader cannot parse is a mismatch
                 sidecar_problems.append(f"the sidecar {sidecar_path} does not parse: {error}")
     expected = expected_at(taken_rows, minute_of_day)
+    # Phase 3 (stateless Exchange-SSOT start): an adopted over-bound position held under `adopt_over_cap: drain` runs
+    # closing-side-only (ReduceOnly) across every schedule row, with the row's own clip/cap/spread still in force; the
+    # row's mode is therefore not the expected regime and the hold is. A fixed hold has no boundary transition race.
+    adopted_drain = bool(state.get("adopted_drain", False))
+    if adopted_drain and expected is not None:
+        expected = dict(expected, mode="reduce_only", adopted_drain=True)
     # A boundary transition race (2026-12-27): a runtime that matches the adjacent row within the grace is not a
     # stalled seat; the old HALTED lock path and a mismatched parameter still fail closed.
     grace = None
-    if not lock_present and expected is not None and not row_matches(state, expected):
+    if not lock_present and not adopted_drain and expected is not None and not row_matches(state, expected):
         grace = boundary_grace(taken_rows, now_s, args.boundary_grace_s, state)
     # The adapter's local session order cap latch is a runtime fact beside the schedule, not a second schedule: it is
     # reported here and checked for internal consistency, while the guard's runtime-cap check is what alarms on it
@@ -232,18 +238,47 @@ def main() -> int:
     else:
         if state.get("regime") != expected["mode"]:
             problems.append(f"regime {state.get('regime')} != {expected['mode']} ({expected['window']})")
-        for key in compare_keys(expected["mode"]):
+        # The adopted drain is a hold, not a quoting mode: the row's clip/cap/spread still bind, while skew is compared
+        # as in standby (the strategy's steady A-S skew is not the row's value and the seat is not adding).
+        compared = ("order_size", "inventory_limit", "spread_ticks") if expected.get("adopted_drain") \
+            else compare_keys(expected["mode"])
+        for key in compared:
             if key in state and abs(float(state[key]) - float(expected[key])) > 1e-9:
                 problems.append(f"{key} {state[key]} != {expected[key]}")
     if state.get("schedule_hash") and state["schedule_hash"] not in (config_hash(rows), sidecar_hash):
         problems.append("schedule_hash does not match the config (a reload the engine has not taken)")
     if int(state.get("schedule_rows", 0)) != len(taken_rows):
         problems.append(f"schedule_rows {state.get('schedule_rows')} != {len(taken_rows)}")
+    # Phase 3 adoption markers: a carried window must not read as a flat start. `starting_position_mode` defaults to
+    # flat for every older runtime file; an adopted one must carry the basis the report/verify read (mark, opening
+    # equity, moment) and a confirmed `pending_at_start == 0`. `adopted_drain` is a venue-adopted hold only.
+    starting_position_mode = str(state.get("starting_position_mode", "flat") or "flat")
+    adopted_position_units = state.get("adopted_position_units")
+    adoption_mark = state.get("adoption_mark")
+    opening_equity_usd = state.get("opening_equity_usd")
+    adopted_at_utc = str(state.get("adopted_at_utc", "") or "")
+    pending_at_start = state.get("pending_at_start")
+    if starting_position_mode not in ("flat", "venue-adopted"):
+        problems.append(f"starting_position_mode {starting_position_mode!r} is not flat|venue-adopted")
+    if adopted_drain and starting_position_mode != "venue-adopted":
+        problems.append("adopted_drain is set while starting_position_mode is not venue-adopted")
+    if starting_position_mode == "venue-adopted":
+        missing = [name for name, value in (("adoption_mark", adoption_mark),
+                                            ("opening_equity_usd", opening_equity_usd),
+                                            ("adopted_at_utc", adopted_at_utc)) if not value]
+        if missing:
+            problems.append("starting_position_mode=venue-adopted but adoption markers are missing: " + ", ".join(missing))
+        if not isinstance(pending_at_start, int) or pending_at_start != 0:
+            problems.append(f"pending_at_start {pending_at_start!r} != 0: an adopted start confirms instrument pending 0")
     verdict = {"clock": clock, "ok": not problems, "problems": problems, "halted_lock": lock_path or None,
                "expected": expected, "regime": state.get("regime"),
                "position_units": state.get("position_units"), "halted": bool(state.get("halted")),
                "adapter_cap": adapter_cap, "orders_sent": orders_sent, "max_orders": max_orders,
-               "refused_by_adapter": refused_by_adapter, "boundary_grace": grace}
+               "refused_by_adapter": refused_by_adapter, "boundary_grace": grace,
+               "starting_position_mode": starting_position_mode,
+               "adopted_position_units": adopted_position_units, "adoption_mark": adoption_mark,
+               "opening_equity_usd": opening_equity_usd, "adopted_at_utc": adopted_at_utc,
+               "pending_at_start": pending_at_start, "adopted_drain": adopted_drain}
     if args.json:
         print(json.dumps(verdict))
     elif problems:
@@ -254,9 +289,16 @@ def main() -> int:
             when = "after" if grace["relation"] == "previous" else "before"
             grace_text = (f" boundary_grace={grace['relation']} row {grace['row']['window']}, "
                           f"{grace['distance_s']:g}s {when} boundary {grace['boundary']}, grace {grace['grace_s']:g}s")
+        # The adoption markers print only for an adopted window, so every flat run's line stays byte-identical.
+        adopted_text = ""
+        if starting_position_mode == "venue-adopted":
+            adopted_text = (f" starting_position=venue-adopted adopted_position_units={adopted_position_units} "
+                            f"opening_equity_usd={opening_equity_usd} adoption_mark={adoption_mark} "
+                            f"adopted_at_utc={adopted_at_utc} pending_at_start={pending_at_start}"
+                            + (" mode=adopt-drain" if adopted_drain else ""))
         print(f"health_schedule: OK at {clock} regime={state.get('regime')} position={state.get('position_units')} "
               f"halted={bool(state.get('halted'))} adapter_cap={adapter_cap} orders_sent={orders_sent} "
-              f"max_orders={max_orders}{grace_text}")
+              f"max_orders={max_orders}{grace_text}{adopted_text}")
     return 0 if not problems else 1
 
 
@@ -467,8 +509,39 @@ schedule:
         assert r.returncode == 1 and "MISMATCH at 09:00" in r.stdout, r.stdout
         r = at("12:00", timer_active, cfg)
         assert r.returncode == 1 and "MISMATCH at 12:00: regime active != standby" in r.stdout, r.stdout
+        # --- Phase 3 adoption markers and adopted drain: an adopted window names its basis on the OK line; an
+        # adopted over-bound hold (`adopted_drain`) expects `reduce_only` with the row's clip/cap/spread still binding;
+        # a missing marker, a bad pending count or a hold on a non-adopted start is a mismatch, never a silent OK.
+        adopted_base = {"regime": "active", "order_size": 10000000, "inventory_limit": 190000000,
+                        "spread_ticks": 3.0, "skew_bps": 0.0, "halted": False, "position_units": 1000,
+                        "schedule_hash": config_hash(rows), "schedule_rows": 5,
+                        "starting_position_mode": "venue-adopted", "adopted_position_units": 1000,
+                        "adoption_mark": 100.5, "opening_equity_usd": 1000.0,
+                        "adopted_at_utc": "2026-12-31T00:00:05Z", "pending_at_start": 0, "adopted_drain": False}
+        r = at("07:05", adopted_base, cfg)
+        assert r.returncode == 0 and "starting_position=venue-adopted adopted_position_units=1000" in r.stdout, r.stdout
+        assert "mode=adopt-drain" not in r.stdout, r.stdout
+        # The adopted drain hold: ReduceOnly across an active row, the row's clip/cap/spread still compared.
+        drain_state = dict(adopted_base, regime="reduce_only", adopted_drain=True)
+        r = at("07:05", drain_state, cfg)
+        assert r.returncode == 0 and "mode=adopt-drain" in r.stdout and "regime=reduce_only" in r.stdout, r.stdout
+        r = at("07:05", dict(drain_state, order_size=1), cfg)
+        assert r.returncode == 1 and "order_size 1 != 10000000" in r.stdout, r.stdout
+        # A pending_at_start that is not 0, a missing adoption basis, and a drain on a flat start each fail closed.
+        r = at("07:05", dict(adopted_base, pending_at_start=1), cfg)
+        assert r.returncode == 1 and "pending_at_start" in r.stdout, r.stdout
+        r = at("07:05", dict(adopted_base, opening_equity_usd=0.0), cfg)
+        assert r.returncode == 1 and "adoption markers are missing" in r.stdout and "opening_equity_usd" in r.stdout, r.stdout
+        r = at("07:05", dict(adopted_base, starting_position_mode="flat", adopted_drain=True), cfg)
+        assert r.returncode == 1 and "adopted_drain is set while starting_position_mode is not venue-adopted" in r.stdout, r.stdout
+        # A flat runtime (older file, no adoption keys at all) keeps the old OK line: no adoption suffix.
+        flat_state = {k: v for k, v in adopted_base.items()
+                      if k not in ("starting_position_mode", "adopted_position_units", "adoption_mark",
+                                   "opening_equity_usd", "adopted_at_utc", "pending_at_start", "adopted_drain")}
+        r = at("07:05", flat_state, cfg)
+        assert r.returncode == 0 and "starting_position=" not in r.stdout, r.stdout
     print("health_schedule self-test OK (the tiling, the expected row, the hash, the mismatch, the adapter-cap latch, "
-          "the boundary grace)")
+          "the boundary grace, the adoption markers and the adopted drain hold)")
     return 0
 
 

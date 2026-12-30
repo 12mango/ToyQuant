@@ -254,6 +254,19 @@ class Strategy
     // strategy so the next ACTIVE window quotes against the real one. A flat position clears the carried entry.
     virtual void sync_position(int64_t position) { (void)position; }
 
+    // Phase 3 (stateless Exchange-SSOT start): a position adopted from the venue at start. Unlike `sync_position` --
+    // which only hands back a quantity after a fill or close-out -- this seeds the carried entry's basis: the adoption
+    // mark is the average entry and the episode mid, and the open moment is `ts` (the adoption's wall clock), so
+    // aging, hold and wind-down read a fresh full window from adoption rather than zero. `entry_fees` is not the
+    // strategy's: the ledger carries it (0 on adoption). A strategy with no carried-position state calls
+    // `sync_position` and leaves the rest as no-op.
+    virtual void adopt_position(int64_t position, double average_price, uint64_t ts)
+    {
+        (void)average_price;
+        (void)ts;
+        sync_position(position);
+    }
+
    public:
     virtual ~Strategy() = default;
 

@@ -62,6 +62,13 @@ class L2Session
     Portfolio& portfolio();
     const Portfolio& portfolio() const;
 
+    // Phase 3 (stateless Exchange-SSOT start): after `open_portfolio(opening_equity)` and the driver's adopted start,
+    // seed the ledger (position q at the adoption mark, entry_fees = 0, opening cash = the venue equity) and the
+    // strategy (average entry, open moment and episode mid at adoption), log the `[RECON] baseline` tautology, and
+    // hold the adopted-drain latch when the adopted position was over-bound under `adopt_over_cap: drain`. The
+    // at-start comparison is a tautology by construction; the at-end recon is the accounting check.
+    void adopt_start_position(int64_t q_units, double mark_px, double avg_px, uint64_t entry_ts, bool drain);
+
     // A resumed session puts the account back where the previous process left it and resolves every order that
     // snapshot listed against the venue, before this process quotes anything.
     void resume_from_snapshot();
@@ -130,6 +137,16 @@ class L2Session
     bool adapter_cap_latched_{false};
     // The refusal count between the last two beats, written into the runtime state as the storm signal.
     std::uint64_t last_refused_delta_{0};
+    // Phase 3 adoption markers, copied into the runtime state at every beat: `flat` on every run that did not adopt,
+    // else the adopted position, its accounting basis and the start facts. `adopted_drain_` holds an over-bound adopted
+    // position closing-side-only across every schedule row until flat (cleared only by a restart).
+    std::string starting_position_mode_{"flat"};
+    std::int64_t adopted_position_units_{0};
+    double adoption_mark_{0.0};
+    double opening_equity_usd_{0.0};
+    std::string adopted_at_utc_;
+    std::uint64_t pending_at_start_{0};
+    bool adopted_drain_{false};
     std::string schedule_text_;
     std::string schedule_hash_;
     int last_utc_day_{-1};

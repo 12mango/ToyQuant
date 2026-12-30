@@ -11,6 +11,15 @@ FillAccounting::FillAccounting(ExecutionQualityMetrics& quality, RunAccounting& 
 {
 }
 
+void FillAccounting::adopt_position(int64_t position, double exposure_usd)
+{
+    position_ = position;
+    pending_buy_quantity_ = 0;
+    pending_sell_quantity_ = 0;
+    quality_.max_abs_inventory = std::max(quality_.max_abs_inventory, std::abs(position_));
+    max_abs_exposure_usd_ = std::max(max_abs_exposure_usd_, std::abs(exposure_usd));
+}
+
 void FillAccounting::apply(const ExecutionReport& report, const FillContext& context)
 {
     // The notional a fill traded, which is what its fee was charged on. The breakeven fee rate needs the

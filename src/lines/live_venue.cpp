@@ -1,7 +1,9 @@
 #include "lines/live_venue.h"
 
+#include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <sstream>
 #include <thread>
 #include <vector>
@@ -182,6 +184,107 @@ void LiveVenue::cancel_order(uint64_t order_id)
 bool LiveVenue::on_frame(std::string_view frame)
 {
     const std::vector<std::string_view> fields = fields_of(frame);
+    // Phase 3's two instrument-scoped answers, read before the old query block and kept in their own state. The tags
+    // are distinct words: an old `PENDING`/`POSITION` answer never reaches these branches, and these never touch the
+    // account-wide list or the old position snapshot, so the old frames keep their exact old meaning.
+    if (!fields.empty() && fields[0] == "PENDING_INST")
+    {
+        if (fields.size() == 2 && fields[1] == "unavailable")
+        {
+            std::lock_guard<std::mutex> lock(query_mutex_);
+            // An `unavailable` answer is still an answer: it moves the generation so a wait stops, and marks the set
+            // stale so a caller cannot read the previous list as this instrument's working set.
+            pending_inst_available_ = false;
+            ++pending_inst_generation_;
+            return true;
+        }
+        uint64_t count = 0;
+        if (fields.size() < 2 || !parse_u64(fields[1], count) || fields.size() != count + 2)
+        {
+            ++counters_.frames_dropped;
+            return false;
+        }
+        std::unordered_set<uint64_t> ids;
+        ids.reserve(static_cast<std::size_t>(count));
+        for (std::size_t index = 2; index < fields.size(); ++index)
+        {
+            uint64_t order_id = 0;
+            if (!parse_u64(fields[index], order_id))
+            {
+                ++counters_.frames_dropped;
+                return false;
+            }
+            ids.insert(order_id);
+        }
+        std::lock_guard<std::mutex> lock(query_mutex_);
+        pending_inst_ = std::move(ids);
+        pending_inst_available_ = true;
+        ++pending_inst_generation_;
+        ++counters_.pending_inst_answers;
+        return true;
+    }
+    if (!fields.empty() && fields[0] == "POSITION_FULL")
+    {
+        if (fields.size() == 2 && fields[1] == "unavailable")
+        {
+            std::lock_guard<std::mutex> lock(query_mutex_);
+            // Cleared, not kept: a value from an earlier answer would read as a fresh mark once generation moves.
+            position_full_available_ = false;
+            position_full_units_ = 0;
+            position_full_units_per_coin_ = 0;
+            position_full_coin_.clear();
+            position_full_mark_ = 0.0;
+            position_full_avg_ = 0.0;
+            ++position_full_generation_;
+            return true;
+        }
+        // The number, the convention, the mark, and optionally the venue's average entry: five fields without it, six
+        // with it. The mark is required and must be a positive finite price -- the adopted start's USD bound and its
+        // accounting basis both read it, and a missing mark is `unavailable`, never a zero to guess from.
+        if (fields.size() != 5 && fields.size() != 6)
+        {
+            ++counters_.frames_dropped;
+            return false;
+        }
+        std::int64_t units = 0;
+        const auto parsed = std::from_chars(fields[1].data(), fields[1].data() + fields[1].size(), units);
+        if (parsed.ec != std::errc{} || parsed.ptr != fields[1].data() + fields[1].size())
+        {
+            ++counters_.frames_dropped;
+            return false;
+        }
+        std::int64_t units_per_coin = 0;
+        const auto scale = std::from_chars(fields[2].data(), fields[2].data() + fields[2].size(), units_per_coin);
+        if (scale.ec != std::errc{} || scale.ptr != fields[2].data() + fields[2].size() ||
+            units_per_coin <= 0 || fields[3].empty())
+        {
+            ++counters_.frames_dropped;
+            return false;
+        }
+        double mark_px = 0.0;
+        if (!parse_price(fields[4], mark_px) || !(mark_px > 0.0) || !std::isfinite(mark_px))
+        {
+            ++counters_.frames_dropped;
+            return false;
+        }
+        double avg_px = 0.0;
+        if (fields.size() == 6 &&
+            (!parse_price(fields[5], avg_px) || !(avg_px >= 0.0) || !std::isfinite(avg_px)))
+        {
+            ++counters_.frames_dropped;
+            return false;
+        }
+        std::lock_guard<std::mutex> lock(query_mutex_);
+        position_full_units_ = units;
+        position_full_units_per_coin_ = units_per_coin;
+        position_full_coin_ = std::string(fields[3]);
+        position_full_mark_ = mark_px;
+        position_full_avg_ = avg_px;
+        position_full_available_ = true;
+        ++position_full_generation_;
+        ++counters_.position_full_answers;
+        return true;
+    }
     // The two query answers are about the account rather than about an order, so they carry no id and produce no
     // report. They are read before the order-id parse for exactly that reason.
     if (!fields.empty() && (fields[0] == "PENDING" || fields[0] == "EQUITY" || fields[0] == "POSITION"))
@@ -644,6 +747,108 @@ std::string LiveVenue::venue_coin() const
 {
     std::lock_guard<std::mutex> lock(query_mutex_);
     return venue_coin_;
+}
+
+bool LiveVenue::refresh_pending_inst()
+{
+    uint64_t generation = 0;
+    {
+        std::lock_guard<std::mutex> lock(query_mutex_);
+        generation = pending_inst_generation_;
+    }
+    ++counters_.pending_inst_queries;
+    if (!transport_.send("PENDING_INST"))
+    {
+        ++counters_.transport_failures;
+        ++counters_.pending_inst_failures;
+        return false;
+    }
+    if (config_.query_timeout_ms > 0)
+    {
+        const auto deadline = std::chrono::steady_clock::now() +
+                              std::chrono::milliseconds(config_.query_timeout_ms);
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            if (query_pump_) query_pump_();
+            {
+                std::lock_guard<std::mutex> lock(query_mutex_);
+                if (pending_inst_generation_ != generation)
+                {
+                    if (pending_inst_available_) return true;
+                    ++counters_.pending_inst_failures;
+                    return false;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        // No answer inside the budget: nobody has told this client what this instrument holds. Cleared so a caller
+        // cannot read an older list as the answer to this question.
+        std::lock_guard<std::mutex> lock(query_mutex_);
+        pending_inst_available_ = false;
+    }
+    ++counters_.pending_inst_failures;
+    return false;
+}
+
+std::optional<std::vector<uint64_t>> LiveVenue::pending_inst_ids() const
+{
+    std::lock_guard<std::mutex> lock(query_mutex_);
+    if (!pending_inst_available_) return std::nullopt;
+    std::vector<uint64_t> ids(pending_inst_.begin(), pending_inst_.end());
+    std::sort(ids.begin(), ids.end());
+    return ids;
+}
+
+bool LiveVenue::refresh_position_full()
+{
+    ++counters_.position_full_queries;
+    // Like `refresh_position`: two attempts inside the query budget, because a lost frame is not a venue that cannot
+    // answer. An `unavailable` answer is the venue's word and is not retried.
+    const int attempts = config_.query_timeout_ms > 0 ? 2 : 1;
+    const auto per_attempt = std::chrono::milliseconds(config_.query_timeout_ms / attempts);
+    for (int attempt = 0; attempt < attempts; ++attempt)
+    {
+        uint64_t generation = 0;
+        {
+            std::lock_guard<std::mutex> lock(query_mutex_);
+            generation = position_full_generation_;
+        }
+        if (!transport_.send("POSITION_FULL"))
+        {
+            ++counters_.transport_failures;
+            ++counters_.position_full_failures;
+            return false;
+        }
+        if (config_.query_timeout_ms == 0) continue;
+        const auto deadline = std::chrono::steady_clock::now() + per_attempt;
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            if (query_pump_) query_pump_();
+            {
+                std::lock_guard<std::mutex> lock(query_mutex_);
+                if (position_full_generation_ != generation)
+                {
+                    if (position_full_available_) return true;
+                    ++counters_.position_full_failures;
+                    return false;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    ++counters_.position_full_failures;
+    return false;
+}
+
+std::optional<LiveVenue::VenuePositionFull> LiveVenue::venue_position_full() const
+{
+    std::lock_guard<std::mutex> lock(query_mutex_);
+    if (!position_full_available_) return std::nullopt;
+    return VenuePositionFull{.units = position_full_units_,
+                             .units_per_coin = position_full_units_per_coin_,
+                             .coin = position_full_coin_,
+                             .mark_px = position_full_mark_,
+                             .avg_px = position_full_avg_};
 }
 
 OrderQuery LiveVenue::query_order(uint64_t order_id) const

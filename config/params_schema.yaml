@@ -15,6 +15,22 @@
 # C++ side and the registry.
 schema: 1
 params:
+  engine.adopt_over_cap:
+    name: engine.adopt_over_cap
+    type: string
+    default: refuse  # app_config.h: adopt_over_cap = "refuse"
+    range: {values: [refuse, drain]}  # app_config.cpp: "--adopt-over-cap must be refuse or drain"
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--adopt-over-cap"
+    cpp_field: adopt_over_cap
+    quadrant: boundary
+    kind: independent
+    authority: OWNER_ONLY
+    unit: mode
+    evidence_ref: "owner decision 2026-12-30 V2 §1: adopt_over_cap refuse default; drain code-present/offline-tested only; no automatic flatten"
+    okx_status: active
   engine.advance_debounce_ms:
     name: engine.advance_debounce_ms
     type: integer
@@ -1609,6 +1625,22 @@ params:
     authority: OWNER_ONLY
     unit: venue_or_usd
     evidence_ref: "CHANGELOG starting-cash=venue"
+    okx_status: active
+  engine.starting_position:
+    name: engine.starting_position
+    type: string
+    default: flat  # app_config.h: starting_position = "flat"
+    range: {values: [flat, venue-adopted]}  # app_config.cpp: "--starting-position must be flat or venue-adopted"
+    group: engine
+    live_tunable: false  # not live-tunable
+    live_required: false
+    flag: "--starting-position"
+    cpp_field: starting_position
+    quadrant: boundary
+    kind: independent
+    authority: OWNER_ONLY
+    unit: mode
+    evidence_ref: "ROUND4 STATELESS_SSOT_START.md §4 (stateless Exchange-SSOT adopted start; default flat; replay refused)"
     okx_status: active
   engine.strategy:
     name: engine.strategy

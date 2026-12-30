@@ -287,7 +287,10 @@ DEFAULT_OFF = {("engine", "usd_cap_k"): "zero", ("engine", "aging_add_stop_s"): 
                ("engine", "aging_add_stop_max_s"): "number:1800.0",
                ("engine", "as_skew_ticks"): "zero",
                ("engine", "usd_cap_stop_mult"): "number:1.8604651162790697",
-               ("engine", "usd_cap_exposure_mult"): "number:7.720930232558141"}
+               ("engine", "usd_cap_exposure_mult"): "number:7.720930232558141",
+               # Phase 3 defaults: a profile that writes `starting_position: flat` / `adopt_over_cap: refuse` produces
+               # the same argv as one that omits them; the engine's absent-flag defaults are these exact words.
+               ("engine", "starting_position"): "flat", ("engine", "adopt_over_cap"): "refuse"}
 
 
 def _off_value(name, value) -> bool:
@@ -479,6 +482,27 @@ def validate(values, source="<text>"):
             if not positive:
                 raise ValueError(f"{source}: engine.starting_cash is US dollars or `venue` (the account's own equity "
                                  f"at start); '{cash}' is neither")
+    # Phase 3 (stateless Exchange-SSOT start): `starting_position: venue-adopted` needs the live order leg and the
+    # venue's own equity as the opening basis -- refused here so a seat file that names it without either dies at
+    # `--check` (the unit's ExecStartPre) instead of in a restart loop on the host. `adopt_over_cap: drain` is
+    # owner-only and only means something with the adopted start; it is never a default and never automatic.
+    start_pos = values.get(("engine", "starting_position"))
+    if start_pos is not None and str(start_pos).strip() not in ("flat", "venue-adopted"):
+        raise ValueError(f"{source}: engine.starting_position must be flat or venue-adopted, got {start_pos!r}")
+    over_cap = values.get(("engine", "adopt_over_cap"))
+    if over_cap is not None and str(over_cap).strip() not in ("refuse", "drain"):
+        raise ValueError(f"{source}: engine.adopt_over_cap must be refuse or drain, got {over_cap!r}")
+    if start_pos is not None and str(start_pos).strip() == "venue-adopted":
+        if not live:
+            raise ValueError(f"{source}: engine.starting_position=venue-adopted adopts the venue's position at start, "
+                             f"which needs engine.live_orders: true (a rehearsal has no account to adopt from)")
+        if str(cash or "").strip().lower() != "venue":
+            raise ValueError(f"{source}: engine.starting_position=venue-adopted opens the ledger on the venue's own "
+                             f"equity read at adoption, so it needs engine.starting_cash: venue")
+    if over_cap is not None and str(over_cap).strip() == "drain":
+        if start_pos is None or str(start_pos).strip() != "venue-adopted":
+            raise ValueError(f"{source}: engine.adopt_over_cap=drain only applies to "
+                             f"engine.starting_position: venue-adopted; a flat start never adopts a position to drain")
     # The record's prefix is a path the service account writes, so it is absolute: a relative one would land in the unit's
     # WorkingDirectory, which is the program's own directory and is replaced by the next deploy -- so the record would be
     # deleted by the deploy that was supposed to preserve it.
@@ -1559,6 +1583,51 @@ schedule:
         assert "deprecated" in str(error), str(error)
     else:
         raise AssertionError("set_key accepted the deprecated inventory_shift_ticks")
+    # Phase 3 (stateless Exchange-SSOT start): the two adopted-start keys are parsed, their defaults are omitted from
+    # the argv (a defaults-writing profile gives the same command line as one that omits them), `drain` reaches the
+    # command line only when written, and the couplings the engine refuses are refused at `--check`.
+    adopted = """
+link:
+  market_endpoint: 127.0.0.1:8765
+  venue_endpoint: 127.0.0.1:8766
+  venue_max_orders: 20
+engine:
+  symbol: UP-USDT-SWAP
+  strategy: active_l2
+  live_orders: true
+  starting_cash: venue
+  order_size: 10000000
+  inventory_limit: 100000000
+  max_exposure_usd: 200
+  starting_position: venue-adopted
+  adopt_over_cap: refuse
+"""
+    adopted_flags = flags(parse(adopted, "adopted"))
+    assert "--starting-position=venue-adopted" in adopted_flags, adopted_flags
+    assert not any(f.startswith("--adopt-over-cap") for f in adopted_flags), adopted_flags
+    flat_omitted = adopted.replace("  starting_position: venue-adopted\n", "").replace("  adopt_over_cap: refuse\n", "")
+    flat_written = flat_omitted.replace("  max_exposure_usd: 200\n",
+                                        "  max_exposure_usd: 200\n  starting_position: flat\n  adopt_over_cap: refuse\n")
+    assert flags(parse(flat_omitted, "flat-omitted")) == flags(parse(flat_written, "flat-written")), \
+        "a defaults-writing profile produced a different argv"
+    assert not any(f.startswith(("--starting-position", "--adopt-over-cap"))
+                   for f in flags(parse(flat_omitted, "flat-omitted")))
+    drain_flags = flags(parse(adopted.replace("adopt_over_cap: refuse", "adopt_over_cap: drain"), "drain"))
+    assert "--adopt-over-cap=drain" in drain_flags, drain_flags
+    for bad, needle in (
+        (adopted.replace("  live_orders: true\n", ""), "live_orders"),
+        (adopted.replace("  starting_cash: venue\n", "  starting_cash: 1000\n"), "starting_cash: venue"),
+        (adopted.replace("starting_position: venue-adopted", "starting_position: flat")
+                .replace("adopt_over_cap: refuse", "adopt_over_cap: drain"), "only applies"),
+        (adopted.replace("venue-adopted", "carried"), "starting_position must be"),
+        (adopted.replace("adopt_over_cap: refuse", "adopt_over_cap: flatten"), "adopt_over_cap must be"),
+    ):
+        try:
+            flags(parse(bad, "bad adopted"))
+        except ValueError as error:
+            assert needle in str(error), (needle, str(error))
+        else:
+            raise AssertionError(f"a bad adopted-start file was accepted: {needle}")
     print("self-test OK")
     return 0
 

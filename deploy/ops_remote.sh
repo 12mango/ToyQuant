@@ -111,6 +111,9 @@ RG_SYSTEMCTL=${RG_SYSTEMCTL:-systemctl}
 RG_SEAT_INVENTORY=${RG_SEAT_INVENTORY:-/tmp/toyquant-seat-inventory.sh}
 RG_OKX_PROBE=${RG_OKX_PROBE:-${TOOL:-/tmp/toyquant-okx-probe.py}}
 RG_OPEN_AUDIT_LOG=${RG_OPEN_AUDIT_LOG:-/var/lib/toyquant/restart-allow-open.log}
+# Phase 3 (stateless Exchange-SSOT start): the seat's live yaml is where `starting_position` is declared. Env-overridable
+# so a self-test harness can pin the adopted policy without a host; absent/unreadable is `flat` (the engine's default).
+RG_ETC_DIR=${RG_ETC_DIR:-/etc/toyquant}
 
 rg_unit_state() {  # rg_unit_state <seat>: systemd's ActiveState for the seat's engine (never fails the caller)
   $RG_SUDO $RG_SYSTEMCTL is-active "toyquant-live@$1" 2>/dev/null || true
@@ -118,6 +121,16 @@ rg_unit_state() {  # rg_unit_state <seat>: systemd's ActiveState for the seat's 
 
 rg_instrument() {  # rg_instrument <seat>: the seat's RELAY_INSTRUMENT (or live yaml symbol), empty when unknown
   $RG_SUDO bash "$RG_SEAT_INVENTORY" --facts "$1" 2>/dev/null | sed -n 's/^instrument=//p' | head -1
+}
+
+rg_starting_position() {  # rg_starting_position <seat>: the live yaml's starting_position, `flat` when absent
+  local seat=$1 yaml value
+  yaml="$RG_ETC_DIR/live-$seat.yaml"
+  if [ ! -f "$yaml" ] && [ "$seat" = "1" ] && [ -f "$RG_ETC_DIR/live.yaml" ]; then
+    yaml="$RG_ETC_DIR/live.yaml"
+  fi
+  value=$($RG_SUDO sed -n 's/^[[:space:]]*starting_position:[[:space:]]*//p' "$yaml" 2>/dev/null | head -1 | tr -d '"\r')
+  printf '%s' "${value:-flat}"
 }
 
 rg_audit_allow_open() {  # rg_audit_allow_open <seat> <mode> <state> <position> <pending> <reason>
@@ -144,6 +157,7 @@ rg_audit_allow_open() {  # rg_audit_allow_open <seat> <mode> <state> <position> 
 restart_open_guard() {  # restart_open_guard <raw-seat> <restart|check>: 0 = safe/overridden, 9 = refused (no unit touched)
   local raw=${1:-up} mode=${2:-restart} seat state inst tmp pos_rc pend_rc parsed rg_error rg_pos rg_pend
   local reason="" active=0 allow_open=${ALLOW_OPEN:-} allow_reason=${ALLOW_OPEN_REASON:-} who pos_disp pend_disp
+  local rg_pos_mode="" rg_adopt_suffix="" rg_adopt_hint=""
   # One seat per restart. A comma list is the `--ops seat` renderer's input, never a restart's: the 8bb3d7d guard took
   # the first name and the branch then passed the whole list to systemctl. Refuse before any probe or unit call.
   case "$raw" in
@@ -154,6 +168,16 @@ restart_open_guard() {  # restart_open_guard <raw-seat> <restart|check>: 0 = saf
       ;;
   esac
   seat=$raw
+  # Phase 3 adopted-start policy: the guard stays fail-closed on ANY open or unknown venue state (a restart over an
+  # active seat is never the adopted path). What changes is the operator's route: when the seat's live yaml says
+  # `starting_position: venue-adopted`, the way to start on the carried position is `--ops seat-start` from stopped
+  # (the engine cancels only this instrument's pending, confirms pending 0, bounds q and adopts it), so the refusal
+  # says so and names the mode; a flat seat keeps its exact old lines.
+  rg_pos_mode=$(rg_starting_position "$seat")
+  if [ "$rg_pos_mode" = "venue-adopted" ]; then
+    rg_adopt_suffix=" starting_position=venue-adopted"
+    rg_adopt_hint="this seat is starting_position=venue-adopted: use --ops seat-start from stopped (the engine adopts the venue position at start after cancelling only this instrument's pending and bounding q); restart over an active/open seat is not the adopted path."
+  fi
   state=$(rg_unit_state "$seat")
   [ -n "$state" ] || state="unknown"
   [ "$state" = "active" ] && active=1
@@ -245,9 +269,9 @@ RGPY
       fi
     fi
     if [ "$mode" = "check" ]; then
-      echo "restart-check: ALLOWED seat=$seat state=$state position=0 pending=0"
+      echo "restart-check: ALLOWED seat=$seat state=$state position=0 pending=0$rg_adopt_suffix"
     else
-      echo "restart: guard OK $seat: state=$state position=0 pending=0"
+      echo "restart: guard OK $seat: state=$state position=0 pending=0$rg_adopt_suffix"
     fi
     return 0
   fi
@@ -278,7 +302,8 @@ RGPY
     echo "restart: flush first: --ops stop --seat $seat -> cancel -> flatten -> unlock -> seat-start; or ALLOW_OPEN=1 to override (unsafe)." >&2
     echo "restart: ALLOW_OPEN=1 now requires ALLOW_OPEN_REASON=\"<who approved and why>\"; the override is written to the audit log (unsafe)." >&2
   fi
-  [ "$mode" = "check" ] && echo "restart-check: REFUSED seat=$seat state=$state position='${pos_disp}' pending='${pend_disp}' (no unit touched)" >&2
+  [ -n "$rg_adopt_hint" ] && echo "restart: $rg_adopt_hint" >&2
+  [ "$mode" = "check" ] && echo "restart-check: REFUSED seat=$seat state=$state position='${pos_disp}' pending='${pend_disp}' (no unit touched)$rg_adopt_suffix" >&2
   return 9
 }
 

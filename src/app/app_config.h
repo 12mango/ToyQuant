@@ -115,6 +115,16 @@ struct AppConfig
     // for an account that does not exist. Adopting the venue's answer makes the at-start [RECON] a tautology by
     // construction (the log says so), and the at-end line stays the accounting check.
     bool starting_cash_from_venue = false;
+    // Phase 3 (stateless Exchange-SSOT start): `flat` (the default) refuses a carried venue position exactly as before,
+    // so every existing run is bit-identical; `venue-adopted` starts by cancelling only this instrument's pending
+    // orders, confirming pending 0, adopting the venue's stable net position at the opening venue equity and adoption
+    // mark, and then quoting. Refused on a replay (no account to adopt from) and needs --live-orders and
+    // --starting-cash=venue.
+    std::string starting_position = "flat";
+    // What an adopted position outside the seat's bound does: `refuse` (the default) refuses the start, adopts nothing
+    // and never flattens; `drain` (owner-only, explicit) adopts it closing-side-only through the per-view clamp and
+    // never flips. Needs --starting-position=venue-adopted.
+    std::string adopt_over_cap = "refuse";
     // The pre-trade band and the submission bucket. Both off at 0: a fat-finger band of 0 does not look at
     // the price, and a rate of 0 does not look at the clock, which is what keeps every existing run's order
     // flow and output unchanged.

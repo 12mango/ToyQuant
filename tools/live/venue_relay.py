@@ -1126,8 +1126,10 @@ def serve_orders(listen, instrument, max_quantity=100, capture=None, mapping=Non
                 if not text:
                     continue
                 # The simulated venue has no pending list and no balance, and saying so is the answer the protocol
-                # expects (`live_venue.h`): a refusal would reach the engine as a REJECT on an id it never sent.
-                if text in ("PENDING", "EQUITY", "POSITION"):
+                # expects (`live_venue.h`): a refusal would reach the engine as a REJECT on an id it never sent. The
+                # two Phase 3 reads are answered `unavailable` here too, so a simulated venue never pretends to be
+                # capable of an adopted start.
+                if text in QUERY_FRAMES:
                     for answer in query_answers(text, None, translator):
                         conn.sendall(answer.encode() + b"\n")
                         replies += 1
@@ -1205,8 +1207,25 @@ def venue_order_route(rest_url, subscribe_orders):
     return place_over_rest, need_client, subscribe_orders
 
 
+# The five query frames an engine may send (Phase 3, owner-approved offline: PENDING_INST and POSITION_FULL are pure
+# additions; the three older frames keep their exact old meaning). A frame not on this list is refused as an order.
+QUERY_FRAMES = ("PENDING", "EQUITY", "POSITION", "PENDING_INST", "POSITION_FULL")
+
+
+def _number_text(value):
+    """A relay number at the ten-decimal, trailing-zero-trimmed shape the engine's parsers read."""
+    return f"{float(value):.10f}".rstrip("0").rstrip(".")
+
+
 def query_answers(query, placer, translator):
-    """The three questions `live_venue.h` lets the engine ask, answered from the placement surface.
+    """The questions `live_venue.h` lets the engine ask, answered from the placement surface.
+
+    Three of them are the original account- or instrument-wide reads: `PENDING` (the account's working ids),
+    `EQUITY` (the account's USDT equity) and `POSITION` (this instrument's signed net units with their convention).
+    Phase 3 adds two **instrument-scoped** reads for the stateless adopted start and changes none of the old three:
+    `PENDING_INST` lists only this instrument's working ids (`pending_orders(inst_id=...)`), and `POSITION_FULL`
+    carries the same signed units and convention plus the venue's own `mark_px` (required for a USD bound and an
+    accounting basis) and `avg_px` (audit only; 0 when the venue reports none).
 
     A query is not a silence: `unavailable` is an answer, and the C++ relay says the same thing for the same reason --
     an empty list would tell a recovery that no order is working and leave every inherited one alive, and a zero equity
@@ -1221,6 +1240,14 @@ def query_answers(query, placer, translator):
         if order_ids is None:
             return ["PENDING unavailable"]
         return [" ".join(["PENDING", str(len(order_ids))] + [str(order_id) for order_id in order_ids])]
+    if query == "PENDING_INST":
+        # Instrument-scoped and never the account-wide list: with UP and AEON on one account an account-wide pending
+        # read would see the other seat's quotes, and an engine that cancelled from it would cancel another seat's
+        # orders. `pending_orders(inst_id=...)` asks the venue with `instId=` and filters the rows as well.
+        order_ids = placer.pending_orders(inst_id=translator.instrument)
+        if order_ids is None:
+            return ["PENDING_INST unavailable"]
+        return [" ".join(["PENDING_INST", str(len(order_ids))] + [str(order_id) for order_id in order_ids])]
     if query == "EQUITY":
         equity = placer.balance_usd()
         if equity is None:
@@ -1228,6 +1255,20 @@ def query_answers(query, placer, translator):
         # Ten decimals then trimmed, the same shape the C++ relay's `precision(10)` prints: the engine reads it with
         # `std::stod`, and trailing zeros are noise in a log line a human compares.
         return [f"EQUITY {equity:.10f}".rstrip("0").rstrip(".")]
+    if query == "POSITION_FULL":
+        # The unified read: the old `POSITION` number and convention plus the two prices an adopted start needs.
+        # The relay answers `unavailable` rather than guessing a mark; a position row without a usable `markPx` falls
+        # back to the venue's own public mark-price, and when that cannot be read the answer is `unavailable`.
+        detail = placer.position_full(translator.instrument)
+        if detail is None or detail.get("contracts") is None:
+            return ["POSITION_FULL unavailable"]
+        mark = float(detail.get("mark_px") or 0.0)
+        avg = float(detail.get("avg_px") or 0.0)
+        if not (mark > 0.0):
+            return ["POSITION_FULL unavailable"]
+        coin = translator.instrument.split("-")[0]
+        return [f"POSITION_FULL {translator.units_of(detail['contracts'])} {translator.mapping.quantity_scale} "
+                f"{coin} {_number_text(mark)} {_number_text(avg)}"]
     contracts = placer.position_contracts(translator.instrument)
     if contracts is None:
         return ["POSITION unavailable"]
@@ -1393,10 +1434,13 @@ def serve_venue_orders(listen, url, credentials, instrument, capture=None, dump=
                 text = line.decode(errors="replace").strip()
                 if not text:
                     continue
-                # The three queries first, because they are not orders and carry no id: `live_venue.h`'s protocol lets
-                # the engine ask which orders the venue still holds and what the account is worth, and a relay that
+                # The queries first, because they are not orders and carry no id: `live_venue.h`'s protocol lets the
+                # engine ask which orders the venue still holds and what the account is worth, and a relay that
                 # refuses them leaves every reconciliation reading `n/a` -- measured 2026-11-27, the first deploy.
-                if text in ("PENDING", "EQUITY", "POSITION"):
+                # `PENDING_INST` and `POSITION_FULL` (Phase 3) join the three old frames; the old frames' answers do
+                # not change, so an old engine and a new relay stay compatible, and an old relay answers the new
+                # frames with a REJECT/ silence, which the engine's capability probe refuses before any cancel.
+                if text in QUERY_FRAMES:
                     answers = query_answers(text, placer, translator)
                     deliver(answers)
                     queries += 1
@@ -1701,17 +1745,27 @@ class RestPlacer:
                   flush=True)
             return None
 
-    def pending_orders(self):
+    def pending_orders(self, inst_id=None):
         """The venue's working order ids, or `None` when it would not say.
 
         `None` and an empty list are different answers: an empty list tells a recovery that nothing is live, which is
         how an inherited order becomes an orphan nobody cancels.
+
+        `inst_id=None` is the old account-wide `PENDING` read, unchanged. Naming an instrument (`PENDING_INST`) adds
+        `instId=` to the query **and** filters the returned rows by `instId`, because a venue that ignored the query
+        parameter would otherwise hand this seat every other seat's orders to cancel. A row without an `instId` is not
+        this instrument's.
         """
-        answer = self.get("/api/v5/trade/orders-pending?instType=SWAP")
+        path = "/api/v5/trade/orders-pending?instType=SWAP"
+        if inst_id:
+            path += "&" + urllib.parse.urlencode({"instId": inst_id})
+        answer = self.get(path)
         if answer is None or str(answer.get("code", "")) != "0":
             return None
         order_ids = []
         for row in answer.get("data") or []:
+            if inst_id and row.get("instId") != inst_id:
+                continue
             try:
                 order_ids.append(int(row.get("ordId", "")))
             except (TypeError, ValueError):
@@ -1752,6 +1806,70 @@ class RestPlacer:
             except (TypeError, ValueError):
                 return None
         return contracts
+
+    def mark_price(self, instrument):
+        """The venue's own mark for one instrument, or `None` when it cannot be read.
+
+        The public mark-price endpoint is the reference the venue's price band is built around, and the fallback for a
+        flat position (no `pos` row carries a `markPx`): the adopted start still needs a mark for its bound and its
+        accounting basis, and a guessed price is worse than a refusal.
+        """
+        query = urllib.parse.urlencode({"instType": "SWAP", "instId": instrument})
+        answer = self.get("/api/v5/public/mark-price?" + query)
+        if answer is None or str(answer.get("code", "")) != "0":
+            return None
+        try:
+            mark = float(((answer.get("data") or [{}])[0]).get("markPx", ""))
+        except (TypeError, ValueError, IndexError):
+            return None
+        return mark if mark > 0.0 else None
+
+    def position_full(self, instrument):
+        """`POSITION_FULL`'s read: signed net contracts, the venue's `mark_px`, and its `avg_px` (0 when absent).
+
+        Returns a dict (`contracts`, `mark_px`, `avg_px`) or `None` when the venue would not say, the position row is
+        unreadable, or no mark can be read at all. `mark_px` comes from the position row's own `markPx`; a flat position
+        (no rows) or a row without a usable mark falls back to the venue's public mark-price, and an unreadable mark is
+        `None` -- the engine refuses the adopted start rather than guessing a bound. `avg_px` is audit only; the
+        accounting basis is the mark at adoption (owner O3).
+        """
+        query = urllib.parse.urlencode({"instType": "SWAP", "instId": instrument})
+        answer = self.get("/api/v5/account/positions?" + query)
+        if answer is None or str(answer.get("code", "")) != "0":
+            return None
+        contracts = 0.0
+        mark = 0.0
+        avg = 0.0
+        rows = list(answer.get("data") or [])
+        for row in rows:
+            if row.get("instId") not in (None, instrument):
+                continue
+            try:
+                contracts += float(row.get("pos", "0") or 0)
+            except (TypeError, ValueError):
+                return None
+            if mark <= 0.0:
+                raw_mark = row.get("markPx")
+                if raw_mark not in (None, ""):
+                    try:
+                        parsed = float(raw_mark)
+                    except (TypeError, ValueError):
+                        return None
+                    if parsed > 0.0:
+                        mark = parsed
+            raw_avg = row.get("avgPx")
+            if avg <= 0.0 and raw_avg not in (None, ""):
+                try:
+                    parsed_avg = float(raw_avg)
+                except (TypeError, ValueError):
+                    return None
+                if parsed_avg > 0.0:
+                    avg = parsed_avg
+        if mark <= 0.0:
+            mark = self.mark_price(instrument) or 0.0
+        if mark <= 0.0:
+            return None
+        return {"contracts": contracts, "mark_px": mark, "avg_px": avg}
 
     def _headers(self, method, path, body):
         """The placement's headers, simulated or not: one function, because the difference between the two
@@ -2429,18 +2547,27 @@ def self_test():
     lots_close = OrderTranslator("BTC-USDT-SWAP", mapping=OrderMapping(0.01, 1000000, 0.1, 5))
     assert lots_close.encode("CLOSE 22 BTC-USDT-SWAP B 9500")["args"][0]["sz"] == "5"
 
-    # The three queries `live_venue.h` lets the engine ask. Until 2026-11-27 this relay refused them as "not an order
-    # or a cancel", so the first deploy's two `[RECON]` lines read `n/a` / `status=unknown` -- a venue that would not
-    # say, as far as the log could tell, rather than a relay that never asked.
+    # The queries `live_venue.h` lets the engine ask. Until 2026-11-27 this relay refused them as "not an order or a
+    # cancel", so the first deploy's two `[RECON]` lines read `n/a` / `status=unknown` -- a venue that would not say, as
+    # far as the log could tell, rather than a relay that never asked. Phase 3 adds the two instrument-scoped reads
+    # (`PENDING_INST`, `POSITION_FULL`) and the three older answers are pinned here unchanged.
     class Surface:
-        """A placement surface without a venue: exactly the three reads `query_answers` makes."""
+        """A placement surface without a venue: exactly the reads `query_answers` makes."""
 
         instrument = "BTC-USDT-SWAP"
 
-        def __init__(self, pending=(11, 12), equity=4981.77, contracts=-1.0):
+        def __init__(self, pending=(11, 12), equity=4981.77, contracts=-1.0, mark=6421.5, avg=6400.0,
+                     pending_by_inst=None, detail="auto"):
             self.pending, self.equity, self.contracts = pending, equity, contracts
+            self.mark, self.avg = mark, avg
+            # `pending_by_inst` is a per-instrument map for the scoping cases; `pending` stays the account-wide answer.
+            self.pending_by_inst, self.detail = pending_by_inst, detail
 
-        def pending_orders(self):
+        def pending_orders(self, inst_id=None):
+            if self.pending_by_inst is not None:
+                if inst_id is None:
+                    return [row for rows in self.pending_by_inst.values() for row in rows]
+                return list(self.pending_by_inst.get(inst_id, []))
             return self.pending
 
         def balance_usd(self):
@@ -2449,17 +2576,97 @@ def self_test():
         def position_contracts(self, instrument):
             return self.contracts
 
+        def position_full(self, instrument):
+            if self.detail != "auto":
+                return self.detail
+            if self.contracts is None:
+                return None
+            return {"contracts": self.contracts, "mark_px": self.mark, "avg_px": self.avg}
+
     surface = Surface()
     assert query_answers("PENDING", surface, translator) == ["PENDING 2 11 12"]
     assert query_answers("EQUITY", surface, translator) == ["EQUITY 4981.77"]
     # Engine units, signed and with the convention that produced them: the engine compares both fields with its own.
     assert query_answers("POSITION", surface, translator) == ["POSITION -10000 1000000 BTC"]
+    # Phase 3, PENDING_INST: only this instrument's ids; the old PENDING is still account-wide (compatibility).
+    two_seats = Surface(pending_by_inst={"BTC-USDT-SWAP": [11, 12], "ETH-USDT-SWAP": [31, 32]})
+    assert query_answers("PENDING", two_seats, translator) == ["PENDING 4 11 12 31 32"]
+    assert query_answers("PENDING_INST", two_seats, translator) == ["PENDING_INST 2 11 12"]
+    assert query_answers("PENDING_INST", Surface(pending_by_inst={"BTC-USDT-SWAP": []}), translator) == \
+        ["PENDING_INST 0"]
+    assert query_answers("PENDING_INST", Surface(pending=None), translator) == ["PENDING_INST unavailable"]
+    # Phase 3, POSITION_FULL: the same number+convention as POSITION plus the venue's mark and average entry. The mark
+    # is required (the engine refuses an adopted start without one); `avg_px` is audit only and may be 0.
+    assert query_answers("POSITION_FULL", surface, translator) == \
+        ["POSITION_FULL -10000 1000000 BTC 6421.5 6400"]
+    assert query_answers("POSITION_FULL", Surface(contracts=-1.0, mark=6421.5, avg=0.0), translator) == \
+        ["POSITION_FULL -10000 1000000 BTC 6421.5 0"]
+    assert query_answers("POSITION_FULL", Surface(contracts=0.0, mark=6421.1, avg=0.0), translator) == \
+        ["POSITION_FULL 0 1000000 BTC 6421.1 0"]
+    for missing in (Surface(detail=None), Surface(contracts=-1.0, mark=0.0, avg=0.0),
+                    Surface(contracts=None)):
+        assert query_answers("POSITION_FULL", missing, translator) == ["POSITION_FULL unavailable"], missing.detail
     # An unavailable answer is an answer. A query is never refused, and never answered with a zero -- an empty pending
     # list would leave every inherited order alive and a zero equity would agree with a ledger that is wrong.
-    for query in ("PENDING", "EQUITY", "POSITION"):
+    for query in QUERY_FRAMES:
         assert query_answers(query, None, translator) == [f"{query} unavailable"], query
-        silent = Surface(pending=None, equity=None, contracts=None)
+        silent = Surface(pending=None, equity=None, contracts=None, detail=None)
         assert query_answers(query, silent, translator) == [f"{query} unavailable"], query
+    # The placement surface itself, without a network: `pending_orders(inst_id=...)` asks the venue with `instId=` and
+    # filters the rows as well (a venue that ignored the parameter would otherwise hand this seat the other seat's
+    # orders to cancel), while `pending_orders()` keeps the old account-wide read.
+    rest = RestPlacer("http://127.0.0.1:1", VenueCredentials("k", "s", "p"), translator)
+    requested = []
+
+    def canned(path):
+        requested.append(path)
+        if path.startswith("/api/v5/trade/orders-pending"):
+            return {"code": "0", "data": [{"ordId": "41", "instId": "BTC-USDT-SWAP"},
+                                          {"ordId": "42", "instId": "ETH-USDT-SWAP"},
+                                          {"ordId": "43", "instId": "BTC-USDT-SWAP"}]}
+        if path.startswith("/api/v5/account/positions"):
+            return {"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "pos": "2", "markPx": "100.5", "avgPx": "95"},
+                                          {"instId": "ETH-USDT-SWAP", "pos": "9", "markPx": "3000", "avgPx": "2900"}]}
+        if path.startswith("/api/v5/public/mark-price"):
+            return {"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "markPx": "101.25"}]}
+        return None
+
+    rest.get = canned
+    assert rest.pending_orders(inst_id="BTC-USDT-SWAP") == [41, 43]
+    assert "instId=BTC-USDT-SWAP" in requested[-1], requested[-1]
+    assert rest.pending_orders() == [41, 42, 43]
+    assert "instId=" not in requested[-1], requested[-1]
+    detail = rest.position_full("BTC-USDT-SWAP")
+    assert detail == {"contracts": 2.0, "mark_px": 100.5, "avg_px": 95.0}, detail
+    assert "instId=BTC-USDT-SWAP" in requested[-1], requested[-1]
+    # A flat venue (no position rows) reads the public mark-price for the mark; a position row without a mark also
+    # falls back to it rather than guessing, and an unreadable mark is `None` (the engine answers `unavailable`).
+    def flat_positions(path):
+        requested.append(path)
+        if path.startswith("/api/v5/account/positions"):
+            return {"code": "0", "data": []}
+        if path.startswith("/api/v5/public/mark-price"):
+            return {"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "markPx": "101.25"}]}
+        return None
+
+    rest.get = flat_positions
+    assert rest.position_full("BTC-USDT-SWAP") == {"contracts": 0.0, "mark_px": 101.25, "avg_px": 0.0}, \
+        rest.position_full("BTC-USDT-SWAP")
+
+    def no_mark(path):
+        requested.append(path)
+        if path.startswith("/api/v5/account/positions"):
+            return {"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "pos": "2", "avgPx": "95"}]}
+        if path.startswith("/api/v5/public/mark-price"):
+            return {"code": "50011", "data": []}
+        return None
+
+    rest.get = no_mark
+    assert rest.position_full("BTC-USDT-SWAP") is None
+    # A failed read is `None` and a malformed row is refused, never read as zero contracts.
+    rest.get = lambda path: None
+    assert rest.pending_orders(inst_id="BTC-USDT-SWAP") is None
+    assert rest.position_full("BTC-USDT-SWAP") is None
 
     # A line the channel does not understand is refused with a reason rather than guessed at.
     for bad in ("FILL 7 1 1", "ORDER 7 BTC-USDT-SWAP X 1 1 Gtc", "CANCEL", "ORDER 7 BTC-USDT-SWAP B 0 100000 Gtc",

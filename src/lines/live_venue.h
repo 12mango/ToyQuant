@@ -8,6 +8,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include "exchange/execution_report.h"
 #include "exchange/matching_engine.h"
@@ -106,6 +107,15 @@ struct LiveVenueCounters
     uint64_t position_queries{0};
     uint64_t position_answers{0};
     uint64_t position_failures{0};
+    // Phase 3 (stateless Exchange-SSOT start): the instrument-scoped pending query and the position query carrying the
+    // venue's mark and average entry. Kept apart from the account-wide `pending_*` and the old `position_*` so an
+    // adopted start's reads are countable on their own and the old frames' counters keep their old meaning.
+    uint64_t pending_inst_queries{0};
+    uint64_t pending_inst_answers{0};
+    uint64_t pending_inst_failures{0};
+    uint64_t position_full_queries{0};
+    uint64_t position_full_answers{0};
+    uint64_t position_full_failures{0};
 };
 
 // A venue on the other end of a wire. The same decorator shape as `PaperBroker` and `OrderGateway`: the
@@ -118,11 +128,19 @@ struct LiveVenueCounters
 //
 //     out:  ORDER <id> <symbol> <B|S> <price> <qty> <Gtc|Ioc|Fok>      CANCEL <id>
 //           CLOSE <id> <symbol> <B|S> <qty>      PENDING               EQUITY
+//           PENDING_INST          POSITION_FULL
 //     in:   ACK <id> <remaining>   FILL <id> <price> <qty> [<fee_usd>]
 //           CANCELED <id> <reason>  REJECT <id> <reason>
 //           PENDING <n> <id>...     PENDING unavailable
 //           EQUITY <usd>            EQUITY unavailable
 //           POSITION <units> <units_per_coin> <coin>   POSITION unavailable
+//           PENDING_INST <n> <id>...  PENDING_INST unavailable
+//           POSITION_FULL <units> <units_per_coin> <coin> <mark_px> [<avg_px>]   POSITION_FULL unavailable
+//
+// `PENDING_INST` and `POSITION_FULL` are the Phase 3 additions (pure additions: the old frames keep their exact
+// meaning). `PENDING_INST` lists only this instrument's working ids -- `PENDING` stays account-wide and is never read
+// as this instrument's list; `POSITION_FULL` carries the old `POSITION` number and convention plus the venue's own
+// mark and average entry, which the stateless adopted start needs for its bound and its accounting basis.
 //
 // `CLOSE` is the end-of-session exit on a live run: a market order with `reduceOnly`, whose units the relay rounds up
 // to the venue's contract grid, so a fractional position (0.95 of a contract) is closed by one contract and the venue
@@ -217,6 +235,27 @@ class LiveVenue : public IMatchingEngine
     std::int64_t venue_units_per_coin() const;
     std::string venue_coin() const;
 
+    // Phase 3: the instrument-scoped pending query (`PENDING_INST`) and the full position answer (`POSITION_FULL`).
+    // The adopted start asks these, never the account-wide `PENDING`: with two seats on one account its ids would be
+    // another seat's orders to cancel. `pending_inst_ids()` is `nullopt` when the venue did not answer -- an empty
+    // vector is the venue saying this instrument holds none -- and `refresh_pending_inst` returns false on an
+    // `unavailable` answer or a timeout rather than reading "no answer" as "none working".
+    bool refresh_pending_inst();
+    std::optional<std::vector<uint64_t>> pending_inst_ids() const;
+    // The position answer with the venue's own mark and average entry. `mark_px` is required for an adopted start
+    // (the bound and the accounting basis); the relay answers `unavailable` when it cannot give one, and this
+    // adapter never substitutes a price. `avg_px` is audit only and 0 when the venue reports none.
+    struct VenuePositionFull
+    {
+        std::int64_t units{0};
+        std::int64_t units_per_coin{0};
+        std::string coin;
+        double mark_px{0.0};
+        double avg_px{0.0};
+    };
+    bool refresh_position_full();
+    std::optional<VenuePositionFull> venue_position_full() const;
+
     // Where the wait pumps the transport: the receive thread queues a line rather than applying it, so a caller
     // that blocks has to hand the adapter a way to drain it. The application's pump applies the three query answers
     // (`PENDING`, `EQUITY`, `POSITION`) and leaves reports queued for the pipeline's own drain, so a query asked
@@ -294,4 +333,17 @@ class LiveVenue : public IMatchingEngine
     std::int64_t venue_units_per_coin_{0};
     std::string venue_coin_;
     std::function<void()> query_pump_;
+    // Phase 3 state, deliberately separate from the old `pending_*` / `position_*`: an instrument-scoped list can
+    // never be confused with the account-wide one, and the full position answer is its own snapshot with its own
+    // generation. `unavailable` clears the value and bumps the generation, as it does for the old frames.
+    std::unordered_set<uint64_t> pending_inst_;
+    bool pending_inst_available_{false};
+    uint64_t pending_inst_generation_{0};
+    bool position_full_available_{false};
+    uint64_t position_full_generation_{0};
+    std::int64_t position_full_units_{0};
+    std::int64_t position_full_units_per_coin_{0};
+    std::string position_full_coin_;
+    double position_full_mark_{0.0};
+    double position_full_avg_{0.0};
 };

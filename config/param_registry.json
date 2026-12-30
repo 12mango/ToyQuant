@@ -1,4 +1,12 @@
 {
+  "engine.adopt_over_cap": {
+    "authority": "OWNER_ONLY",
+    "evidence_ref": "owner decision 2026-12-30 V2 §1: adopt_over_cap refuse default; drain code-present/offline-tested only; no automatic flatten",
+    "kind": "independent",
+    "okx_status": "active",
+    "quadrant": "boundary",
+    "unit": "mode"
+  },
   "engine.advance_debounce_ms": {
     "authority": "AGENT_TUNABLE",
     "evidence_ref": "ROADMAP Tier 1 #4 (40000 stands on 59 days)",
@@ -847,6 +855,14 @@
     "okx_status": "active",
     "quadrant": "boundary",
     "unit": "venue_or_usd"
+  },
+  "engine.starting_position": {
+    "authority": "OWNER_ONLY",
+    "evidence_ref": "ROUND4 STATELESS_SSOT_START.md §4 (stateless Exchange-SSOT adopted start; default flat; replay refused)",
+    "kind": "independent",
+    "okx_status": "active",
+    "quadrant": "boundary",
+    "unit": "mode"
   },
   "engine.strategy": {
     "authority": "OWNER_ONLY",

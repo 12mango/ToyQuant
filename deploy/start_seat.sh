@@ -23,7 +23,12 @@ OWNER_GROUP=${OWNER_GROUP-$SERVICE_USER}
 SYSTEMCTL=${SYSTEMCTL:-systemctl}
 JOURNALCTL=${JOURNALCTL:-journalctl}
 RUNUSER=${RUNUSER-runuser}
+PYTHON=${PYTHON:-python3}
 SETTLE_S=${SETTLE_S:-5}
+# Where the engine's own lock files live (the unit's StateDirectory and --runtime-json's parent): the HALTED lock
+# `halted-<seat>-<UTCday>.lock` and the dirty lock `locks/<seat>.dirty`. The adopted-start precheck below reads them
+# before the pair is touched; overridable so the self-test can pin the refusals without a host.
+STATE_DIR=${STATE_DIR:-/var/lib/toyquant}
 # The venue calendar gate the live unit runs as its own ExecStartPre, and the file the host's copy reads. The precheck
 # below runs it before any unit is touched; a host without either (a self-test, an old image) skips it and the unit's
 # own gate remains the judge. Overridable so the self-test can pin the refusal without a calendar file.
@@ -165,6 +170,109 @@ calendar_precheck() {  # calendar_precheck <seat> <yaml>: 0 open, 3 the venue ca
   esac
 }
 
+# --- Phase 3 adopted-start precheck (read-only) -----------------------------------------------------------------------
+# `--starting-position=venue-adopted` starts by adopting the venue's position; the engine's own sequence is fail-closed
+# and refuses before any cancel when a lock it cannot reason about is present, on an unknown venue read, or on an
+# over-bound position. This precheck gives the operator the same three facts BEFORE the pair is stopped and restarted:
+# the HALTED and dirty locks (which the engine would refuse on), the profile's adopted keys, and a read-only position /
+# pending report from the venue probe. It places nothing and cancels nothing. A flat seat prints nothing different.
+starting_position_of() {  # starting_position_of <yaml>: flat (default) or the configured word
+  local value
+  value=$(sed -n 's/^[[:space:]]*starting_position:[[:space:]]*//p' "$1" 2>/dev/null | head -1 | tr -d '"\r')
+  printf '%s' "${value:-flat}"
+}
+
+adopt_over_cap_of() {  # adopt_over_cap_of <yaml>: refuse (default) or the configured word
+  local value
+  value=$(sed -n 's/^[[:space:]]*adopt_over_cap:[[:space:]]*//p' "$1" 2>/dev/null | head -1 | tr -d '"\r')
+  printf '%s' "${value:-refuse}"
+}
+
+venue_probe_of() {  # venue_probe_of: the read-only probe the ops dispatch ships, or empty
+  if [ -n "${OKX_PROBE:-}" ]; then
+    printf '%s' "$OKX_PROBE"
+  elif [ -f /opt/toyquant/tools/live/okx_probe.py ]; then
+    printf '%s' /opt/toyquant/tools/live/okx_probe.py
+  elif [ -f /tmp/toyquant-okx-probe.py ]; then
+    printf '%s' /tmp/toyquant-okx-probe.py
+  fi
+}
+
+instrument_of() {  # instrument_of <envfile> <yaml>: the seat's instrument, env first, yaml symbol second
+  local inst
+  inst=$(value_of "$1" RELAY_INSTRUMENT)
+  [ -n "$inst" ] || inst=$(sed -n 's/^[[:space:]]*symbol:[[:space:]]*//p' "$2" 2>/dev/null | head -1 | tr -d '"\r')
+  printf '%s' "$inst"
+}
+
+adopted_precheck() {  # adopted_precheck <seat> <yaml> <envfile>: read-only; 0 = report/continue, 1 = refuse
+  local seat=$1 yaml=$2 envfile=$3 start_pos over_cap dirty halted probe inst tmp pos_rc pend_rc today
+  start_pos=$(starting_position_of "$yaml")
+  over_cap=$(adopt_over_cap_of "$yaml")
+  if [ "$start_pos" = "flat" ]; then
+    return 0
+  fi
+  if [ "$start_pos" != "venue-adopted" ]; then
+    echo "start_seat: starting_position '$start_pos' is not flat or venue-adopted; no unit touched" >&2
+    return 1
+  fi
+  echo "start_seat: adopted start requested: starting_position=$start_pos adopt_over_cap=$over_cap"
+  # The two locks the engine refuses an adopted start on. A present lock is never cleared here: the operator verifies
+  # the venue and runs `--ops unlock` (which archives the HALTED reason), then retries the start.
+  dirty="$STATE_DIR/locks/$seat.dirty"
+  if [ -f "$dirty" ]; then
+    echo "start_seat: refusing adopted start for $seat: dirty lock $dirty is present (the previous run's end recon was not clean); verify the venue and run --ops unlock, no unit touched" >&2
+    return 1
+  fi
+  today=$(date -u +%Y%m%d)
+  halted="$STATE_DIR/halted-$seat-$today.lock"
+  if [ -f "$halted" ]; then
+    echo "start_seat: refusing adopted start for $seat: HALTED lock $halted is present; verify the venue and run --ops unlock, no unit touched" >&2
+    return 1
+  fi
+  # The venue's own position and pending order count, read-only: the engine cancels only this instrument's pending and
+  # adopts a known position; an unknown or over-bound answer there is a refusal, so showing it here saves the stop.
+  probe=$(venue_probe_of)
+  inst=$(instrument_of "$envfile" "$yaml")
+  if [ -n "$probe" ] && [ -n "$inst" ] && [ -f "$probe" ]; then
+    tmp=$(mktemp -d 2>/dev/null) || tmp=""
+    if [ -n "$tmp" ]; then
+      INST_ID="$inst" "$PYTHON" "$probe" position > "$tmp/pos.json" 2>/dev/null; pos_rc=$?
+      INST_ID="$inst" "$PYTHON" "$probe" pending > "$tmp/pend.json" 2>/dev/null; pend_rc=$?
+      "$PYTHON" - "$tmp/pos.json" "$pos_rc" "$tmp/pend.json" "$pend_rc" "$inst" <<'PY'
+import json
+import sys
+pos_path, pos_rc, pend_path, pend_rc, inst = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4]), sys.argv[5]
+def load(path, rc, cmd):
+    if rc != 0:
+        return None, f"{cmd} exit={rc}"
+    try:
+        data = json.load(open(path, encoding="utf-8"))
+        rows = data.get("rows") or []
+        if data.get("instId") not in (None, inst):
+            return None, "instrument mismatch"
+        if cmd == "position":
+            return sum(float(row.get("pos") or 0) for row in rows), "ok"
+        return len(rows), "ok"
+    except Exception as error:  # noqa: BLE001 -- an unreadable probe is reported, not a zero
+        return None, f"unreadable ({error})"
+pos, pos_note = load(pos_path, pos_rc, "position")
+pend, pend_note = load(pend_path, pend_rc, "pending")
+def show(value):
+    if value is None:
+        return "unknown"
+    return f"{value:.0f}" if float(value).is_integer() else f"{value:g}"
+print(f"start_seat: venue (read-only) instrument={inst} "
+      f"position={show(pos)} ({pos_note}) pending={show(pend)} ({pend_note})")
+PY
+      rm -rf "$tmp"
+    fi
+  else
+    echo "start_seat: venue read skipped (no read-only probe or instrument); the engine's adopted start is the judge"
+  fi
+  return 0
+}
+
 start() {  # start <seat> <0|1 start>
   local seat=$1 do_start=$2 yaml envfile active relay_ready=1
   yaml="$ETC_DIR/live-$seat.yaml"
@@ -180,6 +288,8 @@ start() {  # start <seat> <0|1 start>
   [ "$do_start" = 1 ] || { echo "start_seat: repair only; the order leg is not started"; return 0; }
   calendar_precheck "$seat" "$yaml" || return $?
   venue "$seat" || return 1
+  # Phase 3: the adopted-start precheck runs before the pair is stopped/restarted; a flat seat prints nothing new.
+  adopted_precheck "$seat" "$yaml" "$envfile" || return $?
   "$SYSTEMCTL" reset-failed "$RELAY_PREFIX@$seat" "$UNIT_PREFIX@$seat" 2>/dev/null || true
   # One deterministic order, so no transaction races another: stop the engine first (a graceful wind-down, not a
   # restart), stop and start the relay, wait until it is active and listening, then start the engine. The old
@@ -239,6 +349,9 @@ self_test() {
   [ $? -ne 0 ] || { echo "self-test: a simulated seat started" >&2; rm -rf "$scratch"; return 1; }
   grep -q 'refusing to start' "$scratch/out2.txt" || { echo "self-test: the simulated leg was not named" >&2; rm -rf "$scratch"; return 1; }
   grep -q '^RELAY_ORDER_LIVE=1$' "$scratch/live.env" || { echo "self-test: the shared venue moved on a refusal" >&2; rm -rf "$scratch"; return 1; }
+  if grep -q 'adopted start requested' "$scratch/out.txt"; then
+    echo "self-test: a flat seat printed an adopted-start line" >&2; rm -rf "$scratch"; return 1
+  fi
   # A seat with no files is named and fails: a start that invents a config is worse than one that refuses.
   ETC_DIR=$scratch OWNER_GROUP= RUNUSER= SYSTEMCTL=/bin/echo JOURNALCTL=/bin/echo \
     bash "$0" nosuchseat --no-start > "$scratch/out3.txt" 2>&1
@@ -317,8 +430,62 @@ self_test() {
   status=$?
   [ "$status" -eq 0 ] || { echo "self-test: a calendar-open start exited $status" >&2; cat "$scratch/out8.txt" >&2; rm -rf "$scratch"; return 1; }
   grep -q 'systemctl start toyquant-live@testseat' "$scratch/calls.log" || { echo "self-test: a calendar-open start did not start the engine" >&2; cat "$scratch/calls.log" >&2; rm -rf "$scratch"; return 1; }
+  # --- Phase 3 adopted-start precheck: a dirty lock or today's HALTED lock refuses BEFORE any unit is touched (the
+  # operator verifies the venue and unlocks); with neither, the read-only venue position/pending report prints and the
+  # start proceeds. A flat seat prints no adopted-start line (checked above on out.txt).
+  mkdir -p "$scratch/state/locks"
+  printf 'engine:\n  symbol: UP-USDT-SWAP\n  starting_position: venue-adopted\n  adopt_over_cap: refuse\n' > "$scratch/live-testseat.yaml"
+  printf '2026-12-30T03:26:00Z previous run\n' > "$scratch/state/locks/testseat.dirty"
+  : > "$scratch/calls-adopt.log"
+  ETC_DIR=$scratch OWNER_GROUP= RUNUSER= SETTLE_S=0 RELAY_WAIT_S=1 WAIT_PORTS_BIN="$scratch/fake-wait-ports-log.sh" \
+    SYSTEMCTL_LOG="$scratch/calls-adopt.log" SYSTEMCTL=$scratch/fake-systemctl-log.sh JOURNALCTL=/bin/echo \
+    CALENDAR_GATE="$scratch/fake-calendar-open.py" CALENDAR_FILE="$scratch/calendar.yaml" STATE_DIR="$scratch/state" \
+    bash "$0" testseat > "$scratch/out-adopt-dirty.txt" 2>&1
+  status=$?
+  [ "$status" -ne 0 ] || { echo "self-test: an adopted start ran over a dirty lock" >&2; cat "$scratch/out-adopt-dirty.txt" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'dirty lock' "$scratch/out-adopt-dirty.txt" || { echo "self-test: the dirty-lock refusal was not named" >&2; cat "$scratch/out-adopt-dirty.txt" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'no unit touched' "$scratch/out-adopt-dirty.txt" || { echo "self-test: the dirty-lock refusal did not say no unit was touched" >&2; cat "$scratch/out-adopt-dirty.txt" >&2; rm -rf "$scratch"; return 1; }
+  [ ! -s "$scratch/calls-adopt.log" ] || { echo "self-test: an adopted start over a dirty lock touched a unit" >&2; cat "$scratch/calls-adopt.log" >&2; rm -rf "$scratch"; return 1; }
+  rm -f "$scratch/state/locks/testseat.dirty"
+  printf '2026-12-30T03:26:00Z kill switch\n' > "$scratch/state/halted-testseat-$(date -u +%Y%m%d).lock"
+  : > "$scratch/calls-adopt.log"
+  ETC_DIR=$scratch OWNER_GROUP= RUNUSER= SETTLE_S=0 RELAY_WAIT_S=1 WAIT_PORTS_BIN="$scratch/fake-wait-ports-log.sh" \
+    SYSTEMCTL_LOG="$scratch/calls-adopt.log" SYSTEMCTL=$scratch/fake-systemctl-log.sh JOURNALCTL=/bin/echo \
+    CALENDAR_GATE="$scratch/fake-calendar-open.py" CALENDAR_FILE="$scratch/calendar.yaml" STATE_DIR="$scratch/state" \
+    bash "$0" testseat > "$scratch/out-adopt-halted.txt" 2>&1
+  status=$?
+  [ "$status" -ne 0 ] || { echo "self-test: an adopted start ran over a HALTED lock" >&2; cat "$scratch/out-adopt-halted.txt" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'HALTED lock' "$scratch/out-adopt-halted.txt" || { echo "self-test: the HALTED-lock refusal was not named" >&2; cat "$scratch/out-adopt-halted.txt" >&2; rm -rf "$scratch"; return 1; }
+  [ ! -s "$scratch/calls-adopt.log" ] || { echo "self-test: an adopted start over a HALTED lock touched a unit" >&2; cat "$scratch/calls-adopt.log" >&2; rm -rf "$scratch"; return 1; }
+  rm -f "$scratch/state/halted-testseat-"*.lock
+  cat > "$scratch/fake-probe.py" <<'PYPROBE'
+import json
+import os
+import sys
+cmd = sys.argv[1]
+inst = os.environ.get("INST_ID", "")
+if cmd == "position":
+    rows = [{"pos": "20000000"}]
+else:
+    rows = [{"ordId": "1"}, {"ordId": "2"}]
+print(json.dumps({"cmd": cmd, "instId": inst, "rows": rows}))
+PYPROBE
+  printf '#!/bin/sh\ncase "$1" in is-active) echo active ;; *) exit 0 ;; esac\n' > "$scratch/fake-systemctl-adopt.sh"
+  chmod +x "$scratch/fake-systemctl-adopt.sh"
+  : > "$scratch/calls-adopt.log"
+  ETC_DIR=$scratch OWNER_GROUP= RUNUSER= SETTLE_S=0 RELAY_WAIT_S=1 WAIT_PORTS_BIN="$scratch/fake-wait-ports-log.sh" \
+    SYSTEMCTL_LOG="$scratch/calls-adopt.log" SYSTEMCTL=$scratch/fake-systemctl-adopt.sh JOURNALCTL=/bin/echo \
+    CALENDAR_GATE="$scratch/fake-calendar-open.py" CALENDAR_FILE="$scratch/calendar.yaml" STATE_DIR="$scratch/state" \
+    OKX_PROBE="$scratch/fake-probe.py" \
+    bash "$0" testseat > "$scratch/out-adopt-report.txt" 2>&1
+  status=$?
+  [ "$status" -eq 0 ] || { echo "self-test: an adopted start with a readable venue exited $status" >&2; cat "$scratch/out-adopt-report.txt" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'start_seat: adopted start requested: starting_position=venue-adopted adopt_over_cap=refuse' "$scratch/out-adopt-report.txt" \
+    || { echo "self-test: the adopted keys were not reported" >&2; cat "$scratch/out-adopt-report.txt" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'start_seat: venue (read-only) instrument=UP-USDT-SWAP position=20000000 (ok) pending=2 (ok)' "$scratch/out-adopt-report.txt" \
+    || { echo "self-test: the read-only venue report is wrong" >&2; cat "$scratch/out-adopt-report.txt" >&2; rm -rf "$scratch"; return 1; }
   rm -rf "$scratch"
-  echo "start_seat self-test OK (0640 on both files, the seat's own venue kept, the shared file untouched, a simulated seat refused by name, a missing seat named, a start clears a stop hold and a failed start keeps it; an active seat stops its engine before stopping/starting the relay, waits for the relay's ports, then starts the engine with no concurrent restart; a calendar-closed start refuses with the reopen hour and touches no unit, an open one starts)"
+  echo "start_seat self-test OK (0640 on both files, the seat's own venue kept, the shared file untouched, a simulated seat refused by name, a missing seat named, a start clears a stop hold and a failed start keeps it; an active seat stops its engine before stopping/starting the relay, waits for the relay's ports, then starts the engine with no concurrent restart; a calendar-closed start refuses with the reopen hour and touches no unit, an open one starts; an adopted start refuses over a dirty or HALTED lock before any unit is touched, reports the venue position/pending read-only when clear, and a flat seat prints no adopted-start line)"
   return 0
 }
 

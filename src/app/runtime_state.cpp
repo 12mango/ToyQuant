@@ -72,7 +72,14 @@ std::string runtime_state_json(const RuntimeState& state)
         << ",\"venue_rate_limited_delta\":" << state.venue_rate_limited_delta
         << ",\"venue_orders_per_second\":" << state.venue_orders_per_second
         << ",\"risk_orders_per_second\":" << state.risk_orders_per_second
-        << ",\"risk_order_burst\":" << state.risk_order_burst << "}\n";
+        << ",\"risk_order_burst\":" << state.risk_order_burst
+        << ",\"starting_position_mode\":\"" << escape(state.starting_position_mode) << "\""
+        << ",\"adopted_position_units\":" << state.adopted_position_units
+        << ",\"adoption_mark\":" << state.adoption_mark
+        << ",\"opening_equity_usd\":" << state.opening_equity_usd
+        << ",\"adopted_at_utc\":\"" << escape(state.adopted_at_utc) << "\""
+        << ",\"pending_at_start\":" << state.pending_at_start
+        << ",\"adopted_drain\":" << (state.adopted_drain ? "true" : "false") << "}\n";
     return out.str();
 }
 

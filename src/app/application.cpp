@@ -1,8 +1,10 @@
 #include "app/application.h"
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <immintrin.h>
@@ -19,6 +21,10 @@
 #include <utility>
 #include <vector>
 
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+
 #include "lines/carry_ledger.h"
 #include "accounting/portfolio.h"
 #include "lines/live_venue.h"
@@ -30,6 +36,7 @@
 #include "app/session_state.h"
 #include "app/strategy_factory.h"
 #include "app/halt_lock.h"
+#include "app/live_identity.h"
 #include "strategy/maker/ml_toxicity_model.h"
 #include "strategy/maker/ml_toxicity_flat_model.h"
 #include "app/close_out_controller.h"
@@ -108,6 +115,71 @@ std::string crossed_book_suffix(uint64_t crossed)
     if (crossed == 0) return {};
     return " crossed_book_batches=" + std::to_string(crossed);
 }
+
+// The wall clock in epoch milliseconds: the adopted start's own moment for the HALTED lock's UTC day, the ledger's
+// entry timestamp and the strategy's aging/hold seed. The market feed's events carry the same order of magnitude.
+int64_t wall_clock_ms()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+// The adopted start's exclusive lock on <state>/locks/<seat>.start, held for the process's life: a manual start racing
+// the unit, or a retry before the previous process released the lock, refuses immediately instead of interleaving two
+// cancel/adopt sequences. Flat starts do not take it (their path stays bit-identical); the lock is an `flock` on a
+// file, so a crashed process releases it automatically and the next start succeeds without a stale file to clean.
+class StartFlock
+{
+  public:
+    StartFlock() = default;
+    ~StartFlock() { release(); }
+    StartFlock(const StartFlock&) = delete;
+    StartFlock& operator=(const StartFlock&) = delete;
+
+    bool acquire(const std::string& path, std::string& error)
+    {
+        release();
+        std::error_code code;
+        std::filesystem::create_directories(std::filesystem::path(path).parent_path(), code);
+        if (code)
+        {
+            error = "cannot create " + std::filesystem::path(path).parent_path().string() + ": " + code.message();
+            return false;
+        }
+        fd_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        if (fd_ < 0)
+        {
+            error = "cannot open " + path + ": " + std::strerror(errno);
+            return false;
+        }
+        if (::flock(fd_, LOCK_EX | LOCK_NB) != 0)
+        {
+            const int saved = errno;
+            ::close(fd_);
+            fd_ = -1;
+            error = "another start holds " + path + " (a manual start or the unit is already running): " +
+                    std::strerror(saved);
+            return false;
+        }
+        path_ = path;
+        return true;
+    }
+
+    void release()
+    {
+        if (fd_ >= 0)
+        {
+            ::flock(fd_, LOCK_UN);
+            ::close(fd_);
+            fd_ = -1;
+        }
+    }
+
+  private:
+    int fd_{-1};
+    std::string path_;
+};
 
 std::string crossed_book_suffix(const L2OrderBook& book)
 {
@@ -783,22 +855,10 @@ int Application::run_l2_session_mode() const
     // A recorded order leg as the venue, the broker, the order recorder and the gateway: the chain is shared by
     // both paths, because a replay of a recorded leg is the same order path with a different engine inside it.
     session.build_order_path();
-    // The cash the ledger opens with. `--starting-cash=venue` asks the account instead of the operator, and a
-    // venue that does not answer is a run that would open on a guess.
-    const double starting_cash_usd = live_driver.starting_cash();
-    session.open_portfolio(starting_cash_usd);
-    // A resumed session puts the account back where the previous process left it and resolves every order that
-    // snapshot listed against the venue, before this process quotes anything.
-    session.resume_from_snapshot();
-    // The venue's account against the ledger's opening balance, before anything is quoted.
-    if (live_driver.enabled()) live_driver.log_start_recon(session.portfolio(), starting_cash_usd);
-    // The at=start position break is a refusal, not a warning (owner 2026-12-11): the ledger would open flat over a
-    // venue position the cap and kill switch cannot see. The dirty lock makes the next window's liquidity gate skip
-    // until an operator flattens and unlocks; the non-zero exit makes OnFailure mail the failure.
     // The dirty lock's lifecycle, inverted (owner 2026-12-11 P1): the engine writes it when it starts quoting and
     // removes it only after a clean at=end recon with a flat position. A SIGKILL therefore leaves the marker that makes
     // the next window's liquidity gate skip until an operator flattens and unlocks; the host wrapper's own write stays
-    // as the duplicate it always was.
+    // as the duplicate it always was. The path is computed before the start split because both paths need it.
     const char* seat_env = std::getenv("TOYQUANT_SEAT");
     const std::string live_seat = seat_env != nullptr ? seat_env : "";
     std::string dirty_lock_path;
@@ -806,24 +866,136 @@ int Application::run_l2_session_mode() const
     {
         const std::filesystem::path runtime_dir = std::filesystem::path(cfg_.runtime_json_path).parent_path();
         dirty_lock_path = (runtime_dir / "locks" / (live_seat + ".dirty")).string();
-        std::string error;
-        if (write_halted_lock(dirty_lock_path, "session started; removed only by a clean end recon with a flat position", error))
-            logger.log("[GATE] dirty lock written ", dirty_lock_path);
-        else
-            logger.log("[GATE] could not write the dirty lock: ", error);
     }
-    if (live_driver.enabled() && live_driver.start_position_break())
+    // Phase 3 (stateless Exchange-SSOT start): the adopted start replaces the flat open on a live order leg when
+    // `--starting-position=venue-adopted` (a ws-only key that needs `--live-orders` and `--starting-cash=venue`). The
+    // default `flat` runs the original block below unchanged -- same log lines, same venue queries, same orders.
+    const bool adopted_start = live && live_driver.enabled() && cfg_.starting_position == "venue-adopted";
+    double starting_cash_usd = cfg_.starting_cash_usd;
+    // Held for the whole session (declared here, outside the branch): the adopted start's lock is released only when
+    // this function returns, so a second start refuses while the first is running.
+    StartFlock start_lock;
+    if (adopted_start)
     {
+        // Preconditions, all fail-closed and all before the first cancel: no HALTED lock for today, no existing dirty
+        // lock (never overwritten -- the operator unlocks after human verification), and the exclusive start lock so
+        // neither a manual start nor the unit can interleave two cancel/adopt sequences. A refusal here leaves the
+        // venue untouched: no cancel, no adoption, no flatten.
+        const int64_t now_ms = wall_clock_ms();
+        if (!live_seat.empty())
+        {
+            const std::string halted_lock = halted_lock_path(live_state_dir(), live_seat, now_ms);
+            if (halted_lock_present(halted_lock))
+            {
+                logger.log("[GATE] refusing adopted start: HALTED lock ", halted_lock,
+                           " is present; verify the venue and run --ops unlock, no cancel was issued");
+                throw std::runtime_error("at=start position-adopt refused: HALTED lock present (" + halted_lock + ")");
+            }
+        }
+        if (!dirty_lock_path.empty())
+        {
+            std::error_code code;
+            if (std::filesystem::exists(dirty_lock_path, code) && !code)
+            {
+                logger.log("[GATE] refusing adopted start: dirty lock ", dirty_lock_path,
+                           " is present (the previous run's end recon was not clean); verify and run --ops unlock, no "
+                           "cancel was issued");
+                throw std::runtime_error("at=start position-adopt refused: dirty lock present (" + dirty_lock_path + ")");
+            }
+        }
+        if (!dirty_lock_path.empty())
+        {
+            const std::filesystem::path runtime_dir = std::filesystem::path(cfg_.runtime_json_path).parent_path();
+            const std::string start_lock_path = (runtime_dir / "locks" / (live_seat + ".start")).string();
+            std::string lock_error;
+            if (!start_lock.acquire(start_lock_path, lock_error))
+            {
+                logger.log("[GATE] refusing adopted start: ", lock_error);
+                throw std::runtime_error("at=start position-adopt refused: " + lock_error);
+            }
+            logger.log("[START] step=position-adopt start-lock=", start_lock_path);
+        }
+        // The sequence: capability probe (read-only) -> instrument-scoped cancel loop -> pending 0 -> two stable q
+        // reads with a pending re-check -> opening equity -> bound -> adoption values. Any unknown/over-bound refuses
+        // before a quote, with no flatten; `adopt_over_cap: drain` instead adopts closing-side-only, never flips.
+        AdoptStartResult adopted;
+        try
+        {
+            adopted = live_driver.adopt_start();
+        }
+        catch (const std::exception& refusal)
+        {
+            // A refused adopted start writes the dirty lock with its reason (an existing lock was refused above and is
+            // never overwritten), so the next window's liquidity gate skips until an operator has verified the venue
+            // state and unlocked. No adoption happened, nothing was flattened, and only this instrument's own pending
+            // loop (if any) ran before the refusal.
+            if (!dirty_lock_path.empty())
+            {
+                std::string lock_error;
+                if (write_halted_lock(dirty_lock_path,
+                                      std::string("adopted start refused: ") + refusal.what(), lock_error))
+                    logger.log("[GATE] dirty lock written ", dirty_lock_path, " (adopted start refused)");
+                else
+                    logger.log("[GATE] could not write the dirty lock: ", lock_error);
+            }
+            throw;
+        }
+        starting_cash_usd = adopted.opening_equity_usd;
+        // The ledger opens on the venue equity read at adoption; the venue's own equity is the opening cash, and the
+        // position is booked at the adoption mark with entry_fees = 0 (the pre-adoption PnL is inside opening cash).
+        session.open_portfolio(starting_cash_usd);
+        // The adoption moment is the wall clock at which the basis was taken: the strategy's aging/hold clocks and the
+        // ledger's entry timestamp are seeded there, so a pre-existing position gets a fresh full window.
+        session.adopt_start_position(adopted.q_units, adopted.mark_px, adopted.avg_px,
+                                     static_cast<uint64_t>(wall_clock_ms()), adopted.drain);
+        // The dirty lock is written after the adoption succeeds and before the first quote, as on the flat path.
         if (!dirty_lock_path.empty())
         {
             std::string error;
-            if (write_halted_lock(dirty_lock_path, "at=start position break: the venue position is not the ledger's", error))
+            if (write_halted_lock(dirty_lock_path,
+                                  "session started; removed only by a clean end recon with a flat position", error))
                 logger.log("[GATE] dirty lock written ", dirty_lock_path);
             else
                 logger.log("[GATE] could not write the dirty lock: ", error);
         }
-        logger.log("[GATE] refusing to quote: the at=start position check failed (see the [RECON] position line)");
-        throw std::runtime_error("at=start position break: a live seat may not quote with a position its ledger does not hold");
+    }
+    else
+    {
+        // The flat path, unchanged: the ledger opens on `--starting-cash` (or the venue's equity), a resumed session
+        // resolves its snapshot, and the at=start position break refuses a carried position (owner 2026-12-11).
+        // The cash the ledger opens with. `--starting-cash=venue` asks the account instead of the operator, and a
+        // venue that does not answer is a run that would open on a guess.
+        starting_cash_usd = live_driver.starting_cash();
+        session.open_portfolio(starting_cash_usd);
+        // A resumed session puts the account back where the previous process left it and resolves every order that
+        // snapshot listed against the venue, before this process quotes anything.
+        session.resume_from_snapshot();
+        // The venue's account against the ledger's opening balance, before anything is quoted.
+        if (live_driver.enabled()) live_driver.log_start_recon(session.portfolio(), starting_cash_usd);
+        // The at=start position break is a refusal, not a warning (owner 2026-12-11): the ledger would open flat over a
+        // venue position the cap and kill switch cannot see. The dirty lock makes the next window's liquidity gate skip
+        // until an operator flattens and unlocks; the non-zero exit makes OnFailure mail the failure.
+        if (!dirty_lock_path.empty())
+        {
+            std::string error;
+            if (write_halted_lock(dirty_lock_path, "session started; removed only by a clean end recon with a flat position", error))
+                logger.log("[GATE] dirty lock written ", dirty_lock_path);
+            else
+                logger.log("[GATE] could not write the dirty lock: ", error);
+        }
+        if (live_driver.enabled() && live_driver.start_position_break())
+        {
+            if (!dirty_lock_path.empty())
+            {
+                std::string error;
+                if (write_halted_lock(dirty_lock_path, "at=start position break: the venue position is not the ledger's", error))
+                    logger.log("[GATE] dirty lock written ", dirty_lock_path);
+                else
+                    logger.log("[GATE] could not write the dirty lock: ", error);
+            }
+            logger.log("[GATE] refusing to quote: the at=start position check failed (see the [RECON] position line)");
+            throw std::runtime_error("at=start position break: a live seat may not quote with a position its ledger does not hold");
+        }
     }
     session.build_pipeline();
     // The live pump runs for the whole session, not only around the close-out: the kill switch's own exit goes through
