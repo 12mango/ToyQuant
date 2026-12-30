@@ -1,43 +1,29 @@
 {
-  "equity_usd": 1970.76,
-  "note": "2026-12-30 03:05 HKT owner-delegated ramp: UP N1075K12 (ceiling 193.5, stop 23.58, exp 193.5, share 0.09819, peak 364=$150.33) + AEON $400 (ceiling 600, stop 62.27, exp 600, share 0.30445, peak 3645=$466.56) + NES 53.80 + DNA 77.40(stress declared). sum ceilings $924.70 <= 2956.14; declared stops 62.27+23.58+DNA 23.80+NES 26.90=$136.55; E_min(β07)=$1,950.71 <= equity $1,970.76 (zero top-up); β15=$910.33 (β15 not on main; main default 0.07). Real-tail stop policy B = max(2*|worst-1d|, cumDD); rollback profiles canary $4.80 / pathb N860K12.",
+  "equity_usd": 1960.84,
+  "note": "2026-12-30 Step 1 ex-DNA cleanup (NES retired, DNA residual removed): active seats are UP N1075K12 + AEON $400, both unchanged in Step 1. UP ceiling 193.5, stop 23.58, share 0.0986822; AEON ceiling 600, stop 62.27, share 0.3059913; total_share 0.4046735. Sum ceilings 793.50 <= max_total_ceiling_usd 2941.26 (1.5 x 1960.84). Active stops 85.85 -> E07 1226.43, buffer +734.41 at 1960.84; survival beta 15% bound 294.13, E15 572.33. Policy-B stop = max(2*|worst-1d|, cumDD). Rollback: UP pathb N860K12 / AEON canary $4.80. NES/DNA are retired; their profiles/floors kept as historical admission records.",
   "seats": {
-    "dna": {
-      "ct_val": 10.0,
-      "mark": 0.137,
-      "note": "V1 freeze 2026-12-26: full-size dna_p2_allbps (target $4.30/K12 -> L_max $51.6, exposure $77.4, stop $25.8; clip 1 ct / inventory cap 50 ct, USD cap binds). 47d P2 +$29.50 (32/47); W8 12-22..25 -$1.93 holiday carry/adverse-selection stretch (OKX share 57.8% sustained, at-fill capture intact, 12-26 OOS +$0.845); tape mk3m negative residual risk accepted with pre-registered rollback triggers.",
-      "peak_contracts": 50.0,
-      "share": 0.03927
-    },
-    "nes": {
-      "ct_val": 10.0,
-      "mark": 0.2008,
-      "note": "the all-day table (owner 2026-12-08): 06:00-09:00 at +25 % (peak 23.75 + 2 x 1.25 = 26.25 contracts = 52.71 USD), every other hour 1/19; the ceiling 53.80 = 0.05436 x the 989.80 equity. The 06:00-09:00 +25 % arm is the only size step that passed the four-subset bar; the evening +25 % (even days negative) is not used.",
-      "peak_contracts": 26.25,
-      "share": 0.0273
-    },
     "up": {
       "ct_val": 10.0,
       "mark": 0.0413,
       "peak_contracts": 364,
-      "share": 0.0981855,
+      "share": 0.0986822,
       "window": {
         "start": "00:00",
         "stop": "24:00"
       },
-      "note": "UP N1075K12 (2026-12-30 03:05 HKT owner-delegated ramp): Q20/K12, N0 $10.75 -> L_max $129.0; real-tail stop policy B $23.58; exposure/ceiling $193.5 = 1.5*129; share 0.09819 = 193.5/1970.76; peak_contracts 364 = L0_ct(0.0413) 312 + 2*clip 26 = $150.33 <= 193.5; E_min 23.58/0.07=$336.86; clean 85/85 (+$207.11, DD 17.23, worst -11.79); rollback pathb N860K12."
+      "note": "UP N1075K12 (current live; unchanged in Step 1): Q20/K12, N0 $10.75 -> L_max $129.0; real-tail stop policy B $23.58; exposure/ceiling $193.5 = 1.5*129; share 0.09868 = 193.5/1960.84; peak_contracts 364 at mark 0.0413; clean 85/85 (+$207.11, DD 17.23, worst -11.79); rollback pathb N860K12."
     },
     "aeon": {
       "ct_val": 10.0,
       "mark": 0.0128,
       "peak_contracts": 3645,
-      "share": 0.3044511,
+      "share": 0.3059913,
       "window": {
         "start": "00:01",
         "stop": "24:00"
       },
-      "note": "AEON $400 (2026-12-30 03:05 HKT owner-delegated ramp): base P2 K12, N0 $33.3333 -> L_max $400; real-tail stop policy B $62.27; exposure/ceiling $600 = 1.5*400; share 0.30445 = 600/1970.76; peak_contracts 3645 = L0_ct(0.0128) 3125 + 2*clip 260 = $466.56 <= 600; E_min 62.27/0.07=$889.57; $400 clean 85/85 (+$322.52, DD 62.27, worst -27.28); $500 fail; $600 venue cap; rollback canary $4.80."
+      "note": "AEON $400 (unchanged): base P2 K12, N0 $33.3333 -> L_max $400; real-tail stop policy B $62.27; exposure/ceiling $600 = 1.5*400; share 0.30599 = 600/1960.84; peak_contracts 3645 at mark 0.0128 = $466.56 <= 600; $400 clean 85/85 (+$322.52, DD 62.27, worst -27.28); rollback canary $4.80."
     }
   },
-  "total_share": 0.4692066
+  "total_share": 0.4046735
 }
