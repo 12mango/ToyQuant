@@ -466,8 +466,8 @@
   },
   "engine.kill_switch_loss_usd": {
     "authority": "OWNER_ONLY",
-    "derived_from": "beta_eq * E with beta 0.07 (owner 2026-12-06), bounded below by k * Cap_eff * sigma_win (tools/study/window_sigma.py); the live stop is 32 ; under --usd-cap-k: s*K*N0 with s=engine.usd_cap_stop_mult (default 1.860465)",
-    "evidence_ref": "owner decision 2026-12-06 (the tail is the daily loss kill switch; beta 0.05 -> 0.07, stop 24.9 -> 32 in [29.70, 34.1])",
+    "derived_from": "beta_eq * E with beta 0.15 (owner 2026-12-30; prior 0.07 of 2026-12-06), bounded below by k * Cap_eff * sigma_win (tools/study/window_sigma.py); the live stop is 32 ; under --usd-cap-k: s*K*N0 with s=engine.usd_cap_stop_mult (default 1.860465)",
+    "evidence_ref": "owner decision 2026-12-06 (tail kill switch; beta 0.05 -> 0.07) and 2026-12-30 (beta 15% survival bound); stop 24.9 -> 32 in [29.70, 34.1]",
     "kind": "derived",
     "okx_status": "active",
     "quadrant": "boundary",

@@ -30,7 +30,7 @@ of the answer:
 The invariants are arithmetic about a *file*, not about a *session*: they cannot know that the venue's book was thin or
 that the feed died. What they can do is refuse the combinations this repository has actually shipped, and name the
 failure each one was written from. `--usd-cap-k K` adds the Chain 1 declaration (`L_max,USD = K*N0`, linked stop and
-exposure, the equity floor `stop/0.07`, the 750/1.5x account bounds) and, with `--seats`, the manifest/profile/share
+exposure, the equity floor `stop/0.15`, the 750/1.5x account bounds) and, with `--seats`, the manifest/profile/share
 chain; `--seats` alone audits that chain without failing on the one pre-existing gap (DNA's 1.5x manifest ceiling).
 """
 import argparse
@@ -565,6 +565,28 @@ def invariants(values, equity, price, sigma, k, beta, ct_val):
     if cap > 0.0 and peak_usd > cap + 1e-9:
         problems.append(f"overshoot: the ladder peaks at {peak_contracts:g} contracts = {peak_usd:.2f} USD and "
                         f"max_exposure_usd is {cap:.2f}: the cap clips the ladder instead of bounding it")
+    # The live adapter's per-order notional bound (live_venue.cpp:122-127): an opening order whose notional is above
+    # link.venue_max_notional is refused BEFORE the wire and counted only as refused_by_adapter -- invisible to the
+    # venue, the fills and the record. The clip is target_notional/(P*ctVal) rounded to whole contracts (order_size
+    # when target_notional_usd is unset); round() can land half a contract above N0, and the price drifts on the day,
+    # so the check holds the wall to the rounded clip plus its own rounding headroom (0.5*P*ctVal). Measured
+    # 2026-12-30: the $50 wall passed every gate on AEON $600/$800/$1000 ($50.33/$66.93/$83.59 max clips) while a
+    # live $800 seat would refuse 100% of its opening quotes.
+    # OPENING CLIP ONLY: the adapter caps apply only when `!order.reduce_only` (live_venue.cpp:114-128); the reduce-only
+    # close path (live_venue.cpp:131-137) sends CLOSE and is deliberately exempt. `invariants` describes an opening
+    # quote (target_notional / order_size), so nothing here walls a reduce-only close or a flatten.
+    wall = number(values, ("link", "venue_max_notional"))
+    if wall > 0.0 and price > 0.0 and ct_val > 0.0:
+        clip_ct = (round(target_notional / (price * ct_val)) if target_notional > 0.0 else size)
+        clip_usd = clip_ct * price * ct_val
+        headroom = 0.5 * price * ct_val
+        if clip_usd > wall + 1e-9:
+            problems.append(f"adapter wall: opening clip {clip_ct:g} contracts = {clip_usd:.2f} USD > "
+                            f"link.venue_max_notional {wall:.2f}: the adapter refuses every opening order before the wire")
+        elif clip_usd + headroom > wall + 1e-9:
+            problems.append(f"adapter wall: opening clip {clip_usd:.2f} USD fits link.venue_max_notional {wall:.2f} "
+                            f"only without rounding headroom (0.5*P*ctVal = {headroom:.2f} -> {clip_usd + headroom:.2f}); "
+                            f"a higher price or a rounding step would refuse opening orders")
     needed = 2 * (1 + layers)
     if burst > 0.0 and burst < needed:
         problems.append(f"burst: order_burst {burst:g} is below 2*(1+extra_layers) = {needed:g}, so one two-sided "
@@ -811,7 +833,7 @@ def load_profile_values(paths):
     return values
 
 
-def usd_cap_checks(values, k, equity, beta=0.07, seats_path=None, profile_path="", seats_dir=None, root=None,
+def usd_cap_checks(values, k, equity, beta=0.15, seats_path=None, profile_path="", seats_dir=None, root=None,
                   policy_path=None):
     """Chain 1: one declaration, and equity as a feasibility bound rather than a formula for the ceiling.
 
@@ -910,6 +932,23 @@ def usd_cap_checks(values, k, equity, beta=0.07, seats_path=None, profile_path="
                         f"Chain 1 peak {expected_peak} ct at mark {mark:g} (L0_ct {effective_cap} + "
                         f"(1+extra_layers)*clip {clip_ct}); the 1.0x peak would be understated -- re-derive it under the "
                         f"A4 guard")
+                # The adapter's per-order wall must cover the opening clip at the seat's own mark plus rounding
+                # headroom, or every opening order is refused before the wire (live_venue.cpp:122-127).
+                # OPENING CLIP ONLY: the adapter wall is exempt for reduce-only closes (live_venue.cpp:114-128 vs
+                # 131-137); this checks the opening clip at the seat's mark, never a reduce-only close/flatten.
+                wall = number(values, ("link", "venue_max_notional"))
+                if wall > 0.0:
+                    clip_usd = clip_ct * mark * seat_ct
+                    headroom = 0.5 * mark * seat_ct
+                    if clip_usd > wall + 1e-9:
+                        problems.append(
+                            f"usd-cap: adapter wall link.venue_max_notional {wall:.2f} < opening clip {clip_ct} ct = "
+                            f"{clip_usd:.2f} USD at mark {mark:g}: the adapter refuses every opening order before the wire")
+                    elif clip_usd + headroom > wall + 1e-9:
+                        problems.append(
+                            f"usd-cap: adapter wall link.venue_max_notional {wall:.2f} covers the opening clip "
+                            f"{clip_usd:.2f} USD at mark {mark:g} only without rounding headroom "
+                            f"(0.5*P*ctVal -> {clip_usd + headroom:.2f}); a higher price would refuse opening orders")
         policy = yaml.safe_load(Path(policy_path or ACCOUNT_POLICY).read_text()) or {}
         budget = float(policy.get("max_total_ceiling_usd") or 0.0)
         ratio = float(policy.get("max_ceiling_to_equity") or 0.0)
@@ -946,7 +985,35 @@ def usd_cap_line(summary):
     return "[USD-CAP] " + " ".join(parts)
 
 
-def seats_profiles_sweep(seats_path, seats_dir=None, root=None, beta=0.07):
+def stop_sum_check(stops, beta, equity, exclude=(), block=False):
+    """Audit the account-level sum of seat stops against beta*E (owner policy gap found 2026-12-30).
+
+    `check_params` checks each seat's `stop <= beta*E` but never sums stops; an 8x UP + AEON $400 book can pass every
+    gate with sum(stops) 150.77 > beta*E 137.26. This audit is a **warning by default** (it appends one `[STOP-SUM]`
+    line and changes no exit status); `--stop-sum-block` turns an excess into a problem. `exclude` names retired/stress
+    rows (e.g. dna,nes) so the active set can be audited separately; the line names included/excluded seats.
+    """
+    excluded = set(exclude or ())
+    included = {name: float(value) for name, value in stops.items() if name not in excluded}
+    total = sum(included.values())
+    beta_e = beta * equity
+    excess = total - beta_e
+    status = "WARN" if excess > 1e-9 else "OK"
+    names = ",".join(sorted(included)) or "none"
+    excluded_names = ",".join(sorted(excluded)) or "none"
+    line = (f"[STOP-SUM] seats={len(included)} stops={total:.2f} beta_E={beta_e:.2f} "
+            f"excess={excess:+.2f} status={status} included={names} excluded={excluded_names} "
+            f"basis={beta:g} (warning only; --stop-sum-block fails)")
+    problems = []
+    if block and excess > 1e-9:
+        problems.append(
+            f"stop-sum: sum of stops {total:.2f} > beta_eq*E = {beta_e:.2f} by {excess:.2f} "
+            f"(included={names}; excluded={excluded_names}); top up or reduce -- policy is block")
+    return line, problems
+
+
+def seats_profiles_sweep(seats_path, seats_dir=None, root=None, beta=0.15, stop_sum_exclude=(),
+                         stop_sum_block=False, stop_sum_beta=0.07):
     """Hold every manifest's profile through the Chain-1 derivation against seats_risk.json.
 
     2026-12-30 audit: `--seats` trusts `peak_contracts` in the risk row, and `verify_l2` did not run `--profile ...
@@ -969,6 +1036,7 @@ def seats_profiles_sweep(seats_path, seats_dir=None, root=None, beta=0.07):
     manifests = sorted(seats_dir.glob("*.yaml"))
     problems, lines, skipped = [], [], []
     checked = 0
+    stops = {}
     for manifest_path in manifests:
         seat = manifest_path.stem
         manifest = yaml.safe_load(manifest_path.read_text(errors="replace")) or {}
@@ -989,7 +1057,11 @@ def seats_profiles_sweep(seats_path, seats_dir=None, root=None, beta=0.07):
         for problem in chain_problems:
             problems.append(f"{seat}: {problem}")
         if chain_summary is not None:
+            stops[seat] = chain_summary.get("stop", 0.0)
             lines.append(f"[{seat}] {usd_cap_line(chain_summary)} ({len(chain_problems)} problem(s))")
+    stop_line, stop_problems = stop_sum_check(stops, stop_sum_beta, equity, stop_sum_exclude, stop_sum_block)
+    lines.append(stop_line)
+    problems.extend(stop_problems)
     return problems, lines, {"seats": len(manifests), "checked": checked, "skipped": skipped}
 
 
@@ -1077,23 +1149,38 @@ def self_test():
     clip_case = {**clean, ("engine", "target_notional_usd"): "4.30", ("engine", "max_exposure_usd"): "26.0"}
     clip_problems = invariants(clip_case, equity=499.17, price=0.036, sigma=0.07455, k=2.0, beta=0.07, ct_val=10.0)
     assert any("overshoot" in problem for problem in clip_problems), clip_problems
+    # The adapter wall: a $4 wall under a $4.32 opening clip is refused, a $50 wall is clean.
+    wall_low = invariants({**clip_case, ("link", "venue_max_notional"): "4.0"}, equity=499.17, price=0.036,
+                          sigma=0.07455, k=2.0, beta=0.07, ct_val=10.0)
+    assert any("adapter wall" in problem and "link.venue_max_notional 4.00" in problem
+               for problem in wall_low), wall_low
+    wall_ok = invariants({**clip_case, ("link", "venue_max_notional"): "50"}, equity=499.17, price=0.036,
+                         sigma=0.07455, k=2.0, beta=0.07, ct_val=10.0)
+    assert not any("adapter wall" in problem for problem in wall_ok), wall_ok
+    # A wall that covers the clip but not its rounding headroom (clip $4.32 + 0.5*P*ctVal $0.18 > $4.40) is named.
+    wall_head = invariants({**clip_case, ("link", "venue_max_notional"): "4.40"}, equity=499.17, price=0.036,
+                           sigma=0.07455, k=2.0, beta=0.07, ct_val=10.0)
+    assert any("adapter wall" in problem and "without rounding headroom" in problem for problem in wall_head), wall_head
     # Chain 1: one declaration (L_max = K*N0, stop = s*L_max, exposure = e*L_max); the equity is the survival bound.
     k12 = {("engine", "target_notional_usd"): "4.30", ("engine", "kill_switch_loss_usd"): "96",
            ("engine", "max_exposure_usd"): "398.4", ("engine", "order_size"): "100000000",
            ("engine", "inventory_limit"): "1500000000", ("engine", "extra_layers"): "1"}
-    cprobs, s12 = usd_cap_checks(k12, 12.0, 1371.43)
+    cprobs, s12 = usd_cap_checks(k12, 12.0, 1371.43, beta=0.07)
     assert cprobs == [], cprobs
+    # Owner 2026-12-30: the survival beta is 15%; the default derives E_min = stop/0.15 and beta_E = 0.15*E.
+    c15, s15 = usd_cap_checks(k12, 12.0, 1371.43)
+    assert c15 == [] and abs(s15["beta"] - 0.15) < 1e-12 and abs(s15["e_min"] - 640.0) < 0.01, (c15, s15)
     assert abs(s12["l_max"] - 51.6) < 1e-9 and abs(s12["e_min"] - 1371.4286) < 0.01, s12
     assert abs(s12["exposure"] - 398.4) < 1e-9 and abs(s12["stop"] - 96.0) < 1e-9, s12
-    short = usd_cap_checks(k12, 12.0, 970.79)[0]
+    short = usd_cap_checks(k12, 12.0, 970.79, beta=0.07)[0]
     assert any("> beta_eq*E" in p and "1371.43" in p and "400.64" in p for p in short), short
     assert any("kill_switch_loss_usd" in p for p in usd_cap_checks(
-        {**k12, ("engine", "kill_switch_loss_usd"): "32"}, 12.0, 1371.43)[0])
+        {**k12, ("engine", "kill_switch_loss_usd"): "32"}, 12.0, 1371.43, beta=0.07)[0])
     assert any("max_exposure_usd" in p for p in usd_cap_checks(
-        {**k12, ("engine", "max_exposure_usd"): "132.8"}, 12.0, 1371.43)[0])
+        {**k12, ("engine", "max_exposure_usd"): "132.8"}, 12.0, 1371.43, beta=0.07)[0])
     # The K=4 anchor is the tree's 1x point (L_max 17.20, stop 32, exposure 132.80), which today's profile already is.
     c4, s4 = usd_cap_checks({**k12, ("engine", "kill_switch_loss_usd"): "32",
-                            ("engine", "max_exposure_usd"): "132.8"}, 4.0, 970.788)
+                            ("engine", "max_exposure_usd"): "132.8"}, 4.0, 970.788, beta=0.07)
     assert c4 == [] and abs(s4["top_up"] - (32.0 / 0.07 - 970.788)) < 0.01 and s4["top_up"] < 0, (c4, s4)
     # The three declarations of one ceiling: manifest ceiling == profile max_exposure_usd == share x equity.
     with tempfile.TemporaryDirectory() as tmp:
@@ -1136,16 +1223,20 @@ def self_test():
         chain_path.write_text(_json.dumps(chain), encoding="utf-8")
         policy = root / "account_policy.yaml"
         policy.write_text("max_total_ceiling_usd: 2057.14\nmax_ceiling_to_equity: 1.5\n", encoding="utf-8")
-        cprobs, csum = usd_cap_checks(k12, 12.0, 1371.43, seats_path=chain_path, profile_path="profiles/a.yaml",
+        cprobs, csum = usd_cap_checks(k12, 12.0, 1371.43, beta=0.07, seats_path=chain_path, profile_path="profiles/a.yaml",
                                      seats_dir=seats_dir, root=root, policy_path=policy)
         assert cprobs == [], cprobs
         assert abs(csum["sum_ceilings"] - 784.72) < 0.01 and abs(csum["budget"] - 2057.14) < 0.01, csum
+        cwall = usd_cap_checks({**k12, ("link", "venue_max_notional"): "4.0"}, 12.0, 1371.43, beta=0.07,
+                               seats_path=chain_path, profile_path="profiles/a.yaml", seats_dir=seats_dir,
+                               root=root, policy_path=policy)[0]
+        assert any("adapter wall" in p and "link.venue_max_notional 4.00" in p for p in cwall), cwall
         policy.write_text("max_total_ceiling_usd: 750\nmax_ceiling_to_equity: 1.5\n", encoding="utf-8")
-        c750 = usd_cap_checks(k12, 12.0, 1371.43, seats_path=chain_path, profile_path="profiles/a.yaml",
+        c750 = usd_cap_checks(k12, 12.0, 1371.43, beta=0.07, seats_path=chain_path, profile_path="profiles/a.yaml",
                              seats_dir=seats_dir, root=root, policy_path=policy)[0]
         assert any("max_total_ceiling_usd 750.00" in p and "34.72" in p and "2057.14" in p for p in c750), c750
         (seats_dir / "a.yaml").write_text("instrument: X\nprofile: profiles/a.yaml\nceiling: 132.8\n", encoding="utf-8")
-        cmanifest = usd_cap_checks(k12, 12.0, 1371.43, seats_path=chain_path, profile_path="profiles/a.yaml",
+        cmanifest = usd_cap_checks(k12, 12.0, 1371.43, beta=0.07, seats_path=chain_path, profile_path="profiles/a.yaml",
                                   seats_dir=seats_dir, root=root, policy_path=policy)[0]
         assert any("ceiling 132.80 != e*L_max = 398.40" in p for p in cmanifest), cmanifest
     # Chain 1 live key auto-read: invariants uses L0_ct(P) as the effective cap (the inventory_limit placeholder is not
@@ -1245,6 +1336,15 @@ def self_test():
     specs = {"engine.x": {"quadrant": "boundary", "kind": "derived", "authority": "OWNER_ONLY", "unit": "usd",
                           "evidence_ref": "a row", "okx_status": "cold", "reopen_conditions": "a row"}}
     assert any("derived_from" in problem for problem in schema_problems(specs)), schema_problems(specs)
+    # Stop-sum audit: warning by default, exclusion names retired rows, --stop-sum-block can fail.
+    stop_line, stop_problems = stop_sum_check({"a": 100.0, "b": 50.0}, 0.07, 2000.0)
+    assert "stops=150.00 beta_E=140.00 excess=+10.00 status=WARN included=a,b excluded=none" in stop_line, stop_line
+    assert stop_problems == [], stop_problems
+    stop_line, stop_problems = stop_sum_check({"a": 100.0, "b": 50.0}, 0.07, 2000.0, exclude=("b",))
+    assert "stops=100.00 beta_E=140.00 excess=-40.00 status=OK included=a excluded=b" in stop_line, stop_line
+    assert stop_problems == [], stop_problems
+    _line, stop_problems = stop_sum_check({"a": 100.0, "b": 50.0}, 0.07, 2000.0, block=True)
+    assert any("stop-sum: sum of stops 150.00 > beta_eq*E = 140.00 by 10.00" in p for p in stop_problems), stop_problems
     # `--seats-profiles`: the sweep that catches a stale peak_contracts (the 2026-12-30 UP 288-vs-291 gap). A synthetic
     # manifest+profile+seats_risk tree: good passes, a peak 5 ct below the Chain-1 ladder is named with the seat.
     with tempfile.TemporaryDirectory() as sweep_tmp:
@@ -1256,7 +1356,7 @@ def self_test():
             "ports:\n  market: 8795\n  order: 8796\ncontract_size: 10\ntick_size: 0.00001\nlot_size: 1\n"
             "window:\n  start: \"00:01\"\n  stop: \"24:00\"\nbar: self-test\n")
         (sroot / "profiles" / "x.yaml").write_text(
-            "link:\n  market_endpoint: 127.0.0.1:8795\n  venue_endpoint: 127.0.0.1:8796\n"
+            "link:\n  market_endpoint: 127.0.0.1:8795\n  venue_endpoint: 127.0.0.1:8796\n  venue_max_notional: 50\n"
             "engine:\n  symbol: X-USDT-SWAP\n  strategy: active_l2\n  target_notional_usd: 0.40\n"
             "  usd_cap_k: 12\n  usd_cap_stop_mult: 0.5\n  usd_cap_exposure_mult: 1.5\n"
             "  kill_switch_loss_usd: 2.40\n  max_exposure_usd: 7.20\n  extra_layers: 1\n"
@@ -1279,10 +1379,30 @@ def self_test():
             risk_path, seats_dir=sroot / "config" / "seats", root=sroot)
         assert any("x: usd-cap:" in problem and "peak_contracts 38 is below the Chain 1 peak 43" in problem
                    for problem in stale_problems), stale_problems
+        # `--seats-profiles` wall↔clip at the row's mark (opening clip only): the synthetic clip is 3 ct = $0.384 at
+        # mark 0.0128 (headroom 0.5*P*ctVal = $0.064). A wall of $0.20 refuses the clip; a wall of $0.40 covers the
+        # clip only without headroom; a $50 wall is clean.
+        risk["seats"]["x"]["peak_contracts"] = 43.0
+        risk_path.write_text(json.dumps(risk))
+        xprofile = sroot / "profiles" / "x.yaml"
+        xgood = xprofile.read_text()
+        xprofile.write_text(xgood.replace("  venue_max_notional: 50\n", "  venue_max_notional: 0.20\n"))
+        low_wall, _lw, _lc = seats_profiles_sweep(risk_path, seats_dir=sroot / "config" / "seats", root=sroot)
+        assert any("x: usd-cap: adapter wall" in p and "link.venue_max_notional 0.20" in p and "at mark 0.0128" in p
+                   for p in low_wall), low_wall
+        xprofile.write_text(xgood.replace("  venue_max_notional: 50\n", "  venue_max_notional: 0.40\n"))
+        head_wall, _hw, _hc = seats_profiles_sweep(risk_path, seats_dir=sroot / "config" / "seats", root=sroot)
+        assert any("x: usd-cap: adapter wall" in p and "without rounding headroom" in p
+                   for p in head_wall), head_wall
+        xprofile.write_text(xgood)
+        clean_wall, _cw, _cc = seats_profiles_sweep(risk_path, seats_dir=sroot / "config" / "seats", root=sroot)
+        assert not clean_wall, clean_wall
     print("check_params self-test OK (the clean profile passes, six mutations each name their invariant, the target-notional "
           "clip, the USD-ized cap declaration and the ceiling/share chain are pinned, a derived dollar without a "
           "formula is refused, the conflict lint passes the legal profiles and names a silent override, an ignored "
-          "inventory cap and a deprecated key, and the seat-profile sweep passes a clean tree and names a stale peak)")
+          "inventory cap and a deprecated key, and the seat-profile sweep passes a clean tree, names a stale peak and "
+          "enforces the opening-clip adapter wall at the row's mark with rounding headroom; reduce-only closes are exempt "
+          "by construction; and the stop-sum audit warns, excludes and blocks as named)")
     return 0
 
 
@@ -1322,7 +1442,7 @@ def main(argv):
     parser.add_argument("--sigma", type=float, default=0.0,
                         help="sigma_win as a fraction (tools/study/window_sigma.py prints it)")
     parser.add_argument("--k", type=float, default=2.0, help="the stop's multiple of sigma")
-    parser.add_argument("--beta", type=float, default=0.07, help="the equity fraction a session may lose (owner 2026-12-06)")
+    parser.add_argument("--beta", type=float, default=0.15, help="the equity fraction a session may lose (owner 2026-12-30: 15%%; prior 7%%)")
     parser.add_argument("--ct-val", type=float, default=10.0, help="coins per contract, the venue's ctVal")
     parser.add_argument("--coverage", action="store_true", help="print the keys the registry has not classified")
     parser.add_argument("--self-test", action="store_true")
@@ -1337,6 +1457,12 @@ def main(argv):
                              "kill_switch_loss_usd = s*L_max, max_exposure_usd = e*L_max (s/e from engine.usd_cap_stop_mult/usd_cap_exposure_mult, defaults 1.860465/7.720930); needs "
                              "--profile and --equity; with --seats also holds the manifest ceiling, the seats_risk.json "
                              "share and the account policy's 750/1.5x to the same numbers")
+    parser.add_argument("--stop-sum-exclude", default="",
+                        help="comma list of seat names excluded from the --seats-profiles stop-sum audit (e.g. dna,nes)")
+    parser.add_argument("--stop-sum-block", action="store_true",
+                        help="turn a sum(stops) > stop-sum-beta*E excess into a check_params problem (default: warning only)")
+    parser.add_argument("--stop-sum-beta", type=float, default=0.07,
+                        help="basis of the stop-sum buffer audit (default 0.07 = Policy-B E07; survival --beta is separate)")
     parser.add_argument("--seats-profiles", nargs="?", const=str(SEATS_RISK), default=None, metavar="JSON",
                         help="sweep every config/seats/<name>.yaml profile through the Chain-1 derivation (same checks "
                              "as --profile <p> --usd-cap-k <K> --seats: share, ceiling, ladder peak at the row's mark, "
@@ -1374,7 +1500,10 @@ def main(argv):
               f"annotations={total_annotations}")
         return 1 if (total_errors or total_warnings) else 0
     if args.seats_profiles:
-        sweep_problems, sweep_lines, sweep_counts = seats_profiles_sweep(args.seats_profiles)
+        stop_sum_exclude = [name.strip() for name in args.stop_sum_exclude.split(",") if name.strip()]
+        sweep_problems, sweep_lines, sweep_counts = seats_profiles_sweep(
+            args.seats_profiles, stop_sum_exclude=stop_sum_exclude, stop_sum_block=args.stop_sum_block,
+            stop_sum_beta=args.stop_sum_beta)
         for line in sweep_lines:
             print(line)
         for problem in sweep_problems:

@@ -91,6 +91,197 @@ calendar_precheck() {  # calendar_precheck <seat>: refuse a maintenance/start ac
   esac
 }
 
+# ---- the restart open-state guard (2026-12-30 ledger-break incident; R4 Phase A fail-closed fix) -------------------
+# `restart` may not run over a position or resting order: restarting an active seat on 2026-12-30 03:26 HKT orphaned
+# fills and broke the UP/AEON ledgers. The 8bb3d7d guard refused only an ACTIVE seat, read pending through `grep -c`
+# (a failed query read as 0), ignored non-active units, and parsed only the first name of a comma list. This version:
+#   * always queries the venue for the target seat, whatever the unit state (no "inactive means skip");
+#   * fails closed on ANY position/pending query error, unparseable answer, instrument mismatch or unknown instrument,
+#     regardless of what the other query said;
+#   * refuses when position != 0 or pending != 0 in any unit state;
+#   * refuses a comma list / non-seat name before any probe (a restart is one seat);
+#   * keeps exit 9 and the existing `restart: REFUSED <seat>: active with position='...' pending=...` message for an
+#     active seat with open state;
+#   * treats ALLOW_OPEN=1 as an audited override: it requires ALLOW_OPEN_REASON, appends a who/why/target/state/position/
+#     pending record to $RG_OPEN_AUDIT_LOG (default /var/lib/toyquant/restart-allow-open.log), and prints it.
+# The command paths are env-overridable so the R4 self-test harness can run this exact function with stubs; every
+# default is the production path. `restart-check` runs the same function read-only and touches no unit.
+RG_SUDO=${RG_SUDO-sudo}
+RG_SYSTEMCTL=${RG_SYSTEMCTL:-systemctl}
+RG_SEAT_INVENTORY=${RG_SEAT_INVENTORY:-/tmp/toyquant-seat-inventory.sh}
+RG_OKX_PROBE=${RG_OKX_PROBE:-${TOOL:-/tmp/toyquant-okx-probe.py}}
+RG_OPEN_AUDIT_LOG=${RG_OPEN_AUDIT_LOG:-/var/lib/toyquant/restart-allow-open.log}
+
+rg_unit_state() {  # rg_unit_state <seat>: systemd's ActiveState for the seat's engine (never fails the caller)
+  $RG_SUDO $RG_SYSTEMCTL is-active "toyquant-live@$1" 2>/dev/null || true
+}
+
+rg_instrument() {  # rg_instrument <seat>: the seat's RELAY_INSTRUMENT (or live yaml symbol), empty when unknown
+  $RG_SUDO bash "$RG_SEAT_INVENTORY" --facts "$1" 2>/dev/null | sed -n 's/^instrument=//p' | head -1
+}
+
+rg_audit_allow_open() {  # rg_audit_allow_open <seat> <mode> <state> <position> <pending> <reason>
+  local seat=$1 mode=$2 state=$3 pos=$4 pend=$5 reason=$6 actor login host ssh run line
+  actor=${ACTOR:-${GITHUB_ACTOR:-}}
+  [ -n "$actor" ] || actor=${SUDO_USER:-${USER:-unknown}}
+  login=${LOGNAME:-${USER:-unknown}}
+  host=$(hostname 2>/dev/null || echo unknown)
+  ssh=${SSH_CONNECTION:-none}
+  run=${RUN_ID:-${GITHUB_RUN_ID:-none}}
+  line=$(printf 'ts=%s event=allow_open mode=%s seat=%s state=%s position=%s pending=%s reason=%q actor=%s login=%s run=%s host=%s ssh=%q' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$mode" "$seat" "$state" "$pos" "$pend" "$reason" "$actor" "$login" "$run" "$host" "$ssh")
+  $RG_SUDO mkdir -p "$(dirname "$RG_OPEN_AUDIT_LOG")" 2>/dev/null || true
+  # Fail closed: an override that cannot be written to the audit log is not an audited override. The caller refuses.
+  if ! printf '%s\n' "$line" | $RG_SUDO tee -a "$RG_OPEN_AUDIT_LOG" >/dev/null 2>&1; then
+    echo "restart: ALLOW_OPEN audit could not be written: $RG_OPEN_AUDIT_LOG" >&2
+    return 1
+  fi
+  $RG_SUDO chmod 0640 "$RG_OPEN_AUDIT_LOG" 2>/dev/null || true
+  echo "restart: ALLOW_OPEN audited: $line"
+  return 0
+}
+
+restart_open_guard() {  # restart_open_guard <raw-seat> <restart|check>: 0 = safe/overridden, 9 = refused (no unit touched)
+  local raw=${1:-up} mode=${2:-restart} seat state inst tmp pos_rc pend_rc parsed rg_error rg_pos rg_pend
+  local reason="" active=0 allow_open=${ALLOW_OPEN:-} allow_reason=${ALLOW_OPEN_REASON:-} who pos_disp pend_disp
+  # One seat per restart. A comma list is the `--ops seat` renderer's input, never a restart's: the 8bb3d7d guard took
+  # the first name and the branch then passed the whole list to systemctl. Refuse before any probe or unit call.
+  case "$raw" in
+    *[!a-z0-9]*)
+      echo "restart: REFUSED ${raw}: a seat is lower-case letters and digits, and a restart takes ONE seat (comma lists are not accepted)." >&2
+      echo "restart: no unit touched; dispatch each seat separately." >&2
+      return 9
+      ;;
+  esac
+  seat=$raw
+  state=$(rg_unit_state "$seat")
+  [ -n "$state" ] || state="unknown"
+  [ "$state" = "active" ] && active=1
+  inst=$(rg_instrument "$seat")
+  rg_error=""; rg_pos=""; rg_pend=""
+  if [ -z "$inst" ] || [ "$inst" = "?" ]; then
+    rg_error="instrument-unknown"
+  else
+    tmp=$(mktemp -d 2>/dev/null) || { echo "restart: REFUSED $seat: cannot create a temp dir for the venue reads; fail-closed, no unit touched." >&2; return 9; }
+    $RG_SUDO env INST_ID="$inst" python3 "$RG_OKX_PROBE" position > "$tmp/pos.json" 2>/dev/null; pos_rc=$?
+    $RG_SUDO env INST_ID="$inst" python3 "$RG_OKX_PROBE" pending > "$tmp/pend.json" 2>/dev/null; pend_rc=$?
+    parsed=$(python3 - "$tmp/pos.json" "$pos_rc" "$tmp/pend.json" "$pend_rc" "$inst" <<'RGPY'
+import json
+import sys
+
+pos_path, pos_rc, pend_path, pend_rc, inst = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4]), sys.argv[5]
+
+
+def load(path, rc, cmd):
+    if rc != 0:
+        return None, f"{cmd}-query-exit-{rc}"
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except Exception:
+        return None, f"{cmd}-query-unparseable"
+    if not isinstance(data, dict) or data.get("cmd") != cmd:
+        return None, f"{cmd}-query-unexpected-shape"
+    if str(data.get("instId") or "") != inst:
+        return None, f"{cmd}-query-instrument-mismatch"
+    rows = data.get("rows")
+    if not isinstance(rows, list):
+        return None, f"{cmd}-query-missing-rows"
+    return rows, ""
+
+
+prows, perr = load(pos_path, pos_rc, "position")
+drows, derr = load(pend_path, pend_rc, "pending")
+errors = []
+position = None
+pending = None
+if perr:
+    errors.append(perr)
+else:
+    try:
+        if any(not isinstance(row, dict) or "pos" not in row for row in prows):
+            raise ValueError
+        position = sum(float(row.get("pos") or 0) for row in prows)
+    except (TypeError, ValueError):
+        errors.append("position-query-bad-row")
+if derr:
+    errors.append(derr)
+else:
+    if any(not isinstance(row, dict) or not row.get("ordId") for row in drows):
+        errors.append("pending-query-bad-row")
+    else:
+        pending = len(drows)
+# A failed query still reports the other side when it was known, so the refusal names what was read and what was not
+# (e.g. position=0 with pending unknown, or position unknown with pending=0); the guard refuses on any `error=`.
+if errors:
+    print("error=" + ",".join(errors))
+if position is not None:
+    print(f"position={position:g}")
+if pending is not None:
+    print(f"pending={pending}")
+RGPY
+)
+    rm -rf "$tmp"
+    while IFS='=' read -r k v; do
+      case "$k" in
+        error) rg_error=${rg_error:+$rg_error,}$v ;;
+        position) rg_pos=$v ;;
+        pending) rg_pend=$v ;;
+      esac
+    done <<< "$parsed"
+  fi
+  # Known, flat, order-free: the only state a restart may proceed on without an audited override.
+  if [ -z "$rg_error" ] && [ "$rg_pos" = "0" ] && [ "$rg_pend" = "0" ]; then
+    if [ -n "$allow_open" ]; then
+      if [ -z "$allow_reason" ]; then
+        echo "restart: REFUSED $seat: ALLOW_OPEN=1 requires ALLOW_OPEN_REASON=\"<who approved and why>\"; no unit touched." >&2
+        [ "$mode" = "check" ] && echo "restart-check: REFUSED seat=$seat state=$state (ALLOW_OPEN without reason; no unit touched)" >&2
+        return 9
+      fi
+      if ! rg_audit_allow_open "$seat" "$mode" "$state" "$rg_pos" "$rg_pend" "$allow_reason"; then
+        echo "restart: REFUSED $seat: ALLOW_OPEN audit could not be written to $RG_OPEN_AUDIT_LOG; override refused (fail-closed)." >&2
+        [ "$mode" = "check" ] && echo "restart-check: REFUSED seat=$seat state=$state (ALLOW_OPEN audit failed; no unit touched)" >&2
+        return 9
+      fi
+    fi
+    if [ "$mode" = "check" ]; then
+      echo "restart-check: ALLOWED seat=$seat state=$state position=0 pending=0"
+    else
+      echo "restart: guard OK $seat: state=$state position=0 pending=0"
+    fi
+    return 0
+  fi
+  # Refused: everything unknown or open needs proof. An ALLOW_OPEN override is audited before it proceeds.
+  if [ -n "$allow_open" ]; then
+    if [ -z "$allow_reason" ]; then
+      echo "restart: REFUSED $seat: ALLOW_OPEN=1 requires ALLOW_OPEN_REASON=\"<who approved and why>\"; no unit touched." >&2
+      rg_audit_allow_open "$seat" "$mode" "$state" "${rg_pos:-?}" "${rg_pend:-?}" "denied:missing-ALLOW_OPEN_REASON" || true
+      [ "$mode" = "check" ] && echo "restart-check: REFUSED seat=$seat state=$state position='${rg_pos:-?}' pending='${rg_pend:-?}' (ALLOW_OPEN without reason; no unit touched)" >&2
+      return 9
+    fi
+    if ! rg_audit_allow_open "$seat" "$mode" "$state" "${rg_pos:-?}" "${rg_pend:-?}" "$allow_reason"; then
+      echo "restart: REFUSED $seat: ALLOW_OPEN audit could not be written to $RG_OPEN_AUDIT_LOG; override refused (fail-closed)." >&2
+      [ "$mode" = "check" ] && echo "restart-check: REFUSED seat=$seat state=$state (ALLOW_OPEN audit failed; no unit touched)" >&2
+      return 9
+    fi
+    echo "restart: ALLOW_OPEN override $seat: state=$state position=${rg_pos:-?} pending=${rg_pend:-?}; proceeding because ALLOW_OPEN_REASON was given (unsafe; audited)." >&2
+    [ "$mode" = "check" ] && echo "restart-check: ALLOWED seat=$seat state=$state by ALLOW_OPEN override (would restart; this check touches no unit)"
+    return 0
+  fi
+  pos_disp=${rg_pos:-?}; pend_disp=${rg_pend:-?}
+  if [ "$active" = 1 ]; then who="active"; else who="state=$state"; fi
+  if [ -n "$rg_error" ]; then
+    echo "restart: REFUSED $seat: $who ${rg_error}; position='${pos_disp}' pending='${pend_disp}'; a restart cannot be proved safe while a venue query is unknown (fail-closed)." >&2
+    echo "restart: no unit touched; prove the venue read (--ops status --seat $seat) before retrying; or ALLOW_OPEN=1 ALLOW_OPEN_REASON=\"<who approved and why>\" to override (unsafe; audited)." >&2
+  else
+    echo "restart: REFUSED $seat: $who with position='${pos_disp}' pending=${pend_disp}; a restart over open state can orphan orders/fills and break the ledger." >&2
+    echo "restart: flush first: --ops stop --seat $seat -> cancel -> flatten -> unlock -> seat-start; or ALLOW_OPEN=1 to override (unsafe)." >&2
+    echo "restart: ALLOW_OPEN=1 now requires ALLOW_OPEN_REASON=\"<who approved and why>\"; the override is written to the audit log (unsafe)." >&2
+  fi
+  [ "$mode" = "check" ] && echo "restart-check: REFUSED seat=$seat state=$state position='${pos_disp}' pending='${pend_disp}' (no unit touched)" >&2
+  return 9
+}
+
 case "$ACTION" in
   status)
     for unit in toyquant-relay toyquant-live toyquant-guard.timer toyquant-gate-patrol.timer toyquant-report.timer \
@@ -439,18 +630,10 @@ PYSCAN
   restart)
     # 2026-12-30 03:26-04:28 HKT incident: restarting an active seat over an open position/resting orders orphaned
     # fills (UP/N1075 and AEON/$400 ledger breaks; cleaned by stop -> cancel -> flatten -> unlock -> seat-start).
-    # `restart` is only safe on a flat, order-free seat; refuse active seats with open state unless ALLOW_OPEN=1.
-    _rg_seat=${SEAT:-up}; _rg_seat=${_rg_seat%%,*}
-    if [ "$(sudo systemctl is-active "toyquant-live@$_rg_seat" 2>/dev/null || true)" = "active" ] && [ -z "${ALLOW_OPEN:-}" ]; then
-      _rg_inst=$(sudo bash /tmp/toyquant-seat-inventory.sh --facts "$_rg_seat" 2>/dev/null | sed -n 's/^instrument=//p' | head -1)
-      _rg_pos=$(sudo env INST_ID="$_rg_inst" python3 "$TOOL" position 2>/dev/null | sed -n 's/.*"pos": *"\(-\{0,1\}[0-9.]*\)".*/\1/p' | head -1)
-      _rg_pend=$(sudo env INST_ID="$_rg_inst" python3 "$TOOL" pending 2>/dev/null | grep -c '"ordId"' || true)
-      if [ -z "$_rg_pos" ] || [ -z "$_rg_pend" ] || [ "$_rg_pos" != "0" ] || [ "$_rg_pend" -gt 0 ]; then
-        echo "restart: REFUSED $_rg_seat: active with position='${_rg_pos:-?}' pending=${_rg_pend:-?}; a restart over open state can orphan orders/fills and break the ledger." >&2
-        echo "restart: flush first: --ops stop --seat $_rg_seat -> cancel -> flatten -> unlock -> seat-start; or ALLOW_OPEN=1 to override (unsafe)." >&2
-        exit 9
-      fi
-    fi
+    # `restart` is only safe on a flat, order-free seat. `restart_open_guard` enforces it fail-closed for every unit
+    # state (non-active included), refuses comma lists, and audits ALLOW_OPEN; it exits 9 before any unit is touched.
+    _rg_seat=${SEAT:-up}
+    restart_open_guard "$_rg_seat" restart || exit $?
     # The relay first, for the same reason the deploy does it: the preflight's sixth check asks whether the two
     # sockets are open, and on a host that is stopped they are not -- so the order is restart the relay, wait for
     # its ports (`Type=simple` reports the unit started before it binds), run the preflight against that relay,
@@ -485,6 +668,12 @@ PYSCAN
       sudo systemctl restart toyquant-live@up
       sudo bash /opt/toyquant/deploy/check_health.sh || exit 1
     fi
+    ;;
+  restart-check)
+    # Read-only: run the same open-state guard the `restart` action runs and print its verdict; touches no unit, starts
+    # nothing. Added 2026-12-30 so the guard can be drilled on a live host without risking a restart (R4 D2/D3).
+    _rg_seat=${SEAT:-up}
+    restart_open_guard "$_rg_seat" check || exit $?
     ;;
   reload)
     # One seat's hot reload -- the unit's ExecReload runs the reader's --write-schedule (the SIGHUP sidecar) and signals

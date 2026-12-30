@@ -183,7 +183,7 @@ cmd_run() {
     # are read from, and an action that cannot be aimed at a seat answers only for seat 1 (measured 2026-11-29:
     # `--ops tail-logs --seat nes` was refused here, and the diagnosis of a seat with an empty record waited a round trip).
     case "$workflow:${action:-}" in
-      ops.yml:seat|ops.yml:seat-start|ops.yml:retire-seat|ops.yml:profile|ops.yml:arm-seat|ops.yml:set-key|ops.yml:stop|ops.yml:cancel|ops.yml:flatten|ops.yml:lock|ops.yml:unlock|ops.yml:account|ops.yml:unset-key|ops.yml:set-env|ops.yml:orders|ops.yml:record|ops.yml:fills|ops.yml:report|ops.yml:tail-logs|ops.yml:journal|ops.yml:ledger|ops.yml:status|ops.yml:seats-check|ops.yml:seat-probe|ops.yml:reload|ops.yml:restart|ops.yml:verify) ;;
+      ops.yml:seat|ops.yml:seat-start|ops.yml:retire-seat|ops.yml:profile|ops.yml:arm-seat|ops.yml:set-key|ops.yml:stop|ops.yml:cancel|ops.yml:flatten|ops.yml:lock|ops.yml:unlock|ops.yml:account|ops.yml:unset-key|ops.yml:set-env|ops.yml:orders|ops.yml:record|ops.yml:fills|ops.yml:report|ops.yml:tail-logs|ops.yml:journal|ops.yml:ledger|ops.yml:status|ops.yml:seats-check|ops.yml:seat-probe|ops.yml:reload|ops.yml:restart|ops.yml:restart-check|ops.yml:verify) ;;
       *) echo "dispatch_deploy: --seat is the seat-scoped actions' input (seat, seat-start, retire-seat, orders, record, ...), not $workflow's (action '${action:-none}')" >&2
          return 2 ;;
     esac
@@ -649,7 +649,7 @@ main() {
 # The actions that only read: no file is installed, no unit is started, so they are allowed on a dirty tree (cmd_run)
 # and their dispatch checks are the static half of predeploy (plus, for triage/verify, their own shipped self-test);
 # measured 2026-12-30: read-only predeploy 13.4 s, full 145.6 s, ops action-scoped ~21-29 s.
-READER_ACTIONS="${READER_ACTIONS:-status seats seats-check timers orders record report ledger tail-logs triage journal account diagnose verify}"
+READER_ACTIONS="${READER_ACTIONS:-status seats seats-check timers orders record report ledger tail-logs triage journal account diagnose verify restart-check}"
 
 SLUG=${TOYQUANT_REPO:-$(repo_slug)}
 if [ -z "$SLUG" ]; then

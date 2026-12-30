@@ -250,6 +250,40 @@ int main()
         assert(!venue.session_cap_reached());
     }
 
+    // Round 4 UP 8x N3440 wall audit (2026-12-30): the $50/order adapter wall is an opening-order bound. At the
+    // 0.02468 mark one UP contract is 10 UP = $0.2468, so the 8x ladder's opening clip (139 ct) is $34.31 (inside
+    // $50, allowed), while its inventory close (1950 ct peak = $481.26; 1672 ct L0 = $412.66) is far above $50.
+    // A reduce-only close must reach the wire; the same size as an opening order must be refused by the wall.
+    {
+        RecordingTransport wire;
+        LiveVenue venue(wire, LiveVenueConfig{.max_order_notional_usd = 50.0, .quantity_scale = 1000000});
+        // UP engine units: 1 contract = 10 UP * quantity_scale; notional = price * contracts * 10.
+        const uint64_t up_clip = 139ULL * 10ULL * 1000000ULL;    // 139 ct = $34.31
+        const uint64_t up_l0 = 1672ULL * 10ULL * 1000000ULL;     // 1672 ct = $412.66
+        const uint64_t up_peak = 1950ULL * 10ULL * 1000000ULL;   // 1950 ct = $481.26
+        // Opening clip: inside the wall -> sent.
+        venue.send_order(make_order(90, exchange::Side::Buy, 0.02468, up_clip));
+        assert(wire.frames.size() == 1);
+        assert(wire.frames.back() == "ORDER 90 BTC-PERPETUAL B 0.02468 1390000000 Gtc");
+        // Opening inventory-sized order: over the wall -> refused before the wire.
+        venue.send_order(make_order(91, exchange::Side::Buy, 0.02468, up_l0));
+        assert(wire.frames.size() == 1);
+        assert(venue.counters().refused_by_adapter == 1);
+        assert(venue.rejected_orders() == 1);
+        // Reduce-only closes of both the L0 and the peak inventory: exempt from the $50 wall -> sent as CLOSE.
+        exchange::Order close_l0 = make_order(92, exchange::Side::Sell, 0.02468, up_l0);
+        close_l0.reduce_only = true;
+        venue.send_order(close_l0);
+        exchange::Order close_peak = make_order(93, exchange::Side::Sell, 0.02468, up_peak);
+        close_peak.reduce_only = true;
+        venue.send_order(close_peak);
+        assert(wire.frames.size() == 3);
+        assert(wire.frames[1] == "CLOSE 92 BTC-PERPETUAL S 16720000000");
+        assert(wire.frames[2] == "CLOSE 93 BTC-PERPETUAL S 19500000000");
+        assert(venue.counters().orders_sent == 3);
+        assert(venue.counters().refused_by_adapter == 1);
+    }
+
     // A wire that refuses is counted as a failure and not as a sent order. An adapter that reported success on
     // a dead wire would make the next reconciliation the first evidence that anything was wrong.
     {

@@ -10,7 +10,9 @@
 #   2. NRestarts is zero, and no `Failed with result` in the window -- a unit that is up *between* crashes
 #   3. exactly one session process, by the unit's own MainPID       -- two sessions on one account is a position neither sees
 #   4. the relay is active, alone, and both of its sockets listen    -- an engine that dials a closed port
-#   5. the journal carries the engine's `[Mode]` line               -- the only proof that a *session* started
+#   5. the journal carries the engine's `[Mode]` line, or (when the     -- the only proof that a *session* started;
+#      journal rotated past the start) a strict persistent runtime          a rotated start needs a fresh
+#      snapshot (pid == MainPID, event >= start, started_utc if carried)      runtime snapshot, never a guess
 #   6. the program is executable and the two operator files are 640 -- a bundle unpacked without its program
 #
 # Each of these was written because a deploy failed in a way the previous report could not name: a `pgrep` sampled between
@@ -42,6 +44,18 @@ SEAT_COUNT=$(printf '%s' "$SEATS" | grep -c . || true)
 SEAT_COUNT=${SEAT_COUNT:-0}
 SNAPSHOT=${SNAPSHOT:-/opt/toyquant/data/runtime/live-snapshot.json}
 MAX_SNAPSHOT_AGE_S=${MAX_SNAPSHOT_AGE_S:-600}
+# Runtime-snapshot fallback for the `[Mode]` proof (2026-12-30).  A long-lived seat's first line can be rotated out of
+# the 500 MB journal before the check runs (NES started 2026-12-20 23:48:48Z; the 12-20 23:40Z..12-21 00:10Z slice was
+# empty on 2026-12-30, so check_health failed the only seat that had not restarted).  When -- and only when -- the
+# startup slice around ExecMainStartTimestamp is EMPTY, the process is old enough that rotation is possible
+# (MODE_ROTATION_MIN_AGE_S), and a fresh atomic `runtime-<seat>.json` proves the same process (pid == MainPID, its
+# last_event_utc_ms not before the start, and `started_utc` if the binary carries it), that is the session-start proof.
+# A partial startup slice (lines around the start but no `[Mode]`), a young process, a stale snapshot, a pid mismatch or
+# a start-time mismatch all keep the old failure: a missing line is not a rotated one.
+RUNTIME_DIR=${RUNTIME_DIR:-/var/lib/toyquant}
+MODE_SNAPSHOT_MAX_AGE_S=${MODE_SNAPSHOT_MAX_AGE_S:-600}
+MODE_ROTATION_MIN_AGE_S=${MODE_ROTATION_MIN_AGE_S:-1800}
+MODE_START_TOLERANCE_S=${MODE_START_TOLERANCE_S:-60}
 # How long the check waits for a unit that has just been restarted. A fixed `sleep 3` in front of this script was the
 # first version, and it is the wrong shape: three seconds is either too short (the unit is still `activating`) or wasted
 # (it came up in one). This waits for the state and then judges it, bounded so a unit that never comes up fails the check
@@ -107,6 +121,76 @@ fail() {
 }
 ok() { echo "health: ok $*"; }
 warn() { echo "health: warn $*"; }
+
+# mode_snapshot_proof <unit> <started_epoch>: prove the current process started a session from the persistent runtime
+# snapshot.  Strict: fresh file (age within [0, MODE_SNAPSHOT_MAX_AGE_S]), snapshot pid == the unit's MainPID,
+# last_event_utc_ms not before ExecMainStartTimestamp (minus tolerance), and started_utc (when present) within tolerance.
+# Sets MODE_PROOF_OK on success or MODE_PROOF_WHY on failure; prints nothing itself.
+mode_snapshot_proof() {
+  local unit=$1 started=$2 seat runtime pid age now file_epoch proof
+  MODE_PROOF_OK=""; MODE_PROOF_WHY=""
+  case "$unit" in
+    toyquant-live@*.service) seat=${unit#toyquant-live@}; seat=${seat%.service} ;;
+    *) MODE_PROOF_WHY="not a templated seat unit: $unit"; return 1 ;;
+  esac
+  [ -n "$seat" ] || { MODE_PROOF_WHY="empty seat name in $unit"; return 1; }
+  runtime="$RUNTIME_DIR/runtime-$seat.json"
+  if [ ! -f "$runtime" ]; then MODE_PROOF_WHY="runtime snapshot absent: $runtime"; return 1; fi
+  now=$(date +%s)
+  file_epoch=$(stat -c %Y "$runtime" 2>/dev/null || echo 0)
+  case "$file_epoch" in ''|*[!0-9]*) file_epoch=0 ;; esac
+  age=$((now - file_epoch))
+  if [ "$file_epoch" -le 0 ] || [ "$age" -lt 0 ] || [ "$age" -gt "$MODE_SNAPSHOT_MAX_AGE_S" ]; then
+    MODE_PROOF_WHY="runtime snapshot age ${age}s outside [0, ${MODE_SNAPSHOT_MAX_AGE_S}]s: $runtime"; return 1
+  fi
+  pid=$(systemctl show -p MainPID --value "$unit" 2>/dev/null || echo 0)
+  case "$pid" in ''|*[!0-9]*) MODE_PROOF_WHY="MainPID unreadable for $unit"; return 1 ;; esac
+  [ "$pid" -gt 0 ] || { MODE_PROOF_WHY="MainPID is 0 for $unit"; return 1; }
+  if ! proof=$(python3 - "$runtime" "$pid" "$started" "$MODE_START_TOLERANCE_S" <<'PROOF_PY'
+import json, sys
+from datetime import datetime, timezone
+path, pid, started, tol = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+try:
+    with open(path, encoding="utf-8") as handle:
+        state = json.load(handle)
+except Exception as error:  # noqa: BLE001
+    print(f"runtime snapshot unreadable ({path}): {error}"); raise SystemExit(1)
+if not isinstance(state, dict):
+    print("runtime snapshot is not a JSON object"); raise SystemExit(1)
+got = state.get("pid")
+if isinstance(got, bool) or not isinstance(got, int):
+    print(f"runtime snapshot pid is missing/invalid: {got!r}"); raise SystemExit(1)
+if got != pid:
+    print(f"runtime snapshot pid {got} != MainPID {pid}"); raise SystemExit(1)
+started_utc = state.get("started_utc")
+if started_utc is not None:
+    try:
+        if isinstance(started_utc, (int, float)) and not isinstance(started_utc, bool):
+            start_ts = float(started_utc)
+        else:
+            text = str(started_utc).strip()
+            if text.endswith("Z"):
+                text = text[:-1] + "+00:00"
+            start_ts = datetime.fromisoformat(text).astimezone(timezone.utc).timestamp()
+    except Exception as error:  # noqa: BLE001
+        print(f"runtime snapshot started_utc unreadable: {started_utc!r} ({error})"); raise SystemExit(1)
+    if abs(start_ts - started) > tol:
+        print(f"runtime snapshot started_utc {started_utc!r} differs from ExecMainStartTimestamp by {start_ts - started:+.0f}s > {tol}s")
+        raise SystemExit(1)
+last_event = state.get("last_event_utc_ms")
+if last_event is not None:
+    if isinstance(last_event, bool) or not isinstance(last_event, (int, float)) or last_event <= 0:
+        print(f"runtime snapshot last_event_utc_ms is invalid: {last_event!r}"); raise SystemExit(1)
+    if last_event < (started - tol) * 1000:
+        print(f"runtime snapshot last_event_utc_ms {last_event} predates process start {started - tol}s"); raise SystemExit(1)
+print(f"pid={pid}, started={started}")
+PROOF_PY
+); then
+    MODE_PROOF_WHY="$proof"; return 1
+  fi
+  MODE_PROOF_OK="$proof, snapshot age ${age}s ($runtime)"
+  return 0
+}
 
 # Two of them on one account is a position neither sees, so the scan stays as the duplicate guard it is good at -- but "one
 # The plain unit is retired by the fold, so the engines that should run are the active seats. The duplicate guard stays:
@@ -197,9 +281,10 @@ if command -v journalctl > /dev/null 2>&1; then
     # startup's [Mode] line is printed *before* the unit's ActiveEnterTimestamp (measured 2026-12-11: the first fix used
     # the latter and excluded the very line it looked for).
     mode_since="-${HEALTH_WINDOW_S}s"
-    started_at=$(systemctl show -p ExecMainStartTimestamp --value "$unit" 2>/dev/null || true)
-    if [ -n "$started_at" ] && started_at=$(date -d "$started_at" +%s 2>/dev/null); then
-      mode_since="@$((started_at - 60))"
+    started_text=$(systemctl show -p ExecMainStartTimestamp --value "$unit" 2>/dev/null || true)
+    started_epoch=""
+    if [ -n "$started_text" ] && started_epoch=$(date -d "$started_text" +%s 2>/dev/null); then
+      mode_since="@$((started_epoch - 60))"
     fi
     # Read the output first: `journalctl ... | grep -q` under `set -o pipefail` fails even on a match, because grep
     # exits early and journalctl takes SIGPIPE (141) -- the check could never pass (measured 2026-12-11: the [Mode]
@@ -207,7 +292,24 @@ if command -v journalctl > /dev/null 2>&1; then
     mode_output=$(journalctl -u "$unit" --since "$mode_since" --no-pager -q 2>/dev/null || true)
     case "$mode_output" in
       *"[Mode"*) ok "$unit reported its [Mode] line (since $mode_since)" ;;
-      *) fail "no [Mode] line from $unit since $mode_since: the engine has not started a session (its journal tail is below)" ;;
+      *)
+        rotated=0
+        if [ -n "$started_epoch" ] && [ $(( $(date +%s) - started_epoch )) -ge "$MODE_ROTATION_MIN_AGE_S" ]; then
+          # Rotation proof: the startup slice around ExecMainStartTimestamp holds NO line at all.  A partial slice
+          # (lines around the start, no [Mode]) is not rotation and keeps the old failure.
+          startup_output=$(journalctl -u "$unit" --since "@$((started_epoch - 60))" --until "@$((started_epoch + 300))" --no-pager -q 2>/dev/null || true)
+          if [ -z "$startup_output" ]; then rotated=1; fi
+        fi
+        if [ "$rotated" = 1 ]; then
+          if mode_snapshot_proof "$unit" "$started_epoch"; then
+            ok "$unit [Mode] line was rotated out of the journal (startup slice around $started_text is empty); session start proved by the persistent runtime snapshot: $MODE_PROOF_OK"
+          else
+            fail "no [Mode] line from $unit: startup journal slice around $started_text is empty (rotated) and the persistent runtime snapshot did not prove the session start: $MODE_PROOF_WHY (its journal tail is below)"
+          fi
+        else
+          fail "no [Mode] line from $unit since $mode_since: the engine has not started a session (its journal tail is below)"
+        fi
+        ;;
     esac
   done
 fi

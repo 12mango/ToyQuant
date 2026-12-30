@@ -17,6 +17,7 @@ on:
           - triage      # read-only: one-dispatch alert triage -- alert archive, failed units, package-driven restarts, unit state, needrestart exemption, journal tails
           - journal     # read-only: a time slice (--since/--until) over the alert path, the seat pairs, the timers and the sudo/session lines, with the notify state
           - restart     # preflight, then a graceful restart, then the health check
+          - restart-check  # read-only: evaluate the restart open-state guard for ONE seat; prints ALLOWED/REFUSED, touches no unit
           - reload      # hot-load one seat's live yaml via the unit's ExecReload (SIGHUP): the engine swaps the schedule
                         # and applies the row in force at the next boundary; a window change is a dispatch, not a deploy
           - relay-restart-guarded  # restart the relay when safe: off-window with no session, or (all-day seats) during DNA's sleep with every seat flat at the venue and new code (the guard)
@@ -277,6 +278,10 @@ jobs:
           SEAT: ${{ inputs.seat }}
           PROFILE: ${{ inputs.profile }}
           PROBE_SECONDS: ${{ inputs.seconds }}
+          # Audit identity for the ALLOW_OPEN override: who ran the dispatch and which run. The remote guard's
+          # restart-allow-open log records this beside the reason, target seat, position and pending count.
+          ACTOR: ${{ github.actor }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
           # The values are operator input from a browser dispatch, and the remote shell parses this string: an
@@ -284,11 +289,15 @@ jobs:
           # branch (2026-12-11 audit). `printf %q` quotes each for the remote shell, and the two values with a
           # known charset are checked here before they travel.
           case "$SEAT" in *[!a-z0-9,]* ) echo "::error::seat must be lower-case letters, digits and commas"; exit 2 ;; esac
+          # A restart is ONE seat: the comma list is the `seat` renderer's input. Refuse it here and in the remote guard.
+          if [ "$ACTION" = "restart" ] || [ "$ACTION" = "restart-check" ]; then
+            case "$SEAT" in *,*) echo "::error::--ops $ACTION takes one seat; got '$SEAT' -- dispatch each seat separately"; exit 2 ;; esac
+          fi
           if [ -n "$AT" ]; then case "$AT" in *[!0-9T:.Z+-]* ) echo "::error::at must be an ISO-8601 UTC instant"; exit 2 ;; esac; fi
           if [ -n "$SINCE" ]; then case "$SINCE" in *[!0-9T:.Z+-]* ) echo "::error::since must be an ISO-8601 UTC instant"; exit 2 ;; esac; fi
           if [ -n "$UNTIL" ]; then case "$UNTIL" in *[!0-9T:.Z+-]* ) echo "::error::until must be an ISO-8601 UTC instant"; exit 2 ;; esac; fi
           remote_env() { printf '%s=%q ' "$1" "$2"; }
-          remote_command="$(remote_env ACTION "$ACTION")$(remote_env LINES "$LINES")$(remote_env KEY "$KEY")$(remote_env VALUE "$VALUE")$(remote_env ADD "$ADD")$(remote_env AT "$AT")$(remote_env SINCE "$SINCE")$(remote_env UNTIL "$UNTIL")$(remote_env SEAT "$SEAT")$(remote_env PROFILE "$PROFILE")$(remote_env PROBE_SECONDS "$PROBE_SECONDS")bash /tmp/toyquant-ops-remote.sh"
+          remote_command="$(remote_env ACTION "$ACTION")$(remote_env LINES "$LINES")$(remote_env KEY "$KEY")$(remote_env VALUE "$VALUE")$(remote_env ADD "$ADD")$(remote_env AT "$AT")$(remote_env SINCE "$SINCE")$(remote_env UNTIL "$UNTIL")$(remote_env SEAT "$SEAT")$(remote_env PROFILE "$PROFILE")$(remote_env PROBE_SECONDS "$PROBE_SECONDS")$(remote_env ACTOR "$ACTOR")$(remote_env RUN_ID "$RUN_ID")bash /tmp/toyquant-ops-remote.sh"
           ssh -i "$HOME/.ssh/deploy_key" -o BatchMode=yes \
             "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
             "$remote_command"
