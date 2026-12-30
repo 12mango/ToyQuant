@@ -370,6 +370,40 @@ def ledger_row(start_utc, end_utc, lines, groups, environment=None, source="jour
     excluded_old = list((synthesis or {}).get("excluded_old") or [])
     mixed_old = bool(source == "mixed" and excluded_old and not (synthesis or {}).get("replace_printed"))
     raw_capture = field_of(last_execution, "captured_edge_per_unit_ticks")
+    # The hot-reload cut-over (Phase 2): every `[CONFIG_RELOAD] status=applied` in the window is a cut-over; a window
+    # with one is a **mixed-config window** and the row says so. Refused/nochange lines are not counted. The cell is
+    # empty when no reload applied (never a zero), and the cut-over names the clock, the old/new config hashes and the
+    # changed fields. A reload's `at=` is the engine's own UTC ISO clock; an older line without `at=` falls back to the
+    # journal stamp.
+    applied_reloads = [line for line in lines if "[CONFIG_RELOAD]" in line and "status=applied" in line]
+    config_reloads = str(len(applied_reloads)) if applied_reloads else ""
+    cutovers = []
+    for line in applied_reloads:
+        at = field_of(line, "at")
+        old_hash = field_of(line, "old") or "?"
+        new_hash = field_of(line, "new") or "?"
+        changed = field_of(line, "changed")
+        stamp = at[11:16] + "Z" if len(at) >= 16 and at[10:11] == "T" else ""
+        if not stamp:
+            parsed_stamp = journal_stamp(line, end_utc)
+            stamp = parsed_stamp.strftime("%H:%MZ") if parsed_stamp else "?"
+        cutovers.append(f"{stamp} {old_hash}->{new_hash}"
+                        + (f"; changed={changed}" if changed and changed != "-" else ""))
+    config_cutover = "; ".join(cutovers)
+    # The adopted start (Phase 3): a position adopted from the venue at the window's start. The successful adopt line is
+    # the `[START] step=position-adopt` carrying `q_units=` (the probe and cancel-round lines do not); the adoption
+    # moment is that line's journal stamp. A flat window leaves every marker empty (never "0"), so an old row and a flat
+    # row read the same and the row never claims an adoption that did not run.
+    adopt_lines = [line for line in lines if "[START] step=position-adopt" in line and "q_units=" in line]
+    adopted = adopt_lines[-1] if adopt_lines else ""
+    starting_position = "venue-adopted" if adopted else ""
+    adopted_position_units = field_of(adopted, "q_units") if adopted else ""
+    opening_equity_usd = field_of(adopted, "equity") if adopted else ""
+    adoption_mark = field_of(adopted, "mark") if adopted else ""
+    adopted_at_utc = ""
+    if adopted:
+        adopted_stamp = journal_stamp(adopted, end_utc)
+        adopted_at_utc = adopted_stamp.strftime("%Y-%m-%dT%H:%M:%SZ") if adopted_stamp else ""
     mixed_note = ""
     if mixed_old:
         parts = []
@@ -418,6 +452,14 @@ def ledger_row(start_utc, end_utc, lines, groups, environment=None, source="jour
         # Mixed-session flags (2026-12-27): old-session counters/equity marked and capture_ticks unreconciled; empty on
         # a normal journal row or a pure single-session row.
         "mixed_session": mixed_note,
+        # Mixed-config window and adopted-start markers (2026-12-31): empty cells when none, never zeros.
+        "config_reloads": config_reloads,
+        "config_cutover": config_cutover,
+        "starting_position": starting_position,
+        "adopted_position_units": adopted_position_units,
+        "opening_equity_usd": opening_equity_usd,
+        "adoption_mark": adoption_mark,
+        "adopted_at_utc": adopted_at_utc,
     }
 
 
@@ -483,23 +525,69 @@ def adapter_rate_burst_allowance(order_burst, max_orders_per_second, venue_order
     return min(order_burst, excess)
 
 
-def seat_close_out():
-    """The seat's `close_out` policy from its live yaml, or None when the file is not readable.
+def close_out_policy_from_text(text):
+    """The close-out policy a live yaml text names, with the engine's own defaults.
 
-    A `close_out: false` seat ends a window holding its position, so its residual and its equity break are the
-    configuration's normal shape, not a failure; the bar must know which shape it is reading (measured 2026-12-08, the
-    DNA 12:00 close: no [WIND-DOWN] line, a -23 contract carry and a -3.476 USD equity break).
+    `close_out` is the legacy master (default false); `close_out_on_stop` defaults false (a live clean stop is
+    cancel-only) and `close_out_on_boundary` defaults true (the scheduled STANDBY boundary closes behind the master).
     """
-    seat = seat_label().lower()
-    for path in (Path(f"/etc/toyquant/live-{seat}.yaml"), Path(f"/opt/toyquant/live-{seat}.yaml")):
-        try:
-            for line in path.read_text().splitlines():
-                key, _, value = line.partition(":")
-                if key.strip() == "close_out":
-                    return value.strip().lower() in ("true", "1", "yes")
-        except OSError:
-            continue
-    return None
+    policy = {"master": False, "on_stop": False, "on_boundary": True}
+    for line in text.splitlines():
+        key, _, value = line.partition(":")
+        key = key.strip()
+        if key in ("close_out", "close_out_on_stop", "close_out_on_boundary"):
+            parsed = value.strip().lower() in ("true", "1", "yes")
+            if key == "close_out":
+                policy["master"] = parsed
+            elif key == "close_out_on_stop":
+                policy["on_stop"] = parsed
+            else:
+                policy["on_boundary"] = parsed
+    return policy
+
+
+def seat_close_out():
+    """The seat's close-out policy from its live yaml, or None when the file is not readable.
+
+    The 2026-12-30 Phase 1 split replaced one `close_out` switch with three: a scheduled boundary close needs the
+    legacy `close_out` master **and** `close_out_on_boundary` (default true), while a live clean stop/SIGTERM uses
+    `close_out_on_stop` on its own (default **false**: stop is cancel-only, so a clean stop now ends a window carrying
+    its position even on a `close_out: true` seat). The defaults are the C++ ones, so a yaml that omits a key reads the
+    way the engine reads it; an unreadable yaml returns None and the caller keeps the old no-carry behaviour.
+    """
+    text = seat_live_yaml()
+    return None if text is None else close_out_policy_from_text(text)
+
+
+_NO_POLICY = object()
+
+
+def seat_carry(lines, policy=_NO_POLICY, shape=_NO_POLICY):
+    """Whether a window ending with a position is the seat's normal shape (a carry), not a failure.
+
+    A `[WIND-DOWN]` line is a close-out that ran, so the window is never a carry. With no close-out line, a window whose
+    session ended by a clean SIGTERM (`[SHUTDOWN]`) is a carry when `close_out_on_stop` is off; a scheduled boundary
+    window (continuous `schedule:` shape, no shutdown) is a carry when its boundary close is disabled (`close_out` master
+    false or `close_out_on_boundary` false). A windowed seat whose timer stops it is handled by the stop rule. An
+    unreadable yaml keeps the old behaviour (`False`).
+    """
+    if policy is _NO_POLICY:
+        policy = seat_close_out()
+    if policy is None:
+        return False
+    if any("[WIND-DOWN]" in line for line in lines):
+        return False
+    if shape is _NO_POLICY:
+        shape = seat_shape()
+    # A session that started after the last [SHUTDOWN] is the one whose ending decides the window; a stop with no
+    # later [START] is the window's last event (a mid-window restart's earlier shutdown does not make the final,
+    # boundary-ended session a stop).
+    def last_index(needle):
+        return max((index for index, line in enumerate(lines) if needle in line), default=-1)
+    stopped = last_index("[SHUTDOWN]") > last_index("[START]")
+    if stopped or shape == "windowed":
+        return not policy["on_stop"]
+    return not (policy["master"] and policy["on_boundary"])
 
 
 def seat_live_yaml():
@@ -2100,6 +2188,16 @@ def compose(groups, host=None, row=None, position_units=None, units_per_contract
     mixed_note = (row.get("mixed_session") or "").strip()
     if mixed_note:
         lines.append(f"  [x] 混合会话:  {mixed_note}")
+    reloads = (row.get("config_reloads") or "").strip()
+    if reloads and reloads != "0":
+        cutover = (row.get("config_cutover") or "").strip()
+        lines.append(f"  [x] 配置热更新:  {reloads} 次" + (f" ({cutover})" if cutover else "")
+                     + " -- 混合配置窗口: 本窗跨一次或多次热切换, 净盈亏/成交为整窗合计, 切点见 cutover")
+    if (row.get("starting_position") or "").strip() == "venue-adopted":
+        lines.append(f"  [x] 起始持仓:  承接 {row.get('adopted_position_units', 'n/a')} 单位 "
+                     f"(mark {row.get('adoption_mark', 'n/a')}, 开盘权益 {row.get('opening_equity_usd', 'n/a')}, "
+                     f"at {row.get('adopted_at_utc', 'n/a')}); 净盈亏为承接后区间, 权益/持仓为绝对值, "
+                     "承接前盈亏与资金费在开盘权益内")
     lines.append(f"  [x] 席位/构建: {seat_label()} | {host or socket.gethostname()} | commit {commit or 'n/a'}")
     lines.append("")
     return subject, "\n".join(lines)
@@ -2251,7 +2349,7 @@ def main():
         except (TypeError, ValueError):
             continue
     units_per_contract = (abs(rec_units) / abs(contracts)) if (rec_units and contracts) else None
-    carry = seat_close_out() is False
+    carry = seat_carry(lines)
     window_hours = (end_utc - start_utc).total_seconds() / 3600.0
     verdict = verdict_of(lines, units_per_contract=units_per_contract, carry=carry,
                          upl_usd=account.get("upl_usd"), continuous=(seat_shape() == "continuous"),
@@ -3654,6 +3752,56 @@ def self_test():
         assert starts[0]["start"] == datetime(2026, 12, 27, 0, 0, tzinfo=timezone.utc), starts
     finally:
         globals()["run"] = real_run
+
+    # --- D8 split close-out policy, hot-reload cut-over and adopted-start markers (2026-12-31) ---
+    old_profile = close_out_policy_from_text("engine:\n  close_out: true\n")
+    assert old_profile == {"master": True, "on_stop": False, "on_boundary": True}, old_profile
+    # A `close_out: true` profile under the new binary: a clean stop carries (on_stop false), a [WIND-DOWN] is a close.
+    assert seat_carry(["[SHUTDOWN] step=done"], policy=old_profile, shape="continuous") is True
+    assert seat_carry(["[WIND-DOWN] residual=0"], policy=old_profile, shape="continuous") is False
+    assert seat_carry(["no stop, no wind-down"], policy=old_profile, shape="continuous") is False
+    boundary_off = close_out_policy_from_text("engine:\n  close_out: true\n  close_out_on_boundary: false\n")
+    assert seat_carry(["no close line"], policy=boundary_off, shape="continuous") is True
+    stop_on = close_out_policy_from_text("engine:\n  close_out: false\n  close_out_on_stop: true\n")
+    assert seat_carry(["[SHUTDOWN] step=done"], policy=stop_on, shape="windowed") is False
+    assert seat_carry(["[SHUTDOWN] step=done"], policy=old_profile, shape="windowed") is True
+    assert seat_carry(["[SHUTDOWN] step=done"], policy=None, shape="continuous") is False
+    # A mid-window restart: the earlier [SHUTDOWN] is not the final session's ending; the boundary rule decides.
+    assert seat_carry(["[START] step=venue-transport", "[SHUTDOWN] step=done", "[START] step=venue-transport"],
+                      policy=old_profile, shape="continuous") is False
+    assert seat_carry(["[START] step=venue-transport", "[SHUTDOWN] step=done"],
+                      policy=old_profile, shape="continuous") is True
+    d8_lines = [
+        "Dec 31 00:00:02 toyquant-test bash[1]: [START] step=position-adopt (probe -> instrument-scoped cancel -> ...)",
+        "Dec 31 00:00:03 toyquant-test bash[1]: [START] step=position-adopt cancel_round=1 pending=2 cancels_sent=0",
+        "Dec 31 00:00:05 toyquant-test bash[1]: [START] step=position-adopt q_units=-6960000000 q_contracts=-696 "
+        "mark=0.0128 avg_px=0.01271 equity=1964.07 l_max_ct=700 exposure_usd=89.08 cap_usd=600 pending=0 mode=adopt cancels=2",
+        "Dec 31 00:00:05 toyquant-test bash[1]: [RECON] baseline position_units=-6960000000 source=venue-adopted at=start "
+        "mark=0.0128 avg_px=0.01271 opening_equity_usd=1964.07 entry_fees_attributed=0 pre_adoption_pnl=in_opening_equity",
+        "Dec 31 00:00:06 toyquant-test bash[1]: [CONFIG_RELOAD] at=2026-12-31T00:00:06Z status=applied source=operator "
+        "intent=resize apply=now version=2 old=aaaaaaaaaaaa new=bbbbbbbbbbbb old_sched=cccccccccccc new_sched=dddddddddddd "
+        "rows=2 changed=target_notional_usd:10.75->13 q=0 l_max_ct=632 wall_usd=50 drain=0 drain_reason=none "
+        "owner_go=TOK-1 rollback_of=-",
+        "Dec 31 00:00:07 toyquant-test bash[1]: [CONFIG_RELOAD] at=2026-12-31T00:00:07Z status=refused reason=stale-sidecar "
+        "old=bbbbbbbbbbbb new=bbbbbbbbbbbb",
+        "Dec 31 00:00:08 toyquant-test bash[1]: [CONFIG_RELOAD] at=2026-12-31T00:00:08Z status=nochange "
+        "old=bbbbbbbbbbbb new=bbbbbbbbbbbb",
+    ]
+    d8_start = datetime(2026, 12, 31, 0, 0, tzinfo=timezone.utc)
+    d8_end = datetime(2026, 12, 31, 0, 5, tzinfo=timezone.utc)
+    d8_row = ledger_row(d8_start, d8_end, d8_lines, {"account": {"equity": "1964.07 USDT"}})
+    assert d8_row["config_reloads"] == "1", d8_row
+    assert d8_row["config_cutover"].startswith("00:00Z aaaaaaaaaaaa->bbbbbbbbbbbb; changed=target_notional_usd:10.75->13"), d8_row
+    assert d8_row["starting_position"] == "venue-adopted" and d8_row["adopted_position_units"] == "-6960000000", d8_row
+    assert d8_row["opening_equity_usd"] == "1964.07" and d8_row["adoption_mark"] == "0.0128", d8_row
+    assert d8_row["adopted_at_utc"] == "2026-12-31T00:00:05Z", d8_row
+    flat_row = ledger_row(d8_start, d8_end, [], {"account": {}})
+    assert flat_row["config_reloads"] == "" and flat_row["starting_position"] == "", flat_row
+    assert flat_row["adopted_position_units"] == "" and flat_row["adopted_at_utc"] == "", flat_row
+    _, d8_body = compose({"account": {"equity": "1964.07 USDT"}},
+                         row=dict(d8_row, verdict="PASS", net_pnl_usd="1.0", gross_pnl_usd="1.0", fees_paid="0.0",
+                                  sessions="1"))
+    assert "配置热更新:  1 次" in d8_body and "起始持仓:  承接 -6960000000 单位" in d8_body, d8_body
 
     print("daily_report self-test OK")
     return 0

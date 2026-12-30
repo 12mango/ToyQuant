@@ -38,7 +38,10 @@ FILLS = ("maker_trades", "taker_trades")
 # text columns and a new one belongs here in the same edit that writes it. `funding_source` joined the row with the
 # funding columns (2026-12-19) and was missed here: the 12-19 row's `venue-bills type=8 n=5` cell raised in `--table`
 # on 2026-12-20 00:29Z (fixed here).
-TEXT_COLUMNS = ("window_start_utc", "window_end_utc", "read_at", "source", "funding_source", "verdict", "verdict_detail")
+TEXT_COLUMNS = ("window_start_utc", "window_end_utc", "read_at", "source", "funding_source", "verdict", "verdict_detail",
+                # Phase 2/3 columns (2026-12-31): the hot-reload cut-over (empty or `HH:MMZ old->new; changed=...`), an
+                # adopted window's `venue-adopted` marker, and the adoption moment; a flat/old row reads them empty.
+                "config_cutover", "starting_position", "adopted_at_utc")
 # What the ops `ledger` action prints: the CSV's header, then up to twenty rows, each behind the runner's own prefix.
 HEADER = "window_start_utc,"
 ROW = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z,[^\n]*)$")
@@ -291,6 +294,17 @@ def self_test():
         assert "no ledger CSV" in str(refused), refused
     else:
         raise AssertionError("a log with no CSV was accepted")
+    # Phase 2/3 columns (2026-12-31): the cut-over is a word cell (not a float), the adoption markers parse, and an old
+    # row without the columns still reads (empty, not a missing-column error).
+    new_cols = parse_rows(io.StringIO(
+        "window_start_utc,config_reloads,config_cutover,starting_position,adopted_position_units,opening_equity_usd,"
+        "adoption_mark,adopted_at_utc\n"
+        "2026-12-31T00:00Z,1,00:00Z aaaaaaaaaaaa->bbbbbbbbbbbb; changed=target_notional_usd:10.75->13,venue-adopted,"
+        "-6960000000,1964.07,0.0128,2026-12-31T00:00:05Z\n"
+        "2026-12-30T00:00Z,,,,,,,\n"))
+    assert new_cols[0]["config_reloads"] == 1.0 and new_cols[0]["config_cutover"].startswith("00:00Z aaaaaaaaaaaa->"), new_cols
+    assert new_cols[0]["starting_position"] == "venue-adopted" and new_cols[0]["adopted_at_utc"] == "2026-12-31T00:00:05Z", new_cols
+    assert new_cols[0]["adopted_position_units"] == -6960000000.0 and new_cols[1]["starting_position"] == "", new_cols
     print("window_ledger self-test OK")
     return 0
 
