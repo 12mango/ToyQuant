@@ -407,7 +407,7 @@ schedule-only sidecar (the control-plane patrol) keeps its old path.
 
 **The adopted start (Phase 3).** `--starting-position=venue-adopted` (with `--live-orders` and `--starting-cash=venue`)
 replaces the flat open: before any quote the engine probes `PENDING_INST` read-only, cancels only this instrument's
-pending ids in bounded rounds (a round with no progress refuses), confirms pending 0, reads `POSITION_FULL` until two
+pending ids in bounded rounds (two rounds without progress refuse), confirms pending 0, reads `POSITION_FULL` until two
 readings agree on units, convention and coin (re-checking pending after each), reads the opening `EQUITY`, checks the
 bound (`|q| contracts <= L0_ct(mark)` under the USD cap, <= schedule-row/inventory cap otherwise; `exposure <=
 max_exposure_usd`), and adopts the position at the opening venue equity and the adoption mark with `entry_fees = 0`,

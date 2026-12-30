@@ -930,6 +930,15 @@ def rule_rollback_latch(texts):
     if "reverted_release" in rollback and "reverted_release" not in workflow:
         problems.append("deploy.yml never reads `reverted_release`: a release this host rolled back from can be "
                         "re-dispatched unchanged, which is a revert that is immediately re-deployed")
+    if "--seat" not in rollback:
+        problems.append("deploy/rollback.sh has no `--seat`: a rollback of one seat would restart every active "
+                        "engine (the other seat's running process in the blast radius)")
+    if "--seat" in rollback and "is-active" not in rollback:
+        problems.append("deploy/rollback.sh --seat does not refuse an inactive seat: it would open a window outside the "
+                        "registered hours instead of leaving the binary restored for the next start")
+    if "--seat" in rollback and ("position" not in rollback or "pending" not in rollback):
+        problems.append("deploy/rollback.sh --seat restarts a seat without checking the venue position/pending: a "
+                        "restart over an open position or resting order orphans fills")
     return problems
 
 
@@ -1175,6 +1184,22 @@ def rule_phase3_adopt(texts):
     health = texts["health_schedule"]
     if "starting_position_mode" not in health or "adopted_drain" not in health:
         problems.append("tools/live/health_schedule.py does not read the adoption markers or the adopted-drain hold")
+    # The pre-Phase-2 guard and the host-side exact wall (independent-review M3/M4/N1): a v2 sidecar written by a reader
+    # that does not check the engine's config_version would be read as schedule-only by an old engine, and a reader
+    # scp'd to /tmp must find the shipped seat manifests (or fail safely) rather than crash on a shallow __file__.
+    reload_cfg = texts["reload_config"]
+    if "config_version" not in reload_cfg:
+        problems.append("deploy/reload_config.sh does not check the engine's config_version: a v2 sidecar would be "
+                        "written for a pre-Phase-2 engine that reads it as schedule-only")
+    if "--now" not in reload_cfg:
+        problems.append("deploy/reload_config.sh does not pass `--now`: the reader resolves window overrides/wall at "
+                        "minute 0 instead of the current UTC clock")
+    if "config/seats" not in texts["workflow"]:
+        problems.append("deploy.yml does not ship config/seats: the host reader cannot price the opening clip exactly "
+                        "(only the target-notional floor)")
+    if "engine-predates-v2-reload" not in reader or "/opt/toyquant/config/seats" not in reader:
+        problems.append("tools/live/live_config.py lacks the old-engine refusal or the deployed-manifest fallback: "
+                        "the /tmp reader path used by --ops reload-config would either downgrade or crash")
     return problems
 
 
@@ -1314,7 +1339,7 @@ CLEAN = {
                 " install tools/live/calendar_gate.py tools/live/venue_context.py tools/live/health_schedule.py;"
                 " install deploy/calendar.yaml;"
                 " install deploy/seat_inventory.sh; install deploy/seat_ready.py; install deploy/seat_files.py; install deploy/start_seat.sh;"
-                " install deploy/reload_config.sh;"
+                " install deploy/reload_config.sh; install config/seats/up.yaml;"
                 " install deploy/window_timers.sh;"
                 " install tools/live/sync_venue_calendar.py deploy/toyquant-calendar.service deploy/toyquant-calendar.timer;"
                 " install config/liquidity_floors.json; install config/params_schema.yaml; install config/account_policy.yaml;"
@@ -1418,7 +1443,10 @@ CLEAN = {
                 "  echo \"reverted_release\"\n"
                 "fi\n",
     "rollback": "install -m 0755 \"$PROGRAM.prev\" \"$PROGRAM\"\n"
-                "printf '%s\\n' \"$REFUSE\" > /opt/toyquant/data/runtime/reverted_release\n",
+                "printf '%s\\n' \"$REFUSE\" > /opt/toyquant/data/runtime/reverted_release\n"
+                "--seat) SEAT=${2} ;; --no-restart) ;;\n"
+                "systemctl is-active --quiet \"toyquant-live@$SEAT\" || exit 1\n"
+                "position pending ok flat_verdict(); systemctl restart \"$unit\"\n",
     "release_path": "LIGHT_PREFIXES = (\"config/\", \"deploy/journald/\", \"deploy/logrotate/\", \"deploy/needrestart/\")\n"
                     "LIGHT_UNIT = re.compile(r\"^deploy/[A-Za-z0-9_.@-]+\\.(service|timer)$\")\n"
                     "LIGHT_ENV = re.compile(r\"^deploy/[A-Za-z0-9_.@-]+\\.env\\.example$\")\n"
@@ -1432,7 +1460,9 @@ CLEAN = {
     # Phase 2 (lane B) / D8: the tracked reload body and the close-out split defaults/call sites.
     "reload_config": "#!/usr/bin/env bash\nSEAT=\"\"\nSTATE_DIR=${STATE_DIR:-/var/lib/toyquant}\n"
                      "out=\"$STATE_DIR/schedule-$SEAT.txt\"\n"
-                     "args=(--check \"$cfg\" --write-reload \"$out\" --resolve-window)\n"
+                     "grep -q '\"config_version\"' \"$runtime\" || exit 1\n"
+                     "now_hm=$(date -u +%H:%M)\n"
+                     "args=(--check \"$cfg\" --write-reload \"$out\" --resolve-window --now \"$now_hm\")\n"
                      "[ -n \"$OWNER_GO\" ] && args+=(--owner-go \"$OWNER_GO\")\n"
                      "[ -n \"$INTENT\" ] && args+=(--intent \"$INTENT\")\n"
                      "[ -n \"$MODE\" ] && args+=(--mode \"$MODE\")\n"
@@ -1464,7 +1494,8 @@ CLEAN = {
                              '// [START] step=position-adopt\n',
     "params_schema": "  engine.starting_position:\n    range: {values: [flat, venue-adopted]}\n"
                      "  engine.adopt_over_cap:\n    range: {values: [refuse, drain]}\n",
-    "live_config": "engine.starting_position=venue-adopted\nengine.adopt_over_cap=drain\n",
+    "live_config": "engine.starting_position=venue-adopted\nengine.adopt_over_cap=drain\n"
+                   "engine-predates-v2-reload /opt/toyquant/config/seats\n",
     "verify_seat": 'for key in ("starting_position_mode",): print(key)\n'
                    'print("  adoption=venue-adopted")\n',
     "health_schedule": 'starting_position_mode = state.get("starting_position_mode", "flat")\n'
@@ -1747,6 +1778,12 @@ def self_test():
     # Phase 3 (stateless Exchange-SSOT start): each link of the adopted-start chain has a defect the others cannot see.
     check("phase3_adopt", lambda t: t.update(relay_py=t["relay_py"].replace("PENDING_INST", "PENDING")),
           "does not answer both PENDING_INST and POSITION_FULL")
+    check("phase3_adopt", lambda t: t.update(reload_config=t["reload_config"].replace("config_version", "x")),
+          "config_version")
+    check("phase3_adopt", lambda t: t.update(workflow=t["workflow"].replace("config/seats", "config/other")),
+          "config/seats")
+    check("rollback_latch", lambda t: t.update(rollback=t["rollback"].replace("--seat", "x")),
+          "no `--seat`")
     check("phase3_adopt", lambda t: t.update(relay_py=t["relay_py"].replace('row.get("instId") != inst_id', "False")),
           "does not filter rows by instId")
     check("phase3_adopt", lambda t: t.update(live_venue_driver_cpp=t["live_venue_driver_cpp"].replace(

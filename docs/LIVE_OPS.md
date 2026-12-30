@@ -135,7 +135,9 @@ the dirty lock or the adapter cap, and never re-arms an order budget. While drai
 and its total committed quantity stays at or below `|q|` (the same Phase 1 clamp and `exits_only` latch); a derived
 over-cap/over-exposure condition is re-evaluated every view and releases itself, while an explicit `mode=drain`
 persists until a newer snapshot says `active` or `schedule`. With `apply=boundary`, the hot scalars swap at the safe
-point but the row takes effect at its next boundary.
+point and the table takes effect at its next boundary; a boundary snapshot whose in-force row would change is refused
+(`boundary-would-change-in-force-row:use-apply-now`), because the runtime would name the new table while health still
+read the old row — a row change uses `apply=now` (the default).
 
 **First reload after a deploy.** The reader's restart-required diff compares the new yaml with the rendered yaml saved
 beside the sidecar; the very first `--write-reload` has no baseline, so run a no-op `--ops reload-config --seat <s>`

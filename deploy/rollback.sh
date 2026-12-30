@@ -124,6 +124,10 @@ PYFLAT
     echo "rollback: refusing to restart toyquant-live@$SEAT: $flat_verdict -- use the owner-approved stop -> cancel -> flatten -> unlock -> seat-start sequence (or --no-restart, then --ops seat-start)" >&2
     exit 1
   fi
+  if ! systemctl is-active --quiet "toyquant-live@$SEAT"; then
+    echo "rollback: toyquant-live@$SEAT is not active; use --no-restart to restore the binary without opening a window (then --ops seat-start)" >&2
+    exit 1
+  fi
   echo "rollback: seat $SEAT verified flat and pending 0; restarting only its pair"
   systemctl stop "toyquant-live@$SEAT" 2>/dev/null || true
   systemctl stop "toyquant-relay@$SEAT" 2>/dev/null || true

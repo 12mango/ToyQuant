@@ -1030,8 +1030,8 @@ assert -1.0 <= i <= 1.0 and abs(i) > 0.1, i' "$fair_line" || fairref_ok=1
   python3 tools/live/stop_smoke.py --binary "$BIN" > "$STOP_SMOKE_LOG" 2>&1 || stop_ok=1
   # Phase 3, the adopted start: the real binary against the scripted order relay -- pending 2 -> 0 and an adopted
   # long, an over-bound refusal (no order, no close, dirty lock), and flat omitted vs flat written producing the same
-  # start/recon lines and first order. The full 19-scenario matrix is `tools/live/adopt_smoke.py --all`; this default
-  # trio is the code-tier cut and runs in ~5 s. It is here for the same reason the stop smoke is: only a run of the
+  # start/recon lines and first order. The full 22-scenario matrix is `tools/live/adopt_smoke.py --all`; this default
+  # six-scenario cut (adopted start, over-bound refusal, flat parity, HALTED/dirty/flock gate) runs in ~5 s. It is here for the same reason the stop smoke is: only a run of the
   # binary proves the start path reached quoting, adopted the venue's q and refused where it must.
   python3 tools/live/adopt_smoke.py --binary "$BIN" > "$ADOPT_SMOKE_LOG" 2>&1 || adopt_ok=1
   fi

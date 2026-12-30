@@ -58,9 +58,10 @@ UNITS_PER_CONTRACT = 10000
 COIN = "BTC"
 MARK = 6421.1
 
-# The scenarios the code-tier gate runs by default: an adopted start (pending 2 -> 0), an over-bound refusal, and the
-# flat parity claim. The rest are the full matrix, run with --all.
-DEFAULT_SCENARIOS = ("adopt-long", "over-cap-refuse", "flat-parity")
+# The scenarios the code-tier gate runs by default: an adopted start (pending 2 -> 0), an over-bound refusal, the flat
+# parity claim and the three application-gate refusals (HALTED lock, dirty lock, held start flock). The rest are the
+# full matrix, run with --all.
+DEFAULT_SCENARIOS = ("adopt-long", "over-cap-refuse", "flat-parity", "halted-lock", "dirty-lock", "start-flock")
 ALL_SCENARIOS = (
     "adopt-flat", "adopt-long", "adopt-short", "over-cap-refuse", "over-cap-drain",
     "pending-not-draining", "unstable-q", "unknown-position", "unknown-mark", "unknown-equity",
