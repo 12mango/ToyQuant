@@ -1,17 +1,17 @@
 {
   "equity_usd": 1960.84,
-  "note": "2026-12-30 Step 1 ex-DNA cleanup (NES retired, DNA residual removed): active seats are UP N1075K12 + AEON $400, both unchanged in Step 1. UP ceiling 193.5, stop 23.58, share 0.0986822; AEON ceiling 600, stop 62.27, share 0.3059913; total_share 0.4046735. Sum ceilings 793.50 <= max_total_ceiling_usd 2941.26 (1.5 x 1960.84). Active stops 85.85 -> E07 1226.43, buffer +734.41 at 1960.84; survival beta 15% bound 294.13, E15 572.33. Policy-B stop = max(2*|worst-1d|, cumDD). Rollback: UP pathb N860K12 / AEON canary $4.80. NES/DNA are retired; their profiles/floors kept as historical admission records.",
+  "note": "2026-12-30 Step 3 UP 8x target (owner GO; ex-DNA; AEON unchanged): UP N3440K12 8x (ceiling 619.20, stop 88.50, share 0.3157830, peak 1950=$481.26 at mark 0.02468) + AEON $400 (ceiling 600, stop 62.27, share 0.3059913); NES/DNA retired/removed. Equity 1960.84; sum ceilings 1219.20 <= budget 2941.26 (1.5xE). Declared stops 150.77; Policy-B E07 = 2153.86 (7%), buffer -193.02, target buffer 300 -> top-up 493.02; survival beta 15%: beta_E 294.13, E15 1005.13, buffer15 955.71. Owner will top up ~$500 to align the Policy-B buffer; stop-sum WARN at 0.07 is non-blocking. 8x GRAY_ZONE (net/lin 0.962/0.964; DD 57.30; worst -44.25); N1505 3.5x is clean PASS. Rollback n1075/pathb.",
   "seats": {
     "up": {
       "ct_val": 10.0,
-      "mark": 0.0413,
-      "peak_contracts": 364,
-      "share": 0.0986822,
+      "mark": 0.02468,
+      "peak_contracts": 1950,
+      "share": 0.315783,
       "window": {
         "start": "00:00",
         "stop": "24:00"
       },
-      "note": "UP N1075K12 (current live; unchanged in Step 1): Q20/K12, N0 $10.75 -> L_max $129.0; real-tail stop policy B $23.58; exposure/ceiling $193.5 = 1.5*129; share 0.09868 = 193.5/1960.84; peak_contracts 364 at mark 0.0413; clean 85/85 (+$207.11, DD 17.23, worst -11.79); rollback pathb N860K12."
+      "note": "UP N3440K12 8x (2026-12-30 Step 3): Q20/K12, N0 $34.4 -> L_max $412.8; Policy-B stop $88.50 (2*|worst -44.25|; unrounded $88.49); exposure $619.2 = 1.5*412.8; share 0.3157830 = 619.2/1960.84; peak 1950 = L0_ct(0.02468) 1672 + 2*clip 139 = $481.26 <= 619.2; E_min beta15 88.50/0.15=$590.00; E07 88.50/0.07=$1264.29. State GRAY_ZONE (not clean): net/lin_1x 0.962 old85 / 0.964 all-in; net/L 1.631/1.771; DD 57.30; cumDD 69.61; worst -44.25; old85 $673.24 / all-in $731.16. N1505 3.5x clean PASS. Rollback n1075/pathb."
     },
     "aeon": {
       "ct_val": 10.0,
@@ -22,8 +22,8 @@
         "start": "00:01",
         "stop": "24:00"
       },
-      "note": "AEON $400 (unchanged): base P2 K12, N0 $33.3333 -> L_max $400; real-tail stop policy B $62.27; exposure/ceiling $600 = 1.5*400; share 0.30599 = 600/1960.84; peak_contracts 3645 at mark 0.0128 = $466.56 <= 600; $400 clean 85/85 (+$322.52, DD 62.27, worst -27.28); rollback canary $4.80."
+      "note": "AEON $400 (unchanged): base P2 K12, N0 $33.3333 -> L_max $400; stop $62.27; exposure $600 = 1.5*400; share 0.3059913 = 600/1960.84; peak 3645 = $466.56 <= 600; E_min beta15 62.27/0.15=$415.13; E07 $889.57; $400 clean 85/85 (+$322.52, DD 62.27, worst -27.28); rollback canary $4.80."
     }
   },
-  "total_share": 0.4046735
+  "total_share": 0.6217743
 }

@@ -1,0 +1,127 @@
+# UP Q20 N3440K12 — Round 4 offline target (8x; Path B quote 20, K12; owner-directed 8x N3440 package).
+# State: GRAY_ZONE, NOT clean PASS: settled net/lin_1x 0.962 old85 / 0.964 all-in; net/L 1.631 old85 / 1.771 all-in;
+# DD single 57.30; cumDD $69.61 (11-24->12-01); worst -$44.25 (12-20); worst-5 -$153.28; old85 settled $673.24 / all-in $731.16.
+# Real-tail stop policy B: stop = max(2*|worst-1d|, cumDD) = max(2*$44.2451, $69.61) -> ledger rounds worst to cents first:
+# max($88.50, $69.61) = $88.50 (unrounded-to-cents $88.49). usd_cap_stop_mult 0.21438953 * L_max 412.80 = $88.50;
+# kill_switch_loss_usd 88.50; exposure 1.5*412.8 = 619.20; N0 = target_notional_usd 34.4; K12 -> L_max 412.80.
+# Rollback: profiles/up_v2_c2_85d_bps_pathb_n1075.yaml (current live N1075K12, exp 193.5, stop 23.58); farther rollback
+# profiles/up_v2_c2_85d_bps_pathb.yaml (N860K12, exp 103.2). Manifest/risk rollback in ROLLBACK.md; no live action here.
+# UP Path B (bps / virtual-tick-anchored) — live-replacement candidate from 2026-12-29 (owner 00:38 conditional auto
+# serial deployment; lead 00:50: one-line fill, plan first).
+#
+# `profiles/up_v2_c2_85d_bps.yaml` with `engine.quote_distance_bps` 15 -> 20 (Path B) and the 2026-12-29 N860K12 sizing fill:
+# `target_notional_usd` 4.30 -> 8.60 (N0 1.5x -> 2.0x), `max_exposure_usd` 77.4 -> 154.8, `kill_switch_loss_usd` 25.8 -> 51.6.
+# Originally:
+# plateau center; fill 18/20/22 when the up-finegrid 85d plateau + 12-28 read lands — task-25). Every other field is
+# byte-identical to the 15-bps profile, which stays in the tree untouched as the rollback target
+# (`--ops profile --seat up --profile profiles/up_v2_c2_85d_bps.yaml` + `--ops restart --seat up`).
+#
+# Path B evidence (task-25 / UP_FINEGRID, 2026-12-28): Q20 fine 3-day +$8.59 vs V1 +$5.05; Q20 on all 85 old-grid days
+# +$87.48 vs +$89.30 (-2.0%), DD 6.78 vs 7.38, turnover -39%; 12-24 Q20 == V1 exactly (both round to 1 old tick).
+# The bps-anchored geometry removes the tick-change width collapse from the 0.0001 -> 0.00001 tick switch; it is NOT
+# a COST-only stack and NOT a fixed-point search (owner 21:00: pure Path B; no stacking).
+#
+# Optional zero-wear tail overlay, fill only if task-25 selects it (MTM is profile-only; THR needs the separate
+# deployprep/thr-live-keys live-key branch and is replay-only in the default train):
+#   MTM S08: usd_cap_stop_mult: 0.08, kill_switch_loss_usd: 4.128   (0.08 x 12 x 4.30; ±0.01 tolerance)
+#   MTM S10: usd_cap_stop_mult: 0.10, kill_switch_loss_usd: 5.16    (0.10 x 12 x 4.30)
+#   THR150 (only with the optional keys): throttle_adverse_bps: 150, throttle_units: 0
+#   2026-12-29 14:50 sizing fill: N0 4.30 -> 8.60 (N860K12), max_exposure 77.4 -> 154.8, kill_switch 25.8 -> 51.6; seat ceiling/risk updated; rollback = git revert of the fill + seat restart.
+#
+# ----------------------------------------------------------------------------------------------------------------------
+# Original 85d-all-bps header (2026-12-26), still true of the geometry:
+#
+# UP c2 "85d all-bps" profile: 85d-anchored physical geometry + the chosen A-S vol reference (32 bps/s).
+#
+# Owner 06:30 12-26 directive: reconstruct the 85d scale_pre distribution, choose as_skew_vol_scale_ref_bps 32 vs 125,
+# and generate the all-bps profiles. Decision (research/iteration_2026-12-26/PROFILE/SCALE_85D.md; owner criterion
+# "restore the 85d true activation rate"): **32** — old 85d R=5 ticks/s all-views floor 95.70% / >0.5 4.30% /
+# clamp 1.09% / mean 0.541; predicted R32 96.35% / 3.65% / 0.90% / 0.534; R125 99.74% / 0.26% / 0.03% / 0.502.
+# R125 flattens the old 4.3% activation to 0.26% and the 1.09% clamp to 0.03%, so R32 is the 85d-activation anchor;
+# 125 is the late/live anchor and belongs to hard_full.
+#
+# This profile is the "85d_allbps" smoke arm for the integrated binary (compiled UP tick 0.00001): the tick-scaled
+# c2 fields are written in the physical bps they realised at the 85d tick (p50 tick_bps 7.13 old = price ~0.14;
+# old 1 tick = 6.4-7.1 bps; old 2 ticks = 12.8-14.2 bps), and the vol reference is the decided 32 bps/s.
+# It is NOT the live profile and is NOT an 0.0001 drop-in; live profiles/up_v2_c2.yaml is untouched.
+#
+# Realised values at the 0.00001 tick (exact quantisation, tables/profile_quantized.md):
+#   quote 15 bps   : 6 ticks = 15.29 bps at 0.03925; 23 ticks = 14.74 bps at 0.156; 7 ticks = 15.18 at 0.0461;
+#                    8 ticks = 15.30 at 0.0523. (Old 0.0001 c2 realised 2 ticks: 12.84 bps at 0.156, 50.96 at 0.03925.)
+#   layer 7 bps    : 3 ticks = 7.64 bps at 0.03925 (2 ticks = 5.10 is below 7, so 3 ticks); 4 ticks = 8.68 at 0.0461;
+#                    11 ticks = 7.05 bps at 0.156. (Old 1 tick: 6.41 bps at 0.156, 25.48 at 0.03925.)
+#   refresh 7 bps  : physical 7 bps (old 1 tick 6.41 at 0.156 / 25.48 at 0.03925).
+#   jump 20 bps    : physical 20 bps (old max(20, 1.5*tick_bps): 20 at 85d median tick 7.13; 38.2 at 0.03925).
+#   depth 13 bps   : physical 13 bps full-imbalance shift (old 2 ticks: 12.82 at 0.156 / 50.96 at 0.03925).
+#   vol ref 32 bps/s: physical (old 5 ticks/s at 85d median tick 6.42-7.13 = 32.1-35.6 bps/s; 127.4 at 0.03925).
+# Note the anchor is 85d-consistent: geometry follows the 85d tick distribution (so at the current 0.03925 price
+# this profile is much narrower than live: quote 15 vs 51 bps, layer 7.6 vs 25.5), and the vol reference follows the
+# 85d old R=5 ticks/s physical scale (32 bps/s); hard_full is the late/live-anchored profile (125 bps/s).
+#
+# Everything else is live profiles/up_v2_c2.yaml at main 8c67eb0 (aging, caps, USD ruler, venue limits, logs, A-S 10
+# bps steady, linear skew off, depth_noguard). Tick keys refresh_price_ticks, jump_bps_per_tick and
+# as_skew_vol_scale_ref are removed; their bps forms are below.
+#
+# Gate note (lead 06:55 12-26): G2 = layer_step_bps=7, anchor at 0.03925 in [6, 8] bps AND no realized pair <6 bps;
+# 12-24 preflight: anchor 7.643, min 7.35, median 8.23 -> PASS; 85d_allbps passed all six preflight gates.
+engine:
+  symbol: UP-USDT-SWAP
+  strategy: active_l2
+  signal_mode: depth_noguard
+  quote_distance_bps: 20      # Path B (was 15): 8 ticks = 20.38 bps at 0.03925, 31 ticks = 19.87 at 0.156; fill 18/20/22
+  # N860K12 (owner 14:50 12-29): target_notional_usd 4.30 -> 8.60, kill_switch_loss_usd 25.8 -> 51.6; K12 unchanged
+  refresh_price_bps: 7        # 85d old 1 tick ~6.4-7.1 bps; physical
+  order_size: 100000000
+  inventory_limit: 500000000
+  extra_layers: 1
+  layer_step_bps: 7           # 3 ticks = 7.64 bps at 0.03925; 11 ticks = 7.05 at 0.156
+  post_only: true
+  advance_debounce_ms: 5000
+  # Jump: 85d old floor (max(20, 1.5*tick_bps) = 20 while tick_bps <= 13.3; at 0.03925 old was 38.2)
+  jump_window_ms: 1000
+  jump_bps: 20
+  jump_cooldown_ms: 5000
+  # depth_noguard's fixed 2-tick depth shift: 85d old 2 ticks = 12.8 bps; physical 13 bps
+  depth_shift_bps: 13
+  pause_bps_per_second: 100
+  fat_finger_bps: 200
+  order_burst: 4
+  max_orders_per_second: 20
+  max_exposure_usd: 619.2
+  kill_switch_loss_usd: 88.50
+  settle_residual: true
+  settle_slippage_ticks: 0.0
+  close_out: true
+  close_out_cross_bps: 20
+  record_orders: /var/lib/toyquant/live
+  log_queue_book: true
+  log_shadow_state: true
+  target_notional_usd: 34.4
+  usd_cap_k: 12
+  usd_cap_stop_mult: 0.21438953
+  usd_cap_exposure_mult: 1.5
+  aging_add_stop_s: 600
+  aging_budget_clock: activity
+  aging_budget_taper_min: 1
+  aging_budget_taper_p: 2
+  aging_budget_u_s: 600
+  linear_skew_off: true
+  as_skew_steady: true
+  as_skew_vol_scale_ref_bps: 32
+  live_orders: true
+  starting_cash: venue
+link:
+  market_endpoint: 127.0.0.1:8765
+  venue_endpoint: 127.0.0.1:8766
+  order_latency_us: 100000
+  cancel_latency_us: 100000
+  venue_max_orders: 200000
+  venue_orders_per_second: 20
+  venue_max_notional: 50
+
+# The row's spread field stays 3 (tiling convention; the bps ruler takes precedence); skew 10 bps active with
+# as_skew_steady. Any tick-count geometry (base_spread_ticks / delta0) must move this row's spread with it because
+# set_regime applies spread_ticks * tick on every view.
+schedule:
+  boundary: "00:00-00:01 standby 0 0 3 0"
+  day: "00:01-24:00 active 100000000 500000000 3 10"
