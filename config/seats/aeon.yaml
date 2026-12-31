@@ -1,12 +1,14 @@
-# Seat manifest: AEON — $400 BPS8.5 (owner 2026-12-31 10:20 HKT unattended GO; live profile profiles/aeon_p2_400.yaml).
-# Base P2 K12/N0 $33.3333 -> L_max $400; refresh_price_bps 8.5 (ticks removed); Policy-B stop $41.74; ceiling $600;
-# $50 adapter wall (clip max $33.40 at $400 -> PASS); maxExp 402.20 = 67.0% of $600 (<=68%). Phase 3 base 8785cf7.
-# Evidence: AEON_OVERNIGHT/FINAL/SUPPLEMENT_2026-12-31.md ($400 Holdout +$161.94, cumDD 27.89, worst1d -20.87; BPS8.5
-# $800 +$294.49; RTT250 +$288.83 ret 0.981, RTT100 +$268.12 ret 0.910 -> GRAY_ZONE). Rollback: aeon_p2_400 @8785cf7 or
-# aeon_p2_canary.yaml ($4.80); live files are rendered by --ops seat from this manifest/profile, never hand-edited.
+# Seat manifest: AEON — $400 BPS8.5 K10L (owner 2027-01-01 00:51 HKT GO, controlled GRAY_ZONE; live profile profiles/aeon_p2_400.yaml).
+# Base P2 K10/N0 $40 -> L_max $400; refresh_price_bps 8.5 (ticks removed); Policy-B stop $35.24; ceiling $600;
+# $50 adapter wall (clip max $40.06 at $400 -> PASS 0/28); maxExp 402.20 = 67.0% of $600 (<=68%). Phase 3 base 7c2bc56.
+# Evidence: SHORT_ITER_K10L B1-AEON A2 + GAP400 ($400 Holdout 28d, closed-lot): K10L +$177.48, cumDD $26.57, worst1d
+# -$17.62, blocks 3/3; K9L 175.53/33.27, K11L 190.35/28.43, K12 161.94/27.89; same-basis +250ms K10L +$185.49 vs K12
+# +$128.05; +100ms tied; Policy-B stops K9L 36.08 / K10L 35.24 / K11L 45.62 / K12 41.74 -> K10L chosen (controlled
+# GRAY_ZONE: +9.6% vs frozen +10% bar by $0.64; +250ms robust). Rollback: aeon_p2_400 @7c2bc56 (K12) or canary $4.80;
+# live files are rendered by --ops seat from this manifest/profile, never hand-edited.
 instrument: AEON-USDT-SWAP
 profile: profiles/aeon_p2_400.yaml
-ceiling: 600.0               # max_exposure_usd = e*K*N0 = 1.5*400; real-tail stop 62.27 ($400 clean 85/85)
+ceiling: 600.0               # max_exposure_usd = e*K*N0 = 1.5*400; real-tail stop 35.24 (Policy-B, K10L)
 floor: 50000                 # L4 turnover_24h_usd floor; must equal config/liquidity_floors.json, checked
 ports:
   market: 8795
@@ -19,5 +21,5 @@ window:                      # UTC, the all-day report clock: the profile's sche
   stop: "24:00"
 venue: inherit               # shared OKX key/env; live-aeon.env names AEON-USDT-SWAP, ct 10, tick 1e-5, lot 1, 8795/8796
 order_inst_code: 381878      # OKX public instIdCode (verified 12-29 00:39 HKT); --ops seat renders RELAY_ORDER_INST_CODE
-exposure_cap_source: profile # the seat's declared $7.20 ceiling (EXPOSURE_CAP_SOURCE=profile); replaces two set-env dispatches
-bar: "2026-12-31 10:20 HKT owner unattended GO: AEON $400 BPS8.5 (refresh_price_bps 8.5; Holdout $400 +$161.94, cumDD 27.89, worst -20.87, maxExp 402.20=67.0% of $600, clip 33.40 -> $50 wall PASS; $600 $50-marginal, $800 offline-only; RTT250 +$288.83 ret 0.981, RTT100 +$268.12 ret 0.910 -> GRAY_ZONE). Policy-B stop 41.74; exposure 600; Phase 3 base 8785cf7; rollback aeon_p2_400 @8785cf7 / canary $4.80."
+exposure_cap_source: profile # the seat's declared $600 ceiling (EXPOSURE_CAP_SOURCE=profile); replaces two set-env dispatches
+bar: "2027-01-01 00:51 HKT owner GO (controlled GRAY_ZONE): AEON $400 BPS8.5 K10L (K 12->10, N0 $40, Policy-B stop 35.24, stop_mult 0.0881; Holdout 28d +$177.48, cumDD $26.57, worst1d -$17.62, maxExp 402.20=67.0% of $600, clip max $40.06 -> $50 wall PASS 0/28; +250ms $185.49 vs K12 $128.05; +100ms tied; GAP400 gradient K9L 175.53/33.27, K11L 190.35/28.43, K12 161.94/27.89). Exposure 600; Phase 3 base 7c2bc56; rollback aeon_p2_400 @7c2bc56 (K12) / canary $4.80."
