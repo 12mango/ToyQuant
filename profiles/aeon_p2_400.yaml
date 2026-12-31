@@ -1,3 +1,18 @@
+# AEON $400 BPS8.5 — owner 2026-12-31 10:20 HKT unattended GO (live config via tracked files only; no /etc hand edit).
+# Change from the 12-30 $400 P2 profile: refresh_price_ticks 1 -> removed; refresh_price_bps 8.5; Policy-B stop
+# 62.27 -> 41.74 (usd_cap_stop_mult 0.10435 = 41.74/400); target $33.3333 / K12 / L_max $400 / ceiling $600 unchanged
+# ($50 adapter wall; clip max $33.40 at the $400 rung -> wall PASS 0/28).
+# Evidence (AEON_OVERNIGHT/FINAL/SUPPLEMENT_2026-12-31.md, Holdout 28d, closed-lot): $400 net +$161.94, net/L 0.405,
+# net/lin 1.188, cumDD $27.89, worst1d -$20.87, DD/lin 0.872, maxExp $402.20 = 67.0% of $600 (<=68% policy), rate
+# clean; Policy-B stop max(2*|worst1d|, cumDD) = max($41.74, $27.89) = $41.74; $50 wall PASS, $80/$100 PASS.
+# Context: BPS8.5 Holdout $800 +$294.49 (+8.0% vs Base), cumDD $57.43; RTT250 +$288.83 (ret 0.981), RTT100 +$268.12
+# (ret 0.910, $4.51 below un-stressed Base -> composite GRAY_ZONE); neighbours 7.5/9.5 flat; $600 $50-marginal, $800
+# offline-only on $50; Discovery 65d (Fine/Mid era) BPS8.5 +24% vs Base but below R2. NOT a clean PASS; owner-directed
+# $400 live point with stop 41.74.
+# Rollback: previous tracked profile is profiles/aeon_p2_400.yaml at main 8785cf7 (ticks=1, stop 62.27); canary =
+# profiles/aeon_p2_canary.yaml ($4.80). Phase 3 base (8785cf7) defaults: starting_position flat, close_out_on_stop false,
+# close_out_on_boundary true (legacy close_out master kept below).
+# ---------------------------------------------------------------------------------------------------------------------
 # AEON P2 $400 (2026-12-30 03:05 HKT, owner-delegated ramp; base P2/K12, quote 25 bps, no adaptive).
 # Clean high rung 85/85: net +$322.52, DD $62.27 (1.01x), worst -$27.28 (0.97x), exL 0.97x, fill 359/d,
 # partial 86%, exposure 67%, rate-limited 0.55%; $500 failed (net/lin 0.897), $600 venue-refused.
@@ -43,7 +58,7 @@ engine:
   strategy: active_l2
   signal_mode: depth_noguard
   quote_distance_bps: 25
-  refresh_price_ticks: 1
+  refresh_price_bps: 8.5
   order_size: 30000000
   inventory_limit: 500000000
   extra_layers: 1
@@ -57,7 +72,7 @@ engine:
   order_burst: 4
   max_orders_per_second: 20
   max_exposure_usd: 600.0
-  kill_switch_loss_usd: 62.27
+  kill_switch_loss_usd: 41.74
   settle_residual: true
   settle_slippage_ticks: 0.0
   close_out: true
@@ -67,7 +82,7 @@ engine:
   log_shadow_state: true
   target_notional_usd: 33.3333
   usd_cap_k: 12
-  usd_cap_stop_mult: 0.155675
+  usd_cap_stop_mult: 0.10435
   usd_cap_exposure_mult: 1.5
   linear_skew_off: true
   as_skew_steady: true

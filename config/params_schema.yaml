@@ -942,7 +942,7 @@ params:
     kind: derived
     authority: OWNER_ONLY
     unit: usd
-    evidence_ref: "owner decision 2026-12-06 (tail kill switch; beta 0.05 -> 0.07) and 2026-12-30 (beta 15% survival bound); stop 24.9 -> 32 in [29.70, 34.1]"
+    evidence_ref: "owner decision 2026-12-06 (tail kill switch; beta 0.05 -> 0.07) and 2026-12-30 (beta 15% survival bound); stop 24.9 -> 32 in [29.70, 34.1]; AEON $400 BPS8.5 (2026-12-31): Policy-B stop $41.74 = s*K*N0 (s=0.10435, K=12, N0=33.3333)"
     derived_from: "beta_eq * E with beta 0.15 (owner 2026-12-30; prior 0.07 of 2026-12-06), bounded below by k * Cap_eff * sigma_win (tools/study/window_sigma.py); the live stop is 32 ; under --usd-cap-k: s*K*N0 with s=engine.usd_cap_stop_mult (default 1.860465)"
     okx_status: active
   engine.kill_switch_reduce_only:
@@ -1494,7 +1494,7 @@ params:
     kind: independent
     authority: OWNER_ONLY
     unit: bps
-    evidence_ref: "2026-12-26 UP c2 tick audit: 1 old tick = 25.5 bps at 0.03925 vs 2.5 bps at 0.00001; staged profile value 25 bps"
+    evidence_ref: "2026-12-26 UP c2 tick audit: 1 old tick = 25.5 bps at 0.03925 vs 2.5 bps at 0.00001; staged profile value 25 bps; AEON $400 live 2026-12-31 owner GO: refresh_price_bps 8.5 (ticks removed) — Holdout $400 +$161.94, cumDD $27.89; $800 +$294.49 (AEON_OVERNIGHT/FINAL/SUPPLEMENT_2026-12-31.md)"
     okx_status: active
     applies_when: "bps refresh threshold; parser-refused beside refresh_price_ticks; 0 leaves the tick-count ruler"
   engine.refresh_price_ticks:
@@ -1740,7 +1740,7 @@ params:
     kind: independent
     authority: OWNER_ONLY
     unit: ratio
-    evidence_ref: "UP native s_up/e_up per-profile envelope (owner 10:30 12-23): kill_switch_loss_usd = s*K*N0; default 1.860465 (32/17.20) / 7.720930 (132.8/17.20), bit-identical to the 1x K=4 anchor when absent (s)"
+    evidence_ref: "UP native s_up/e_up per-profile envelope (owner 10:30 12-23): kill_switch_loss_usd = s*K*N0; default 1.860465 (32/17.20) / 7.720930 (132.8/17.20), bit-identical to the 1x K=4 anchor when absent (s); AEON $400 BPS8.5 2026-12-31: s=0.10435 (stop 41.74 / L_max 400)"
     okx_status: active
   engine.wind_down_adverse_bps:
     name: engine.wind_down_adverse_bps

@@ -1,6 +1,9 @@
-# Seat manifest: AEON — STAGED, NOT LIVE. Step 0 of the owner's 12-29 small-size ramp ($4.80 1-2 day smoke -> $25 -> $50).
-# Base P2 at K12/N0 $0.40 (no adaptive flag): see profiles/aeon_p2_canary.yaml and AEON_DEEPDIVE_adaptive.md §5.
-# Owner 12-29 12:50 HKT gate decides GO / defer; no live before GO, no main/deploy from the research session.
+# Seat manifest: AEON — $400 BPS8.5 (owner 2026-12-31 10:20 HKT unattended GO; live profile profiles/aeon_p2_400.yaml).
+# Base P2 K12/N0 $33.3333 -> L_max $400; refresh_price_bps 8.5 (ticks removed); Policy-B stop $41.74; ceiling $600;
+# $50 adapter wall (clip max $33.40 at $400 -> PASS); maxExp 402.20 = 67.0% of $600 (<=68%). Phase 3 base 8785cf7.
+# Evidence: AEON_OVERNIGHT/FINAL/SUPPLEMENT_2026-12-31.md ($400 Holdout +$161.94, cumDD 27.89, worst1d -20.87; BPS8.5
+# $800 +$294.49; RTT250 +$288.83 ret 0.981, RTT100 +$268.12 ret 0.910 -> GRAY_ZONE). Rollback: aeon_p2_400 @8785cf7 or
+# aeon_p2_canary.yaml ($4.80); live files are rendered by --ops seat from this manifest/profile, never hand-edited.
 instrument: AEON-USDT-SWAP
 profile: profiles/aeon_p2_400.yaml
 ceiling: 600.0               # max_exposure_usd = e*K*N0 = 1.5*400; real-tail stop 62.27 ($400 clean 85/85)
@@ -17,4 +20,4 @@ window:                      # UTC, the all-day report clock: the profile's sche
 venue: inherit               # shared OKX key/env; live-aeon.env names AEON-USDT-SWAP, ct 10, tick 1e-5, lot 1, 8795/8796
 order_inst_code: 381878      # OKX public instIdCode (verified 12-29 00:39 HKT); --ops seat renders RELAY_ORDER_INST_CODE
 exposure_cap_source: profile # the seat's declared $7.20 ceiling (EXPOSURE_CAP_SOURCE=profile); replaces two set-env dispatches
-bar: "2026-12-30 03:05 HKT owner-delegated ramp: AEON $400 base P2/K12 (clean 85/85 +$322.52, DD 62.27, worst -27.28; net/L 0.806; rate-limited 0.55%; $500 fail, $600 venue cap). Real-tail stop policy B 62.27; exposure 600; rollback profile aeon_p2_canary.yaml ($4.80)."
+bar: "2026-12-31 10:20 HKT owner unattended GO: AEON $400 BPS8.5 (refresh_price_bps 8.5; Holdout $400 +$161.94, cumDD 27.89, worst -20.87, maxExp 402.20=67.0% of $600, clip 33.40 -> $50 wall PASS; $600 $50-marginal, $800 offline-only; RTT250 +$288.83 ret 0.981, RTT100 +$268.12 ret 0.910 -> GRAY_ZONE). Policy-B stop 41.74; exposure 600; Phase 3 base 8785cf7; rollback aeon_p2_400 @8785cf7 / canary $4.80."

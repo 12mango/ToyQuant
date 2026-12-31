@@ -1,6 +1,6 @@
 {
   "equity_usd": 1960.84,
-  "note": "2026-12-30 Step 3 UP 8x target (owner GO; ex-DNA; AEON unchanged): UP N3440K12 8x (ceiling 619.20, stop 88.50, share 0.3157830, peak 1950=$481.26 at mark 0.02468) + AEON $400 (ceiling 600, stop 62.27, share 0.3059913); NES/DNA retired/removed. Equity 1960.84; sum ceilings 1219.20 <= budget 2941.26 (1.5xE). Declared stops 150.77; Policy-B E07 = 2153.86 (7%), buffer -193.02, target buffer 300 -> top-up 493.02; survival beta 15%: beta_E 294.13, E15 1005.13, buffer15 955.71. Owner 2026-12-30: no additional top-up; survival basis is beta 15%; --stop-sum-beta default aligned to 0.15 (E07 -193.02 is reference only). 8x GRAY_ZONE (net/lin 0.962/0.964; DD 57.30; worst -44.25); N1505 3.5x is clean PASS. Rollback n1075/pathb.",
+  "note": "2026-12-31 10:20 HKT AEON $400 BPS8.5 (owner unattended GO): AEON profile refresh_price_bps 8.5 (ticks removed), Policy-B stop 62.27 -> 41.74, ceiling 600 unchanged; UP N3440K12 8x unchanged (ceiling 619.20, stop 88.50, share 0.3157830, peak 1950=$481.26 at mark 0.02468); NES/DNA retired/removed. Equity 1960.84; sum ceilings 1219.20 <= budget 2941.26 (1.5xE). Declared stops 130.24; Policy-B E07 = 1860.57 (7%), buffer +100.27, target buffer 300 -> top-up 199.73; survival beta 15%: beta_E 294.13, E15 868.27, buffer15 1092.57. AEON $400 BPS8.5: Holdout +$161.94, cumDD 27.89, maxExp 402.20 = 67.0% of 600, clip $33.40 -> $50 wall PASS; stop 41.74 = max(2*20.87, 27.89). UP 8x GRAY_ZONE; rollback n1075/pathb; AEON rollback aeon_p2_400 @8785cf7 or canary.",
   "seats": {
     "up": {
       "ct_val": 10.0,
@@ -22,7 +22,7 @@
         "start": "00:01",
         "stop": "24:00"
       },
-      "note": "AEON $400 (unchanged): base P2 K12, N0 $33.3333 -> L_max $400; stop $62.27; exposure $600 = 1.5*400; share 0.3059913 = 600/1960.84; peak 3645 = $466.56 <= 600; E_min beta15 62.27/0.15=$415.13; E07 $889.57; $400 clean 85/85 (+$322.52, DD 62.27, worst -27.28); rollback canary $4.80."
+      "note": "AEON $400 BPS8.5 (owner 2026-12-31 10:20 HKT): base P2 K12, N0 $33.3333 -> L_max $400; refresh_price_bps 8.5 (ticks removed); Policy-B stop $41.74; exposure $600 = 1.5*400; share 0.3059913 = 600/1960.84; peak 3645 = $466.56 <= 600; E_min beta15 41.74/0.15=$278.27; E07 $596.29; $400 Holdout +$161.94, cumDD 27.89, worst1d -20.87, maxExp 402.20=67.0% of 600, clip max $33.40 -> $50 wall PASS; $600 $50-marginal, $800 offline-only; RTT250 +$288.83 ret 0.981, RTT100 +$268.12 ret 0.910 -> GRAY_ZONE; rollback aeon_p2_400 @8785cf7 or canary $4.80."
     }
   },
   "total_share": 0.6217743
