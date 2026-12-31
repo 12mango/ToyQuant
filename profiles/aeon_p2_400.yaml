@@ -1,4 +1,13 @@
 # AEON $400 BPS8.5 K10L — owner 2027-01-01 00:51 HKT GO (controlled GRAY_ZONE; live config via tracked files only; no /etc hand edit).
+# A2 (2027-01-01, owner pre-authorized ops base): `starting_position: venue-adopted` + `adopt_over_cap: refuse` — a
+# carried-position restart/seat-start adopts the venue's position (PENDING_INST/POSITION_FULL relay) instead of refusing
+# at the flat-start position break; an over-bound position still refuses. Strategy parameters are unchanged
+# (AEON $400 K10L: N0 40 / K10 / stop 35.24 / exposure 600 / quote 25 / refresh 8.5). Rollback: previous tracked profile
+# at commit 7c2bc56/de7ca77 (starting_position flat) or canary $4.80; a flat profile needs an explicit flatten before a
+# restart with a carried position.
+# `link.order_latency_us` / `link.cancel_latency_us` are REPLAY-PROTOCOL inputs only (simulated matching engine on
+# l2_replay); live running flags carry no latency flag and live latency is physical — measured RTT p50 AEON 244.9 ms
+# (2026-12-30 records, W3 calibration). Keep 250 ms as the recorded replay default; do not read it as live latency.
 # Change from 7c2bc56 ($400 BPS8.5 K12): target $33.3333 -> $40; K 12 -> 10; Policy-B stop 41.74 -> 35.24
 # (usd_cap_stop_mult 0.10435 -> 0.0881 = 35.24/400); L_max $400 / exposure $600 / refresh_price_bps 8.5 unchanged.
 # Clip $40.00 at mark ($40.06 proxy max) -> $50 wall PASS 0/28; maxExp $402.20 = 67.0% of $600.
@@ -86,6 +95,9 @@ engine:
   as_skew_steady: true
   live_orders: true
   starting_cash: venue
+  starting_position: venue-adopted   # A2 2027-01-01: adopt a carried position on stop/restart (relay PENDING_INST/POSITION_FULL)
+  adopt_over_cap: refuse             # over-bound position still refuses (never auto-flatten)
+# link latency below = replay-protocol inputs only (see header); live latency is physical (~245 ms p50 AEON).
 link:
   market_endpoint: 127.0.0.1:8795
   venue_endpoint: 127.0.0.1:8796

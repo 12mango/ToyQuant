@@ -327,8 +327,8 @@ PY
   printf 'max_total_ceiling_usd: 750\nmax_ceiling_to_equity: 1.5\n' > "$scratch4/account_policy.yaml"
   make_ready_stub "$scratch4"
   mkdir -p "$scratch4/runtime"
-  printf '{"pid": 999999999, "position_units": 10000000, "orders_sent": 5000, "max_orders": 200000}\n' > "$scratch4/runtime/runtime-up.json"
-  printf '{"pid": 999999998, "position_units": -20000000, "orders_sent": 170000, "max_orders": 200000}\n' > "$scratch4/runtime/runtime-nes.json"
+  printf '{"pid": 999999999, "position_units": 10000000, "orders_sent": 5000, "max_orders": 200000, "target_notional_usd": 34.4, "mid": 0.02468}\n' > "$scratch4/runtime/runtime-up.json"
+  printf '{"pid": 999999998, "position_units": -20000000, "orders_sent": 170000, "max_orders": 200000, "target_notional_usd": 8.6, "mid": 0.023}\n' > "$scratch4/runtime/runtime-nes.json"
   printf '{"pid": 999999997, "position_units": 150000000, "orders_sent": 543, "max_orders": 3000}\n' > "$scratch4/runtime/runtime-dna.json"
   cat > "$scratch4/probe.py" <<'PY'
 #!/usr/bin/env python3
@@ -365,8 +365,10 @@ PY
     SYSTEMCTL=$scratch4/systemctl JOURNALCTL=/bin/echo RUNUSER=env PROBE=$scratch4/probe.py \
     bash "$0" > "$scratch4/out.txt" 2> "$scratch4/err.txt"
   for needle in \
-    "seat up: venue +1 contract(s) = +10000000 units, ledger +10000000 units, position_break=+0 status=ok" \
-    "seat nes: venue -2 contract(s) = -20000000 units, ledger -20000000 units, position_break=+0 status=ok" \
+    "seat up: venue +1 contract(s) = +10000000 units, ledger +10000000 units, position_break=+0 status=ok heartbeat_tolerance=+-2780000000 units (2 clips x 139 ct)" \
+    "seat nes: venue -2 contract(s) = -20000000 units, ledger -20000000 units, position_break=+0 status=ok heartbeat_tolerance=+-740000000 units (2 clips x 37 ct)" \
+    "== per-seat recon split (position per seat; equity [RECON] is account-level shared)" \
+    "seat up: position_recon=ok (venue=ledger); equity:" \
     "seat dna: skipped (unit inactive; runtime state is the last session's, not a live position)" \
     "seat up: cap 5000/200000 wire orders (2.5%" \
     "seat nes: cap 170000/200000 wire orders (85.0%"; do
@@ -381,15 +383,21 @@ PY
     echo "self-test: a 2.5% cap warned" >&2; cat "$scratch4/err.txt" >&2; rm -rf "$scratch4"; return 1
   fi
   # A live break is named on stderr as a warning (not a failure): the ledger side is the last heartbeat's.
-  printf '{"pid": 999999998, "position_units": 0, "orders_sent": 5000, "max_orders": 200000}\n' > "$scratch4/runtime/runtime-nes.json"
+  printf '{"pid": 999999998, "position_units": 0, "orders_sent": 5000, "max_orders": 200000, "target_notional_usd": 8.6, "mid": 0.023}\n' > "$scratch4/runtime/runtime-nes.json"
   ETC_DIR=$scratch4 RUNTIME_DIR=$scratch4/runtime SEAT_READY=$scratch4/seat_ready.py POLICY=$scratch4/account_policy.yaml \
     SYSTEMCTL=$scratch4/systemctl JOURNALCTL=/bin/echo RUNUSER=env PROBE=$scratch4/probe.py \
     bash "$0" > "$scratch4/out2.txt" 2> "$scratch4/err2.txt"
   if ! grep -q "seat nes: live position break (venue -20000000 units vs ledger 0)" "$scratch4/err2.txt"; then
     echo "self-test: a live position break was not warned" >&2; cat "$scratch4/err2.txt" >&2; rm -rf "$scratch4"; return 1
   fi
-  if ! grep -qF "position_break=-20000000 status=break" "$scratch4/out2.txt"; then
-    echo "self-test: a live position break did not print status=break" >&2; cat "$scratch4/out2.txt" >&2; rm -rf "$scratch4"; return 1
+  if ! grep -qF "position_break=-20000000 status=break heartbeat_tolerance=+-740000000 units (2 clips x 37 ct)" "$scratch4/out2.txt"; then
+    echo "self-test: a live position break did not print status=break with its heartbeat tolerance" >&2; cat "$scratch4/out2.txt" >&2; rm -rf "$scratch4"; return 1
+  fi
+  if ! grep -q "within heartbeat tolerance" "$scratch4/err2.txt"; then
+    echo "self-test: a break inside the 2-clip heartbeat tolerance was not labelled within tolerance" >&2; cat "$scratch4/err2.txt" >&2; rm -rf "$scratch4"; return 1
+  fi
+  if ! grep -q "position_recon=break_within_heartbeat_tolerance" "$scratch4/out2.txt"; then
+    echo "self-test: the per-seat recon split did not label the within-tolerance break" >&2; cat "$scratch4/out2.txt" >&2; rm -rf "$scratch4"; return 1
   fi
   rm -rf "$scratch4"
   echo "seat_inventory self-test OK (clean pair status $status, missing file status $status2, --facts reads the seat's own instrument, the equity refusal at 2.2x and its pass at 1.1x, the quoted-ctVal live position, inactive-seat skip and the 80% cap warning)"
@@ -514,6 +522,8 @@ done
 # while the window is still open. Read-only: one position GET and one spec GET a seat.
 echo
 echo "== live position: the venue vs the engine's runtime ledger"
+recon_split_file=$(mktemp)
+trap 'rm -f "$recon_split_file"' EXIT
 for seat in $(seats_list); do
   runtime="$RUNTIME_DIR/runtime-$seat.json"
   cfg="$ETC_DIR/live-$seat.yaml"
@@ -549,17 +559,46 @@ except Exception:
     echo "seat $seat: position unavailable (ledger '${ledger_units:-?}' venue '${venue_contracts:-?}' ctVal '${ct_val:-?}')"
     continue
   fi
-  # shellcheck disable=SC2016
-  printf '%s %s %s %s\n' "$seat" "$venue_contracts" "$ledger_units" "$ct_val" | awk '{v = $2 * $4 * 1e6; b = v - $3;
-    printf "seat %s: venue %+.0f contract(s) = %+.0f units, ledger %+.0f units, position_break=%+.0f status=%s\n",
-           $1, $2, v, $3, b, (b == 0 ? "ok" : "break")}'
+  # Heartbeat tolerance: the ledger side is the runtime state written at the last heartbeat, so during active fills a
+  # difference of one or two opening clips is a read in flight, not a book error (measured 2027-01-01: UP +144/+290 ct
+  # and AEON -618 ct between heartbeats, both 0 on re-read). Tolerance = 2 clips, clip = round(target_notional/(mid*ctVal))
+  # from the same runtime state; unknown target/mid leaves the tolerance unlabelled rather than guessing one.
+  clip_ct=$(python3 -c 'import json, sys
+try:
+    d = json.load(open(sys.argv[1])); n0 = float(d.get("target_notional_usd", 0) or 0); m = float(d.get("mid", 0) or 0)
+    c = float(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2] else 0.0
+    print(int(n0 / (m * c) + 0.5) if n0 > 0 and m > 0 and c > 0 else 0)
+except Exception:
+    print(0)' "$runtime" "$ct_val" 2>/dev/null)
+  clip_ct=${clip_ct:-0}
+  if [ "$clip_ct" -ge 1 ] 2>/dev/null; then
+    tol_units=$(awk -v c="$clip_ct" -v ct="$ct_val" 'BEGIN { printf "%.0f", 2 * c * ct * 1e6 }')
+    tol_label="heartbeat_tolerance=+-${tol_units} units (2 clips x ${clip_ct} ct)"
+  else
+    tol_units=0
+    tol_label="heartbeat_tolerance=unknown (no target_notional/mid in runtime)"
+  fi
   # A break is a warning, not a failure: the ledger side is the last heartbeat's runtime state, so a fill that arrived
   # since that beat reads as a break until the next one. A break that persists across two reads is the finding; a
   # `status=ok` is the normal read.
   venue_units=$(printf '%s %s\n' "$venue_contracts" "$ct_val" | awk '{printf "%.0f", $1 * $2 * 1e6}')
   ledger_int=$(printf '%s\n' "$ledger_units" | awk '{printf "%.0f", $1}')
-  if [ "$venue_units" != "$ledger_int" ]; then
-    warn "seat $seat: live position break (venue ${venue_units} units vs ledger ${ledger_int}); runtime state is the last heartbeat's -- re-read before acting"
+  break_int=$((venue_units - ledger_int))
+  pos_status=break
+  [ "$break_int" -eq 0 ] && pos_status=ok
+  printf 'seat %s: venue %+.0f contract(s) = %+.0f units, ledger %+.0f units, position_break=%+.0f status=%s %s\n' \
+    "$seat" "$venue_contracts" "$venue_units" "$ledger_units" "$break_int" "$pos_status" "$tol_label"
+  if [ "$venue_units" = "$ledger_int" ]; then
+    printf 'seat %s: position_recon=ok (venue=ledger);\n' "$seat" >> "$recon_split_file"
+  else
+    break_abs=$(awk -v v="$venue_units" -v l="$ledger_int" 'BEGIN { d = v - l; printf "%.0f", (d < 0 ? -d : d) }')
+    if [ "$tol_units" -gt 0 ] 2>/dev/null && [ "$break_abs" -le "$tol_units" ] 2>/dev/null; then
+      printf 'seat %s: position_recon=break_within_heartbeat_tolerance (%s <= %s units);\n' "$seat" "$break_abs" "$tol_units" >> "$recon_split_file"
+      warn "seat $seat: live position break (venue ${venue_units} units vs ledger ${ledger_int}); within heartbeat tolerance (+-${tol_units} units = 2 clips) -- runtime state is the last heartbeat's; re-read before acting"
+    else
+      printf 'seat %s: position_recon=break (%s units; > tolerance %s);\n' "$seat" "$break_abs" "$tol_units" >> "$recon_split_file"
+      warn "seat $seat: live position break (venue ${venue_units} units vs ledger ${ledger_int}); ${tol_label#heartbeat_tolerance=} -- runtime state is the last heartbeat's; re-read before acting"
+    fi
   fi
   # Cap headroom: the adapter's session cap latches the seat off for the rest of the process (no reset), so show the
   # wire-order budget used and warn at 80% -- a warning before the latch, not a failure and not a cap change.
@@ -582,6 +621,21 @@ except Exception:
       fi ;;
   esac
 done
+
+# **Per-seat recon split.** The position reconciliation above is per seat (venue position vs that seat's runtime
+# ledger); the engine's `[RECON] at=end` equity line compares the venue's *shared account* equity with one seat's
+# session ledger, so on a multi-seat account it carries the other seat's PnL and funding (measured 2026-12-31:
+# AEON's -3.86 break was the shared-account PnL of the other seat, explained in W3). Print the two codes separately so
+# an account-level equity break is never read as a seat position fault; attribution of the equity break to seats is a
+# report-time job (`deploy/daily_report.py`), not a live-position alarm.
+echo
+echo "== per-seat recon split (position per seat; equity [RECON] is account-level shared)"
+for seat in $(seats_list); do
+  pos=$(grep -F "seat $seat: " "$recon_split_file" 2>/dev/null | tail -1) || pos=""
+  [ -n "$pos" ] || pos="seat $seat: position_recon=skipped (unit inactive or runtime unavailable);"
+  echo "$pos equity: $(last_recon "toyquant-live@$seat")"
+done
+echo "note: position_recon is the seat's own book check; [RECON] equity_break_usd is shared-account (other seat PnL + funding) and is not a seat position fault. A break within heartbeat_tolerance is a read in flight; two consecutive reads beyond it is the finding."
 
 # **The question a launch actually asks.** The table above says what the host carries; this says whether each seat
 # could open its window right now, by the same script the unit's ExecCondition runs: the L4 floor row (2026-12-06: a

@@ -25,6 +25,11 @@
 #   tools/ops/dispatch_deploy.sh run --ops verify --seat up
 #                                                # one read after a fill/start: units + check_health + calendar +
 #                                                # runtime-vs-schedule + inventory, ending in one VERIFY line
+#   tools/ops/dispatch_deploy.sh run --ops reload-config --seat aeon --intent resize \
+#     --owner-go <token> [--mode schedule|active|drain] [--apply now|boundary]
+#                                                # Phase 2 hot reload: the four reload-config inputs ops.yml declares
+#                                                # (owner-go is required by the reader for any upsize; a downsize/quote/
+#                                                # skew/mode change needs no token). --apply now is the default.
 #   (predeploy for a mutating --ops action self-tests only the scripts that action ships and runs, ~20-30 s instead of
 #    the ~145 s full set; `--full-predeploy` or TOYQUANT_PREDEPLOY_FULL=1 restores the whole set for a dispatch.)
 #   tools/ops/dispatch_deploy.sh window [--seat NAME] [save] [target]
@@ -133,6 +138,7 @@ in_progress() {  # in_progress <workflow-file> -> prints the run id when one is 
 
 cmd_run() {
   local workflow=deploy.yml body action="" at="" lines="" seconds="" key="" value="" add=0 base_sha="" seat="" since="" until=""
+  local owner_go="" intent="" rel_mode="" rel_apply=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --ops) workflow=ops.yml; action=${2:-}; shift 2 ;;
@@ -146,6 +152,10 @@ cmd_run() {
       # `--ops seat`'s name. The spec travels in `--key`/`--value` like `set-key`'s, so one input pair serves both actions
       # and the seat's name is the only new one.
       --seat) seat=${2:-}; shift 2 ;;
+      --owner-go) owner_go=${2:-}; shift 2 ;;
+      --intent) intent=${2:-}; shift 2 ;;
+      --mode) rel_mode=${2:-}; shift 2 ;;
+      --apply) rel_apply=${2:-}; shift 2 ;;
       --profile) profile=${2:-}; shift 2 ;;
       --add) add=1; shift ;;
       # Cut 2: the release-path classifier diffs this commit against the one being deployed. A dispatch has no `before`,
@@ -178,12 +188,32 @@ cmd_run() {
     echo "dispatch_deploy: --add says 'append this key', and no --key was named" >&2
     return 2
   fi
+  if [ -n "$owner_go$intent$rel_mode$rel_apply" ]; then
+    # The four inputs ops.yml declares for reload-config. They travel to the workflow body below; a character that is
+    # not in the workflow's own closed set is refused here, before the POST, for the same reason --since/--until are.
+    if [ "$workflow" != ops.yml ] || [ "${action:-}" != reload-config ]; then
+      echo "dispatch_deploy: --owner-go/--intent/--mode/--apply are '--ops reload-config' inputs, not $workflow's (action '${action:-none}')" >&2
+      return 2
+    fi
+    if [ -n "$owner_go" ]; then
+      case "$owner_go" in *[!A-Za-z0-9._:-]*) echo "dispatch_deploy: --owner-go must be letters, digits and . _ : -, not '$owner_go'" >&2; return 2 ;; esac
+    fi
+    if [ -n "$intent" ]; then
+      case "$intent" in resize|mode|quote|rollback|none) ;; *) echo "dispatch_deploy: --intent must be resize|mode|quote|rollback|none, not '$intent'" >&2; return 2 ;; esac
+    fi
+    if [ -n "$rel_mode" ]; then
+      case "$rel_mode" in schedule|active|drain) ;; *) echo "dispatch_deploy: --mode must be schedule|active|drain, not '$rel_mode'" >&2; return 2 ;; esac
+    fi
+    if [ -n "$rel_apply" ]; then
+      case "$rel_apply" in now|boundary) ;; *) echo "dispatch_deploy: --apply must be now or boundary, not '$rel_apply'" >&2; return 2 ;; esac
+    fi
+  fi
   if [ -n "$seat" ]; then
     # The seat is an input of the seat actions and of the journal actions: a seat's engine log is where a window's orders
     # are read from, and an action that cannot be aimed at a seat answers only for seat 1 (measured 2026-11-29:
     # `--ops tail-logs --seat nes` was refused here, and the diagnosis of a seat with an empty record waited a round trip).
     case "$workflow:${action:-}" in
-      ops.yml:seat|ops.yml:seat-start|ops.yml:retire-seat|ops.yml:profile|ops.yml:arm-seat|ops.yml:set-key|ops.yml:stop|ops.yml:cancel|ops.yml:flatten|ops.yml:lock|ops.yml:unlock|ops.yml:account|ops.yml:unset-key|ops.yml:set-env|ops.yml:orders|ops.yml:record|ops.yml:fills|ops.yml:report|ops.yml:tail-logs|ops.yml:journal|ops.yml:ledger|ops.yml:status|ops.yml:seats-check|ops.yml:seat-probe|ops.yml:reload|ops.yml:restart|ops.yml:restart-check|ops.yml:verify) ;;
+      ops.yml:seat|ops.yml:seat-start|ops.yml:retire-seat|ops.yml:profile|ops.yml:arm-seat|ops.yml:set-key|ops.yml:stop|ops.yml:cancel|ops.yml:flatten|ops.yml:lock|ops.yml:unlock|ops.yml:account|ops.yml:unset-key|ops.yml:set-env|ops.yml:orders|ops.yml:record|ops.yml:fills|ops.yml:report|ops.yml:tail-logs|ops.yml:journal|ops.yml:ledger|ops.yml:status|ops.yml:seats-check|ops.yml:seat-probe|ops.yml:reload|ops.yml:reload-config|ops.yml:restart|ops.yml:restart-check|ops.yml:verify) ;;
       *) echo "dispatch_deploy: --seat is the seat-scoped actions' input (seat, seat-start, retire-seat, orders, record, ...), not $workflow's (action '${action:-none}')" >&2
          return 2 ;;
     esac
@@ -295,6 +325,10 @@ cmd_run() {
       esac
       body="$body,\"seat\":\"$seat\""
     fi
+    if [ -n "$owner_go" ]; then body="$body,\"owner-go\":\"$owner_go\""; fi
+    if [ -n "$intent" ]; then body="$body,\"intent\":\"$intent\""; fi
+    if [ -n "$rel_mode" ]; then body="$body,\"mode\":\"$rel_mode\""; fi
+    if [ -n "$rel_apply" ]; then body="$body,\"apply\":\"$rel_apply\""; fi
     if [ "$add" = 1 ]; then body="$body,\"add\":true"; fi
     body="$body}}"
   else

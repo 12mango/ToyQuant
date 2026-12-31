@@ -91,12 +91,27 @@ truncates its order record at every session start, so the unit's last
 seat): a record read late is looked up there, and `--ops fills` reads the venue
 when the fills are older than the archive.
 
+**Per-seat recon split (2027-01-01, A3).** `seat_inventory.sh` prints a `== per-seat recon split` block: each seat's
+`position_recon` (venue position vs that seat's runtime ledger — the seat's own book check) beside its last
+`[RECON] at=end` line. On the shared account the equity `equity_break_usd` is **account-level** (it carries the other
+seat's PnL and funding — 2026-12-31's -3.86 was the other seat's PnL, W3) and is not a seat position fault; read
+`position_break` for the seat. A `position_break` within `heartbeat_tolerance` (2 opening clips, from the runtime's
+`target_notional_usd`/`mid`) is labelled `break_within_heartbeat_tolerance` and warns as a read in flight (the ledger
+side is the last heartbeat's runtime JSON); re-read before acting, and two consecutive reads beyond tolerance are the
+finding. A `status=ok` is the normal read.
+
 ## Changing a running seat without a restart (SIGHUP hot reload)
 
 The engine's SIGHUP handler reads **one complete sidecar** and applies it at the next safe point (the heartbeat tick,
 after the event's effects). `live_config.py --write-reload` writes it; the unit's `ExecReload` runs
 `deploy/reload_config.sh`, and the operator's `--ops reload-config` runs the same body with an approval token and an
 operator mode. A replay refuses a reload; a seat whose strategy does not support the hot set refuses too.
+
+The dispatcher carries the four reload-config inputs (2027-01-01, A3):
+`bash tools/ops/dispatch_deploy.sh run --ops reload-config --seat <s> --intent <resize|mode|quote|rollback|none>
+--owner-go <token> [--mode schedule|active|drain] [--apply now|boundary]`; `--owner-go` is required by the reader for
+any upsize and a downsize/quote/skew/mode change needs none. The flag values are validated at the dispatch (the same
+closed sets ops.yml enforces) before the POST.
 
 | step | command | what it answers |
 |---|---|---|
@@ -183,9 +198,30 @@ Operator chain for a carried start (a planned stop or a crash/watchdog stop, wit
    never called by the adopted start.
 
 Nothing in this section changes a default seat: `starting_position` defaults to `flat` and the flat start runs the
-original path (same queries, same log lines, same refusal of a carried position). The new relay frames are pure
-additions; old `PENDING`/`POSITION` answers are unchanged. `daily_report`'s adoption markers and the report's
-`config_reloads` columns land with the report change after the 00:05Z timing row.
+original path (same queries, same log lines, same refusal of a carried position). The two live profiles (UP 8× K12,
+AEON $400 BPS8.5 K10L) set `starting_position: venue-adopted` and `adopt_over_cap: refuse` from 2027-01-01 (A2), so a
+crash or planned stop/restart adopts the carried position instead of looping on the flat-start refusal. The new relay
+frames are pure additions; old `PENDING`/`POSITION` answers are unchanged.
+
+### Carried-position switch runbook (A2, 2027-01-01)
+
+Preconditions: new binary deployed; relay post-8785cf7 (PENDING_INST/POSITION_FULL); the seat is active with
+`position_break == 0` on a clean read (re-read past the heartbeat tolerance) and `|position| ≤ 50% L_max` (UP
+$412.80 → $206.40; AEON $400 → $200); if heavier, `--ops reload-config --seat <s> --mode drain` (hot, reduce-only,
+never flips) until lighter — never force-flatten a large position; outside 23:55Z–00:25Z; one seat at a time (lighter
+first). Sequence: `--ops seat --seat <s>` (renders live yaml/env with venue-adopted) → `--ops stop --seat <s>`
+(`close_out_on_stop=false`: cancels resting orders, keeps the position, writes the hold) → `--ops seat-start --seat <s>`
+(adopts: PENDING_INST → cancel only this instrument's pending → POSITION_FULL until two readings agree → EQUITY →
+`|q| ≤ L0_ct(mark)` and `|q|·mark·ctVal ≤ max_exposure_usd` → `[START] step=position-adopt ...`, `[RECON] baseline
+source=venue-adopted`) → `--ops verify --seat <s>` (`starting_position_mode=venue-adopted`, `adopted_position_units`
+equal to the venue, `pending_at_start=0`, `position_break=0`, relays/engine active, new pid). Any refusal or abnormal
+verify: stop, do not switch the second seat, read the refusal line, then roll back. **Rollback:** abort before
+adoption → revert the A2 config commit (profiles back to flat), deploy, `--ops seat`, `--ops stop`, `--ops flatten`
+(the emergency whole-position exit — only when closing is the decision), `--ops unlock` if a dirty lock remains,
+`--ops seat-start`, verify flat; rollback A1 only → revert `9b3ae5a` (engine only; profiles stay venue-adopted),
+deploy, per seat `--ops stop` → `--ops seat-start` (old binary still adopts the carried position; no flatten).
+Never `--ops restart` on a carried position; never hand-edit `/etc/toyquant/live-*.yaml`. Full runbook with evidence
+fields: `research/iteration_2027-01-01/RISK_SPIRAL/CARRY_RUNBOOK.md`.
 
 ## Promoting a profile or a new instrument
 

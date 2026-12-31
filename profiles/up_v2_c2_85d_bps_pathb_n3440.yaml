@@ -1,4 +1,14 @@
 # UP Q20 N3440K12 — Round 4 offline target (8x; Path B quote 20, K12; owner-directed 8x N3440 package).
+# A2 (2027-01-01, owner pre-authorized ops base): `starting_position: venue-adopted` + `adopt_over_cap: refuse` — a
+# carried-position restart/seat-start adopts the venue's position (PENDING_INST/POSITION_FULL relay) instead of refusing
+# at the flat-start position break; an over-bound position still refuses. Strategy parameters are unchanged
+# (UP 8x K12: N0 34.4 / K12 / stop 88.50 / exposure 619.20 / quote 20 / refresh 7). Rollback: previous tracked profile at
+# commit de7ca77 (starting_position flat, adopt_over_cap default refuse) or n1075/pathb; a flat profile needs an
+# explicit flatten before a restart with a carried position.
+# `link.order_latency_us` / `link.cancel_latency_us` are REPLAY-PROTOCOL inputs only (order/cancel latency of the
+# simulated matching engine on l2_replay); the live session's running flags carry no latency flag and live latency is
+# the physical path — measured RTT p50 UP 218.9 ms / AEON 244.9 ms (2026-12-30 records, W3 calibration). Keep the values
+# as their recorded replay defaults; do not read them as live latency.
 # State: GRAY_ZONE, NOT clean PASS: settled net/lin_1x 0.962 old85 / 0.964 all-in; net/L 1.631 old85 / 1.771 all-in;
 # DD single 57.30; cumDD $69.61 (11-24->12-01); worst -$44.25 (12-20); worst-5 -$153.28; old85 settled $673.24 / all-in $731.16.
 # Real-tail stop policy B: stop = max(2*|worst-1d|, cumDD) = max(2*$44.2451, $69.61) -> ledger rounds worst to cents first:
@@ -110,6 +120,9 @@ engine:
   as_skew_vol_scale_ref_bps: 32
   live_orders: true
   starting_cash: venue
+  starting_position: venue-adopted   # A2 2027-01-01: adopt a carried position on stop/restart (relay PENDING_INST/POSITION_FULL)
+  adopt_over_cap: refuse             # over-bound position still refuses (never auto-flatten)
+# link latency below = replay-protocol inputs only (see header); live latency is physical (~219 ms p50 UP).
 link:
   market_endpoint: 127.0.0.1:8765
   venue_endpoint: 127.0.0.1:8766
