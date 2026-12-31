@@ -718,3 +718,31 @@ keep their numbers and are named here.
 **Rule.** A row sums only sessions that began in its window; a printed summary from a session that began earlier is
 excluded from the sums and named (never relabelled and kept), and the start evidence is discovered once per window,
 not once per summary. A report unit's timeout is a backstop above a per-seat bound, not the budget of the first seat.
+
+## 2026-12-31 -- a worktree commit ran the shared post-commit hook and pushed an offline lane's branch
+
+**The rule it produced.** A worktree shares the repository's `post-commit` hook, and this repository's hook runs
+`git push origin <the checked-out branch>` detached. An offline round that must not push therefore disables the
+shared hook (or uses `git -c core.hooksPath=/dev/null`) **before the first commit in any worktree**, and a commit in a
+worktree is a candidate push whether or not the committer typed one.
+
+**The sequence.** The owner's 2026-12-30 23:50 HKT revision authorized offline Phase 2/3 implementation and forbade,
+without a further GO, a live deploy, restart, relay restart, stop/flatten or **push**. Two implementation lanes ran in
+git worktrees off the same checkout; worktrees share the common git directory and therefore `.git/hooks/post-commit`.
+Lane B committed its Phase 2 result on its branch `phase2`; the hook ran the push in the background and
+`/tmp/toyquant-push.log` recorded `2026-12-31T00:38:38+08:00 phase2 status=0 ... * [new branch] phase2 -> phase2`. The
+lane did not run `git push`; `main` and every other branch were untouched, the worktree had no `.drive-target` so the
+hook's Drive bundle copy failed, and no workflow was triggered (CI runs on `main`/pull requests, the deploy on `v*`
+tags or dispatch, the ops workflow on dispatch).
+
+**What changed.** The lead deleted the accidental remote branch (`git push origin --delete phase2`; origin back to
+`main` at the pre-round commit), disabled the shared hook (`chmod -x .git/hooks/post-commit`) so no later lane or
+integration commit could push, and restored the executable bit at the end of the round. The incident and the
+restoration are recorded in the round's report. The next offline round should include the hook disable in its first
+step (or run every commit with `-c core.hooksPath=/dev/null`) and re-enable it only after the last local commit; a
+remote branch created that way is a push and needs the same undo.
+
+**Class.** This is the "an action's blast radius is wider than the command typed" class: the hook was installed for
+the owner's push-on-commit workflow on `main`, and nothing in its text restricts it to `main`. A lane that works in a
+worktree inherits the hook with the checkout. The tool's own note (`install_post_commit.sh`) names the push as the
+intended behaviour; the gap is that the offline-round instruction named `push` and not the hook that performs it.

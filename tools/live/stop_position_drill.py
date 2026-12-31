@@ -143,15 +143,18 @@ def stop_and_check(case: Case, *, expect_close: bool, expect_dirty_lock: bool, e
         case.check(len(state["closes_seen"]) == 0, "a close_out_on_stop=false stop sent a CLOSE")
         case.check(state["position_units"] == state_before["position_units"] and state["position_units"] != 0,
                    f"the carried position moved: before={state_before['position_units']} after={state['position_units']}")
+        # The lock's rule (owner 2026-12-11 P1): only a clean end recon with a **flat** position removes it. A carried
+        # position keeps the lock even when the venue and the ledger agree (the 2026-12-30 cancel-only stop makes that
+        # the normal carried-stop shape); the operator verifies and runs --ops unlock before the next start.
+        case.check(find_line(lines, "[GATE] dirty lock kept") != "", "the carried stop did not keep the dirty lock")
+        case.check(lock.exists(), "the dirty lock file is absent after a carried stop")
         if expect_dirty_lock:
-            case.check(find_line(lines, "[GATE] dirty lock kept") != "", "the mismatched end recon did not keep the dirty lock")
-            case.check(lock.exists(), "the dirty lock file is absent after a dirty end")
+            case.check("status=unknown" in recon, f"the unknown end recon is not unknown: {recon}")
             case.note("dirty lock kept (end position unknown)")
         else:
-            case.check(find_line(lines, "[GATE] dirty lock cleared") != "", "the matching end recon did not log the dirty lock cleared")
-            case.check(not lock.exists(), "the dirty lock file survived a matching end recon")
             case.check("position_break=0" in recon, f"the keep-position end recon has a position break: {recon}")
-            case.note("dirty lock cleared on a matching carried-position recon")
+            case.check("venue_units=440000000 ledger_units=440000000" in recon, f"the carried end recon is not matched: {recon}")
+            case.note("dirty lock kept (position carried; matching recon is not a flat end)")
     case.check(find_line(lines, "[PNL]") != "", "no [PNL] line")
     # The runtime JSON is written on the heartbeat (not every fill), so the end position is read from the [EXPOSURE]/
     # [PNL] lines and the recon above; the stop must not have rewritten the runtime to a fabricated flat.

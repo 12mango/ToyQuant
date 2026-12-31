@@ -97,6 +97,12 @@ DEFAULT_LOT_SIZE = 1
 # The four numbers that turn an engine order into a venue order: one contract is `contract_size` of the coin,
 # `quantity_scale` engine units are one of the coin, a price sits on `tick_size` and a size on `lot_size`.
 OrderMapping = namedtuple("OrderMapping", "contract_size quantity_scale tick_size lot_size")
+# The adopted start's mark must be a fresh venue mark, not a cached or stale number: a public mark-price answer whose
+# `ts` (venue millisecond clock) is older than this is refused (`unavailable`), and a position row's `markPx` is trusted
+# only with a fresh `uTime`. 60 s is inside the venue's own mark update cadence; owner 2026-12-31 M7 sign-off requires
+# the timestamp freshness/expiry check on the public-mark fallback.
+MARK_MAX_AGE_MS = 60_000
+MARK_FUTURE_SKEW_MS = 5_000
 
 
 def env_default(name, fallback, cast=str):
@@ -1764,8 +1770,13 @@ class RestPlacer:
             return None
         order_ids = []
         for row in answer.get("data") or []:
-            if inst_id and row.get("instId") != inst_id:
-                continue
+            if inst_id:
+                # A row that does not name its instrument cannot be attributed: treating it as "not this seat's"
+                # would read unknown working orders as pending 0 and let an adopted start begin over them. Fail closed.
+                if row.get("instId") in (None, ""):
+                    return None
+                if row.get("instId") != inst_id:
+                    continue
             try:
                 order_ids.append(int(row.get("ordId", "")))
             except (TypeError, ValueError):
@@ -1807,19 +1818,37 @@ class RestPlacer:
                 return None
         return contracts
 
+    def _fresh_venue_timestamp(self, raw, now_ms):
+        """Whether a venue millisecond timestamp is present and within MARK_MAX_AGE_MS of this process's clock."""
+        if raw in (None, ""):
+            return False
+        try:
+            stamp = int(str(raw).strip())
+        except (TypeError, ValueError):
+            return False
+        if stamp <= 0:
+            return False
+        age = now_ms - stamp
+        return -MARK_FUTURE_SKEW_MS <= age <= MARK_MAX_AGE_MS
+
     def mark_price(self, instrument):
-        """The venue's own mark for one instrument, or `None` when it cannot be read.
+        """The venue's own mark for one instrument, or `None` when it cannot be read **or is stale**.
 
         The public mark-price endpoint is the reference the venue's price band is built around, and the fallback for a
         flat position (no `pos` row carries a `markPx`): the adopted start still needs a mark for its bound and its
-        accounting basis, and a guessed price is worse than a refusal.
+        accounting basis, and a guessed price is worse than a refusal. The answer's `ts` must be a fresh venue timestamp
+        (within MARK_MAX_AGE_MS, not in the future beyond MARK_FUTURE_SKEW_MS); a missing or expired `ts` is `None`
+        (`unavailable`), never an old mark quoted as current.
         """
         query = urllib.parse.urlencode({"instType": "SWAP", "instId": instrument})
         answer = self.get("/api/v5/public/mark-price?" + query)
         if answer is None or str(answer.get("code", "")) != "0":
             return None
         try:
-            mark = float(((answer.get("data") or [{}])[0]).get("markPx", ""))
+            item = (answer.get("data") or [{}])[0]
+            if not self._fresh_venue_timestamp(item.get("ts"), int(time.time() * 1000)):
+                return None
+            mark = float(item.get("markPx", ""))
         except (TypeError, ValueError, IndexError):
             return None
         return mark if mark > 0.0 else None
@@ -1828,9 +1857,10 @@ class RestPlacer:
         """`POSITION_FULL`'s read: signed net contracts, the venue's `mark_px`, and its `avg_px` (0 when absent).
 
         Returns a dict (`contracts`, `mark_px`, `avg_px`) or `None` when the venue would not say, the position row is
-        unreadable, or no mark can be read at all. `mark_px` comes from the position row's own `markPx`; a flat position
-        (no rows) or a row without a usable mark falls back to the venue's public mark-price, and an unreadable mark is
-        `None` -- the engine refuses the adopted start rather than guessing a bound. `avg_px` is audit only; the
+        unreadable, or no mark can be read at all. `mark_px` comes from the position row's own `markPx` when the row
+        carries a fresh `uTime`; a flat position (no rows), a row without a fresh `uTime`, or a row with no usable mark
+        falls back to the venue's public mark-price **with a fresh `ts`** (MARK_MAX_AGE_MS), and an unreadable or
+        stale mark is `None` -- the engine refuses the adopted start rather than guessing or quoting an old bound. `avg_px` is audit only; the
         accounting basis is the mark at adoption (owner O3).
         """
         query = urllib.parse.urlencode({"instType": "SWAP", "instId": instrument})
@@ -1841,8 +1871,14 @@ class RestPlacer:
         mark = 0.0
         avg = 0.0
         rows = list(answer.get("data") or [])
+        now_ms = int(time.time() * 1000)
         for row in rows:
-            if row.get("instId") not in (None, instrument):
+            row_inst = row.get("instId")
+            # An instrument-scoped full-position read with a row that does not name its instrument is unknown, not
+            # this seat: fail closed rather than book a guess. A row naming another instrument is filtered out.
+            if row_inst in (None, ""):
+                return None
+            if row_inst != instrument:
                 continue
             try:
                 contracts += float(row.get("pos", "0") or 0)
@@ -1850,7 +1886,9 @@ class RestPlacer:
                 return None
             if mark <= 0.0:
                 raw_mark = row.get("markPx")
-                if raw_mark not in (None, ""):
+                # M7 (owner 2026-12-31): a row's markPx is used only when the row also carries a fresh `uTime` (the
+                # venue's last-update stamp); a row without a fresh stamp falls through to the timestamped public mark.
+                if raw_mark not in (None, "") and self._fresh_venue_timestamp(row.get("uTime"), now_ms):
                     try:
                         parsed = float(raw_mark)
                     except (TypeError, ValueError):
@@ -2617,6 +2655,7 @@ def self_test():
     # orders to cancel), while `pending_orders()` keeps the old account-wide read.
     rest = RestPlacer("http://127.0.0.1:1", VenueCredentials("k", "s", "p"), translator)
     requested = []
+    now_ms = int(time.time() * 1000)
 
     def canned(path):
         requested.append(path)
@@ -2625,10 +2664,12 @@ def self_test():
                                           {"ordId": "42", "instId": "ETH-USDT-SWAP"},
                                           {"ordId": "43", "instId": "BTC-USDT-SWAP"}]}
         if path.startswith("/api/v5/account/positions"):
-            return {"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "pos": "2", "markPx": "100.5", "avgPx": "95"},
-                                          {"instId": "ETH-USDT-SWAP", "pos": "9", "markPx": "3000", "avgPx": "2900"}]}
+            return {"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "pos": "2", "markPx": "100.5", "avgPx": "95",
+                                           "uTime": str(now_ms)},
+                                          {"instId": "ETH-USDT-SWAP", "pos": "9", "markPx": "3000", "avgPx": "2900",
+                                           "uTime": str(now_ms)}]}
         if path.startswith("/api/v5/public/mark-price"):
-            return {"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "markPx": "101.25"}]}
+            return {"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "markPx": "101.25", "ts": str(now_ms)}]}
         return None
 
     rest.get = canned
@@ -2646,12 +2687,51 @@ def self_test():
         if path.startswith("/api/v5/account/positions"):
             return {"code": "0", "data": []}
         if path.startswith("/api/v5/public/mark-price"):
-            return {"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "markPx": "101.25"}]}
+            return {"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "markPx": "101.25", "ts": str(now_ms)}]}
         return None
 
     rest.get = flat_positions
     assert rest.position_full("BTC-USDT-SWAP") == {"contracts": 0.0, "mark_px": 101.25, "avg_px": 0.0}, \
         rest.position_full("BTC-USDT-SWAP")
+    # M7 (owner 2026-12-31): the public-mark fallback must be timestamp-fresh. Stale/missing `ts` -> unavailable; a
+    # stale row `uTime` falls back to a fresh public mark; a stale row mark cannot stand alone.
+    def stale_public(path):
+        requested.append(path)
+        if path.startswith("/api/v5/account/positions"):
+            return {"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "pos": "2", "markPx": "100.5", "avgPx": "95",
+                                           "uTime": str(now_ms - 10 * 60_000)}]}
+        if path.startswith("/api/v5/public/mark-price"):
+            return {"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "markPx": "101.25",
+                                           "ts": str(now_ms - 10 * 60_000)}]}
+        return None
+
+    rest.get = stale_public
+    assert rest.position_full("BTC-USDT-SWAP") is None, "a stale row mark and stale public mark were accepted"
+    assert rest.mark_price("BTC-USDT-SWAP") is None, "a stale public mark was accepted"
+
+    def stale_row_fresh_public(path):
+        requested.append(path)
+        if path.startswith("/api/v5/account/positions"):
+            return {"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "pos": "2", "markPx": "100.5", "avgPx": "95",
+                                           "uTime": str(now_ms - 10 * 60_000)}]}
+        if path.startswith("/api/v5/public/mark-price"):
+            return {"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "markPx": "101.25", "ts": str(now_ms)}]}
+        return None
+
+    rest.get = stale_row_fresh_public
+    assert rest.position_full("BTC-USDT-SWAP") == {"contracts": 2.0, "mark_px": 101.25, "avg_px": 95.0}, \
+        rest.position_full("BTC-USDT-SWAP")
+
+    def missing_ts_public(path):
+        requested.append(path)
+        if path.startswith("/api/v5/account/positions"):
+            return {"code": "0", "data": []}
+        if path.startswith("/api/v5/public/mark-price"):
+            return {"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "markPx": "101.25"}]}
+        return None
+
+    rest.get = missing_ts_public
+    assert rest.position_full("BTC-USDT-SWAP") is None, "a public mark without a timestamp was accepted"
 
     def no_mark(path):
         requested.append(path)
@@ -2667,6 +2747,17 @@ def self_test():
     rest.get = lambda path: None
     assert rest.pending_orders(inst_id="BTC-USDT-SWAP") is None
     assert rest.position_full("BTC-USDT-SWAP") is None
+    # A row that names no instrument is unknown, not another seat's: PENDING_INST/POSITION_FULL answer unavailable
+    # rather than reading it as an empty pending set or a flat position.
+    class Nameless(Surface):
+        def get(self, path):
+            if path.startswith("/api/v5/trade/orders-pending"):
+                return {"code": "0", "data": [{"ordId": "41"}]}
+            return {"code": "0", "data": [{"pos": "2", "markPx": "101"}]}
+    nameless = RestPlacer.__new__(RestPlacer)
+    nameless.get = Nameless().get
+    assert nameless.pending_orders(inst_id="BTC-USDT-SWAP") is None
+    assert nameless.position_full("BTC-USDT-SWAP") is None
 
     # A line the channel does not understand is refused with a reason rather than guessed at.
     for bad in ("FILL 7 1 1", "ORDER 7 BTC-USDT-SWAP X 1 1 Gtc", "CANCEL", "ORDER 7 BTC-USDT-SWAP B 0 100000 Gtc",

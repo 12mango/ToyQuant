@@ -1196,21 +1196,48 @@ def _restart_required_diff(values, previous_config: Path, now=None, resolve=Fals
     return changed
 
 
-def _seat_ct_val(symbol: str):
-    """The seat manifest's contract_size for a symbol, when the tracked manifest is beside this tool."""
-    seats = Path(__file__).resolve().parents[2] / "config" / "seats"
+def _seat_ct_val(symbol: str, here: Path | None = None):
+    """The seat manifest's contract_size for a symbol, when a manifest tree is reachable.
+
+    `--ops reload-config` runs this reader from `/tmp/toyquant-live-config.py`, where `Path(__file__).parents[2]` does
+    not exist (an IndexError that killed every operator reload before the sidecar was written). The lookup therefore
+    walks the parents it actually has (up to the repo root for `tools/live/live_config.py`), then falls back to the
+    deployed bundle's `config/seats` (shipped by the deploy package so the opening-clip wall is exact on the host).
+    `here` is a test hook; absent, the module's own file is used.
+    """
+    file_path = Path(here) if here is not None else Path(__file__)
+    candidates = []
     try:
-        for path in sorted(seats.glob("*.yaml")):
+        resolved = file_path.resolve()
+    except OSError:
+        resolved = file_path
+    for depth in range(0, 4):
+        try:
+            candidates.append(resolved.parents[depth] / "config" / "seats")
+        except IndexError:
+            break
+    candidates.append(Path("/opt/toyquant/config/seats"))
+    for seats in candidates:
+        try:
+            paths = sorted(seats.glob("*.yaml"))
+        except OSError:
+            continue
+        for path in paths:
             fields = {}
-            for line in path.read_text().splitlines():
+            try:
+                text = path.read_text()
+            except OSError:
+                continue
+            for line in text.splitlines():
                 if line.lstrip().startswith("#") or ":" not in line:
                     continue
                 key, _, value = line.partition(":")
                 fields.setdefault(key.strip(), value.split("#", 1)[0].strip())
             if fields.get("instrument") == symbol and fields.get("contract_size"):
-                return float(fields["contract_size"])
-    except OSError:
-        pass
+                try:
+                    return float(fields["contract_size"])
+                except ValueError:
+                    continue
     return None
 
 
@@ -1251,6 +1278,31 @@ def _wall_check(values, snapshot: dict, *, mark=None, ct_val=None, now=None, res
                          f"(no mark to price the rounded clip; the target notional is its own floor)")
 
 
+def _runtime_engine_supports_v2(out: Path, runtime_json: Path | None) -> None:
+    """Refuse a v2 snapshot when the running engine's runtime JSON predates the v2 hot fields.
+
+    A pre-Phase-2 engine parses the same sidecar path as v1 (schedule only) and would silently ignore every hot key; the
+    engine's `config_version` is written by the Phase 2 binary at every runtime write. An existing runtime JSON without
+    it is therefore an old engine (or the old process's file before its first new heartbeat): refuse by name rather than
+    write a snapshot that would be read as schedule-only. No runtime file at all is an offline/development call and is
+    allowed; the host sequence (`reload_config.sh`) also requires the file and refuses when it is missing.
+    """
+    candidates = [runtime_json] if runtime_json is not None else []
+    derived = _runtime_path_for_out(out)
+    if derived is not None:
+        candidates.append(derived)
+    for candidate in candidates:
+        if candidate is None:
+            continue
+        try:
+            state = json.loads(Path(candidate).read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(state, dict) and "config_version" not in state:
+            raise ValueError(f"engine-predates-v2-reload: {candidate} has no config_version (the running engine predates "
+                             f"Phase 2; a v2 sidecar would be read as schedule-only) -- deploy the combined release first")
+
+
 def write_reload(config_path: str, out_path: str, *, owner_go: str = "", intent: str | None = None,
                  mode: str | None = None, source: str = "operator", apply: str = "now", at: str | None = None,
                  previous_config: str | None = None, runtime_json: str | None = None, ct_val: float | None = None,
@@ -1278,6 +1330,7 @@ def write_reload(config_path: str, out_path: str, *, owner_go: str = "", intent:
     except ValueError:
         raise ValueError(f"--at {at!r} is not a UTC `YYYY-MM-DDTHH:MM:SSZ` instant")
     runtime = Path(runtime_json) if runtime_json else None
+    _runtime_engine_supports_v2(out, runtime)
     baseline, baseline_source = _baseline_hot(values, out, runtime)
     if mode is None:
         mode = str(baseline.get("mode", "schedule")) if baseline else "schedule"
@@ -1361,16 +1414,19 @@ def write_reload(config_path: str, out_path: str, *, owner_go: str = "", intent:
     effective_ct = ct_val if ct_val is not None else _seat_ct_val(str(values.get(("engine", "symbol"), "")))
     _wall_check(values, snapshot, mark=effective_mark, ct_val=effective_ct, now=now, resolve=resolve)
 
-    # 5. render + atomic write. The baseline yaml copy is the next reload's restart-required diff.
+    # 5. render + atomic write. The baseline yaml copy is the next reload's restart-required diff. It is always the
+    # sibling `<out>.yaml`, never an explicit `--previous-config` (that is a read-only comparison source; overwriting it
+    # would rewrite a tracked profile).
     lines = ["# written by live_config.py --write-reload", "version=2", f"at={at}", f"source={source}",
              f"intent={intent}", f"owner_go={owner_go}", f"apply={apply}", f"config_hash={config_hash}",
              f"schedule_hash={schedule_hash}", hot_canonical_payload(snapshot).rstrip("\n")]
     staging = out.with_suffix(out.suffix + ".tmp")
     staging.write_text("\n".join(lines) + "\n")
     staging.replace(out)
-    yaml_staging = previous_yaml.with_suffix(previous_yaml.suffix + ".tmp")
+    baseline_yaml = out.with_suffix(".yaml")
+    yaml_staging = baseline_yaml.with_suffix(baseline_yaml.suffix + ".tmp")
     yaml_staging.write_text(Path(config_path).read_text())
-    yaml_staging.replace(previous_yaml)
+    yaml_staging.replace(baseline_yaml)
     changed_parts = []
     for field in HOT_PAYLOAD_ORDER:
         if baseline is None or field not in baseline:
@@ -2060,10 +2116,37 @@ schedule:
         # Newer at, same config: no change, same hash, no `changed=` list.
         again = write_reload(str(p), str(out), at="2026-12-31T01:06:00Z")
         assert f"config_hash={f['config_hash']}" in again and "intent=none" in again and "changed=" not in again, again
+        # A runtime JSON without config_version is a pre-Phase-2 engine: the v2 writer refuses rather than write a
+        # snapshot the old engine would read as schedule-only.
+        old_runtime = Path(str(out) + ".old-runtime.json")
+        old_runtime.write_text('{"regime": "active", "mid": 0.05}\n')
+        try:
+            write_reload(str(p), str(out), runtime_json=str(old_runtime), at="2026-12-31T01:06:30Z")
+        except ValueError as error:
+            assert "engine-predates-v2-reload" in str(error), str(error)
+        else:
+            raise AssertionError("a v2 sidecar was written over an old-engine runtime JSON")
+        new_runtime = Path(str(out) + ".new-runtime.json")
+        new_runtime.write_text('{"regime": "active", "mid": 0.05, "config_version": 2}\n')
+        write_reload(str(p), str(out), runtime_json=str(new_runtime), at="2026-12-31T01:06:35Z")
+        old_runtime.unlink()
+        new_runtime.unlink()
         # Mode-only change needs no owner-go: drain arms, active releases, and the intent is `mode`.
         write_reload(str(p), str(out), at="2026-12-31T01:07:00Z", mode="drain")
         assert hot_fields(out)["mode"] == "drain"
         assert "intent=mode" in write_reload(str(p), str(out), at="2026-12-31T01:08:00Z", mode="active")
+        # N1 (review): the reader is scp'd to /tmp by --ops reload-config; a shallow __file__ must not IndexError in
+        # the seat-manifest lookup, and a manifest tree beside the tool must still resolve.
+        import tempfile as _tempfile
+        with _tempfile.TemporaryDirectory() as _scratch:
+            _root = Path(_scratch)
+            (_root / "config" / "seats").mkdir(parents=True)
+            (_root / "config" / "seats" / "up.yaml").write_text("instrument: UP-USDT-SWAP\ncontract_size: 10\n")
+            assert _seat_ct_val("UP-USDT-SWAP", here=_root / "tools" / "live" / "live_config.py") == 10.0
+        # A shallow path must not raise; on a host with the deployed bundle the /opt/toyquant/config/seats fallback
+        # answers, on a dev checkout no manifest is reachable (None). No symbol -> None either way.
+        assert _seat_ct_val("NO-SUCH-SYMBOL", here=Path("/tmp/toyquant-live-config.py")) is None
+        assert _seat_ct_val("UP-USDT-SWAP", here=Path("/tmp/toyquant-live-config.py")) in (None, 10.0)
         assert hot_fields(out)["mode"] == "active"
         try:
             write_reload(str(p), str(out), at="2026-12-31T01:09:00Z", mode="standby")

@@ -354,8 +354,16 @@ void LiveVenueDriver::log_end_recon(Portfolio& portfolio, double final_mid)
     const VenuePositionCheck end_position =
         reconcile_position(venue_position, ledger_position, 0, venue_unit, ledger_unit);
     logger_.log("[RECON] at=end position ", end_position.to_log_string());
+    // "Clean" means flat **and** agreeing (owner 2026-12-11 P1; the dirty lock's reason says "removed only by a clean
+    // end recon with a flat position"). Since 2026-12-30 a clean stop is cancel-only by default, so a matching carrying
+    // recon is the normal carried-stop shape: it is NOT a clean end, and the lock stays for the operator to unlock
+    // after verifying the venue position (a flat start still refuses at the at-start position break; an adopted start
+    // is the intended carried-start route). A matched carry is logged as `position_break=0 status=ok`; the lock's
+    // kept line names the carried position.
+    const bool flat_end = venue_position.has_value() && *venue_position == 0 &&
+                          ledger_position.has_value() && *ledger_position == 0;
     end_position_clean_ = end_position.venue_known && end_position.ledger_known &&
-                          end_position.units_agree() && !end_position.broken();
+                          end_position.units_agree() && !end_position.broken() && flat_end;
     live_transport_->disconnect();
 }
 
@@ -377,13 +385,14 @@ std::pair<PositionUnits, PositionUnits> LiveVenueDriver::position_units() const
 
 namespace
 {
-// The contract cap the adopted bound reads for a seat without the USD-cap rule: an explicit --inventory-limit
-// override, else the schedule row in force at the current UTC minute, else 0 (no contract cap -- the USD-cap and
-// max-exposure rules still bound, and a seat with neither is refused as unbounded). A USD-cap seat (K>0, N0>0) does
-// not use this: its cap is L0_ct(P) at the adoption mark. `--inventory-limit` is parsed into `inventory_limit_override`.
+// The contract cap the adopted bound reads for a seat without the USD-cap rule: the schedule row in force at the
+// current UTC minute when it sets a cap, else an explicit --inventory-limit override, else 0 (no contract cap -- the
+// USD-cap and max-exposure rules still bound, and a seat with neither is refused as unbounded). The row comes first
+// because `set_regime` overwrites the strategy's inventory limit with the row's cap (and `hot_config_l_max_ct` uses the
+// same rule): adopting above a row cap that the strategy will then enforce would be an over-bound start the bound check
+// called clean. A USD-cap seat (K>0, N0>0) does not use this: its cap is L0_ct(P) at the adoption mark.
 int64_t effective_inventory_limit_units(const AppConfig& cfg)
 {
-    if (cfg.inventory_limit_override > 0) return cfg.inventory_limit_override;
     if (!cfg.schedule.empty())
     {
         std::vector<ScheduleRow> rows;
@@ -404,6 +413,7 @@ int64_t effective_inventory_limit_units(const AppConfig& cfg)
             }
         }
     }
+    if (cfg.inventory_limit_override > 0) return cfg.inventory_limit_override;
     return 0;
 }
 

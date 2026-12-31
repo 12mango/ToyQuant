@@ -232,7 +232,7 @@ jobs:
           set -euo pipefail
           staging=out/deploy
           rm -rf "$staging"
-          mkdir -p "$staging/tools/live" "$staging/deploy/logrotate" "$staging/deploy/journald" "$staging/deploy/needrestart" "$staging/config"
+          mkdir -p "$staging/tools/live" "$staging/deploy/logrotate" "$staging/deploy/journald" "$staging/deploy/needrestart" "$staging/config/seats"
           install -m 0755 "${{ env.BUILD_DIR }}/toy_quant" "$staging/toy_quant"
           install -m 0644 tools/live/venue_relay.py tools/live/live_config.py tools/live/okx_probe.py tools/live/liquidity_gate.py tools/live/blackout_gate.py "$staging/tools/live/"
           # The calendar reader and the context reader. `calendar_gate.py` is the live units' `ExecStartPre`, so a
@@ -278,6 +278,10 @@ jobs:
           install -m 0644 deploy/logrotate/toyquant "$staging/deploy/logrotate/"
           install -m 0644 deploy/needrestart/toyquant.conf "$staging/deploy/needrestart/"
           install -m 0644 config/live.example.yaml config/liquidity_floors.json config/params_schema.yaml config/account_policy.yaml "$staging/config/"
+          # Phase 2: the tracked seat manifests let `live_config --write-reload` price the opening clip exactly (ctVal)
+          # on the host; without them the reader falls back to the target-notional floor and a K=0/scheduled seat gets
+          # only the weaker wall check. Public manifests, no secrets.
+          install -m 0644 config/seats/*.yaml "$staging/config/seats/"
           install -m 0644 .env.example "$staging/"
           tar -C "$staging" -czf out/toyquant-deploy.tar.gz .
           sha256sum out/toyquant-deploy.tar.gz

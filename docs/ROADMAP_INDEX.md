@@ -227,3 +227,4 @@
 | 2026-12-19 | Change log | **The report's fills floor scales with the window's length, and a session-attributed or record-less row is INCOMPLETE (not** | 1352 |
 | 2026-12-19 | Change log | **Polymarket Route B closes on its Phase A tension: the cold-start wide spread is price impact, not maker rent, and reward** | 1353 |
 | 2026-12-19 | Change log | **OKX amend rules are verified only for Exchange OS, not CEX v5, and the engine's amend exists only in the in-process matc** | 1354 |
+| 2026-12-31 | Change log | **Live operations: SIGHUP hot reload and stateless Exchange-SSOT start, offline only.** | 1355 |
