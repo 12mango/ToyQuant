@@ -95,8 +95,11 @@ engine:
   as_skew_steady: true
   live_orders: true
   starting_cash: venue
-  starting_position: venue-adopted   # A2 2027-01-01: adopt a carried position on stop/restart (relay PENDING_INST/POSITION_FULL)
-  adopt_over_cap: refuse             # over-bound position still refuses (never auto-flatten)
+  # A2 2027-01-01: adopt a carried position on stop/restart (relay PENDING_INST/POSITION_FULL); comments stay on
+  # their own lines -- start_seat reads the value from the rendered yaml and an inline comment becomes part of it.
+  starting_position: venue-adopted
+  # over-bound position still refuses (never auto-flatten)
+  adopt_over_cap: refuse
 # link latency below = replay-protocol inputs only (see header); live latency is physical (~245 ms p50 AEON).
 link:
   market_endpoint: 127.0.0.1:8795
