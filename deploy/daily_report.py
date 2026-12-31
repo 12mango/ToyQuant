@@ -45,7 +45,10 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, time, timedelta, timezone
+# `time` is the module for the monotonic timing (5 s of report budget math); the wall-clock class is imported under a
+# name of its own. Until 2026-12-31 this line was `from datetime import datetime, time, ...`, which shadowed the module
+# and made `time.monotonic()` in main() raise AttributeError: the 00:05Z report crashed on both seats (rc=1, 3 s).
+from datetime import datetime, time as datetime_time, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -103,8 +106,8 @@ def clock(text):
     try:
         hour, minute = text.split(":")
         if int(hour) == 24 and int(minute) == 0:
-            return time(0, 0)
-        return time(int(hour), int(minute))
+            return datetime_time(0, 0)
+        return datetime_time(int(hour), int(minute))
     except (AttributeError, ValueError):
         raise SystemExit(f"daily_report: '{text}' is not HH:MM (the window is named in UTC)")
 
@@ -2419,6 +2422,11 @@ def main():
 
 def self_test():
     """A report that names its four groups, and one that says `unavailable` instead of inventing a zero."""
+    # The 2026-12-31 00:05Z report crash: a `from datetime import ... time` shadowed the `time` module, so main()'s
+    # `time.monotonic()` raised AttributeError before any journal read. A timing module must be the module.
+    import time as _time_module
+    assert time is _time_module and callable(time.monotonic), "the `time` name is shadowed; main()'s monotonic timing would crash"
+    assert time.monotonic() > 0.0
     groups = {"window": {"clocks": zone_range(*window_at(datetime(2026, 11, 28, 1, 0, tzinfo=timezone.utc)))},
               "session": {"trades": "[PORTFOLIO] maker_trade_count=44 taker_trade_count=1",
                           "pnl": "[PNL] net_pnl_usd=-1.20"},
