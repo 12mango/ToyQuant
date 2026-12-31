@@ -176,15 +176,20 @@ calendar_precheck() {  # calendar_precheck <seat> <yaml>: 0 open, 3 the venue ca
 # over-bound position. This precheck gives the operator the same three facts BEFORE the pair is stopped and restarted:
 # the HALTED and dirty locks (which the engine would refuse on), the profile's adopted keys, and a read-only position /
 # pending report from the venue probe. It places nothing and cancels nothing. A flat seat prints nothing different.
+# A trailing YAML comment is not part of the value: the first 2027-01-01 switch rendered
+# `starting_position: venue-adopted   # A2 ...` and this parser read the comment into the word, refusing a valid
+# adopted start. Strip ` #...` and trailing spaces before the value is compared (2027-01-01).
 starting_position_of() {  # starting_position_of <yaml>: flat (default) or the configured word
   local value
-  value=$(sed -n 's/^[[:space:]]*starting_position:[[:space:]]*//p' "$1" 2>/dev/null | head -1 | tr -d '"\r')
+  value=$(sed -n 's/^[[:space:]]*starting_position:[[:space:]]*//p' "$1" 2>/dev/null | head -1 \
+          | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//' | tr -d '"\r')
   printf '%s' "${value:-flat}"
 }
 
 adopt_over_cap_of() {  # adopt_over_cap_of <yaml>: refuse (default) or the configured word
   local value
-  value=$(sed -n 's/^[[:space:]]*adopt_over_cap:[[:space:]]*//p' "$1" 2>/dev/null | head -1 | tr -d '"\r')
+  value=$(sed -n 's/^[[:space:]]*adopt_over_cap:[[:space:]]*//p' "$1" 2>/dev/null | head -1 \
+          | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//' | tr -d '"\r')
   printf '%s' "${value:-refuse}"
 }
 
@@ -484,6 +489,18 @@ PYPROBE
     || { echo "self-test: the adopted keys were not reported" >&2; cat "$scratch/out-adopt-report.txt" >&2; rm -rf "$scratch"; return 1; }
   grep -q 'start_seat: venue (read-only) instrument=UP-USDT-SWAP position=20000000 (ok) pending=2 (ok)' "$scratch/out-adopt-report.txt" \
     || { echo "self-test: the read-only venue report is wrong" >&2; cat "$scratch/out-adopt-report.txt" >&2; rm -rf "$scratch"; return 1; }
+  # An inline YAML comment after an adopted key is stripped, not read into the word (2027-01-01 switch failure).
+  printf 'engine:\n  symbol: UP-USDT-SWAP\n  starting_position: venue-adopted   # A2 comment\n  adopt_over_cap: refuse  # comment\n' > "$scratch/live-testseat.yaml"
+  : > "$scratch/calls-adopt.log"
+  ETC_DIR=$scratch OWNER_GROUP= RUNUSER= SETTLE_S=0 RELAY_WAIT_S=1 WAIT_PORTS_BIN="$scratch/fake-wait-ports-log.sh" \
+    SYSTEMCTL_LOG="$scratch/calls-adopt.log" SYSTEMCTL=$scratch/fake-systemctl-adopt.sh JOURNALCTL=/bin/echo \
+    CALENDAR_GATE="$scratch/fake-calendar-open.py" CALENDAR_FILE="$scratch/calendar.yaml" STATE_DIR="$scratch/state" \
+    OKX_PROBE="$scratch/fake-probe.py" \
+    bash "$0" testseat > "$scratch/out-adopt-comment.txt" 2>&1
+  status=$?
+  [ "$status" -eq 0 ] || { echo "self-test: an adopted start with inline comments exited $status" >&2; cat "$scratch/out-adopt-comment.txt" >&2; rm -rf "$scratch"; return 1; }
+  grep -q 'start_seat: adopted start requested: starting_position=venue-adopted adopt_over_cap=refuse' "$scratch/out-adopt-comment.txt" \
+    || { echo "self-test: inline comments were read into the adopted keys" >&2; cat "$scratch/out-adopt-comment.txt" >&2; rm -rf "$scratch"; return 1; }
   rm -rf "$scratch"
   echo "start_seat self-test OK (0640 on both files, the seat's own venue kept, the shared file untouched, a simulated seat refused by name, a missing seat named, a start clears a stop hold and a failed start keeps it; an active seat stops its engine before stopping/starting the relay, waits for the relay's ports, then starts the engine with no concurrent restart; a calendar-closed start refuses with the reopen hour and touches no unit, an open one starts; an adopted start refuses over a dirty or HALTED lock before any unit is touched, reports the venue position/pending read-only when clear, and a flat seat prints no adopted-start line)"
   return 0

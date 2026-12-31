@@ -209,14 +209,17 @@ Preconditions: new binary deployed; relay post-8785cf7 (PENDING_INST/POSITION_FU
 `position_break == 0` on a clean read (re-read past the heartbeat tolerance) and `|position| ≤ 50% L_max` (UP
 $412.80 → $206.40; AEON $400 → $200); if heavier, `--ops reload-config --seat <s> --mode drain` (hot, reduce-only,
 never flips) until lighter — never force-flatten a large position; outside 23:55Z–00:25Z; one seat at a time (lighter
-first). Sequence: `--ops seat --seat <s>` (renders live yaml/env with venue-adopted) → `--ops stop --seat <s>`
-(`close_out_on_stop=false`: cancels resting orders, keeps the position, writes the hold) → `--ops seat-start --seat <s>`
-(adopts: PENDING_INST → cancel only this instrument's pending → POSITION_FULL until two readings agree → EQUITY →
-`|q| ≤ L0_ct(mark)` and `|q|·mark·ctVal ≤ max_exposure_usd` → `[START] step=position-adopt ...`, `[RECON] baseline
-source=venue-adopted`) → `--ops verify --seat <s>` (`starting_position_mode=venue-adopted`, `adopted_position_units`
-equal to the venue, `pending_at_start=0`, `position_break=0`, relays/engine active, new pid). Any refusal or abnormal
-verify: stop, do not switch the second seat, read the refusal line, then roll back. **Rollback:** abort before
-adoption → revert the A2 config commit (profiles back to flat), deploy, `--ops seat`, `--ops stop`, `--ops flatten`
+first). Sequence: `--ops seat --seat <s>` (renders live yaml/env with venue-adopted; do **not** put inline `#`
+comments on `starting_position`/`adopt_over_cap` — `start_seat` reads the bare word, comments belong on their own line)
+→ `--ops stop --seat <s>` (`close_out_on_stop=false`: cancels resting orders, keeps the position, writes the hold) →
+`--ops unlock --seat <s>` (**expected**: a carried stop leaves a `dirty` lock because the end recon sees the retained
+position; verify the venue position/pending in the refusal line or the read-only precheck, then unlock once) →
+`--ops seat-start --seat <s>` (adopts: PENDING_INST → cancel only this instrument's pending → POSITION_FULL until two
+readings agree → EQUITY → `|q| ≤ L0_ct(mark)` and `|q|·mark·ctVal ≤ max_exposure_usd` → `[START] step=position-adopt
+...`, `[RECON] baseline source=venue-adopted`) → `--ops verify --seat <s>` (`starting_position_mode=venue-adopted`,
+`adopted_position_units` equal to the venue, `pending_at_start=0`, `position_break=0`, relays/engine active, new pid).
+Any refusal or abnormal verify: stop, do not switch the second seat, read the refusal line, then roll back. **Rollback:** abort before
+adoption → revert the A2 config commits (`f060597` + `29ef011`; profiles back to flat), deploy, `--ops seat`, `--ops stop`, `--ops flatten`
 (the emergency whole-position exit — only when closing is the decision), `--ops unlock` if a dirty lock remains,
 `--ops seat-start`, verify flat; rollback A1 only → revert `9b3ae5a` (engine only; profiles stay venue-adopted),
 deploy, per seat `--ops stop` → `--ops seat-start` (old binary still adopts the carried position; no flatten).
