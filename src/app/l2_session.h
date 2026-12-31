@@ -3,6 +3,7 @@
 #include <cstdint>
 #include "app/hot_config.h"
 #include "app/regime_schedule.h"
+#include "app/stale_data_guard.h"
 #include "orderbook/l2_market_view.h"
 #include "app/runtime_state.h"
 #include <fstream>
@@ -193,6 +194,13 @@ class L2Session
     // on a live WS session the normal depth event is an incremental batch, which does not set `last_view_` -- the state
     // then reported 0 and `next_boundary_utc` a 1970 time (measured 2026-12-07 16:43Z, the first NES schedule start).
     uint64_t last_event_ts_{0};
+    // The local monotonic moment the consumer received the last market event, stamped in the consume lambda beside
+    // `last_event_ts_` and never derived from the venue's timestamp: the stale-data guard measures a socket's silence
+    // on this clock, not the venue's clock. 0 until the first event.
+    uint64_t stale_last_data_steady_ms_{0};
+    // The market-data silence guard (A1, ws-only): armed on every received event and ticked at the live feed's 100 ms
+    // idle clock. `cfg_.stale_data_timeout_ms` is copied into it at construction; a replay never ticks it.
+    StaleDataGuard stale_guard_;
     RegimeState regime_;
     double segment_open_mid_{0.0};
     bool regime_applied_{false};

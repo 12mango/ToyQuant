@@ -297,7 +297,7 @@ function(add_toy_test name)
 endfunction()
 
 # The frozen L1 line's two tests travel with the line: the strategies they exercise are not built by default, so a
-# default build registers 38 of the forty and a -DBUILD_LEGACY_L1=ON build all forty.
+# default build registers 54 of the 56 and a -DBUILD_LEGACY_L1=ON build all 56.
 if(BUILD_LEGACY_L1)
     add_toy_test(strategy_state_test)
 endif()
@@ -368,6 +368,9 @@ target_compile_definitions(calib_model_test PRIVATE
     CALIB_REPLAY_PATH="${CMAKE_SOURCE_DIR}/tests/fixtures/calib_replay_sample.csv")
 add_toy_test(session_state_test)
 add_toy_test(session_shutdown_test)
+# A1: the pure stale-data guard state machine (ws-only, default 15000 ms); its parser surface is pinned in
+# l2_replay_test and its live [STALE_DATA] trigger/recovery lines are in L2Session::heartbeat_tick.
+add_toy_test(stale_data_guard_test)
 if(BUILD_LEGACY_L1)
     add_toy_test(strategy_benchmark_test)
 endif()

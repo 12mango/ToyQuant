@@ -65,6 +65,12 @@ struct AppConfig
     // Microseconds a live reader sleeps when the stream is empty. 0 spins, which is the lowest-latency
     // answer; a session meant to stay up for hours can give the core back with a small value.
     int64_t idle_wait_us = 0;
+    // Market-data silence timeout for a live ws session, in milliseconds on the local monotonic clock: once no
+    // market event has reached the consumer for this long, the session pauses quoting and cancels its working
+    // orders, and resumes on the next event. 15000 by default; 0 disables. It is a ws flag only (an explicit flag
+    // is refused on a replay, and the default is inert there), and it is not the strategy's `max_quote_age`, which
+    // is a quote-refresh age counted in market views.
+    uint64_t stale_data_timeout_ms = 15'000;
     int delay = 0;
     std::string strategy_name = "optimized";
     // The calibration oracle: auto (load the per-symbol config if present), off, require (a missing config is an

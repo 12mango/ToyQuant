@@ -1010,4 +1010,85 @@ int main()
             assert(ws_cfg.linear_skew_off);
         }
     }
+
+    // --stale-data-timeout-ms (A1, live WebSocket only; default 15000 ms, 0 disables): the field defaults to 15000
+    // on every mode (inert on a replay, where the guard is never ticked), an explicit flag is accepted only on ws,
+    // `=0` is the off switch, and a negative, empty, non-integer or malformed value is refused by name. An explicit
+    // flag on l2_replay or the legacy replay is refused like --idle-wait-us rather than silently ignored.
+    {
+        const auto parse_with = [&](std::vector<std::string> tokens, AppConfig& cfg, std::string& error) {
+            std::vector<char*> argv;
+            for (auto& token : tokens) argv.push_back(token.data());
+            return parse_config(static_cast<int>(argv.size()), argv.data(), cfg, error);
+        };
+        const auto ws_with = [&](std::initializer_list<const char*> extra, AppConfig& cfg, std::string& error) {
+            std::vector<std::string> tokens{"toy_quant", "ws", "127.0.0.1:1", "BTC-PERPETUAL", "active_l2", "1",
+                                            "prorata"};
+            for (const char* flag : extra) tokens.emplace_back(flag);
+            return parse_with(std::move(tokens), cfg, error);
+        };
+        // Default: 15000 ms in both modes; the flag is not a profile/registry key and has no other spelling.
+        {
+            AppConfig replay;
+            std::string error;
+            assert(parse_with({"toy_quant", "l2_replay", trades_path.string(), depth_path.string(),
+                               "BTC-PERPETUAL", "0", "active_l2", "1", "prorata"},
+                              replay, error));
+            assert(replay.stale_data_timeout_ms == 15'000);
+            AppConfig ws;
+            std::string ws_error;
+            assert(ws_with({}, ws, ws_error));
+            assert(ws.stale_data_timeout_ms == 15'000);
+        }
+        // Accepted forms on ws: 0 disables, a positive integer sets the timeout.
+        {
+            AppConfig off;
+            std::string off_error;
+            assert(ws_with({"--stale-data-timeout-ms=0"}, off, off_error));
+            assert(off.stale_data_timeout_ms == 0);
+            AppConfig positive;
+            std::string positive_error;
+            assert(ws_with({"--stale-data-timeout-ms=20000"}, positive, positive_error));
+            assert(positive.stale_data_timeout_ms == 20'000);
+            AppConfig one;
+            std::string one_error;
+            assert(ws_with({"--stale-data-timeout-ms=1"}, one, one_error));
+            assert(one.stale_data_timeout_ms == 1);
+        }
+        // The malformed and negative values are refused by name.
+        for (const char* bad : {"--stale-data-timeout-ms=-1", "--stale-data-timeout-ms=abc",
+                                "--stale-data-timeout-ms=", "--stale-data-timeout-ms=15000x",
+                                "--stale-data-timeout-ms=1.5"})
+        {
+            AppConfig refused;
+            std::string bad_error;
+            assert(!ws_with({bad}, refused, bad_error));
+            assert(bad_error.find("--stale-data-timeout-ms") != std::string::npos);
+        }
+        // ws-only: an explicit flag is refused on l2_replay and on the legacy replay (even when it says 0).
+        {
+            AppConfig l2_refused;
+            std::string l2_error;
+            assert(!parse_with({"toy_quant", "l2_replay", trades_path.string(), depth_path.string(),
+                                "BTC-PERPETUAL", "0", "active_l2", "1", "prorata",
+                                "--stale-data-timeout-ms=15000"},
+                               l2_refused, l2_error));
+            assert(l2_error.find("--stale-data-timeout-ms") != std::string::npos);
+            assert(l2_error.find("ws flag") != std::string::npos);
+            AppConfig l2_zero_refused;
+            std::string l2_zero_error;
+            assert(!parse_with({"toy_quant", "l2_replay", trades_path.string(), depth_path.string(),
+                                "BTC-PERPETUAL", "0", "active_l2", "1", "prorata",
+                                "--stale-data-timeout-ms=0"},
+                               l2_zero_refused, l2_zero_error));
+            assert(l2_zero_error.find("--stale-data-timeout-ms") != std::string::npos);
+            AppConfig legacy_refused;
+            std::string legacy_error;
+            assert(!parse_with({"toy_quant", "replay", trades_path.string(), depth_path.string(),
+                                "AAPL", "0", "optimized", "1000000", "prorata",
+                                "--stale-data-timeout-ms=15000"},
+                               legacy_refused, legacy_error));
+            assert(legacy_error.find("--stale-data-timeout-ms") != std::string::npos);
+        }
+    }
 }

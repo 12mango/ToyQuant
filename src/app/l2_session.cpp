@@ -32,6 +32,7 @@
 #include "app/tick_recorder.h"
 #include "common/instrument_spec.h"
 #include "common/market_event.h"
+#include "common/termination.h"
 #include "lines/live_venue.h"
 #include "lines/order_gateway.h"
 #include "lines/paper_broker.h"
@@ -77,6 +78,9 @@ L2Session::L2Session(const AppConfig& cfg, const InstrumentSpec& instrument, Log
       split_profiler_(profiler_ != nullptr && cfg.feed_thread),
       feed_profiler_(split_profiler_ ? &feed_stage_profiler_ : profiler_)
 {
+    // A1: the market-data silence guard reads the configured timeout (15000 ms by default; 0 keeps it inert). The
+    // replay path never calls it, so a replay is unchanged by the flag's default.
+    stale_guard_ = StaleDataGuard(cfg_.stale_data_timeout_ms);
     if (cfg_.log_queue_book) book_queue_ = std::make_unique<BookQueueState>();
     // The shadow state is built for the V1 log columns and/or the default-off I1/I2/I3 policy, which reads its L1
     // sigma/rv15 and the displayed queue.  The order record's shape follows `--log-shadow-state` alone: the recorder
@@ -941,14 +945,28 @@ void L2Session::flush_regime_boundary(uint64_t event_ts_ms)
     double mid = 0.0;
     if (last_view_.top.bid_price > 0.0 && last_view_.top.ask_price > 0.0)
         mid = (last_view_.top.bid_price + last_view_.top.ask_price) / 2.0;
+    // A1: while the stale-data guard is paused, a boundary into an ordinary ACTIVE row must not inject a synthetic
+    // view. The strategy would quote from the last (stale) book; cancelling that quote only lets the next idle tick
+    // repeat the same boundary and re-place it, so the resting quote is prevented at its source. Close-out,
+    // reduce-only, wind-down and standby rows (and every boundary while data is fresh) keep the synthetic view: the
+    // close-out and the closing-side behaviour are not the guard's to suppress.
+    const auto active_row_at = [this](uint64_t ts_ms)
+    {
+        if (halted_ || adopted_drain_) return false;
+        const int minute = static_cast<int>((ts_ms / 60'000ULL) % 1440);
+        return schedule_.at(minute).mode == RegimeMode::Active;
+    };
     int last_minute = static_cast<int>((last_view_.ts / 60'000ULL) % 1440);
     if (event_day > last_day)
     {
         // The midnight boundary is the next day's 00:00, which `next_boundary_after` cannot name inside a day.
         apply_regime(static_cast<int64_t>(event_day), mid);
-        L2MarketView synthetic = last_view_;
-        synthetic.ts = event_day;
-        pipeline_->process_l2_market_view(synthetic);
+        if (!(stale_guard_.paused() && active_row_at(event_day)))
+        {
+            L2MarketView synthetic = last_view_;
+            synthetic.ts = event_day;
+            pipeline_->process_l2_market_view(synthetic);
+        }
         last_minute = 0;
         // The walk below is today's boundaries: without this, the first event after midnight re-applies *yesterday's*
         // rows in order and the last one wins (2026-12-11 engine audit).
@@ -963,10 +981,11 @@ void L2Session::flush_regime_boundary(uint64_t event_ts_ms)
         if (boundary_ms > event_ts_ms)
             break;
         apply_regime(static_cast<int64_t>(boundary_ms), mid);
+        last_minute = next;
+        if (stale_guard_.paused() && active_row_at(boundary_ms)) continue;
         L2MarketView synthetic = last_view_;
         synthetic.ts = boundary_ms;
         pipeline_->process_l2_market_view(synthetic);
-        last_minute = next;
     }
 }
 
@@ -1091,6 +1110,11 @@ void L2Session::run(ReplayDriver& replay, ReplayPacing pacing)
     // what makes the threaded path comparable with the direct one rather than merely similar.
     const auto consume = [this](const MarketEvent& event)
     {
+        // A1: the local receive moment of this market event, on the monotonic clock. It is the stale-data guard's
+        // only clock -- the venue's timestamp is `last_event_ts_`, and the strategy's `max_quote_age` is a quote-refresh
+        // age in market views -- and it is stamped before the venue drain below so the silence measures what the
+        // socket delivered. A replay stamps it too; nothing on the replay path reads it (the guard is ws-only).
+        stale_last_data_steady_ms_ = steady_ms();
         // A live venue's replies first, so a fill that arrived between this event and the last one is in the
         // account before the strategy's next decision reads it.
         live_.drain();
@@ -1317,6 +1341,61 @@ void L2Session::heartbeat_tick(bool market_event)
     // A finished session gets no more lines: the stop's own `[SHUTDOWN]` line is the end of the log, and the reload
     // must never run inside the shutdown machine.
     if (close_out_ == nullptr || close_out_->finished()) return;
+    // A1 (owner pre-authorized 2027-01-01 02:30 HKT): the stale-data guard. It runs only on a live WebSocket session
+    // with a positive timeout, on the consumer thread that owns the cancel path, and after the stop machine above --
+    // a finished or requested stop, the close-out, the kill latch and adoption are never raced. A market event is the
+    // guard's data clock (the local receive moment stamped by the consumer, not the venue's timestamp); an idle tick
+    // is its silence clock. The first idle tick at or past the timeout cancels every currently working order once --
+    // a resting reduce-only quote included, because the ledger's working set carries no reduce-only flag and a stale
+    // quote is pulled before it can be classified (the accepted caveat; a close-out/kill/stop order that appears
+    // during the pause is not re-cancelled below) -- and pauses. While paused the ordinary active-state re-cancel only
+    // pulls an order that appears during the pause, and logs only when it actually sent a cancel. The next market
+    // event clears the pause; the cancelled orders left the strategy's working set empty, so the first real view after
+    // recovery re-quotes (`quote_active` builds both sides when `open_orders_` is empty).
+    if (cfg_.mode == AppMode::WebSocket && cfg_.stale_data_timeout_ms > 0 && !termination::requested())
+    {
+        const uint64_t stale_now =
+            market_event && stale_last_data_steady_ms_ > 0 ? stale_last_data_steady_ms_ : steady_ms();
+        // The while-paused re-cancel is allowed only in the ordinary active quoting state: a kill latch, a stop in
+        // its close-out phase (`submissions_stopped`; the stop machine owns the cancels), a HALTED latch, an
+        // adopted-drain hold or a closing-only regime (reduce_only/wind_down/standby) all mean the working set
+        // belongs to risk reduction or the close-out and must be left alone.
+        const bool effective_active =
+            !halted_ && !adopted_drain_ &&
+            (schedule_.empty() || (regime_applied_ && regime_.mode == RegimeMode::Active));
+        const bool stale_re_cancel_safe =
+            !pipeline_->kill_switch_triggered() && !pipeline_->submissions_stopped() && effective_active;
+        if (market_event)
+        {
+            const uint64_t gap = stale_guard_.gap_ms(stale_now);
+            const uint64_t paused_for = stale_guard_.paused_ms(stale_now);
+            if (stale_guard_.on_event(stale_now) == StaleDataAction::Recovered)
+                logger_.log("[STALE_DATA] event=recovered gap_ms=", gap, " paused_ms=", paused_for);
+        }
+        else if (stale_guard_.on_idle_tick(stale_now) == StaleDataAction::Trigger)
+        {
+            const uint64_t gap = stale_guard_.gap_ms(stale_now);
+            const std::vector<uint64_t> ids = pipeline_->working_order_ids();
+            const std::size_t working_before = ids.size();
+            const std::size_t cancelled = pipeline_->cancel_orders(ids);
+            logger_.log("[STALE_DATA] event=trigger gap_ms=", gap, " timeout_ms=", cfg_.stale_data_timeout_ms,
+                        " working_before=", working_before, " cancelled=", cancelled);
+        }
+        else if (stale_guard_.paused() && stale_re_cancel_safe)
+        {
+            // A synthetic boundary view or a late submission during the pause must not leave a resting quote. Only
+            // an actually-sent cancel is logged, so an already-pending cancel does not repeat the line every 100 ms.
+            const std::vector<uint64_t> ids = pipeline_->working_order_ids();
+            if (!ids.empty())
+            {
+                const std::size_t working_before = ids.size();
+                const std::size_t cancelled = pipeline_->cancel_orders(ids);
+                if (cancelled > 0)
+                    logger_.log("[STALE_DATA] event=re-cancel gap_ms=", stale_guard_.gap_ms(stale_now),
+                                " working_before=", working_before, " cancelled=", cancelled);
+            }
+        }
+    }
     // Phase 2 (lane B): the SIGHUP reload runs at this safe point -- after the event's effects (or on the idle tick)
     // and before the heartbeat-enabled early return, so a seat with the heartbeat off still takes a reload. The drain
     // state is then re-evaluated from the strategy's per-view state (held until a view under the new caps when the

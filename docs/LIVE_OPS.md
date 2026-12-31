@@ -315,6 +315,29 @@ running sessions alone and its health check finds the old `live-<seat>.yaml` wit
 after the deploy is the env/profile plus a restart (C1_as10's default argv is byte-identical),
 not a script revert.
 
+## Stale market data (A1, `--stale-data-timeout-ms`)
+
+A live `ws` session whose market feed falls silent has nothing to re-price its quotes from. `--stale-data-timeout-ms=N`
+(default **15000**, `0` disables; a CLI flag only, never a profile or registry key) measures that silence on the
+engine's own monotonic receive clock -- the moment the consumer received the last market event, not the venue's
+timestamp -- and acts before an operator can: at the first 100 ms idle tick at or past the timeout it cancels the
+session's working orders, pauses quoting, and prints one line
+`[STALE_DATA] event=trigger gap_ms=... timeout_ms=... working_before=... cancelled=...`. The next market event clears the
+pause and prints `[STALE_DATA] event=recovered gap_ms=... paused_ms=...`; the first fresh view re-quotes. A while-paused
+idle tick may pull an order that appears in the ordinary active state and prints `[STALE_DATA] event=re-cancel ...` only
+when it actually sent a cancel. Repeated trigger/recovery cycles are allowed.
+
+**What it does not do.** It never flattens or closes the position: it cancels the session's working orders and leaves
+the position in place, so `close_out_on_stop=false` (the live stop default) and a `venue-adopted` start keep their own
+semantics -- the position is preserved, and the close-out, kill-switch, adopted-drain and shutdown paths are not
+altered. At the trigger instant the working set is pulled whole, including a resting reduce-only closing quote if the
+seat was in `reduce_only` or `wind_down` (the ledger's working set carries no reduce-only flag to filter on); a
+close-out or kill reduce-only order placed during the pause is not touched. A scheduled boundary into an active row is
+applied without a synthetic view while paused, so the engine cannot re-quote from the stale book; standby boundaries
+still run their close-out. It is distinct from `max_quote_age`, the strategy's quote-refresh age in market views,
+which does not fire on a silent socket. This is a cancel-and-pause guard, not an exit; the emergency halt table below
+is the operator's action when the seat must be stopped or flattened.
+
 ## Emergency halt
 
 | step | command | the state it leaves |

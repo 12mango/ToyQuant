@@ -85,6 +85,7 @@ watch a position build names both: `--order-size=10 --inventory-limit=100`.
 | the one that does change a number | `--close-out`, `--close-out-cross-bps` | flattens the carried position at the touch and prints `[WIND-DOWN]`, so `[PNL]` becomes realisable instead of a mark; the band puts the closing IOC through the midpoint for a live venue whose book is not the market leg's last snapshot |
 | live stop vs boundary close (2026-12-30) | `--close-out-on-stop`, `--close-out-on-boundary` | the live SIGTERM stop default is cancel-only (`--close-out-on-stop` default false; the 2026-12-30 stop with `close_out:true` flattened 65 residual contracts); `--close-out-on-boundary` (default true) keeps the scheduled STANDBY boundary close behind the legacy `--close-out` master; a reload or patrol `apply=now` never closes; `--close-out` still drives a replay's end-of-feed close |
 | hot reload (Phase 2, 2026-12-31) | `live_config.py --write-reload` v2 sidecar (SIGHUP) | a complete, versioned, hash-verified hot snapshot the engine validates whole-file and applies at the next safe point: N0/K/stop/exposure, refresh bps xor ticks, skew, operator `mode=active|drain|schedule` + `owner_go` (an upsize needs the token and `source=operator`), the schedule table; a reload never closes/flattens, never clears HALTED/kill/dirty/adapter-cap, arms drain before swapping, and atomically rewrites `runtime-<seat>.json` in the same transaction; non-hot fields are restart-required and refused by name. See `docs/LIVE_OPS.md` |
+| stale data (A1, 2027-01-01) | `--stale-data-timeout-ms=N` | **`ws` only**: default **15000 ms**, `0` disables; an explicit flag on `l2_replay` or the legacy replay is refused by name like `--idle-wait-us`, and the default is inert on a replay (replay parity untouched). A live session whose consumer has received no market event for N ms on its local monotonic clock pauses quoting and cancels its working orders once; the next market event clears the pause, the first fresh view re-quotes, and a later silence can trigger again. It is not the strategy's `max_quote_age` (a quote-refresh age in market views; a silent socket never refreshes a view). CLI-only, not a profile/registry key. See the section below for the exact log lines and the close-out/kill/reduce-only rule |
 | adopted start (Phase 3, 2026-12-31) | `--starting-position=venue-adopted`, `--adopt-over-cap=refuse|drain` | `ws` + `--live-orders` + `--starting-cash=venue` only; default `flat` (the flat path is unchanged). The engine probes `PENDING_INST` read-only, cancels only this instrument's pending to zero, reads `POSITION_FULL` until two readings agree (re-checking pending), reads opening equity and bounds `|q|` against `L0_ct(mark)` and `max_exposure_usd`; over-bound refuses by default, `drain` adopts closing-side only; unknown refuses before any quote; adoption basis is opening venue equity + adoption mark, `entry_fees=0`, aging seeded at adoption; at-start recon is a tautology, at-end is the check. See `docs/LIVE_OPS.md` |
 | the reduce-only exit | `--reduce-only-exit` | inside the wind-down the closing side becomes a taker at the touch, for what is carried and never more: it flattens instead of walking, never opens the other side and never flips, and `--close-out` stays the fallback for a partial fill. Off by default, so every recorded wind-down row stands. **Measured 2026-12-01** on the seat's 28 days at `01:30-04:30`, `(19,70)`, clip 1, 100 ms, the L4-open 26: the exit leaves a median position of **1 contract against 3** and costs **+3.07 bps on the settle line, -0.40 net bps and +0.0065 USD a day** against the passive wind-down -- cheaper than the recorded market close (10 contracts **-7.67 bps**, 50 **-11.55** at 04:30) but not free **D1 (2026-12-21):** requires the wind-down clock; inert without it (warning, no refusal) so NES's current profile is unchanged; explicit `--wind-down-end` + `--wind-down-skew-minutes` activates the existing taker path. |
 | the handover a replay cannot fill | `--settle-residual`, `--settle-taker-bps`, `--settle-slippage-ticks` | prices the leftover position against the far touch plus N ticks with a taker fee and prints `[SETTLE]` **beside** `[PNL]`; needs one book, and off by default leaves every recorded line where it was |
@@ -422,6 +423,47 @@ tautology; the at-end recon is the accounting check), and the runtime JSON carri
 start path are unchanged.
 
 **The state machine that switches on the table is the Phase 5a engine increment**: the table parses and validates today, and a run refuses the flag by name rather than accepting a table it would quote the base parameters through.
+
+## Stale market data (`--stale-data-timeout-ms`)
+
+`--stale-data-timeout-ms=N` is a **live WebSocket** safety guard, distinct from the strategy's `max_quote_age`
+(a quote-refresh age in market views) and from `last_event_ts_` (the venue's own event timestamp). It measures the
+silence on the **local monotonic clock at the consumer**: the moment a market event reached the loop, not the time
+the venue stamped on it. It is a CLI flag only -- no profile or registry key carries it.
+
+| setting | effect |
+|---|---|
+| default `15000` | pause and cancel after 15,000 ms without a market event |
+| `0` | disabled; no `[STALE_DATA]` line is printed |
+| explicit flag on `l2_replay` / legacy `replay` | refused by name (like `--idle-wait-us`) rather than ignored; the default is inert on a replay |
+
+On the first idle tick at or after the timeout (the live feed ticks the session every 100 ms when the stream is
+empty), the session:
+
+1. cancels every order it still believes is working (`working_order_ids()` then `cancel_orders()`), logs
+   `[STALE_DATA] event=trigger gap_ms=<silence> timeout_ms=<N> working_before=<K> cancelled=<C>`, and marks itself
+   paused;
+2. while paused does not quote: no new market view arrives from a silent socket, and a boundary into an **active**
+   row is applied without injecting the synthetic boundary view during the pause, so the strategy cannot re-quote
+   from the stale book. Close-out, reduce-only, wind-down and standby boundaries keep their own behaviour. A
+   while-paused idle tick re-cancels a working order only in the ordinary active state (not under the kill latch,
+   a stop's close-out, HALTED, adopted drain or a closing-only regime) and logs
+   `[STALE_DATA] event=re-cancel gap_ms=<silence> working_before=<K> cancelled=<C>` only when it actually sent a
+   cancel;
+3. on the next market event logs `[STALE_DATA] event=recovered gap_ms=<silence> paused_ms=<pause>` and clears the
+   pause. The cancelled orders emptied the strategy's working set, and the maker builds both sides again when its
+   working set is empty, so the first fresh view after the gap re-quotes. A later silence of the same length
+   triggers again.
+
+The trigger pulls every order in the working set, including a resting reduce-only closing quote if the seat was in
+`reduce_only` or `wind_down` at that instant: the ledger's working set carries no reduce-only flag to filter on, and
+a stale resting quote is pulled before it can be classified. A close-out or kill-switch reduce-only order that
+appears **after** the trigger is not touched by the guard (the paused re-cancel skips the kill latch and
+closing-only regimes), and the shutdown path is untouched: the guard runs after the stop machine's finished check.
+The guard never sends a flatten or close order, so the **position is preserved**; on a `close_out_on_stop=false`
+stop or a `venue-adopted` start it pulls only the session's working quotes and leaves the position, the close-out
+and the adoption markers to their own paths. One line is printed per event; none is printed when the flag is `0`
+or on a replay.
 
 ## The Phase-0 iteration policy: I1/I2/I3 (default off)
 

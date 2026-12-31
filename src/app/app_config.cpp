@@ -64,6 +64,7 @@ constexpr std::string_view kRingCapacityPrefix = "--ring-capacity=";
 constexpr std::string_view kWebSocketTargetPrefix = "--ws-target=";
 constexpr std::string_view kWebSocketRingPrefix = "--ws-ring-capacity=";
 constexpr std::string_view kIdleWaitPrefix = "--idle-wait-us=";
+constexpr std::string_view kStaleDataTimeoutPrefix = "--stale-data-timeout-ms=";
 constexpr std::string_view kPaperBrokerFlag = "--paper-broker";
 constexpr std::string_view kBrokerRejectPrefix = "--broker-reject-every=";
 constexpr std::string_view kBrokerPartialPrefix = "--broker-partial-every=";
@@ -339,7 +340,7 @@ void print_usage(const char* executable)
         std::cerr << "   or: " << executable
                       << " ws <host:port> <symbol> [strategy] [quantity_scale] [queue_model] "
                          "[--ws-target=/path] [--ws-seconds=N] [--ws-ring-capacity=N] "
-                         "[--idle-wait-us=N] [--no-output] [--fast-validation] "
+                         "[--idle-wait-us=N] [--stale-data-timeout-ms=N] [--no-output] [--fast-validation] "
                          "[--record=PREFIX] [--feed-thread] [--paper-broker]; the live twin of "
                          "l2_replay, reading the same replay shapes over a websocket instead of from "
                          "files\n";
@@ -1281,6 +1282,23 @@ bool parse_config(int argc, char** argv, AppConfig& cfg, std::string& error)
                     return false;
                 }
                 cfg.idle_wait_us = static_cast<int64_t>(wait);
+            }
+            else if (flag.compare(0, kStaleDataTimeoutPrefix.size(), kStaleDataTimeoutPrefix) == 0)
+            {
+                // A live session's own silence clock: the timeout flag is ws-only for the same reason --idle-wait-us is,
+                // and the constructor default stays 15000 on a replay, where the guard is never ticked (replay parity).
+                if (cfg.mode != AppMode::WebSocket)
+                {
+                    error = "--stale-data-timeout-ms is a ws flag: it is the live session's market-data silence timeout";
+                    return false;
+                }
+                uint64_t timeout_ms = 0;
+                if (!parse_unsigned(flag.substr(kStaleDataTimeoutPrefix.size()), timeout_ms))
+                {
+                    error = "--stale-data-timeout-ms must be a non-negative integer number of milliseconds (0 disables)";
+                    return false;
+                }
+                cfg.stale_data_timeout_ms = timeout_ms;
             }
             else if (flag.compare(0, kRingCapacityPrefix.size(), kRingCapacityPrefix) == 0)
             {
