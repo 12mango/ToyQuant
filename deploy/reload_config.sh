@@ -155,8 +155,11 @@ if [ "${start_epoch:-0}" -gt 0 ] && [ "${baseline_mtime:-0}" -lt "$start_epoch" 
   if [ "${cfg_mtime:-0}" -lt "$start_epoch" ]; then
     startup_previous="$cfg"
   else
+    # `--ops seat` copies the outgoing live yaml with copy2, which preserves its mtime; the backup's *change* time is
+    # the render moment. Select by ctime (the copy) and take the oldest backup newer than the process -- the first
+    # render after the start holds the startup yaml.
     for backup in $(ls -1tr "$ETC_DIR/live-$SEAT.yaml."* 2>/dev/null); do
-      bm=$(stat -c %Y "$backup" 2>/dev/null || echo 0)
+      bm=$(stat -c %Z "$backup" 2>/dev/null || echo 0)
       if [ "${bm:-0}" -ge "$start_epoch" ]; then startup_previous="$backup"; break; fi
     done
   fi
