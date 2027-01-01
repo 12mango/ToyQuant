@@ -156,7 +156,12 @@ read the old row — a row change uses `apply=now` (the default).
 
 **First reload after a deploy.** The reader's restart-required diff compares the new yaml with the rendered yaml saved
 beside the sidecar; the very first `--write-reload` has no baseline, so run a no-op `--ops reload-config --seat <s>`
-right after the deploy (it logs `status=nochange` and seeds `<sidecar>.yaml`). `--ops reload` (the unit's `ExecReload`)
+right after the deploy (it logs `status=nochange` and seeds `<sidecar>.yaml`). **After a seat-start/restart that loaded a
+new rendered yaml** (e.g. the A2 venue-adopted keys) the saved baseline predates the running process; `reload_config.sh`
+then names the startup config itself as the diff source (the oldest `live-<seat>.yaml.<stamp>` backup newer than the
+process, or the unchanged live yaml), and the reader still refuses a restart-required key that really differs from it —
+2027-01-01: the AEON $600 K14 reload compared against the 00:54Z backup (the 19:49Z live yaml the
+engine started from) and was accepted. `--ops reload` (the unit's `ExecReload`)
 is the same v2 path without an owner token: a downsize, quote, skew, schedule or mode change is accepted and an upsize
 is refused. The control-plane patrol (`gate_patrol.py`) keeps writing the v1 schedule-only sidecar.
 

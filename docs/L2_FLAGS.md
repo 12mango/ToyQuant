@@ -403,7 +403,10 @@ never re-arms an order budget. `mode=drain` arms the same never-flip invariant a
 `exits_only` latch -- reducing side only, total committed closing quantity at or below `|q|`, no sign flip; a derived
 over-cap/over-exposure condition is re-evaluated every view, while an explicit drain persists until a newer snapshot
 says `active` or `schedule`. The reader's restart-required diff compares the new yaml with the rendered yaml saved
-beside the sidecar; the first `--write-reload` after a deploy has no baseline, so run a no-op reload to seed it. A v1
+beside the sidecar; the first `--write-reload` after a deploy has no baseline, so run a no-op reload to seed it. When
+that baseline predates the running engine process (a seat-start/restart loaded a new rendered yaml), the reload script
+compares against the startup config instead (the oldest `live-<seat>.yaml.<stamp>` backup newer than the process, or
+the unchanged live yaml), and the reader still refuses a restart-required key that really differs from it. A v1
 schedule-only sidecar (the control-plane patrol) keeps its old path.
 
 **The adopted start (Phase 3).** `--starting-position=venue-adopted` (with `--live-orders` and `--starting-cash=venue`)
