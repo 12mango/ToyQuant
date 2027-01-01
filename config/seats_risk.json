@@ -1,6 +1,6 @@
 {
   "equity_usd": 1960.84,
-  "note": "2027-01-01 00:51 HKT AEON $400 BPS8.5 K10L live (owner GO, controlled GRAY_ZONE; GAP400 window): AEON profile target $33.3333 -> $40, K 12 -> 10, Policy-B stop 41.74 -> 35.24 (stop_mult 0.10435 -> 0.0881), ceiling 600 unchanged, refresh_price_bps 8.5 unchanged; UP N3440K12 8x unchanged (ceiling 619.20, stop 88.50, share 0.3157830, peak 1950=$481.26 at mark 0.02468); NES/DNA retired/removed. Equity 1960.84 (config basis; GAP400 ledger read-only equity 1965.81 @2026-12-31T14:21:20Z gives E15 824.96/buffer15 1140.85); sum ceilings 1219.20 <= budget 2941.26 (1.5xE). Declared stops 123.74; Policy-B E07 = 1767.71 (7%), buffer +193.13, target buffer 300 -> top-up 106.87; survival beta 15%: beta_E 294.13, E15 824.93, buffer15 1135.91. AEON $400 K10L (Holdout 28d): +$177.48, cumDD $26.57, worst1d -$17.62, maxExp 402.20 = 67.0% of 600, clip max $40.06 -> $50 wall PASS 0/28; stop 35.24 = max(2*17.62, 26.57); same-basis +250ms +$185.49 vs K12 +$128.05; +100ms tied ($152.81 vs $153.52); GAP400 gradient K9L 175.53/33.27, K10L 177.48/26.57, K11L 190.35/28.43, K12 161.94/27.89; owner chose K10L (un-stressed +9.6%, $0.64 short of frozen +10% bar; controlled GRAY_ZONE). UP 8x GRAY_ZONE; rollback n1075/pathb; AEON rollback aeon_p2_400 @7c2bc56 (K12, N0 33.3333, stop 41.74) or canary.",
+  "note": "2027-01-01 08:45 HKT AEON $600 K14 live via SIGHUP (owner GO; resized from $400 K10L): AEON profile target $40 -> $42.8571, K 10 -> 14 (L_max $600), Policy-B stop $35.24 -> $60.00 (stop_mult 0.0881 -> 0.1000), ceiling 600 -> 900; UP N3440K12 8x unchanged (ceiling 619.20, stop 88.50, share 0.3157830, peak 1950=$481.26 at mark 0.02468); sum ceilings 1519.20 <= 2941.26 (1.5x E at $1,960.84), concurrent 1.0x peak $1,166.96 <= $1,960.84, E15 $990.00, buffer $970.84, top-up $0. Prior: 2027-01-01 00:51 HKT AEON $400 K10L (K 12->10, N0 $33.3333->$40, stop 41.74->35.24, ceiling 600).",
   "seats": {
     "up": {
       "ct_val": 10.0,
@@ -16,14 +16,14 @@
     "aeon": {
       "ct_val": 10.0,
       "mark": 0.0128,
-      "peak_contracts": 3751,
-      "share": 0.3059913,
+      "peak_contracts": 5357,
+      "share": 0.458987,
       "window": {
         "start": "00:01",
         "stop": "24:00"
       },
-      "note": "AEON $400 BPS8.5 K10L (owner 2027-01-01 00:51 HKT GO, controlled GRAY_ZONE): base P2 K10, N0 $40 -> L_max $400; refresh_price_bps 8.5 (ticks removed); Policy-B stop $35.24; exposure $600 = 1.5*400; share 0.3059913 = 600/1960.84; peak 3751 = $480.13 <= 600 (C++ round; Python round 3749); E_min beta15 35.24/0.15=$234.93; E07 $503.43; $400 Holdout 28d +$177.48, cumDD 26.57, worst1d -17.62, maxExp 402.20=67.0% of 600, clip max $40.06 -> $50 wall PASS 0/28; same-basis +250ms +$185.49 vs K12 +$128.05, +100ms tied; GAP400 gradient K9L 175.53/33.27, K10L 177.48/26.57, K11L 190.35/28.43, K12 161.94/27.89; un-stressed +9.6% ($0.64 short of frozen +10% bar) -> controlled GRAY_ZONE; rollback aeon_p2_400 @7c2bc56 (K12) or canary $4.80."
+      "note": "AEON $600 BPS8.5 K14 (owner 2027-01-01 08:45 HKT GO via SIGHUP, resized from $400 K10L): base P2 K14, N0 $42.8571 -> L_max $600; refresh_price_bps 8.5; Policy-B stop $60.00 (stop_mult 0.1000; $9.85 above the C5 worst per-view MTM trough -$50.15 on 12-04); exposure $900 = 1.5*600; share 0.4589870 = 900/1960.84; peak 5357 = $685.70 <= 900 (L0_ct 4687 + 2*clip 335 at mark 0.0128; C5 K14 peak $685.70); E_min beta15 60.00/0.15 = $400.00; E07 $857.14; C5 $600 K14 Holdout 28d @245ms: net +$216.42 (+32.2%), cumDD 37.10, worst1d -37.10, worst5 -98.84, deep-V 60.26, 0 stop triggers, maxExp 600.02 = 66.7% of 900, clip max $42.92 -> $50 wall OK 28/28, net/$notional 7.75 bps; E15 (60.00+88.50)/0.15 = $990.00, buffer $970.84, top-up $0. Rollback: profiles/aeon_p2_400.yaml @2b092a6 ($400 K10L)."
     }
   },
-  "total_share": 0.6217743
+  "total_share": 0.77477
 }

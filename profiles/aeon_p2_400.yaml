@@ -1,14 +1,23 @@
-# AEON $400 BPS8.5 K10L — owner 2027-01-01 00:51 HKT GO (controlled GRAY_ZONE; live config via tracked files only; no /etc hand edit).
+# AEON $600 K14 — owner 2027-01-01 08:45 HKT GO via Phase 2 SIGHUP hot reload (no restart; $400 K10L -> $600 K14 resize).
+# target_notional_usd 40 -> 42.8571 (clip $42.86 < $50 wall); usd_cap_k 10 -> 14 (L_max $600); max_exposure_usd 600 -> 900
+# (e=1.5); kill_switch_loss_usd 35.24 -> 60.00 (usd_cap_stop_mult 0.0881 -> 0.1000 = 60/600), leaving $9.85 above the
+# C5 $600 K14 worst per-view MTM trough (-$50.15 on 12-04; the old stop 52.86 was $2.71 above it). Evidence: C5 $600 K14
+# Holdout 28d @245ms: net +$216.42 (+32.2% vs $400 K10L), daily $7.73, cumDD $37.10, worst1d -$37.10, worst5 -$98.84,
+# deep-V max $60.26, 0 stop triggers, maxExp $600.02 = 66.7% of $900 (<=68%), clip max $42.92 -> $50 wall OK 28/28,
+# net/$notional 7.75 bps (best of the rungs); E15 = (60.00 + 88.50)/0.15 = $990.00, buffer $970.84 @config equity
+# $1,960.84 ($972.20 @C5 equity $1,962.20), top-up $0. Rollback: previous tracked profile = this file at commit 2b092a6
+# ($400 K10L, stop $35.24); a flat-start profile at de7ca77/29ef011 needs an explicit flatten.
+# Prior: AEON $400 BPS8.5 K10L — owner 2027-01-01 00:51 HKT GO (controlled GRAY_ZONE; live config via tracked files only; no /etc hand edit).
 # A2 (2027-01-01, owner pre-authorized ops base): `starting_position: venue-adopted` + `adopt_over_cap: refuse` — a
 # carried-position restart/seat-start adopts the venue's position (PENDING_INST/POSITION_FULL relay) instead of refusing
-# at the flat-start position break; an over-bound position still refuses. Strategy parameters are unchanged
-# (AEON $400 K10L: N0 40 / K10 / stop 35.24 / exposure 600 / quote 25 / refresh 8.5). Rollback: previous tracked profile
-# at commit 7c2bc56/de7ca77 (starting_position flat) or canary $4.80; a flat profile needs an explicit flatten before a
-# restart with a carried position.
+# at the flat-start position break; an over-bound position still refuses. From 2027-01-01 08:45 HKT the owner resized
+# the strategy to $600 K14 (N0 42.8571 / K14 / stop 60.00 / exposure 900 / quote 25 / refresh 8.5); the A2 keys stay.
+# Rollback: previous tracked profile at commit 2b092a6 ($400 K10L) or de7ca77 (flat); canary $4.80; a flat profile
+# needs an explicit flatten before a restart with a carried position.
 # `link.order_latency_us` / `link.cancel_latency_us` are REPLAY-PROTOCOL inputs only (simulated matching engine on
 # l2_replay); live running flags carry no latency flag and live latency is physical — measured RTT p50 AEON 244.9 ms
 # (2026-12-30 records, W3 calibration). Keep 250 ms as the recorded replay default; do not read it as live latency.
-# Change from 7c2bc56 ($400 BPS8.5 K12): target $33.3333 -> $40; K 12 -> 10; Policy-B stop 41.74 -> 35.24
+# Prior 2027-01-01 00:51 HKT change from 7c2bc56 ($400 BPS8.5 K12): target $33.3333 -> $40; K 12 -> 10; Policy-B stop 41.74 -> 35.24
 # (usd_cap_stop_mult 0.10435 -> 0.0881 = 35.24/400); L_max $400 / exposure $600 / refresh_price_bps 8.5 unchanged.
 # Clip $40.00 at mark ($40.06 proxy max) -> $50 wall PASS 0/28; maxExp $402.20 = 67.0% of $600.
 # Evidence (Holdout 28d, closed-lot; B1_AEON A2/GAP400; SHORT_ITER_K10L/AEON400_GAP):
@@ -78,8 +87,8 @@ engine:
   fat_finger_bps: 200
   order_burst: 4
   max_orders_per_second: 20
-  max_exposure_usd: 600.0
-  kill_switch_loss_usd: 35.24
+  max_exposure_usd: 900.0
+  kill_switch_loss_usd: 60.0
   settle_residual: true
   settle_slippage_ticks: 0.0
   close_out: true
@@ -87,9 +96,9 @@ engine:
   record_orders: /var/lib/toyquant/live
   log_queue_book: true
   log_shadow_state: true
-  target_notional_usd: 40
-  usd_cap_k: 10
-  usd_cap_stop_mult: 0.0881
+  target_notional_usd: 42.8571
+  usd_cap_k: 14
+  usd_cap_stop_mult: 0.1000
   usd_cap_exposure_mult: 1.5
   linear_skew_off: true
   as_skew_steady: true

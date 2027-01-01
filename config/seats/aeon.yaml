@@ -1,25 +1,33 @@
-# Seat manifest: AEON — $400 BPS8.5 K10L (owner 2027-01-01 00:51 HKT GO, controlled GRAY_ZONE; live profile profiles/aeon_p2_400.yaml).
-# Base P2 K10/N0 $40 -> L_max $400; refresh_price_bps 8.5 (ticks removed); Policy-B stop $35.24; ceiling $600;
-# $50 adapter wall (clip max $40.06 at $400 -> PASS 0/28); maxExp 402.20 = 67.0% of $600 (<=68%). Phase 3 base 7c2bc56.
-# Evidence: SHORT_ITER_K10L B1-AEON A2 + GAP400 ($400 Holdout 28d, closed-lot): K10L +$177.48, cumDD $26.57, worst1d
-# -$17.62, blocks 3/3; K9L 175.53/33.27, K11L 190.35/28.43, K12 161.94/27.89; same-basis +250ms K10L +$185.49 vs K12
-# +$128.05; +100ms tied; Policy-B stops K9L 36.08 / K10L 35.24 / K11L 45.62 / K12 41.74 -> K10L chosen (controlled
-# GRAY_ZONE: +9.6% vs frozen +10% bar by $0.64; +250ms robust). Rollback: aeon_p2_400 @7c2bc56 (K12) or canary $4.80;
-# live files are rendered by --ops seat from this manifest/profile, never hand-edited.
+# Seat manifest: AEON — $600 BPS8.5 K14 (owner 2027-01-01 08:45 HKT GO via SIGHUP; live profile profiles/aeon_p2_400.yaml).
+# Resized from $400 K10L: N0 $40 -> $42.8571 (clip $42.86 < $50 adapter wall), K 10 -> 14 (L_max $600), ceiling $600 -> $900
+# (e = 1.5), Policy-B stop $35.24 -> $60.00 (stop_mult 0.0881 -> 0.1000; $9.85 above the C5 trough -$50.15 on 12-04).
+# C5 evidence ($600 K14, Holdout 28d @245ms): net +$216.42 (+32.2% vs $400 K10L), daily $7.73, cumDD $37.10, worst1d
+# -$37.10, worst5 -$98.84, deep-V max $60.26, 0 stop triggers; maxExp $600.02 = 66.7% of $900 (<=68%); clip max $42.92
+# -> $50 wall PASS 28/28; net/$notional 7.75 bps (best of the rungs); E15 $990.00, buffer $970.84, top-up $0.
+# 1.0x peak 5357 ct = $685.70 at mark 0.0128 (L0_ct 4687 + 2*clip 335); with UP $481.26 the concurrent peak is $1,166.96
+# <= equity $1,960.84; sum ceilings $1,519.20 <= account policy $2,941.26 (1.5x equity).
+# Rollback: profiles/aeon_p2_400.yaml @2b092a6 ($400 K10L) or canary $4.80; live files are rendered by --ops seat from
+# this manifest/profile, never hand-edited.
 instrument: AEON-USDT-SWAP
 profile: profiles/aeon_p2_400.yaml
-ceiling: 600.0               # max_exposure_usd = e*K*N0 = 1.5*400; real-tail stop 35.24 (Policy-B, K10L)
-floor: 50000                 # L4 turnover_24h_usd floor; must equal config/liquidity_floors.json, checked
+# max_exposure_usd = e*K*N0 = 1.5*600; real-tail stop 60.00 (Policy-B, K14)
+ceiling: 900.0
+# L4 turnover_24h_usd floor; must equal config/liquidity_floors.json, checked
+floor: 50000
 ports:
   market: 8795
   order: 8796
 contract_size: 10
 tick_size: 0.00001
 lot_size: 1
-window:                      # UTC, the all-day report clock: the profile's schedule ACTIVE row (00:01-24:00)
+# UTC, the all-day report clock: the profile's schedule ACTIVE row (00:01-24:00)
+window:
   start: "00:01"
   stop: "24:00"
-venue: inherit               # shared OKX key/env; live-aeon.env names AEON-USDT-SWAP, ct 10, tick 1e-5, lot 1, 8795/8796
-order_inst_code: 381878      # OKX public instIdCode (verified 12-29 00:39 HKT); --ops seat renders RELAY_ORDER_INST_CODE
-exposure_cap_source: profile # the seat's declared $600 ceiling (EXPOSURE_CAP_SOURCE=profile); replaces two set-env dispatches
-bar: "2027-01-01 00:51 HKT owner GO (controlled GRAY_ZONE): AEON $400 BPS8.5 K10L (K 12->10, N0 $40, Policy-B stop 35.24, stop_mult 0.0881; Holdout 28d +$177.48, cumDD $26.57, worst1d -$17.62, maxExp 402.20=67.0% of $600, clip max $40.06 -> $50 wall PASS 0/28; +250ms $185.49 vs K12 $128.05; +100ms tied; GAP400 gradient K9L 175.53/33.27, K11L 190.35/28.43, K12 161.94/27.89). Exposure 600; Phase 3 base 7c2bc56; rollback aeon_p2_400 @7c2bc56 (K12) / canary $4.80."
+# shared OKX key/env; live-aeon.env names AEON-USDT-SWAP, ct 10, tick 1e-5, lot 1, 8795/8796
+venue: inherit
+# OKX public instIdCode (verified 12-29 00:39 HKT); --ops seat renders RELAY_ORDER_INST_CODE
+order_inst_code: 381878
+# the seat's declared $900 ceiling (EXPOSURE_CAP_SOURCE=profile); replaces two set-env dispatches
+exposure_cap_source: profile
+bar: "2027-01-01 08:45 HKT owner GO via SIGHUP: AEON $600 BPS8.5 K14 ($400 K10L -> $600 K14; N0 42.8571, K 14, stop 60.00, stop_mult 0.1000, ceiling 900; C5 Holdout 28d @245ms +$216.42, cumDD $37.10, worst1d -$37.10, worst5 -$98.84, 0 stops, deep-V 60.26, maxExp 600.02=66.7% of $900, clip max $42.92 -> $50 wall PASS 28/28, E15 $990, top-up $0; rollback @2b092a6 K10L/$400)"

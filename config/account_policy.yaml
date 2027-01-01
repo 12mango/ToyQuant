@@ -23,3 +23,8 @@ max_ceiling_to_equity: 1.5
 # manifest ceilings 215.80 <= 2956.14 (1.5 x E); no top-up; account policy numbers unchanged.
 # Round 4 offline target (2026-12-30; no live action): fresh equity $1,960.84 -> 1.5 x E = $2,941.26 (was $2,956.14 at the stale $1,970.76); NES retired/removed; UP 8x + AEON $400 (ceiling 600); DNA retired/removed (separate owner decision); sum of ceilings $1,219.20 <= $2,941.26. 1.0x peak $947.82 <= $1,960.84. DNA removal is a separate owner decision. 2026-12-30 owner: survival beta 15% is the active basis; no additional top-up; --stop-sum-beta default aligned to 0.15 (the 7% E07 figure remains a reference view only).
 # 2027-01-01 00:51 HKT: AEON $400 K10L live (owner GO, controlled GRAY_ZONE): K 12->10, N0 $33.3333->$40, Policy-B stop 41.74->35.24 (stop_mult 0.0881), ceiling $600 unchanged -> sum of manifest ceilings $1,219.20 unchanged <= $2,941.26 (1.5 x E), 1.0x peak $947.82 unchanged, declared stops 130.24 -> 123.74, E15 868.27 -> 824.93, buffer15 1,092.57 -> 1,135.91, top-up $0. No top-up; no ceiling/equity change; K9L/K11L not adopted.
+# 2027-01-01 08:45 HKT: AEON resized $400 K10L -> $600 K14 live via SIGHUP (owner GO; target $42.8571, K 14, stop $60.00,
+# ceiling $900, stop_mult 0.1000). Sum of manifest ceilings $1,519.20 <= $2,941.26 (1.5 x E at $1,960.84); 1.0x concurrent
+# peak $1,166.96 <= $1,960.84; E15 = (60.00+88.50)/0.15 = $990.00, buffer $970.84, top-up $0 (C5 equity $1,962.20 ->
+# buffer $972.20); beta10 stress E $1,485.00, top-up $0; beta7 stress E $2,121.43, top-up $459.23 (owner decision; no
+# top-up required at beta15).
