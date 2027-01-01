@@ -41,7 +41,11 @@ FILLS = ("maker_trades", "taker_trades")
 TEXT_COLUMNS = ("window_start_utc", "window_end_utc", "read_at", "source", "funding_source", "verdict", "verdict_detail",
                 # Phase 2/3 columns (2026-12-31): the hot-reload cut-over (empty or `HH:MMZ old->new; changed=...`), an
                 # adopted window's `venue-adopted` marker, and the adoption moment; a flat/old row reads them empty.
-                "config_cutover", "starting_position", "adopted_at_utc")
+                "config_cutover", "starting_position", "adopted_at_utc",
+                # 2027-01-01: a multi-session/mixed-config row's excluded-old-session note (`excluded_old_sessions=1:
+                # ...; old_session=...; counters=...`), a word cell written by the 2026-12-31 report; unlisted it
+                # reached float() and crashed `window --seat up` on the 12-31 row at 00:15Z (measured).
+                "mixed_session")
 # What the ops `ledger` action prints: the CSV's header, then up to twenty rows, each behind the runner's own prefix.
 HEADER = "window_start_utc,"
 ROW = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z,[^\n]*)$")
@@ -305,6 +309,12 @@ def self_test():
     assert new_cols[0]["config_reloads"] == 1.0 and new_cols[0]["config_cutover"].startswith("00:00Z aaaaaaaaaaaa->"), new_cols
     assert new_cols[0]["starting_position"] == "venue-adopted" and new_cols[0]["adopted_at_utc"] == "2026-12-31T00:00:05Z", new_cols
     assert new_cols[0]["adopted_position_units"] == -6960000000.0 and new_cols[1]["starting_position"] == "", new_cols
+    # A multi-session/mixed-config row's `mixed_session` note is a word cell beside the numbers (2027-01-01 12-31 row).
+    mixed_cols = parse_rows(io.StringIO(
+        "window_start_utc,sessions,net_pnl_usd,mixed_session,config_reloads,starting_position\n"
+        "2026-12-31T00:01Z,2,4.398259,\"excluded_old_sessions=1: 2026-12-31T05:55Z(start 2026-12-29T20:37Z, 480.0 maker fills)\",1,venue-adopted\n"))
+    assert mixed_cols[0]["sessions"] == 2.0 and mixed_cols[0]["net_pnl_usd"] == 4.398259, mixed_cols
+    assert mixed_cols[0]["mixed_session"].startswith("excluded_old_sessions=1:") and mixed_cols[0]["config_reloads"] == 1.0, mixed_cols
     print("window_ledger self-test OK")
     return 0
 
