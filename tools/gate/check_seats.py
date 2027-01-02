@@ -193,8 +193,12 @@ def validate(seats, policy, floors, profiles_root):
         problems.append("account_policy: max_total_ceiling_usd is not positive")
     elif total > cap:
         problems.append(f"account_policy: sum(ceiling)={total:g} > max_total_ceiling_usd={cap:g}")
-    if float(policy.get("max_ceiling_to_equity") or 0) <= 0:
-        problems.append("account_policy: max_ceiling_to_equity is not positive")
+    exposure_ratio = policy.get("max_exposure_to_equity", policy.get("max_ceiling_to_equity"))
+    if float(exposure_ratio or 0) <= 0:
+        problems.append("account_policy: max_exposure_to_equity (or legacy max_ceiling_to_equity) is not positive")
+    for key in ("single_seat_stop_to_equity", "combined_stop_to_equity"):
+        if policy.get(key) is not None and float(policy.get(key) or 0) <= 0:
+            problems.append(f"account_policy: {key} is not positive")
     return problems
 
 
@@ -224,7 +228,10 @@ def cmd_check():
         return 1
     total = sum(float(manifest.get("ceiling") or 0) for manifest in seats.values())
     print(f"[SEATS] seats={len(seats)} sum_ceiling={total:g} max_total_ceiling_usd={policy.get('max_total_ceiling_usd')} "
-          f"max_ceiling_to_equity={policy.get('max_ceiling_to_equity')}")
+          f"max_exposure_to_equity={policy.get('max_exposure_to_equity', policy.get('max_ceiling_to_equity'))} "
+          f"max_ceiling_to_equity={policy.get('max_ceiling_to_equity')} "
+          f"single_seat_stop_to_equity={policy.get('single_seat_stop_to_equity')} "
+          f"combined_stop_to_equity={policy.get('combined_stop_to_equity')}")
     return 0
 
 
@@ -318,6 +325,22 @@ def cmd_self_test():
             return 1
         if not any("sum(ceiling)" in problem for problem in validate(over, over_policy, floors, root)):
             print("check_seats self-test: an over-budget sum was not refused", file=sys.stderr)
+            return 1
+        # 2027-01-03 policy block: new exposure/stop thresholds are validated when present; a legacy policy with only
+        # max_ceiling_to_equity still passes (the fallback is the compatibility path).
+        bad_policy = {**policy, "max_exposure_to_equity": 0.0, "single_seat_stop_to_equity": 0.0,
+                      "combined_stop_to_equity": 0.0}
+        if not any("max_exposure_to_equity" in problem for problem in validate(good, bad_policy, floors, root)):
+            print("check_seats self-test: a non-positive max_exposure_to_equity was not refused", file=sys.stderr)
+            return 1
+        if not any("single_seat_stop_to_equity" in problem for problem in validate(good, bad_policy, floors, root)):
+            print("check_seats self-test: a non-positive single_seat_stop_to_equity was not refused", file=sys.stderr)
+            return 1
+        new_policy = {**policy, "max_exposure_to_equity": 2.5, "single_seat_stop_to_equity": 0.20,
+                      "combined_stop_to_equity": 0.25}
+        if validate(good, new_policy, floors, root):
+            print(f"check_seats self-test: the 2027-01-03 policy block was refused: "
+                  f"{validate(good, new_policy, floors, root)}", file=sys.stderr)
             return 1
         # The two optional env facts are accepted when well-formed and refused by name when not (cases above); a seat
         # that names neither stays valid (the host's own env lines are preserved by the writer).

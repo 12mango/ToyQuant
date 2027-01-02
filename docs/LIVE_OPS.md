@@ -310,12 +310,15 @@ default is `share`):
 | `share` (default) | `round(equity x EXPOSURE_SHARE, 2)` read at install; the profile's `max_exposure_usd` is replaced | a leverage-share backstop seat (the 2026-12-06 split) |
 | `profile` | the tracked profile's `max_exposure_usd` verbatim; no equity is read and `EXPOSURE_SHARE` is named as ignored | a seat whose ceiling is a declared risk envelope |
 
-Under `profile` the equity is a feasibility bound, not a formula for the ceiling: the stop must
-fit `0.15 x E` (equity floor `stop / 0.15`), the ceiling sum must fit both
-`max_total_ceiling_usd` and `1.5 x E`, and the concurrent peak must fit `E`. The
-`--seats-profiles` stop-sum audit uses the same survival beta by default (`--stop-sum-beta`,
-0.15 from 2026-12-30; pass 0.07 for the old Policy-B E07 view); it warns by default and
-`--stop-sum-block` is the opt-in failure. The share in
+Under `profile` the equity is a feasibility bound, not a formula for the ceiling. Since the
+2027-01-03 owner policy block, `config/account_policy.yaml` carries the thresholds the check reads
+instead of literals: `max_exposure_to_equity` (2.5x; bounds both the ceiling sum and the max concurrent
+peak), `single_seat_stop_to_equity` (20%; the per-seat stop clamp, equity floor `stop / 0.20`) and
+`combined_stop_to_equity` (25%; the stop-sum audit basis); the legacy `max_ceiling_to_equity` name is
+the same 2.5 alias. `--beta` / `--stop-sum-beta` remain explicit CLI overrides. The ceiling sum must
+fit `max_total_ceiling_usd` and `max_exposure_to_equity x E`; the concurrent peak must fit the same
+exposure bound. The `--seats-profiles` stop-sum audit uses `combined_stop_to_equity` by default; it
+warns by default and `--stop-sum-block` is the opt-in failure. The share in
 `config/seats_risk.json` is the manifest ceiling over the stated equity; the manifest and the
 profile must carry the same ceiling. `tools/gate/check_params.py --seats` audits that chain (it
 names a stale share without failing), and the Chain 1 USD-ized cap is a live declaration since

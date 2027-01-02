@@ -163,14 +163,16 @@ echo "sum: exposure ${sum:-0} USD across $(wc -l < "$CEILING_FILE" | tr -d ' ') 
   fi
   echo "account: equity $equity"
   # The sum is *notional* exposure and the equity is cash, so the ratio is a leverage figure. The owner's policy of
-  # 2026-12-02 makes it a *refusal*, not a note: when the ceilings exceed max_ceiling_to_equity times the equity, the
+  # 2026-12-02 (threshold updated 2027-01-03 to max_exposure_to_equity 2.5x) makes it a *refusal*, not a note: when the
+  # ceilings exceed max_exposure_to_equity times the equity, the
   # inventory fails (exit 1) so an over-leveraged book cannot open pre-market -- the write-time sum stays seat_files.py's
   # max_total_ceiling_usd check, and this is its equity-scaled run-time half.
   if awk -v sum="$sum" -v equity="$equity" 'BEGIN { exit !(equity + 0 > 0) }'; then
     ratio=$(awk -v sum="$sum" -v equity="$equity" 'BEGIN { printf "%.2f", sum / equity }')
-    policy_ratio=$(sed -n 's/^[[:space:]]*max_ceiling_to_equity:[[:space:]]*//p' "$POLICY" 2>/dev/null | tail -1)
+    policy_ratio=$(sed -n 's/^[[:space:]]*max_exposure_to_equity:[[:space:]]*//p' "$POLICY" 2>/dev/null | tail -1)
+    [ -n "$policy_ratio" ] || policy_ratio=$(sed -n 's/^[[:space:]]*max_ceiling_to_equity:[[:space:]]*//p' "$POLICY" 2>/dev/null | tail -1)
     if [ -z "$policy_ratio" ]; then
-      echo "seat_inventory: no max_ceiling_to_equity in $POLICY; the equity refusal is not enforced (the write-time budget still is)"
+      echo "seat_inventory: no max_exposure_to_equity/max_ceiling_to_equity in $POLICY; the equity refusal is not enforced (the write-time budget still is)"
     elif awk -v ratio="$ratio" -v cap="$policy_ratio" 'BEGIN { exit !(ratio + 0 > cap + 0) }'; then
       fail "ceilings are ${ratio}x the equity, over the policy's ${policy_ratio}x (sum $sum vs equity $equity) -- refusing an over-leveraged open"
     else
@@ -242,7 +244,7 @@ self_test() {
     echo "self-test: a missing seat file exited 0" >&2; rm -rf "$scratch"; return 1
   fi
   # The run-time refusal (Phase 2): 220 over equity 100 is 2.2x, over the policy's 1.5x -- the inventory must fail, and
-  # at 1.1x (equity 200) it must pass.
+  # at 1.1x (equity 200) it must pass. A 2027-01-03 policy with max_exposure_to_equity 2.5 accepts 2.2x (new name wins).
   scratch3=$(mktemp -d)
   printf 'engine:\n  symbol: UP-USDT-SWAP\n  max_exposure_usd: 120\n' > "$scratch3/live-up.yaml"
   printf 'RELAY_MARKET_LISTEN=127.0.0.1:8765\nRELAY_ORDER_LISTEN=127.0.0.1:8766\n' > "$scratch3/live-up.env"

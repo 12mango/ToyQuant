@@ -1,95 +1,43 @@
-# AEON B800 — owner 2027-01-02 HKT pre-authorized GO, venue-adopted switch (B core: $800 K14 L1 + JPT3 + ROW20).
-# Config: target_notional_usd 57.1429 (N0 $57.14; clip about $57.1 at mark 0.0128), usd_cap_k 14 (L_max $800),
-# max_exposure_usd 1200.00 (e=1.5), kill_switch_loss_usd 80.00 (usd_cap_stop_mult 0.1000 = 80/800),
-# extra_layers 1, jump_bps_per_tick 3.0, day-row skew 20 (schedule field 6, not --as-skew-bps), venue wall 80.
-# Stop calibration (read-only S2.5/S3.1 raw day tables, no new scan): 245ms natural trough 46.00 / deep-V 62.45;
-# 350ms natural trough 50.09 / deep-V 69.86 (worst day 12-20 trough, 12-17 deep-V). $80.00 is strictly above both
-# 350ms natural depths ($29.91 above trough, $10.14 above deep-V) and equals the 10% L_max policy floor.
-# Evidence (28d 2026-12-02..12-29, L4-off): 245 net $332.97, cumDD $33.54, worst1d -$19.32, deep-V $62.45;
-# 350 net $252.84, cumDD $54.46, worst1d -$22.11, deep-V $69.86; 0 stop triggers on the natural path.
-# E15 = (80.00 + 88.50)/0.15 = $1,123.33; buffer $838.97 @pinned equity $1,962.3009; top-up $0; beta10 top-up $22.70;
-# beta7 top-up $744.84. Rollback: c40fb71 ($600 K14 / stop $60.00 / $50 wall) or the tracked profile at c40fb71; a
-# flat-start profile needs an explicit flatten. Restart-required keys are jump_bps_per_tick and the venue wall.
-# A2 (2027-01-01, owner pre-authorized ops base): `starting_position: venue-adopted` + `adopt_over_cap: refuse` — a
-# carried-position restart/seat-start adopts the venue's position (PENDING_INST/POSITION_FULL relay) instead of refusing
-# at the flat-start position break; an over-bound position still refuses; the A2 keys stay.
-# Prior 2027-01-01 08:45 HKT $600 K14 via SIGHUP: N0 42.8571 / K14 / stop 60.00 / exposure 900 / $50 wall; C5 28d
-# net +$216.42, cumDD 37.10, deep-V 60.26. Prior 00:51 HKT $400 K10L (stop 35.24); prior 12-30 $400 K12.
-# `link.order_latency_us` / `link.cancel_latency_us` are REPLAY-PROTOCOL inputs only (simulated matching engine on
-# l2_replay); live running flags carry no latency flag and live latency is physical — measured RTT p50 AEON 244.9 ms
-# (2026-12-30 records, W3 calibration). Keep 250 ms as the recorded replay default; do not read it as live latency.
-# Prior 2027-01-01 00:51 HKT change from 7c2bc56 ($400 BPS8.5 K12): target $33.3333 -> $40; K 12 -> 10; Policy-B stop 41.74 -> 35.24
-# (usd_cap_stop_mult 0.10435 -> 0.0881 = 35.24/400); L_max $400 / exposure $600 / refresh_price_bps 8.5 unchanged.
-# Clip $40.00 at mark ($40.06 proxy max) -> $50 wall PASS 0/28; maxExp $402.20 = 67.0% of $600.
-# Evidence (Holdout 28d, closed-lot; B1_AEON A2/GAP400; SHORT_ITER_K10L/AEON400_GAP):
-#   K10L un-stressed +$177.48, cumDD $26.57, worst1d -$17.62, blocks 3/3 positive; vs K12 $161.94/$27.89 (+9.6%).
-#   Same-basis +250ms: K10L +$185.49 vs K12 +$128.05 (rt 1.045); +100ms tied ($152.81 vs $153.52).
-#   GAP400 gradient: K9L 175.53/33.27, K10L 177.48/26.57, K11L 190.35/28.43, K12 161.94/27.89; Policy-B stop
-#   K9L 36.08, K10L 35.24, K11L 45.62, K12 41.74 (live stop was 41.74). Owner chose K10L 2027-01-01 00:51 HKT
-#   (controlled GRAY_ZONE: un-stressed +9.6% misses the frozen +10% bar by $0.64; +250ms robustness and lower stop).
-# Rollback: previous tracked profile = profiles/aeon_p2_400.yaml at main 7c2bc56 (K12, N0 $33.3333, stop 41.74,
-# stop_mult 0.10435); canary = profiles/aeon_p2_canary.yaml ($4.80). Envelope stop 0.5*L_max = $200 non-binding.
-# ---------------------------------------------------------------------------------------------------------------------# ---------------------------------------------------------------------------------------------------------------------
-# AEON P2 $400 (2026-12-30 03:05 HKT, owner-delegated ramp; base P2/K12, quote 25 bps, no adaptive).
-# Clean high rung 85/85: net +$322.52, DD $62.27 (1.01x), worst -$27.28 (0.97x), exL 0.97x, fill 359/d,
-# partial 86%, exposure 67%, rate-limited 0.55%; $500 failed (net/lin 0.897), $600 venue-refused.
-# Real-tail stop policy B: stop = max(2*|worst-1d|, cumulative DD) = max($54.56, $62.27) = $62.27
-# -> usd_cap_stop_mult 0.155675 * L_max 400 = $62.27; kill_switch_loss_usd 62.27; exposure 1.5*400=600.
-# Rollback profile = profiles/aeon_p2_canary.yaml ($4.80); old canary untouched.
-# STAGED, NOT LIVE — AEON tiny-canary profile, Step 0 of the owner's 12-29 ramp ladder ($4.80 smoke -> $25 -> $50).
-#
-# Owner/Owner-00:38 and 17:35 12-28 directions: AEON is the #1 3x7 candidate; the DSR/MinTRL mechanical block is lifted
-# for AEON (not closed on DSR 0.83 / MinTRL 134-172 d); the adaptive base is **P2_DepthWidth** (K12, quote 25 bps, A-S
-# 10 bps steady, linear skew off, debounce 40 s, jump 1.5 bps/tick, pause 100 bps/s, 250 ms latency, post-only, EOD
-# close-out 20 bps cross, real funding); **no adaptive flag is carried** (AEON_DEEPDIVE_adaptive.md: every tested
-# inventory-skew / fast-liquidation arm loses net on the 85d; base P2 +$42.93 / exL $37.80 / DD $7.98 / 54-85 positive,
-# recent 12-22..26 +$6.659 5/5). The seat is a fixed-small-size smoke: a process/risk-envelope validation and forward
-# data collection, not an edge replication. It is NOT live until the owner's 12-29 12:50 HKT GO.
-#
-# Size arithmetic (USD-cap path; only N0 moves from the 85d P2 cell):
-#   N0 = target_notional_usd 0.40 -> 1-3 contracts at a ~$0.0125 mid (AEON ctVal 10; 1 ct = $0.125)
-#   K  = usd_cap_k 12            -> L_max = K*N0 = $4.80; kill_switch_loss_usd = s*L_max = 0.5*4.80 = $2.40;
-#                                  max_exposure_usd = e*L_max = 1.5*4.80 = $7.20
-#   L0_ct(P) = max(1, floor(12*0.40/(P*10))): 38 ct at 0.0125-0.0128; clip = round(0.40/(P*10)) = 3 ct;
-#   ladder peak = L0 + 2*clip = 44 ct (0.0125) / 43 ct (0.0128) = $5.50 <= $7.20; share = 7.20/1970.76 = 0.0036534.
-#   Step 1 ($25: N0 2.083, stop 12.50, exposure 37.50) and Step 2 ($50: N0 4.167, stop 25.00, exposure 75.00) are
-#   the same profile with N0/L_max/stop/exposure re-rendered on a NEW owner GO; no other field moves.
-#
-# Replay-to-live parity: the 85d P2 cell is binary tweak_quant_p3specs 984eafc8... (main-line active_l2); AEON-USDT-SWAP
-# is in the tracked instrument table (src/common/instrument_spec.h: tickSz 1e-5, ctVal 10, lot 1). The replay used
-# --fast-validation (validation-only) and --flatten-reduce-only (emulates live's automatic reduce-only close-out);
-# neither is a live profile key (live orders are always reduce-only on the flatten path, pipeline.cpp). Funding is the
-# venue's (live) vs the recorded funding file (replay). Everything else is the same base P2 key set.
-#
-# `order_size: 30000000` (3 ct = the $0.40 target clip at the current mid) is the FALLBACK only; with
-# target_notional_usd set, I1 sizes the clip from N0, so the live clip is round(0.40/(P*10)) = 3-4 ct. It is set to 3 ct
-# so the conservative ladder bound used by check_params (max(order_size, target clip)) stays inside the ceiling:
-# peak = L0_ct + 2*clip = 43 ct at 0.0128 = $5.50 <= $7.20 (an order_size of 10 ct would make the conservative
-# bound 57 ct = $7.30 and trip the overshoot check even though the live clip is 3 ct).
-#
-# Gates: check_config.sh / check_params.py --seats / check_seats.py --check in worktree out/aeonwork (branch
-# research/aeon-seat); rollback per AEON_DEEPDIVE_adaptive.md §5.6 (day <= -$2.40, cum <= -$4.80, execution anomaly,
-# markout/carry deterioration, down-crash/regime, owner stop; --ops stop --seat aeon). Earliest arming after owner GO.
+# AEON G2_10_D60 live — owner 2027-01-03 HKT go-live (Phase 1), venue-adopted switch from B800.
+# Config: target_notional_usd 133.3333 (N0 $133.33; clip 1042 ct = $133.38 at mark 0.0128), usd_cap_k 18 (L_max $2,400),
+# max_exposure_usd 3600.00, kill_switch_loss_usd 285.00 (usd_cap_stop_mult 0.11875 = 285/2400), extra_layers 2 (L2),
+# order_burst 6, quote_distance_bps 15, refresh_price_bps 8.5, jump_bps_per_tick 3.0, advance_debounce_ms 60000,
+# day-row skew 10 (schedule field 6, not --as-skew-bps), venue wall 200.
+# Evidence (28d Holdout 2026-12-02..29, L4-off, settled): G2_10_D60 218/245/350 net 1,074.72/1,298.51/1,393.01;
+# ex-top3 605.65/707.12/783.58; regular-24 685.19/764.44/820.78 (median 32.90/38.68/29.75; win 66.7/75.0/75.0%);
+# deep-V 258.46/229.26/192.20; min_cum -190.41/-182.87/-165.73; fills 70,743 at 245. Base = G1_12
+# ($2,400 K18 L2 QD15 ROW10 JPT3 D40); the only primary lever is advance_debounce_ms 40000 -> 60000, plus the live
+# L2 burst 6 and wall 200. 12-30 read-only calibration: -18.69 / -0.30 / -11.17; G2 itself did not scan 12-30/12-31.
+# Stop calibration: rec_stop 218/245/350 = 285/255/215 (strict 260/230/195; 218 basis chosen), $285 is strictly above
+# the 218ms deep-V $258.46 by $26.54 ($258.46 x 1.10 = $284.31 -> ceil5 $285); wall $200 covers clip $133.38 + headroom
+# ($133.44). E_req = max(285/0.20 + 300, 2400 + 300, 2800 + 300) = $3,100 at the new single-seat stop/E <= 20% policy;
+# at measured equity $1,986.8276 the stop is $285 <= 0.20 x E = $397.37 and the combined stops $373.50 <= 0.25 x E =
+# $496.71; the 2.5x exposure policy gives 2.5 x E = $4,967.07 vs sum ceilings $4,219.20 and concurrent peak $3,281.26.
+# Prior live B800 (2027-01-02, commit cba7947): $800 K14 L1 + JPT3 + ROW20, stop $80, wall $80; rollback material is
+# commit cba7947 (not older c40fb71) with the same venue-adopted switch, never a flatten while a position is open.
+# A2 carried-position start: starting_position venue-adopted + adopt_over_cap refuse; an over-bound position still
+# refuses and is never auto-flattened. Restart-required keys: extra_layers, order_burst, advance_debounce_ms,
+# jump_bps_per_tick, venue wall, QD/K/N0/stop/exposure. Live latency is physical; link latency below is replay-only.
 engine:
   symbol: AEON-USDT-SWAP
   strategy: active_l2
   signal_mode: depth_noguard
-  quote_distance_bps: 25
+  quote_distance_bps: 15
   refresh_price_bps: 8.5
   order_size: 30000000
   inventory_limit: 500000000
-  extra_layers: 1
+  extra_layers: 2
   post_only: true
-  advance_debounce_ms: 40000
+  advance_debounce_ms: 60000
   jump_window_ms: 1000
   jump_bps_per_tick: 3.0
   jump_cooldown_ms: 5000
   pause_bps_per_second: 100
   fat_finger_bps: 200
-  order_burst: 4
+  order_burst: 6
   max_orders_per_second: 20
-  max_exposure_usd: 1200.0
-  kill_switch_loss_usd: 80.0
+  max_exposure_usd: 3600.0
+  kill_switch_loss_usd: 285.0
   settle_residual: true
   settle_slippage_ticks: 0.0
   close_out: true
@@ -97,20 +45,17 @@ engine:
   record_orders: /var/lib/toyquant/live
   log_queue_book: true
   log_shadow_state: true
-  target_notional_usd: 57.1429
-  usd_cap_k: 14
-  usd_cap_stop_mult: 0.1000
+  target_notional_usd: 133.3333
+  usd_cap_k: 18
+  usd_cap_stop_mult: 0.11875
   usd_cap_exposure_mult: 1.5
   linear_skew_off: true
   as_skew_steady: true
   live_orders: true
   starting_cash: venue
-  # A2 2027-01-01: adopt a carried position on stop/restart (relay PENDING_INST/POSITION_FULL); comments stay on
-  # their own lines -- start_seat reads the value from the rendered yaml and an inline comment becomes part of it.
   starting_position: venue-adopted
-  # over-bound position still refuses (never auto-flatten)
   adopt_over_cap: refuse
-# link latency below = replay-protocol inputs only (see header); live latency is physical (~245 ms p50 AEON).
+# link latency below = replay-protocol inputs only (live latency is physical); the venue wall is the opening-clip adapter cap.
 link:
   market_endpoint: 127.0.0.1:8795
   venue_endpoint: 127.0.0.1:8796
@@ -118,7 +63,7 @@ link:
   cancel_latency_us: 250000
   venue_max_orders: 200000
   venue_orders_per_second: 20
-  venue_max_notional: 80
+  venue_max_notional: 200
 schedule:
   boundary: "00:00-00:01 standby 0 0 3 0"
-  day: "00:01-24:00 active 100000000 500000000 3 20"
+  day: "00:01-24:00 active 100000000 500000000 3 10"

@@ -781,12 +781,14 @@ def seat_audit(path: Path, seats_dir=None, root=None) -> list[str]:
     return notes
 
 
-def seat_invariants(path: Path) -> list[str]:
+def seat_invariants(path: Path, max_exposure_ratio: float = 1.0) -> list[str]:
     """The multi-seat ceiling: the shares declare the allocation and each seat's peak fits its share x the equity;
-    the account's 1.0x is the **max concurrent peak**, and a shortfall is a margin to top up, not a smaller size.
+    the account's **max concurrent peak** must fit `max_exposure_ratio x equity` (the policy's max exposure / E), and
+    a shortfall is a margin to top up, not a smaller size.
 
     The owner's 2026-12-06 split (config/seats_risk.json) and the 2026-12-07 time-slice rule. A seat's peak is its
-    inventory cap plus the ladder's resting clips, the same shape the single-profile overshoot invariant uses.
+    inventory cap plus the ladder's resting clips, the same shape the single-profile overshoot invariant uses. The
+    ratio defaults to 1.0 for callers/tests that predate the 2027-01-03 policy block; `--seats` passes the policy value.
     """
     data = json.loads(Path(path).read_text())
     equity = float(data["equity_usd"])
@@ -810,11 +812,13 @@ def seat_invariants(path: Path) -> list[str]:
             problems.append(f"seat {name}: no UTC window -- a seat with no session cannot be laid on the clock "
                             f"(add window.start/stop to config/seats/{name}.yaml)")
     first, last, names, peak_usd = timeline["max"]
-    if timeline["margin"] > 0:
+    exposure_limit = max_exposure_ratio * equity
+    if exposure_limit > 0.0 and peak_usd > exposure_limit + 1e-9:
         problems.append(
             f"the max concurrent peak {peak_usd:.2f} USD at {_clock_text(first)}-{_clock_text(last)} "
-            f"({', '.join(names)}) > the equity {equity:.2f} (1.0x); margin needed: {timeline['margin']:.2f} USD -- "
-            f"top up the equity to at least {peak_usd:.2f} USD rather than cutting a seat's clip/cap")
+            f"({', '.join(names)}) > the {max_exposure_ratio:g}x exposure bound {exposure_limit:.2f} (equity {equity:.2f}); "
+            f"margin needed: {peak_usd - exposure_limit:.2f} USD -- top up the equity to at least "
+            f"{peak_usd / max_exposure_ratio:.2f} USD rather than cutting a seat's clip/cap")
     return problems
 
 
@@ -823,6 +827,33 @@ def seat_invariants(path: Path) -> list[str]:
 USD_CAP_STOP_MULT = 32.0 / 17.20
 USD_CAP_EXPOSURE_MULT = 132.8 / 17.20
 ACCOUNT_POLICY = ROOT / "config" / "account_policy.yaml"
+
+
+def policy_limits(policy_path=None):
+    """The owner's account-policy thresholds, read from config/account_policy.yaml instead of hardcoded literals.
+
+    `max_exposure_to_equity` (legacy `max_ceiling_to_equity` alias) bounds both the sum of ceilings and the max
+    concurrent peak; `single_seat_stop_to_equity` is the per-seat stop clamp (formerly the 0.15 survival-beta
+    default); `combined_stop_to_equity` is the stop-sum audit basis (formerly 0.15). Missing new names fall back to
+    the legacy names, then to the pre-2027-01-03 defaults (1.0x, 0.15, 0.15) so an older tree keeps its exact check.
+    The CLI `--beta` and `--stop-sum-beta` remain explicit overrides for a scenario.
+    """
+    try:
+        policy = yaml.safe_load(Path(policy_path or ACCOUNT_POLICY).read_text(errors="replace")) or {}
+    except OSError:
+        policy = {}
+
+    def _first(*names, default):
+        for name in names:
+            if policy.get(name) is not None:
+                return float(policy[name])
+        return default
+
+    return {
+        "max_exposure_to_equity": _first("max_exposure_to_equity", "max_ceiling_to_equity", default=1.0),
+        "single_seat_stop_to_equity": _first("single_seat_stop_to_equity", "stop_to_equity", default=0.15),
+        "combined_stop_to_equity": _first("combined_stop_to_equity", "stop_sum_to_equity", default=0.15),
+    }
 
 
 def load_profile_values(paths):
@@ -840,7 +871,7 @@ def usd_cap_checks(values, k, equity, beta=0.15, seats_path=None, profile_path="
     `L_max,USD = K * N0` (N0 = engine.target_notional_usd), `kill_switch_loss_usd = s * L_max`,
     `max_exposure_usd = e * L_max`, with s/e from the profile's engine.usd_cap_stop_mult/usd_cap_exposure_mult (defaults
     1.860465 / 7.720930). The equity enters only as the survival bound `stop <= beta * E` (which names the
-    equity floor and the top-up), the 1.5x run-time bound on the ceiling sum, and the 1.0x concurrent peak. With
+    equity floor and the top-up), the policy's run-time bound on the ceiling sum and the concurrent peak. With
     `--seats` it also holds the manifest ceiling, the profile's declared ceiling, `seats_risk.json`'s share and the
     account policy's write-time budget to the same number, and returns `(problems, summary)`.
     """
@@ -951,23 +982,25 @@ def usd_cap_checks(values, k, equity, beta=0.15, seats_path=None, profile_path="
                             f"(0.5*P*ctVal -> {clip_usd + headroom:.2f}); a higher price would refuse opening orders")
         policy = yaml.safe_load(Path(policy_path or ACCOUNT_POLICY).read_text()) or {}
         budget = float(policy.get("max_total_ceiling_usd") or 0.0)
-        ratio = float(policy.get("max_ceiling_to_equity") or 0.0)
+        ratio = float(policy.get("max_exposure_to_equity") or policy.get("max_ceiling_to_equity") or 0.0)
         summary.update({"budget": budget, "ratio": ratio})
         if budget > 0.0 and sum_ceilings > budget + 1e-9:
             problems.append(
                 f"usd-cap: sum of ceilings {sum_ceilings:.2f} > account_policy max_total_ceiling_usd {budget:.2f} by "
-                f"{sum_ceilings - budget:.2f}; the policy's own 1.5x rule at the required equity {e_min:.2f} gives "
+                f"{sum_ceilings - budget:.2f}; the policy's own {ratio:g}x rule at the required equity {e_min:.2f} gives "
                 f"{ratio * e_min:.2f} -- re-derive the write-time absolute or keep K=8@1x")
         if equity > 0.0 and ratio > 0.0 and sum_ceilings > ratio * equity + 1e-9:
             problems.append(
                 f"usd-cap: sum of ceilings {sum_ceilings:.2f} > the {ratio:g}x run-time bound {ratio * equity:.2f} at "
                 f"equity {equity:.2f}")
-        if equity > 0.0:
+        if equity > 0.0 and ratio > 0.0:
             timeline = seat_timeline(Path(seats_path))
-            if timeline["max"][3] > equity + 1e-9:
+            limit = ratio * equity
+            if timeline["max"][3] > limit + 1e-9:
                 problems.append(
-                    f"usd-cap: the max concurrent peak {timeline['max'][3]:.2f} (static seats_risk marks) > equity "
-                    f"{equity:.2f} (1.0x); top up {timeline['max'][3] - equity:.2f} USD")
+                    f"usd-cap: the max concurrent peak {timeline['max'][3]:.2f} (static seats_risk marks) > the "
+                    f"{ratio:g}x exposure bound {limit:.2f} at equity {equity:.2f}; top up "
+                    f"{timeline['max'][3] - limit:.2f} USD")
     return problems, summary
 
 
@@ -981,7 +1014,7 @@ def usd_cap_line(summary):
     if "sum_ceilings" in summary:
         parts += [f"sum_ceilings={summary['sum_ceilings']:.2f}", f"policy={summary['budget']:.2f}"]
         if summary.get("equity", 0.0) > 0.0:
-            parts.append(f"1.5xE={summary['ratio'] * summary['equity']:.2f}")
+            parts.append(f"{summary['ratio']:g}xE={summary['ratio'] * summary['equity']:.2f}")
     return "[USD-CAP] " + " ".join(parts)
 
 
@@ -1012,8 +1045,8 @@ def stop_sum_check(stops, beta, equity, exclude=(), block=False):
     return line, problems
 
 
-def seats_profiles_sweep(seats_path, seats_dir=None, root=None, beta=0.15, stop_sum_exclude=(),
-                         stop_sum_block=False, stop_sum_beta=0.15):
+def seats_profiles_sweep(seats_path, seats_dir=None, root=None, beta=None, stop_sum_exclude=(),
+                         stop_sum_block=False, stop_sum_beta=None):
     """Hold every manifest's profile through the Chain-1 derivation against seats_risk.json.
 
     2026-12-30 audit: `--seats` trusts `peak_contracts` in the risk row, and `verify_l2` did not run `--profile ...
@@ -1021,7 +1054,7 @@ def seats_profiles_sweep(seats_path, seats_dir=None, root=None, beta=0.15, stop_
     the Chain-1 peak at the declared mark 0.0413 was 291 ct (fixed on main `402e286`) and every commit/deploy gate
     passed. This sweep is the missing gate: for each `config/seats/<name>.yaml` whose profile names `engine.usd_cap_k`,
     it runs the same `usd_cap_checks` as `--profile <p> --usd-cap-k <K> --seats` (manifest ceiling, profile ceiling,
-    share, ladder peak at the row's mark, 1.0x/1.5x, equity floor); a seat without `usd_cap_k` is skipped by name (its
+    share, ladder peak at the row's mark, exposure ratio, equity floor); a seat without `usd_cap_k` is skipped by name (its
     window/ceiling still audited by `--seats`). Returns (problems, lines, counts).
     """
     root = Path(root) if root is not None else ROOT
@@ -1033,6 +1066,11 @@ def seats_profiles_sweep(seats_path, seats_dir=None, root=None, beta=0.15, stop_
         return [f"seats-profiles: cannot read equity from {seats_path}: {error}"], [], {"seats": 0, "checked": 0,
                                                                                           "skipped": []}
     policy_path = root / "config" / "account_policy.yaml"
+    limits = policy_limits(policy_path if policy_path.is_file() else None)
+    if beta is None:
+        beta = limits["single_seat_stop_to_equity"]
+    if stop_sum_beta is None:
+        stop_sum_beta = limits["combined_stop_to_equity"]
     manifests = sorted(seats_dir.glob("*.yaml"))
     problems, lines, skipped = [], [], []
     checked = 0
@@ -1120,6 +1158,8 @@ def self_test():
     seat_path.write_text(_json.dumps(seat))
     overlap = seat_invariants(seat_path)
     assert any("max concurrent peak 120.00" in problem and "margin needed: 20.00" in problem for problem in overlap), overlap
+    assert seat_invariants(seat_path, max_exposure_ratio=2.5) == [], \
+        seat_invariants(seat_path, max_exposure_ratio=2.5)
     # the per-session sizing: a seat's two windows carry different peaks and shares; the slice uses the window's
     # peak, and the share check is per window (the 2026-12-07 UP plan: 15/75 in 09-12, 20/100 in 12:30-15:30).
     up = {"share": 0.546, "ct_val": 10.0, "peak_contracts": 140, "mark": 0.19,
@@ -1345,6 +1385,17 @@ def self_test():
     assert stop_problems == [], stop_problems
     _line, stop_problems = stop_sum_check({"a": 100.0, "b": 50.0}, 0.07, 2000.0, block=True)
     assert any("stop-sum: sum of stops 150.00 > beta_eq*E = 140.00 by 10.00" in p for p in stop_problems), stop_problems
+    # The 2027-01-03 policy block: thresholds come from config/account_policy.yaml, not literals.
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as fh:
+        fh.write("max_total_ceiling_usd: 4967.07\nmax_exposure_to_equity: 2.5\n"
+                 "single_seat_stop_to_equity: 0.20\ncombined_stop_to_equity: 0.25\n")
+        policy_limits_path = Path(fh.name)
+    limits = policy_limits(policy_limits_path)
+    assert limits == {"max_exposure_to_equity": 2.5, "single_seat_stop_to_equity": 0.2,
+                      "combined_stop_to_equity": 0.25}, limits
+    legacy = policy_limits(Path("/nonexistent/account_policy.yaml"))
+    assert legacy == {"max_exposure_to_equity": 1.0, "single_seat_stop_to_equity": 0.15,
+                      "combined_stop_to_equity": 0.15}, legacy
     # `--seats-profiles`: the sweep that catches a stale peak_contracts (the 2026-12-30 UP 288-vs-291 gap). A synthetic
     # manifest+profile+seats_risk tree: good passes, a peak 5 ct below the Chain-1 ladder is named with the seat.
     with tempfile.TemporaryDirectory() as sweep_tmp:
@@ -1363,7 +1414,8 @@ def self_test():
             "  inventory_limit: 500000000\n  base_spread_ticks: 3\n"
             "schedule:\n  boundary: \"00:00-00:01 standby 0 0 3 0\"\n  day: \"00:01-24:00 active 100000000 500000000 3 10\"\n")
         (sroot / "config" / "account_policy.yaml").write_text(
-            "max_total_ceiling_usd: 2956.14\nmax_ceiling_to_equity: 1.5\n")
+            "max_total_ceiling_usd: 2956.14\nmax_exposure_to_equity: 1.5\nmax_ceiling_to_equity: 1.5\n"
+            "single_seat_stop_to_equity: 0.20\ncombined_stop_to_equity: 0.25\n")
         risk = {"equity_usd": 1970.76, "total_share": 0.0036534,
                 "seats": {"x": {"ct_val": 10.0, "mark": 0.0128, "peak_contracts": 43.0, "share": 0.0036534,
                                 "window": {"start": "00:01", "stop": "24:00"}, "note": "fixture"}}}
@@ -1373,6 +1425,7 @@ def self_test():
             risk_path, seats_dir=sroot / "config" / "seats", root=sroot)
         assert not good_problems and good_counts == {"seats": 1, "checked": 1, "skipped": []}, (good_problems, good_counts)
         assert any("K=12 N0=0.40 L_max=4.80" in line for line in good_lines), good_lines
+        assert any("basis=0.25" in line for line in good_lines), good_lines
         risk["seats"]["x"]["peak_contracts"] = 38.0
         risk_path.write_text(json.dumps(risk))
         stale_problems, _stale_lines, _stale_counts = seats_profiles_sweep(
@@ -1442,31 +1495,32 @@ def main(argv):
     parser.add_argument("--sigma", type=float, default=0.0,
                         help="sigma_win as a fraction (tools/study/window_sigma.py prints it)")
     parser.add_argument("--k", type=float, default=2.0, help="the stop's multiple of sigma")
-    parser.add_argument("--beta", type=float, default=0.15, help="the equity fraction a session may lose (owner 2026-12-30: 15%%; prior 7%%)")
+    parser.add_argument("--beta", type=float, default=None,
+                        help="the equity fraction a session may lose; default reads account_policy single_seat_stop_to_equity (2027-01-03: 20%%; fallback 15%%)")
     parser.add_argument("--ct-val", type=float, default=10.0, help="coins per contract, the venue's ctVal")
     parser.add_argument("--coverage", action="store_true", help="print the keys the registry has not classified")
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--seats", nargs="?", const=str(SEATS_RISK), default=None, metavar="JSON",
                         help="check the multi-seat ceiling (config/seats_risk.json by default): each seat's ladder peak "
                              "fits its share x the equity, the share is the manifest ceiling over the equity and the "
-                             "manifest ceiling equals the profile's max_exposure_usd, and the account's 1.0x is the max "
-                             "**concurrent** peak over the seats' UTC windows (config/seats/<name>.yaml), with the "
-                             "margin to top up when short")
+                             "manifest ceiling equals the profile's max_exposure_usd, and the account's max concurrent "
+                             "peak over the seats' UTC windows (config/seats/<name>.yaml) fits account_policy "
+                             "max_exposure_to_equity, with the margin to top up when short")
     parser.add_argument("--usd-cap-k", type=float, default=0.0, metavar="K",
                         help="validate the Chain 1 linked declaration: L_max,USD = K*N0 (N0 = engine.target_notional_usd), "
                              "kill_switch_loss_usd = s*L_max, max_exposure_usd = e*L_max (s/e from engine.usd_cap_stop_mult/usd_cap_exposure_mult, defaults 1.860465/7.720930); needs "
                              "--profile and --equity; with --seats also holds the manifest ceiling, the seats_risk.json "
-                             "share and the account policy's 750/1.5x to the same numbers")
+                             "share and the account policy's exposure/stop thresholds to the same numbers")
     parser.add_argument("--stop-sum-exclude", default="",
                         help="comma list of seat names excluded from the --seats-profiles stop-sum audit (e.g. dna,nes)")
     parser.add_argument("--stop-sum-block", action="store_true",
                         help="turn a sum(stops) > stop-sum-beta*E excess into a check_params problem (default: warning only)")
-    parser.add_argument("--stop-sum-beta", type=float, default=0.15,
-                        help="basis of the stop-sum audit (default 0.15 = survival beta, aligned with --beta 2026-12-30; pass 0.07 for the old Policy-B E07 view)")
+    parser.add_argument("--stop-sum-beta", type=float, default=None,
+                        help="basis of the stop-sum audit; default reads account_policy combined_stop_to_equity (2027-01-03: 25%%; fallback 15%%)")
     parser.add_argument("--seats-profiles", nargs="?", const=str(SEATS_RISK), default=None, metavar="JSON",
                         help="sweep every config/seats/<name>.yaml profile through the Chain-1 derivation (same checks "
                              "as --profile <p> --usd-cap-k <K> --seats: share, ceiling, ladder peak at the row's mark, "
-                             "1.0x/1.5x, equity floor) so a fill cannot leave seats_risk.json's peak stale; seats with "
+                             "exposure/stop thresholds, equity floor) so a fill cannot leave seats_risk.json's peak stale; seats with "
                              "no engine.usd_cap_k are skipped by name")
     parser.add_argument("--flags-table", action="store_true",
                         help="print the schema as a markdown table the page carries")
@@ -1480,6 +1534,9 @@ def main(argv):
                              "placeholders, cold reduce_only_exit, deprecated keys and overlapping guards; exits 1 on "
                              "errors or warnings (the legal profiles have none; annotations are informational)")
     args = parser.parse_args(argv)
+    limits = policy_limits()
+    beta = args.beta if args.beta is not None else limits["single_seat_stop_to_equity"]
+    stop_sum_beta = args.stop_sum_beta if args.stop_sum_beta is not None else limits["combined_stop_to_equity"]
     if args.conflicts:
         if not args.profile:
             parser.error("--conflicts needs --profile YAML")
@@ -1503,7 +1560,7 @@ def main(argv):
         stop_sum_exclude = [name.strip() for name in args.stop_sum_exclude.split(",") if name.strip()]
         sweep_problems, sweep_lines, sweep_counts = seats_profiles_sweep(
             args.seats_profiles, stop_sum_exclude=stop_sum_exclude, stop_sum_block=args.stop_sum_block,
-            stop_sum_beta=args.stop_sum_beta)
+            beta=beta, stop_sum_beta=stop_sum_beta)
         for line in sweep_lines:
             print(line)
         for problem in sweep_problems:
@@ -1522,15 +1579,18 @@ def main(argv):
             print(f"  slice {_clock_text(first)}-{_clock_text(last)}: {peak_usd:.2f} USD "
                   f"({peak_usd / timeline['equity']:.3f}x) {', '.join(names) or 'none'}")
         first, last, names, peak_usd = timeline["max"]
+        exposure_ratio = limits["max_exposure_to_equity"]
+        exposure_limit = exposure_ratio * timeline["equity"]
         print(f"seats: max concurrent peak {peak_usd:.2f} USD ({peak_usd / timeline['equity']:.3f}x of the "
               f"{timeline['equity']:.2f} equity) at {_clock_text(first)}-{_clock_text(last)} "
-              f"({', '.join(names) or 'none'})")
-        if timeline["margin"] > 0:
-            print(f"seats: margin needed: {timeline['margin']:.2f} USD -- top up the equity to at least "
-                  f"{peak_usd:.2f} USD (the 1.0x holds the max concurrent peak, not the sum of the shares)")
+              f"({', '.join(names) or 'none'}); policy exposure limit {exposure_ratio:g}x = {exposure_limit:.2f} USD")
+        if peak_usd > exposure_limit + 1e-9:
+            print(f"seats: margin needed: {peak_usd - exposure_limit:.2f} USD -- top up the equity to at least "
+                  f"{peak_usd / exposure_ratio:.2f} USD (the {exposure_ratio:g}x exposure bound holds the max concurrent "
+                  f"peak, not the sum of the shares)")
         else:
-            print(f"seats: no top-up needed -- the equity covers the max concurrent peak")
-        seat_problems = seat_invariants(Path(args.seats))
+            print(f"seats: inside the {exposure_ratio:g}x exposure bound -- no top-up needed")
+        seat_problems = seat_invariants(Path(args.seats), max_exposure_ratio=exposure_ratio)
         for problem in seat_problems:
             print(f"seats: {problem}")
         print(f"[SEATS] {len(seat_problems)} problem(s) in {args.seats}")
@@ -1544,7 +1604,7 @@ def main(argv):
         chain_problems = []
         if args.profile:
             values = load_profile_values(args.profile)
-            extra += invariants(values, args.equity, args.price, args.sigma, args.k, args.beta, args.ct_val)
+            extra += invariants(values, args.equity, args.price, args.sigma, args.k, beta, args.ct_val)
             profile_k = number(values, ("engine", "usd_cap_k"))
             k = args.usd_cap_k if args.usd_cap_k != 0.0 else profile_k
             if args.usd_cap_k != 0.0 and profile_k > 0.0 and abs(args.usd_cap_k - profile_k) > 1e-9:
@@ -1560,7 +1620,7 @@ def main(argv):
                     seats_equity = 0.0
                 cap_equity = args.equity if args.equity > 0.0 else seats_equity
                 chain_problems, chain_summary = usd_cap_checks(
-                    values, k, cap_equity, args.beta, seats_path=Path(args.seats),
+                    values, k, cap_equity, beta, seats_path=Path(args.seats),
                     profile_path=args.profile[-1])
                 extra += chain_problems
         elif args.usd_cap_k != 0.0:
@@ -1593,7 +1653,7 @@ def main(argv):
     chain_problems = []
     if args.profile:
         values = load_profile_values(args.profile)
-        problems += invariants(values, args.equity, args.price, args.sigma, args.k, args.beta, args.ct_val)
+        problems += invariants(values, args.equity, args.price, args.sigma, args.k, beta, args.ct_val)
         profile_k = number(values, ("engine", "usd_cap_k"))
         k = args.usd_cap_k if args.usd_cap_k != 0.0 else profile_k
         if args.usd_cap_k != 0.0 and profile_k > 0.0 and abs(args.usd_cap_k - profile_k) > 1e-9:
@@ -1602,7 +1662,7 @@ def main(argv):
         if args.usd_cap_k < 0.0:
             problems.append("usd-cap: --usd-cap-k must be > 0 (K is a positive multiplier on N0)")
         elif k > 0.0:
-            chain_problems, chain_summary = usd_cap_checks(values, k, args.equity, args.beta)
+            chain_problems, chain_summary = usd_cap_checks(values, k, args.equity, beta)
             problems += chain_problems
     elif args.usd_cap_k != 0.0:
         problems.append("usd-cap: --usd-cap-k needs --profile (the declaration to validate)")

@@ -17,8 +17,24 @@
 # **2026-12-23 00:58 HKT owner go-live decision:** the write-time absolute moves off the stale 750 to the policy's own
 # 1.5 x E: at the measured post-top-up equity $1,970.76 it is $2,956.14 (UP 398.4 + DNA 77.40 + NES 53.80 = 529.60
 # stays far inside it). The 1.5 ratio is the binding number; the absolute is its expression at the measured equity.
-max_total_ceiling_usd: 2943.45
-max_ceiling_to_equity: 1.5
+# 2027-01-03 01:05 HKT owner go-live decision (AEON G2_10_D60, Phase 1): profit-first policy ceiling, one fixed
+# equity basis refreshed from the measured OKX equity $1,986.8276 @ 2027-01-02T17:05:23Z (read-only account probe;
+# availBal $1,891.74, frozenBal $95.09, AEON cross leverage 3x). A single policy block now carries the three owner
+# thresholds -- max exposure / E <= 2.5x (both the ceiling sum and the max concurrent peak), single-seat stop / E <=
+# 20%, combined stop / E <= 25% -- and check_params / check_seats / seat_inventory / set_sizing_guard read these names
+# instead of hardcoded 1.5x / 1.0x / 0.15. Legacy `max_ceiling_to_equity` is kept as the same 2.5 value for older
+# readers; `single_seat_stop_to_equity` replaces the 0.15 survival-beta default only where policy is read; `--beta`
+# remains an explicit CLI override for a scenario. Structural invariants (peak = L0_ct + (1+extra_layers)*clip,
+# wall >= opening clip + rounding headroom, stop = s*L_max, exposure = e*L_max, manifest == profile == share x E) are
+# unchanged. Arithmetic at this basis: 2.5xE = $4,967.07; AEON D60 ceiling $3,600 + UP $619.20 = $4,219.20
+# (2.124x); concurrent peak AEON $2,800.00 + UP $481.26 = $3,281.26 (1.652x); declared stops $285.00 + $88.50 =
+# $373.50 (18.80% of E; AEON single 14.34%, UP single 4.45%). All inside the new thresholds; no idle top-up.
+# Prior pinned basis $1,962.3009 @ 2027-01-01T01:37:59Z and the 1.5x/0.15 policy remain in the history below.
+max_total_ceiling_usd: 4967.07
+max_exposure_to_equity: 2.5
+max_ceiling_to_equity: 2.5
+single_seat_stop_to_equity: 0.20
+combined_stop_to_equity: 0.25
 # 2026-12-29: AEON Step 0 canary ceiling $7.20 (staged, not live; owner 12-29 12:50 gate) added to seats_risk; sum of
 # manifest ceilings 215.80 <= 2956.14 (1.5 x E); no top-up; account policy numbers unchanged.
 # Round 4 offline target (2026-12-30; no live action): fresh equity $1,960.84 -> 1.5 x E = $2,941.26 (was $2,956.14 at the stale $1,970.76); NES retired/removed; UP 8x + AEON $400 (ceiling 600); DNA retired/removed (separate owner decision); sum of ceilings $1,219.20 <= $2,941.26. 1.0x peak $947.82 <= $1,960.84. DNA removal is a separate owner decision. 2026-12-30 owner: survival beta 15% is the active basis; no additional top-up; --stop-sum-beta default aligned to 0.15 (the 7% E07 figure remains a reference view only).
