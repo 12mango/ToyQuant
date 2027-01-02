@@ -177,7 +177,7 @@
   },
   "engine.as_skew_steady": {
     "authority": "AGENT_TUNABLE",
-    "evidence_ref": "the 2026-12-10 P3 baseline (the A-S skew: the steady clock for the 24/7 seats, the dimensionless sigma scaling, the large-tick rounding)",
+    "evidence_ref": "the 2026-12-10 P3 baseline (the A-S skew: the steady clock for the 24/7 seats, the dimensionless sigma scaling, the large-tick rounding); AEON B800 ROW20 (schedule field 6 = 20) requires as_skew_steady: true",
     "kind": "independent",
     "okx_status": "active",
     "quadrant": "efficacy",
@@ -381,7 +381,7 @@
   "engine.extra_layers": {
     "applies_when": "conflicts max_depth_ratio; layer_step_bps is its step",
     "authority": "AGENT_TUNABLE",
-    "evidence_ref": "CHANGELOG 2026-11-25 (what buys fills)",
+    "evidence_ref": "CHANGELOG 2026-11-25 (what buys fills); AEON B800 live 2027-01-02 keeps L1 (K14 L1); L0 was tested as a separate A-core rung",
     "kind": "independent",
     "okx_status": "active",
     "quadrant": "efficacy",
@@ -434,9 +434,9 @@
     "unit": "bps"
   },
   "engine.jump_bps_per_tick": {
-    "applies_when": "jump ruler (mutually exclusive with jump_bps / jump_ticks); active in UP c1/c2",
+    "applies_when": "jump ruler (mutually exclusive with jump_bps / jump_ticks); active in UP c1/c2 and AEON JPT3/B800",
     "authority": "AGENT_TUNABLE",
-    "evidence_ref": "owner decision 2026-12-21 09:24 HKT (jump-dominant 00:31Z UP read: jump_pauses 509 vs advance_skips 1; replay jump20/jump30); k=1.5 provisional pending p1-replay sensitivity",
+    "evidence_ref": "owner decision 2026-12-21 09:24 HKT (jump-dominant 00:31Z UP read: jump_pauses 509 vs advance_skips 1; replay jump20/jump30); k=1.5 provisional pending p1-replay sensitivity; AEON JPT3 K=3.0: S2.5/S3.1 28d $600 K14 245 net 277.74 (+61.32 CI [11.18,114.35]), 350 239.91; B800 $800 K14 L1 ROW20 245 net 332.97 / 350 252.84; live 2027-01-02 B800",
     "kind": "independent",
     "okx_status": "active",
     "quadrant": "efficacy",
@@ -491,7 +491,7 @@
   "engine.kill_switch_loss_usd": {
     "authority": "OWNER_ONLY",
     "derived_from": "beta_eq * E with beta 0.15 (owner 2026-12-30; prior 0.07 of 2026-12-06), bounded below by k * Cap_eff * sigma_win (tools/study/window_sigma.py); the live stop is 32 ; under --usd-cap-k: s*K*N0 with s=engine.usd_cap_stop_mult (default 1.860465)",
-    "evidence_ref": "owner decision 2026-12-06 (tail kill switch; beta 0.05 -> 0.07) and 2026-12-30 (beta 15% survival bound); stop 24.9 -> 32 in [29.70, 34.1]; AEON $400 BPS8.5 K10L (2027-01-01 owner GO): Policy-B stop $35.24 = s*K*N0 (s=0.0881, K=10, N0=40); prior 2026-12-31 K12 stop $41.74; AEON $600 K14 (2027-01-01 08:45 HKT owner GO via SIGHUP): stop $60.00 = s*K*N0 (s=0.1000, K=14, N0=42.8571); prior $400 K10L stop $35.24",
+    "evidence_ref": "owner decision 2026-12-06 (tail kill switch; beta 0.05 -> 0.07) and 2026-12-30 (beta 15% survival bound); stop 24.9 -> 32 in [29.70, 34.1]; AEON $400 BPS8.5 K10L (2027-01-01 owner GO): Policy-B stop $35.24 = s*K*N0 (s=0.0881, K=10, N0=40); AEON $600 K14 (2027-01-01 08:45 HKT owner GO via SIGHUP): stop $60.00 = s*K*N0 (s=0.1000, K=14, N0=42.8571); AEON B800 (2027-01-02): stop $80.00 = 0.10*$800, strictly above 350ms natural trough $50.09 and deep-V $69.86 (245 trough 46.00 / deep-V 62.45); $80 chosen, $85 fallback unused",
     "kind": "derived",
     "okx_status": "active",
     "quadrant": "boundary",
@@ -602,7 +602,7 @@
     "applies_when": "declared exposure ceiling (survival bound + session limit), NOT a position cap; the position cap is L0_ct(P) under usd_cap_k",
     "authority": "OWNER_ONLY",
     "derived_from": "floor(equity * the seat's share) at install time when EXPOSURE_CAP_SOURCE=share (install_profile.sh reads EXPOSURE_SHARE; the owner's 2026-12-06 split in config/seats_risk.json: UP 0.40x + DNA 0.20x of 486.84); the tracked profile's max_exposure_usd is authoritative, kept verbatim and read with no equity, when the seat env names EXPOSURE_CAP_SOURCE=profile (a declared risk envelope: --usd-cap-k K sets e*K*N0 with e=engine.usd_cap_exposure_mult (default 7.720930) and stop=s*K*N0 with s=engine.usd_cap_stop_mult (default 1.860465))",
-    "evidence_ref": "owner decision 2026-12-06 (the 0.40/0.20 split; the tail is the kill switch); ROADMAP 2026-11-30 (the overshoot invariant); AEON $600 K14 live (2027-01-01 08:45 HKT owner GO via SIGHUP): ceiling $900 = 1.5*600",
+    "evidence_ref": "owner decision 2026-12-06 (the 0.40/0.20 split; the tail is the kill switch); ROADMAP 2026-11-30 (the overshoot invariant); AEON $600 K14 live (2027-01-01 08:45 HKT owner GO via SIGHUP): ceiling $900 = 1.5*600; AEON B800 live (2027-01-02): ceiling $1,200 = 1.5*800",
     "kind": "derived",
     "okx_status": "active",
     "quadrant": "boundary",
@@ -809,7 +809,7 @@
   },
   "engine.schedule": {
     "authority": "OWNER_ONLY",
-    "evidence_ref": "Plan 2026-12-07 phase 5a (the regime schedule)",
+    "evidence_ref": "Plan 2026-12-07 phase 5a (the regime schedule); AEON B800 ROW20 is the ACTIVE row's 6th field (20 bps, with as_skew_steady), not --as-skew-bps (replay-only)",
     "kind": "independent",
     "okx_status": "active",
     "quadrant": "physical",
@@ -882,7 +882,7 @@
   },
   "engine.target_notional_usd": {
     "authority": "OWNER_ONLY",
-    "evidence_ref": "okx-dimensionless-config-draft-2026-12-19.md §0/§2.1; okx-iteration-plan-2026-12-19.md I1; AEON $600 K14 live (2027-01-01 08:45 HKT owner GO via SIGHUP): N0 $42.8571 (clip $42.86 < $50 wall)",
+    "evidence_ref": "okx-dimensionless-config-draft-2026-12-19.md §0/§2.1; okx-iteration-plan-2026-12-19.md I1; AEON $600 K14 (2027-01-01 08:45 HKT owner GO via SIGHUP): N0 $42.8571 (clip $42.86 < $50 wall); AEON B800 live (2027-01-02): N0 $57.1429 = $800/14 (clip $57.14 < $80 wall)",
     "kind": "independent",
     "okx_status": "active",
     "quadrant": "physical",
@@ -890,7 +890,7 @@
   },
   "engine.usd_cap_exposure_mult": {
     "authority": "OWNER_ONLY",
-    "evidence_ref": "UP native s_up/e_up per-profile envelope (owner 10:30 12-23): kill_switch_loss_usd = s*K*N0; default 1.860465 (32/17.20) / 7.720930 (132.8/17.20), bit-identical to the 1x K=4 anchor when absent (e); AEON $600 K14 (2027-01-01 08:45 HKT owner GO via SIGHUP): e=1.5 (ceiling 900 = 1.5*600)",
+    "evidence_ref": "UP native s_up/e_up per-profile envelope (owner 10:30 12-23): kill_switch_loss_usd = s*K*N0; default 1.860465 (32/17.20) / 7.720930 (132.8/17.20), bit-identical to the 1x K=4 anchor when absent (e); AEON $600 K14 (2027-01-01 08:45 HKT owner GO via SIGHUP): e=1.5 (ceiling 900 = 1.5*600); AEON B800 (2027-01-02): e=1.5 (ceiling 1,200 = 1.5*800)",
     "kind": "independent",
     "okx_status": "active",
     "quadrant": "boundary",
@@ -899,7 +899,7 @@
   "engine.usd_cap_k": {
     "authority": "OWNER_ONLY",
     "derived_from": "L_max,USD = K*N0 (N0=engine.target_notional_usd); kill_switch_loss_usd=engine.usd_cap_stop_mult*L_max (default 1.860465); max_exposure_usd=engine.usd_cap_exposure_mult*L_max (default 7.720930); 1x anchor K=4, N0=4.30 -> L_max 17.20, stop 32, exposure 132.80",
-    "evidence_ref": "Chain 1 Stage-2 decision (okx-chain1-calib-prereg-2026-12-22.md); live-enablement review okx-up-live-clearance-2026-12-23.md §4.2; AEON $600 K14 live (2027-01-01 08:45 HKT owner GO via SIGHUP): K=14 (L_max = 14*42.8571 = $600; C5 capacity rung +32.2% net, 0 stops)",
+    "evidence_ref": "Chain 1 Stage-2 decision (okx-chain1-calib-prereg-2026-12-22.md); live-enablement review okx-up-live-clearance-2026-12-23.md §4.2; AEON $600 K14 live (2027-01-01 08:45 HKT owner GO via SIGHUP): K=14 (L_max = 14*42.8571 = $600; C5 capacity rung +32.2% net, 0 stops); AEON B800 live (2027-01-02): K=14, N0 $57.1429 -> L_max $800 (B-core 245 net $332.97 / DD $33.54; 350 $252.84)",
     "kind": "derived",
     "okx_status": "active",
     "quadrant": "boundary",
@@ -907,7 +907,7 @@
   },
   "engine.usd_cap_stop_mult": {
     "authority": "OWNER_ONLY",
-    "evidence_ref": "UP native s_up/e_up per-profile envelope (owner 10:30 12-23): kill_switch_loss_usd = s*K*N0; default 1.860465 (32/17.20) / 7.720930 (132.8/17.20), bit-identical to the 1x K=4 anchor when absent (s); AEON $400 BPS8.5 2026-12-31: s=0.10435 (stop 41.74 / L_max 400); AEON $400 K10L 2027-01-01 owner GO: s=0.0881 (stop 35.24 / L_max 400); AEON $600 K14 (2027-01-01 08:45 HKT owner GO via SIGHUP): s=0.1000 (stop 60.00 / L_max 600; C5 trough -$50.15 + $9.85 cushion)",
+    "evidence_ref": "UP native s_up/e_up per-profile envelope (owner 10:30 12-23): kill_switch_loss_usd = s*K*N0; default 1.860465 (32/17.20) / 7.720930 (132.8/17.20), bit-identical to the 1x K=4 anchor when absent (s); AEON $400 BPS8.5 2026-12-31: s=0.10435 (stop 41.74 / L_max 400); AEON $400 K10L 2027-01-01 owner GO: s=0.0881 (stop 35.24 / L_max 400); AEON $600 K14 (2027-01-01 08:45 HKT owner GO via SIGHUP): s=0.1000 (stop 60.00 / L_max 600; C5 trough -$50.15 + $9.85 cushion); AEON B800 (2027-01-02): s=0.1000 (stop 80.00 / L_max 800; strictly above 350ms natural trough $50.09 and deep-V $69.86)",
     "kind": "independent",
     "okx_status": "active",
     "quadrant": "boundary",
@@ -1005,7 +1005,7 @@
   },
   "link.venue_max_notional": {
     "authority": "AGENT_TUNABLE",
-    "evidence_ref": "none",
+    "evidence_ref": "AEON B800 (2027-01-02): $80 adapter wall (clip $57.14; prior $50 wall under $600; B800 clip $57.21 needs $80); not a venue limit; restart-required",
     "kind": "independent",
     "okx_status": "active",
     "quadrant": "boundary",

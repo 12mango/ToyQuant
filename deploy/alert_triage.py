@@ -345,7 +345,7 @@ def parse_alerts(path: Path, since: datetime | None, until: datetime | None) -> 
 class LastEntry:
     name: str
     unit: str        # canonical unit name
-    kind: str        # "start" | "failure", from the .last filename split the contract defines
+    kind: str        # "start" | "failure" | "report", from the .last filename split the contract defines
     epoch: float
     ts: datetime
     path: Path
@@ -360,8 +360,11 @@ class LastState:
 
 
 def last_state_unit(raw_name: str) -> tuple[str, str]:
-    """`toyquant-live@up` -> start mail, `toyquant-live@up.service` -> failure mail (the contract's `.last` split)."""
+    """`.last` filename -> (unit, kind): `<unit>.report` is a routine report mail, `<unit>.service` a failure
+    mail, `<unit>` a start mail (the contract's `.last` split; 2027-01-02 adds the report kind)."""
     name = raw_name.strip()
+    if name.endswith(".report"):
+        return canonical_unit(name[: -len(".report")]), "report"
     if UNIT_SUFFIX.search(name):
         return canonical_unit(name), "failure"
     return canonical_unit(name), "start"
@@ -1346,8 +1349,11 @@ def compose_diagnosis(data: TriageData) -> list[str]:
     archive_unread = archive_missing or (bool(data.alerts.error) and not data.alerts.sources)
     malformed_count = len(data.alerts.malformed)
     last_in_window = [entry for entry in data.last.entries if in_window(entry.ts, data.since, data.until)]
+    # A routine report mail (`...report.last`, 2027-01-02) is mail state, not an alert: it is shown under
+    # `-- mail state (.last)` but is neither an archive gap nor part of the alert cross-check.
+    alert_last_in_window = [entry for entry in last_in_window if entry.kind != "report"]
     quiet = (not alerts and not failed_now and not restarts and not archive_unread and not data.alerts.error
-             and not data.alerts.primary_missing and malformed_count == 0 and not last_in_window
+             and not data.alerts.primary_missing and malformed_count == 0 and not alert_last_in_window
              and not data.failed.error and not data.dpkg_error)
 
     # 1. The answer first: alarm vs start notices vs quiet vs unread archive.
@@ -1414,7 +1420,7 @@ def compose_diagnosis(data: TriageData) -> list[str]:
     elif malformed_count:
         bullets.append(f"ANSWER: no failure alarm or failed unit in the window, but the alert archive has "
                        f"{malformed_count} malformed line(s) -- alert history is incomplete.")
-    elif last_in_window:
+    elif alert_last_in_window:
         bullets.append("ANSWER: no alert record in the window, but .last records mail in the window -- possible archive "
                        "gap; see -- mail state (.last).")
     elif data.failed.error or data.dpkg_error:
@@ -1554,9 +1560,9 @@ def compose_diagnosis(data: TriageData) -> list[str]:
         bullets.append(f"unit state unavailable: {data.unit_error}.")
     elif data.unit_error:
         bullets.append(f"unit state: systemctl show reported ({data.unit_error}).")
-    if archive_partial_error or (not archive_unread and last_in_window):
+    if archive_partial_error or (not archive_unread and alert_last_in_window):
         unexplained = []
-        for entry in last_in_window:
+        for entry in alert_last_in_window:
             event = "failure" if entry.kind == "failure" else "started"
             match = [record for record in alerts
                      if record.unit == entry.unit and record.event == event and record.sent
@@ -1986,6 +1992,8 @@ def self_test() -> int:
         assert canonical_unit("toyquant-window-start@up.timer") == "toyquant-window-start@up.timer"
         assert last_state_unit("toyquant-live@up") == ("toyquant-live@up.service", "start")
         assert last_state_unit("toyquant-live@up.service") == ("toyquant-live@up.service", "failure")
+        assert last_state_unit("toyquant-report.service.report") == ("toyquant-report.service", "report")
+        assert last_state_unit("toyquant-report.report") == ("toyquant-report.service", "report")
 
         # ---- 2. parse_alerts: valid records, malformed skipped, window filter, events/units, emoji+CJK subject.
         alert_path = scratch / "alerts.jsonl"
@@ -2201,6 +2209,21 @@ def self_test() -> int:
         assert any("mail state cross-check" in b and "toyquant-live@up.service (start)" in b
                    and "no matching mailed alert record" in b for b in bullets_gap), bullets_gap
         assert not any("nothing fired" in b for b in bullets_gap)
+        # A routine report mail in `.last` is mail state, not an alert: shown in the mail-state section, never an
+        # archive gap or an unmatched alert record (2027-01-02: the report's own mail moves `.last`).
+        report_dir = scratch / "notify-report"
+        report_dir.mkdir()
+        (report_dir / "toyquant-report.service.report.last").write_text(f"{epoch_nes}\n", encoding="utf-8")
+        report_state = scan_last_state(report_dir)
+        assert len(report_state.entries) == 1 and report_state.entries[0].kind == "report", report_state.entries
+        assert report_state.entries[0].unit == "toyquant-report.service", report_state.entries
+        data_report_only = _fixture_data(alerts=parse_empty, last=report_state)
+        bullets_report_only = compose_diagnosis(data_report_only)
+        assert any("nothing fired in the window" in b for b in bullets_report_only), bullets_report_only
+        assert not any("possible archive gap" in b for b in bullets_report_only), bullets_report_only
+        assert not any("mail state cross-check" in b for b in bullets_report_only), bullets_report_only
+        rendered_report = "\n".join(render_mail_state(data_report_only))
+        assert "toyquant-report.service | report | 2026-12-15T06:25:39Z" in rendered_report, rendered_report
         # A partly unreadable archive is not "nothing fired" either.
         data_partial = _fixture_data(alerts=AlertResult(sources=["alerts.jsonl.1"],
                                                         error="alerts.jsonl: Permission denied"))

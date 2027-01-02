@@ -838,6 +838,8 @@ def rule_timer_install(texts):
 # The directory `daily_report.py` writes its one row into, named once: the report's `--ledger` default and the unit's
 # `ReadWritePaths=` are the two ends of one coupling, and the rule below reads both.
 LEDGER_DIR = "/opt/toyquant/data/runtime"
+# The notifier's mail-state directory, which the report now writes its `.last` epoch into (2027-01-02).
+NOTIFY_STATE_DIR = "/var/lib/toyquant/notify"
 
 
 def rule_report_sandbox(texts):
@@ -863,6 +865,16 @@ def rule_report_sandbox(texts):
     if LEDGER_DIR not in texts["daily_report"]:
         problems.append(f"deploy/daily_report.py no longer names {LEDGER_DIR}: one of the two moved and the other "
                         "did not, so the unit's `ReadWritePaths=` and the report's ledger disagree")
+    report = texts["daily_report"]
+    if "record_report_mail(" in report or "notify.mark_sent(" in report:
+        writable_paths = "\n".join(writable)
+        if "StateDirectory=toyquant" not in unit and NOTIFY_STATE_DIR not in writable_paths:
+            problems.append("deploy/toyquant-report.service syncs the report mail to the notifier's `.last` state "
+                            f"under {NOTIFY_STATE_DIR} but grants no writable path for it: add "
+                            "StateDirectory=toyquant (the notifier's own declaration)")
+        if "toyquant-report.service.report" not in report:
+            problems.append("deploy/daily_report.py syncs the report mail under no `.report` key: its `.last` file "
+                            "would be read as a start or failure alert, not a routine report mail")
     return problems
 
 
@@ -1433,7 +1445,7 @@ CLEAN = {
                     '    ok "seat $seat is held stopped (pair inactive): its sockets are not checked"\n    continue\n  fi\n'
                     '  if wait_listening "$endpoint" "$WAIT_LISTEN_S"; then ok; else fail "nothing listens"; fi\ndone\n',
     "report_timer": "[Timer]\nOnCalendar=*-*-* 16:15:00 UTC\nPersistent=true\n",
-    "report_unit": "[Service]\nUser=toyquant\nSupplementaryGroups=systemd-journal\nProtectSystem=strict\nReadWritePaths=-/opt/toyquant/data/runtime\n",
+    "report_unit": "[Service]\nUser=toyquant\nSupplementaryGroups=systemd-journal\nProtectSystem=strict\nReadWritePaths=-/opt/toyquant/data/runtime\nStateDirectory=toyquant\n",
     "activate": "systemctl daemon-reload\nsystemctl reset-failed toyquant-relay toyquant-live || true\n"
                 "systemctl start toyquant-relay\nbash \"$REPO_DIR/deploy/wait_for_ports.sh\" 127.0.0.1:8765 127.0.0.1:8766\n"
                 "if ! bash \"$REPO_DIR/deploy/preflight.sh\"; then\n"
@@ -1453,7 +1465,9 @@ CLEAN = {
                     "PROGRAM = re.compile(r\"toy_quant\")\n",
     "calendar_timer": "[Timer]\nOnCalendar=*-*-* 01:00:00 UTC\nPersistent=true\n",
     "daily_report": "run([\"journalctl\", \"-u\", UNIT, \"--since\", start, \"--until\", end, \"--utc\"])\n"
-                    "LEDGER = \"/opt/toyquant/data/runtime/window_ledger.csv\"\n",
+                    "LEDGER = \"/opt/toyquant/data/runtime/window_ledger.csv\"\n"
+                    "REPORT_MAIL_STATE_KEY = \"toyquant-report.service.report\"\n"
+                    "record_report_mail(result)\n",
     "calendar": "tokens:\n  - instrument: BTC-USDT-SWAP\n    date: 2026-12-24\n"
                 "macro:\n  - name: CPI\n    date: 2026-12-10\n    time: \"08:30\"\n    verified: true\n",
     "shutdown_h": "std::uint64_t deadline_ms{10'000};\n",
@@ -1700,6 +1714,12 @@ def self_test():
           "and not /opt/toyquant/data/runtime")
     check("report_sandbox", lambda t: t.update(daily_report=t["daily_report"].replace("data/runtime", "data/x")),
           "one of the two moved")
+    # 2027-01-02: the report mail syncs to the notifier's `.last` state; the unit must grant that path and the key
+    # must be the `.report` kind (a `.service` key would read as a failure alert).
+    check("report_sandbox", lambda t: t.update(report_unit=t["report_unit"].replace(
+        "StateDirectory=toyquant\n", "")), "grants no writable path")
+    check("report_sandbox", lambda t: t.update(daily_report=t["daily_report"].replace(
+        "toyquant-report.service.report", "toyquant-report.service")), "no `.report` key")
     # The identity half: the report reads a journal the service account cannot see on its own.
     check("report_identity", lambda t: t.update(report_unit=t["report_unit"].replace(
         "SupplementaryGroups=systemd-journal\n", "")), "SupplementaryGroups=systemd-journal")

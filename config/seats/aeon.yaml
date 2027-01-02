@@ -1,17 +1,18 @@
-# Seat manifest: AEON — $600 BPS8.5 K14 (owner 2027-01-01 08:45 HKT GO via SIGHUP; live profile profiles/aeon_p2_400.yaml).
-# Resized from $400 K10L: N0 $40 -> $42.8571 (clip $42.86 < $50 adapter wall), K 10 -> 14 (L_max $600), ceiling $600 -> $900
-# (e = 1.5), Policy-B stop $35.24 -> $60.00 (stop_mult 0.0881 -> 0.1000; $9.85 above the C5 trough -$50.15 on 12-04).
-# C5 evidence ($600 K14, Holdout 28d @245ms): net +$216.42 (+32.2% vs $400 K10L), daily $7.73, cumDD $37.10, worst1d
-# -$37.10, worst5 -$98.84, deep-V max $60.26, 0 stop triggers; maxExp $600.02 = 66.7% of $900 (<=68%); clip max $42.92
-# -> $50 wall PASS 28/28; net/$notional 7.75 bps (best of the rungs); E15 $990.00, buffer $970.84, top-up $0.
-# 1.0x peak 5357 ct = $685.70 at mark 0.0128 (L0_ct 4687 + 2*clip 335); with UP $481.26 the concurrent peak is $1,166.96
-# <= equity $1,960.84; sum ceilings $1,519.20 <= account policy $2,941.26 (1.5x equity).
-# Rollback: profiles/aeon_p2_400.yaml @2b092a6 ($400 K10L) or canary $4.80; live files are rendered by --ops seat from
+# Seat manifest: AEON — B800 ($800 K14 L1 + JPT3 + ROW20), owner 2027-01-02 HKT pre-authorized GO via venue-adopted switch.
+# Config: N0 $57.1429, K14 (L_max $800), extra_layers 1, jump_bps_per_tick 3.0, day-row skew 20 (schedule field 6),
+# venue wall $80, ceiling $1200 (e = 1.5), Policy-B stop $80.00 (stop_mult 0.1000; 10% L_max floor). Stop calibration
+# from S2.5/S3.1 read-only natural paths: 245ms trough 46.00 / deep-V 62.45; 350ms trough 50.09 / deep-V 69.86; $80 is
+# strictly above both 350ms natural depths ($29.91 / $10.14 headroom). L4-off 28d evidence: 245 net $332.97,
+# cumDD $33.54, worst1d -$19.32, deep-V $62.45; 350 net $252.84, cumDD $54.46, worst1d -$22.11, deep-V $69.86.
+# 1.0x peak 7142 ct = $914.18 at mark 0.0128 (L0_ct 6250 + 2*clip 446); with UP $481.26 the concurrent peak is $1,395.44
+# <= pinned equity $1,962.3009 (2027-01-01T01:37:59Z); sum ceilings $1,819.20 <= account policy $2,943.45 (1.5x equity).
+# E15 = (80.00+88.50)/0.15 = $1,123.33, buffer $838.97, top-up $0; beta10 top-up $22.70, beta7 top-up $744.84.
+# Rollback: c40fb71 (AEON $600 K14 / stop $60 / $50 wall) or canary $4.80; live files are rendered by --ops seat from
 # this manifest/profile, never hand-edited.
 instrument: AEON-USDT-SWAP
 profile: profiles/aeon_p2_400.yaml
-# max_exposure_usd = e*K*N0 = 1.5*600; real-tail stop 60.00 (Policy-B, K14)
-ceiling: 900.0
+# max_exposure_usd = e*K*N0 = 1.5*800; natural-depth stop 80.00 (K14, $80 wall)
+ceiling: 1200.0
 # L4 turnover_24h_usd floor; must equal config/liquidity_floors.json, checked
 floor: 50000
 ports:
@@ -28,6 +29,6 @@ window:
 venue: inherit
 # OKX public instIdCode (verified 12-29 00:39 HKT); --ops seat renders RELAY_ORDER_INST_CODE
 order_inst_code: 381878
-# the seat's declared $900 ceiling (EXPOSURE_CAP_SOURCE=profile); replaces two set-env dispatches
+# the seat's declared $1200 ceiling (EXPOSURE_CAP_SOURCE=profile); replaces two set-env dispatches
 exposure_cap_source: profile
-bar: "2027-01-01 08:45 HKT owner GO via SIGHUP: AEON $600 BPS8.5 K14 ($400 K10L -> $600 K14; N0 42.8571, K 14, stop 60.00, stop_mult 0.1000, ceiling 900; C5 Holdout 28d @245ms +$216.42, cumDD $37.10, worst1d -$37.10, worst5 -$98.84, 0 stops, deep-V 60.26, maxExp 600.02=66.7% of $900, clip max $42.92 -> $50 wall PASS 28/28, E15 $990, top-up $0; rollback @2b092a6 K10L/$400)"
+bar: "2027-01-02 HKT owner pre-authorized GO: AEON B800 ($800 K14 L1 + JPT3 + ROW20; N0 57.1429, stop 80.00, stop_mult 0.1000, ceiling 1200, wall 80, row skew 20; 245 net 332.97/DD 33.54/deep-V 62.45; 350 net 252.84/DD 54.46/deep-V 69.86; stop $80 > 350 deep-V 69.86 by $10.14; E15 1123.33, buffer 838.97, top-up $0; rollback c40fb71 $600 K14/stop60/$50)"

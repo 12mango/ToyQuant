@@ -58,6 +58,26 @@ import okx_probe  # noqa: E402
 import venue_context  # noqa: E402
 
 UNIT = os.environ.get("SERVICE_NAME", "toyquant-live")
+# The notifier's `.last` mail state is `<STATE_DIR>/<key>.last`, an epoch written after a successful mail. The
+# report sends its own SMTP mail (main's `notify.send`) rather than through `notify.py --unit`, so without this
+# its `.last` stays at the last OnFailure alert epoch (measured 2026-12-31: `toyquant-report.service.last` still
+# read 2026-12-31T00:08:52Z after the 2027-01-01T00:06Z report mails succeeded). The `.report` suffix is the
+# routine-report kind `alert_triage.last_state_unit` reads as its own kind, not a start or failure alert.
+REPORT_MAIL_STATE_KEY = "toyquant-report.service.report"
+
+
+def record_report_mail(result, mark_sent=None, key=REPORT_MAIL_STATE_KEY):
+    """Sync a successful report mail to the notifier's `.last` state; never record a send that did not happen.
+
+    Failure semantics are the mail's, unchanged: only a result starting `mailed` is recorded, `notify.mark_sent`
+    swallows an OSError the same way every alert's does, and the caller's exit status never depends on the state
+    write. `--no-mail`, a missing SMTP setting, a no-session skip and a failed send all return before this call or
+    pass a non-`mailed` result, leaving the state at its previous epoch.
+    """
+    if not str(result).startswith("mailed"):
+        return False
+    (mark_sent or notify.mark_sent)(key)
+    return True
 
 
 def instrument_of_the_seat():
@@ -2416,7 +2436,9 @@ def main():
         print(f"daily_report: no SMTP_HOST/ALERT_EMAIL_TO in {notify.ENV_FILE} or the environment; no mail sent",
               file=sys.stderr)
         return 0
-    print(f"daily_report: {notify.send(subject, body, settings)}", file=sys.stderr)
+    result = notify.send(subject, body, settings)
+    print(f"daily_report: {result}", file=sys.stderr)
+    record_report_mail(result)
     return 0
 
 
@@ -3810,6 +3832,16 @@ def self_test():
                          row=dict(d8_row, verdict="PASS", net_pnl_usd="1.0", gross_pnl_usd="1.0", fees_paid="0.0",
                                   sessions="1"))
     assert "配置热更新:  1 次" in d8_body and "起始持仓:  承接 -6960000000 单位" in d8_body, d8_body
+
+    # The report mail updates the notifier's `.last` mail state only after a successful send: a failed or absent
+    # send leaves it untouched (the 2026-12-31 `.last` stayed at the previous failure epoch), and the write is
+    # best-effort like every alert's (notify.mark_sent swallows OSError).
+    recorded = []
+    assert record_report_mail("mailed ops@example.com via smtp.example.com:587", recorded.append) is True
+    assert recorded == [REPORT_MAIL_STATE_KEY] == ["toyquant-report.service.report"], recorded
+    assert record_report_mail("the mail could not be sent (timed out)", recorded.append) is False
+    assert record_report_mail("no mail sent", recorded.append) is False
+    assert recorded == [REPORT_MAIL_STATE_KEY], recorded
 
     print("daily_report self-test OK")
     return 0

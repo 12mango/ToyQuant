@@ -17,6 +17,12 @@ SupplementaryGroups=systemd-journal
 EnvironmentFile=-/etc/toyquant/live.env
 EnvironmentFile=-/etc/toyquant/notify.env
 Environment=PYTHONUNBUFFERED=1
+# 2027-01-02: the report's mail is recorded in the notifier's `.last` mail state beside its ledger row
+# (`daily_report.py` `record_report_mail` -> `/var/lib/toyquant/notify/toyquant-report.service.report.last`). That
+# directory is the notifier's `StateDirectory`, which `ProtectSystem=strict` otherwise makes read-only;
+# `StateDirectory=toyquant` is the same writable declaration `toyquant-notify@.service` uses. The ledger's
+# `ReadWritePaths=-/opt/toyquant/data/runtime` stays as it is.
+StateDirectory=toyquant
 WorkingDirectory=/opt/toyquant
 # Every seat, one clock: the wrapper runs seat 1's report, then one per line of `/etc/toyquant/seats` (each with its own
 # journal and its own ledger file). A per-seat timer would be N units to keep in step with the window pair; this is one.

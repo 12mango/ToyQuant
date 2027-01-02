@@ -1,29 +1,29 @@
 {
-  "equity_usd": 1960.84,
-  "note": "2027-01-01 08:45 HKT AEON $600 K14 live via SIGHUP (owner GO; resized from $400 K10L): AEON profile target $40 -> $42.8571, K 10 -> 14 (L_max $600), Policy-B stop $35.24 -> $60.00 (stop_mult 0.0881 -> 0.1000), ceiling 600 -> 900; UP N3440K12 8x unchanged (ceiling 619.20, stop 88.50, share 0.3157830, peak 1950=$481.26 at mark 0.02468); sum ceilings 1519.20 <= 2941.26 (1.5x E at $1,960.84), concurrent 1.0x peak $1,166.96 <= $1,960.84, E15 $990.00, buffer $970.84, top-up $0. Prior: 2027-01-01 00:51 HKT AEON $400 K10L (K 12->10, N0 $33.3333->$40, stop 41.74->35.24, ceiling 600).",
+  "equity_usd": 1962.3009,
+  "note": "2027-01-02 HKT AEON B800 live via venue-adopted switch (owner pre-authorized GO; $600 K14 -> $800 K14 L1 + JPT3 + ROW20, N0 $42.8571 -> $57.1429, extra_layers 1, jump_bps_per_tick 1.5 -> 3.0, day-row skew 10 -> 20 (schedule field 6), venue wall $50 -> $80, Policy-B stop $60.00 -> $80.00 (stop_mult 0.1000 = $80/$800; strictly above 350ms natural trough $50.09 and deep-V $69.86), ceiling $900 -> $1,200); UP N3440K12 8x untouched (ceiling 619.20, stop 88.50, share 0.3155479, peak 1950=$481.26 at mark 0.02468). One fixed equity basis pinned at $1,962.3009 @ 2027-01-01T01:37:59Z: sum of manifest ceilings $1,819.20 <= $2,943.45 (1.5x E), 1.0x concurrent peak $1,395.44 <= $1,962.30, E15 $1,123.33, buffer15 $838.97, top-up15 $0 (beta10 E $1,685.00 / buffer $277.30 / top-up $22.70; beta7 E $2,407.14 / buffer -$444.84 / top-up $744.84; +10% cushion E15 $1,235.67 / buffer $726.63). Prior: 2027-01-01 08:45 HKT AEON $600 K14 (N0 42.8571, stop 60.00, ceiling 900) and 00:51 HKT $400 K10L.",
   "seats": {
     "up": {
       "ct_val": 10.0,
       "mark": 0.02468,
       "peak_contracts": 1950,
-      "share": 0.315783,
+      "share": 0.3155479,
       "window": {
         "start": "00:00",
         "stop": "24:00"
       },
-      "note": "UP N3440K12 8x (2026-12-30 Step 3): Q20/K12, N0 $34.4 -> L_max $412.8; Policy-B stop $88.50 (2*|worst -44.25|; unrounded $88.49); exposure $619.2 = 1.5*412.8; share 0.3157830 = 619.2/1960.84; peak 1950 = L0_ct(0.02468) 1672 + 2*clip 139 = $481.26 <= 619.2; E_min beta15 88.50/0.15=$590.00; E07 88.50/0.07=$1264.29. State GRAY_ZONE (not clean): net/lin_1x 0.962 old85 / 0.964 all-in; net/L 1.631/1.771; DD 57.30; cumDD 69.61; worst -44.25; old85 $673.24 / all-in $731.16. N1505 3.5x clean PASS. Rollback n1075/pathb."
+      "note": "UP N3440K12 8x (2026-12-30 Step 3): Q20/K12, N0 $34.4 -> L_max $412.8; Policy-B stop $88.50 (2*|worst -44.25|; unrounded $88.49); exposure $619.2 = 1.5*412.8; share 0.3155479 = 619.2/1962.3009; peak 1950 = L0_ct(0.02468) 1672 + 2*clip 139 = $481.26 <= 619.2; E_min beta15 88.50/0.15=$590.00; E07 88.50/0.07=$1264.29. State GRAY_ZONE (not clean): net/lin_1x 0.962 old85 / 0.964 all-in; net/L 1.631/1.771; DD 57.30; cumDD 69.61; worst -44.25; old85 $673.24 / all-in $731.16. N1505 3.5x clean PASS. Rollback n1075/pathb."
     },
     "aeon": {
       "ct_val": 10.0,
       "mark": 0.0128,
-      "peak_contracts": 5357,
-      "share": 0.458987,
+      "peak_contracts": 7142,
+      "share": 0.611527,
       "window": {
         "start": "00:01",
         "stop": "24:00"
       },
-      "note": "AEON $600 BPS8.5 K14 (owner 2027-01-01 08:45 HKT GO via SIGHUP, resized from $400 K10L): base P2 K14, N0 $42.8571 -> L_max $600; refresh_price_bps 8.5; Policy-B stop $60.00 (stop_mult 0.1000; $9.85 above the C5 worst per-view MTM trough -$50.15 on 12-04); exposure $900 = 1.5*600; share 0.4589870 = 900/1960.84; peak 5357 = $685.70 <= 900 (L0_ct 4687 + 2*clip 335 at mark 0.0128; C5 K14 peak $685.70); E_min beta15 60.00/0.15 = $400.00; E07 $857.14; C5 $600 K14 Holdout 28d @245ms: net +$216.42 (+32.2%), cumDD 37.10, worst1d -37.10, worst5 -98.84, deep-V 60.26, 0 stop triggers, maxExp 600.02 = 66.7% of 900, clip max $42.92 -> $50 wall OK 28/28, net/$notional 7.75 bps; E15 (60.00+88.50)/0.15 = $990.00, buffer $970.84, top-up $0. Rollback: profiles/aeon_p2_400.yaml @2b092a6 ($400 K10L)."
+      "note": "AEON B800 ($800 K14 L1 + JPT3 + ROW20; owner 2027-01-02 HKT pre-authorized GO): N0 $57.1429 -> L_max $800, K14, clip $57.14; jump_bps_per_tick 3.0; ROW20 on schedule field 6; venue wall $80; Policy-B stop $80.00 (stop_mult 0.1000; strictly above 350ms natural trough $50.09 and deep-V $69.86, $10.14 headroom); exposure $1,200 = 1.5*800; share 0.6115270 = 1200/1962.3009; peak 7142 = $914.18 (L0_ct 6250 + 2*clip 446 at mark 0.0128); E_min beta15 80.00/0.15 = $533.33; E15 (80.00+88.50)/0.15 = $1,123.33; buffer $838.97 @pinned equity $1,962.3009; top-up $0; beta10 top-up $22.70; beta7 top-up $744.84. S2.5/S3.1 28d L4-off: 245 net $332.97, cumDD $33.54, worst1d -$19.32, deep-V $62.45; 350 net $252.84, cumDD $54.46, worst1d -$22.11, deep-V $69.86; 0 stops. Rollback: c40fb71 ($600 K14 / stop $60.00 / $50 wall)."
     }
   },
-  "total_share": 0.77477
+  "total_share": 0.9270749
 }

@@ -1,19 +1,20 @@
-# AEON $600 K14 — owner 2027-01-01 08:45 HKT GO via Phase 2 SIGHUP hot reload (no restart; $400 K10L -> $600 K14 resize).
-# target_notional_usd 40 -> 42.8571 (clip $42.86 < $50 wall); usd_cap_k 10 -> 14 (L_max $600); max_exposure_usd 600 -> 900
-# (e=1.5); kill_switch_loss_usd 35.24 -> 60.00 (usd_cap_stop_mult 0.0881 -> 0.1000 = 60/600), leaving $9.85 above the
-# C5 $600 K14 worst per-view MTM trough (-$50.15 on 12-04; the old stop 52.86 was $2.71 above it). Evidence: C5 $600 K14
-# Holdout 28d @245ms: net +$216.42 (+32.2% vs $400 K10L), daily $7.73, cumDD $37.10, worst1d -$37.10, worst5 -$98.84,
-# deep-V max $60.26, 0 stop triggers, maxExp $600.02 = 66.7% of $900 (<=68%), clip max $42.92 -> $50 wall OK 28/28,
-# net/$notional 7.75 bps (best of the rungs); E15 = (60.00 + 88.50)/0.15 = $990.00, buffer $970.84 @config equity
-# $1,960.84 ($972.20 @C5 equity $1,962.20), top-up $0. Rollback: previous tracked profile = this file at commit 2b092a6
-# ($400 K10L, stop $35.24); a flat-start profile at de7ca77/29ef011 needs an explicit flatten.
-# Prior: AEON $400 BPS8.5 K10L — owner 2027-01-01 00:51 HKT GO (controlled GRAY_ZONE; live config via tracked files only; no /etc hand edit).
+# AEON B800 — owner 2027-01-02 HKT pre-authorized GO, venue-adopted switch (B core: $800 K14 L1 + JPT3 + ROW20).
+# Config: target_notional_usd 57.1429 (N0 $57.14; clip about $57.1 at mark 0.0128), usd_cap_k 14 (L_max $800),
+# max_exposure_usd 1200.00 (e=1.5), kill_switch_loss_usd 80.00 (usd_cap_stop_mult 0.1000 = 80/800),
+# extra_layers 1, jump_bps_per_tick 3.0, day-row skew 20 (schedule field 6, not --as-skew-bps), venue wall 80.
+# Stop calibration (read-only S2.5/S3.1 raw day tables, no new scan): 245ms natural trough 46.00 / deep-V 62.45;
+# 350ms natural trough 50.09 / deep-V 69.86 (worst day 12-20 trough, 12-17 deep-V). $80.00 is strictly above both
+# 350ms natural depths ($29.91 above trough, $10.14 above deep-V) and equals the 10% L_max policy floor.
+# Evidence (28d 2026-12-02..12-29, L4-off): 245 net $332.97, cumDD $33.54, worst1d -$19.32, deep-V $62.45;
+# 350 net $252.84, cumDD $54.46, worst1d -$22.11, deep-V $69.86; 0 stop triggers on the natural path.
+# E15 = (80.00 + 88.50)/0.15 = $1,123.33; buffer $838.97 @pinned equity $1,962.3009; top-up $0; beta10 top-up $22.70;
+# beta7 top-up $744.84. Rollback: c40fb71 ($600 K14 / stop $60.00 / $50 wall) or the tracked profile at c40fb71; a
+# flat-start profile needs an explicit flatten. Restart-required keys are jump_bps_per_tick and the venue wall.
 # A2 (2027-01-01, owner pre-authorized ops base): `starting_position: venue-adopted` + `adopt_over_cap: refuse` — a
 # carried-position restart/seat-start adopts the venue's position (PENDING_INST/POSITION_FULL relay) instead of refusing
-# at the flat-start position break; an over-bound position still refuses. From 2027-01-01 08:45 HKT the owner resized
-# the strategy to $600 K14 (N0 42.8571 / K14 / stop 60.00 / exposure 900 / quote 25 / refresh 8.5); the A2 keys stay.
-# Rollback: previous tracked profile at commit 2b092a6 ($400 K10L) or de7ca77 (flat); canary $4.80; a flat profile
-# needs an explicit flatten before a restart with a carried position.
+# at the flat-start position break; an over-bound position still refuses; the A2 keys stay.
+# Prior 2027-01-01 08:45 HKT $600 K14 via SIGHUP: N0 42.8571 / K14 / stop 60.00 / exposure 900 / $50 wall; C5 28d
+# net +$216.42, cumDD 37.10, deep-V 60.26. Prior 00:51 HKT $400 K10L (stop 35.24); prior 12-30 $400 K12.
 # `link.order_latency_us` / `link.cancel_latency_us` are REPLAY-PROTOCOL inputs only (simulated matching engine on
 # l2_replay); live running flags carry no latency flag and live latency is physical — measured RTT p50 AEON 244.9 ms
 # (2026-12-30 records, W3 calibration). Keep 250 ms as the recorded replay default; do not read it as live latency.
@@ -81,14 +82,14 @@ engine:
   post_only: true
   advance_debounce_ms: 40000
   jump_window_ms: 1000
-  jump_bps_per_tick: 1.5
+  jump_bps_per_tick: 3.0
   jump_cooldown_ms: 5000
   pause_bps_per_second: 100
   fat_finger_bps: 200
   order_burst: 4
   max_orders_per_second: 20
-  max_exposure_usd: 900.0
-  kill_switch_loss_usd: 60.0
+  max_exposure_usd: 1200.0
+  kill_switch_loss_usd: 80.0
   settle_residual: true
   settle_slippage_ticks: 0.0
   close_out: true
@@ -96,7 +97,7 @@ engine:
   record_orders: /var/lib/toyquant/live
   log_queue_book: true
   log_shadow_state: true
-  target_notional_usd: 42.8571
+  target_notional_usd: 57.1429
   usd_cap_k: 14
   usd_cap_stop_mult: 0.1000
   usd_cap_exposure_mult: 1.5
@@ -117,7 +118,7 @@ link:
   cancel_latency_us: 250000
   venue_max_orders: 200000
   venue_orders_per_second: 20
-  venue_max_notional: 50
+  venue_max_notional: 80
 schedule:
   boundary: "00:00-00:01 standby 0 0 3 0"
-  day: "00:01-24:00 active 100000000 500000000 3 10"
+  day: "00:01-24:00 active 100000000 500000000 3 20"
